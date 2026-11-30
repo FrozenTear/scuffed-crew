@@ -427,7 +427,8 @@ impl Game {
     /// without a result. `in_progress` is true for the open session
     /// ([`game_card_in_progress`]), whose result is not in yet. Fields the
     /// reader marked unsure do not count: their "unsure" marks are enough.
-    /// The top bar count, its Games filter and the card mark all use this.
+    /// The card mark calls this. The top bar count and the Games filter use
+    /// the same predicate through the UI look-reason split.
     pub fn needs_look(&self, in_progress: bool) -> bool {
         (self.outcome == Outcome::Unknown && !in_progress) || self.needs_review()
     }
