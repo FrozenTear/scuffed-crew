@@ -86,39 +86,50 @@ missing_sonames() {
 # --version, with the loader environment the unit will have. Combined
 # stdout and stderr are printed. No temp file: mktemp follows TMPDIR, and
 # a missing TMPDIR must not turn a working binary into a failed check.
-# `timeout` caps a hang (the in-app updater waits up to an hour).
-# SCUFFED_SMOKE_TIMEOUT overrides the 30s cap in tests.
+# `timeout` caps a hang. A value that is not a positive number of seconds
+# is ignored, so a bad SCUFFED_SMOKE_TIMEOUT cannot refuse a working build.
+# -k 5 sends KILL if the binary ignores the first signal.
+smoke_timeout_secs() {
+    local raw="${SCUFFED_SMOKE_TIMEOUT:-30}"
+    if [[ "$raw" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s' "$raw"
+    else
+        printf '30'
+    fi
+}
 run_smoke_version() {
-    local bin="$1" limit="${SCUFFED_SMOKE_TIMEOUT:-30}"
+    local bin="$1" limit
+    limit="$(smoke_timeout_secs)"
     if command -v timeout >/dev/null 2>&1; then
-        timeout --foreground "$limit" env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
+        timeout -k 5 --foreground "$limit" env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
     else
         env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
     fi
 }
 
-# Failure text. The last line is the soname list when we know it: the
-# in-app updater shows only the last non-empty log line. Loader text that
-# is not a soname (for example "version GLIBC_2.39 not found") is printed
-# with printf, not echo -e, so backslashes in it stay literal.
+# Failure text. A named missing soname is the last line, because the
+# in-app updater shows only that line, and only that case asks for a
+# library. Any other status (the file cannot be executed, a hang, a
+# crash, a symbol version) says the binary could not be started and
+# gives the status. Loader text is printed with printf, not echo -e.
 report_load_failure() {
-    local bin="$1" err="$2" headline="$3"
+    local bin="$1" err="$2" headline="$3" status="$4"
     local line
     local -a missing=()
     error "$headline"
     while IFS= read -r line; do
         [[ -n "$line" ]] && missing+=("$line")
     done < <(missing_sonames "$bin" "$err")
-    if [[ ${#missing[@]} -gt 0 ]]; then
+    if [[ ${#missing[@]} -gt 0 && "$status" -ne 126 && "$status" -ne 125 ]]; then
         error "Install the package that provides ${missing[*]}, then run the update again."
         error "Missing libraries: ${missing[*]}"
-    else
-        error "Install the missing library, then run the update again."
-        if [[ -n "$err" ]]; then
-            printf '%s\n' "$err" >&2 || true
-        else
-            error "The missing library could not be named."
-        fi
+        return 0
+    fi
+    error "The binary could not be started (status $status)."
+    if [[ -n "$err" ]]; then
+        printf '%s\n' "$err" >&2 || true
+    elif [[ ${#missing[@]} -eq 0 ]]; then
+        error "The missing library could not be named."
     fi
 }
 
@@ -128,20 +139,27 @@ report_load_failure() {
 # copy has loaded, which is what a later restart is allowed to start.
 smoke_check_one() {
     local bin="$1" label="$2" headline="$3"
-    local out status limit
+    local out status
     out="$(run_smoke_version "$bin")" && status=0 || status=$?
     if [[ "$status" -eq 0 ]]; then
         info "$label binary runs ($out)"
         return 0
     fi
     if [[ "$status" -eq 124 ]]; then
-        limit="${SCUFFED_SMOKE_TIMEOUT:-30}"
         error "$headline"
-        error "The load check timed out after ${limit}s."
-        error "Install the missing library, then run the update again."
+        error "The binary could not be started (status $status)."
+        error "The load check timed out after $(smoke_timeout_secs)s."
         return 1
     fi
-    report_load_failure "$bin" "$out" "$headline"
+    if [[ "$status" -eq 125 || "$status" -eq 126 || "$status" -ge 128 ]]; then
+        error "$headline"
+        error "The binary could not be started (status $status)."
+        if [[ -n "$out" ]]; then
+            printf '%s\n' "$out" >&2 || true
+        fi
+        return 1
+    fi
+    report_load_failure "$bin" "$out" "$headline" "$status"
     return 1
 }
 
@@ -298,23 +316,6 @@ case "$(uname -s)" in
         ;;
 esac
 
-# Before any file under PREFIX is replaced. The package copy's RUNPATH
-# ($ORIGIN/../lib/scuffed-stat-tracker/ocr for the daemon, .../gui for the
-# app) resolves inside this extracted tree, which has the same layout as
-# the install. A failure leaves the installed tracker, binaries and libs
-# untouched, so a running daemon's own binary poll has nothing new to
-# switch onto. Bundled OpenSSL in the tree can make this pass and the
-# installed copy fail, because the install skips those sonames; the check
-# after the binaries are in place puts the previous binaries back.
-if ! smoke_check_one "$DAEMON_BIN" "daemon" \
-    "This tracker cannot load, so nothing already installed was replaced."; then
-    exit 1
-fi
-if ! smoke_check_one "$GUI_BIN" "desktop app" \
-    "The desktop app cannot load, so nothing already installed was replaced."; then
-    exit 1
-fi
-
 arch="$(uname -m)"
 if [[ "$arch" != "x86_64" && "$arch" != "amd64" ]]; then
     warn "Release binaries are built for x86_64; this machine is $arch, so they may not run."
@@ -422,6 +423,108 @@ install_bundled_tree() {
     INSTALLED_LIB_COUNT=$count
 }
 
+# Before any live file is replaced. The check runs a copy staged under
+# LIB_DIR, on the install filesystem, not the package tree. Updates extract
+# under TMPDIR, and a noexec /tmp makes execve of that copy fail with
+# EACCES (status 126) even when the binary can load. The staged tree keeps
+# bin/ next to lib/scuffed-stat-tracker so $ORIGIN still resolves, and it
+# skips bundled OpenSSL the way the install does. A failure removes the
+# stage and leaves the installed tracker, binaries and libs untouched.
+SMOKE_STAGE="$LIB_DIR/.scuffed-stat-tracker-smoke"
+rm -rf -- "$SMOKE_STAGE"
+mkdir -p "$SMOKE_STAGE/bin" \
+    "$SMOKE_STAGE/lib/scuffed-stat-tracker/ocr" \
+    "$SMOKE_STAGE/lib/scuffed-stat-tracker/gui"
+cp -a -- "$DAEMON_BIN" "$SMOKE_STAGE/bin/scuffed-stat-tracker"
+cp -a -- "$GUI_BIN" "$SMOKE_STAGE/bin/stat-tracker-gui"
+chmod 755 "$SMOKE_STAGE/bin/scuffed-stat-tracker" "$SMOKE_STAGE/bin/stat-tracker-gui"
+if [[ -d "$PKG_ROOT/lib/scuffed-stat-tracker" ]]; then
+    while IFS= read -r -d '' f; do
+        base="$(basename "$f")"
+        if is_openssl_lib "$base"; then
+            continue
+        fi
+        rel="${f#"$PKG_ROOT/lib/scuffed-stat-tracker"/}"
+        mkdir -p "$SMOKE_STAGE/lib/scuffed-stat-tracker/$(dirname -- "$rel")"
+        cp -a -- "$f" "$SMOKE_STAGE/lib/scuffed-stat-tracker/$rel"
+    done < <(find "$PKG_ROOT/lib/scuffed-stat-tracker" -type f -print0)
+elif [[ -d "$PKG_ROOT/lib" ]] && compgen -G "$PKG_ROOT/lib/*" >/dev/null; then
+    for f in "$PKG_ROOT/lib"/*; do
+        [[ -f "$f" ]] || continue
+        base="$(basename "$f")"
+        if is_openssl_lib "$base"; then
+            continue
+        fi
+        cp -a -- "$f" "$SMOKE_STAGE/lib/scuffed-stat-tracker/ocr/$base"
+    done
+fi
+smoke_failed=0
+if ! smoke_check_one "$SMOKE_STAGE/bin/scuffed-stat-tracker" "daemon" \
+    "This tracker cannot load, so nothing already installed was replaced."; then
+    smoke_failed=1
+elif ! smoke_check_one "$SMOKE_STAGE/bin/stat-tracker-gui" "desktop app" \
+    "The desktop app cannot load, so nothing already installed was replaced."; then
+    smoke_failed=1
+fi
+rm -rf -- "$SMOKE_STAGE"
+if [[ "$smoke_failed" -ne 0 ]]; then
+    exit 1
+fi
+
+# Save the installed binaries before any library from this tarball is
+# written. A hard link keeps the inode, so a running tracker does not
+# treat the restored file as a new binary. cp -a is the fallback when
+# the link cannot be made.
+mkdir -p "$BIN_DIR"
+DAEMON_HOLD="$BIN_DIR/.scuffed-stat-tracker.previous"
+GUI_HOLD="$BIN_DIR/.stat-tracker-gui.previous"
+copy_aside() {
+    local src="$1" dest="$2"
+    rm -f -- "$dest"
+    if [[ -f "$src" && ! -L "$src" ]]; then
+        ln -- "$src" "$dest" 2>/dev/null && return 0
+        cp -a -- "$src" "$dest"
+        return
+    fi
+    if [[ -e "$src" || -L "$src" ]]; then
+        cp -a -- "$src" "$dest"
+    fi
+}
+put_back() {
+    local live="$1" held="$2"
+    if [[ -e "$held" || -L "$held" ]]; then
+        mv -f -- "$held" "$live"
+    else
+        rm -f -- "$live"
+    fi
+}
+note_if_previous_cannot_load() {
+    local restored="$BIN_DIR/scuffed-stat-tracker" out status
+    [[ -f "$restored" ]] || return 0
+    out="$(run_smoke_version "$restored")" && status=0 || status=$?
+    if [[ "$status" -ne 0 ]]; then
+        error "The previous tracker cannot load either (status $status). Reinstall the previous version."
+        if [[ -n "$out" ]]; then
+            printf '%s\n' "$out" >&2 || true
+        fi
+    fi
+}
+if ! copy_aside "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" \
+    || ! copy_aside "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"; then
+    rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
+    error "Could not save the installed binaries before replacing them, so they were left as they are."
+    exit 1
+fi
+if [[ -e "$DAEMON_HOLD" && -e "$GUI_HOLD" ]]; then
+    restore_note="The previous copies were put back."
+elif [[ -e "$DAEMON_HOLD" ]]; then
+    restore_note="The previous tracker was put back. The new desktop app was removed."
+elif [[ -e "$GUI_HOLD" ]]; then
+    restore_note="The previous desktop app was put back. The new tracker was removed."
+else
+    restore_note="The new copy was removed."
+fi
+
 BUNDLE_SRC="$PKG_ROOT/lib/scuffed-stat-tracker"
 BUNDLE_DEST="$LIB_DIR/scuffed-stat-tracker"
 if [[ -d "$BUNDLE_SRC" ]]; then
@@ -449,52 +552,20 @@ elif [[ -d "$PKG_ROOT/lib" ]] && compgen -G "$PKG_ROOT/lib/*" >/dev/null; then
     info "Installed $count bundled libs → $BUNDLE_DEST/ocr"
 fi
 
-mkdir -p "$BIN_DIR"
-# Keep the previous binaries until the installed copies have loaded.
-# The package check can pass while this one fails: bundled OpenSSL is
-# skipped on the way in, so the host library is what the installed
-# binary actually loads. A failure puts the previous files back and
-# exits before any restart.
-DAEMON_HOLD="$BIN_DIR/.scuffed-stat-tracker.previous"
-GUI_HOLD="$BIN_DIR/.stat-tracker-gui.previous"
-copy_aside() {
-    local src="$1" dest="$2"
-    rm -f -- "$dest"
-    if [[ -e "$src" || -L "$src" ]]; then
-        cp -a -- "$src" "$dest"
-    fi
-}
-put_back() {
-    local live="$1" held="$2"
-    if [[ -e "$held" || -L "$held" ]]; then
-        mv -f -- "$held" "$live"
-    else
-        rm -f -- "$live"
-    fi
-}
-if ! copy_aside "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" \
-    || ! copy_aside "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"; then
-    rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
-    error "Could not save the installed binaries before replacing them, so they were left as they are."
-    exit 1
-fi
 atomic_install "$DAEMON_BIN" "$BIN_DIR/scuffed-stat-tracker" 755
 atomic_install "$GUI_BIN" "$BIN_DIR/stat-tracker-gui" 755
-if [[ -e "$DAEMON_HOLD" || -e "$GUI_HOLD" ]]; then
-    restore_note="The previous copy was put back."
-else
-    restore_note="The new copy was removed."
-fi
 if ! smoke_check_one "$BIN_DIR/scuffed-stat-tracker" "daemon" \
     "The installed tracker cannot load. $restore_note"; then
     put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
     put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    note_if_previous_cannot_load
     exit 1
 fi
 if ! smoke_check_one "$BIN_DIR/stat-tracker-gui" "desktop app" \
     "The installed app cannot load. $restore_note"; then
     put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
     put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    note_if_previous_cannot_load
     exit 1
 fi
 rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"

@@ -470,8 +470,11 @@ IFS=':' read -ra noldd_dirs <<< "$PATH"
 for noldd_dir in "${noldd_dirs[@]}"; do
     [[ -n "$noldd_dir" && -d "$noldd_dir" ]] || continue
     for noldd_cmd in "$noldd_dir"/*; do
-        [[ -e "$noldd_cmd" || -L "$noldd_cmd" ]] || continue
-        noldd_base="$(basename "$noldd_cmd")"
+        # Same rule as the shell: only a regular executable file is a
+        # command. A 644 script earlier on PATH must not hide /usr/bin/env,
+        # and a dangling symlink is not a command either.
+        [[ -f "$noldd_cmd" && -x "$noldd_cmd" ]] || continue
+        noldd_base="${noldd_cmd##*/}"
         [[ "$noldd_base" == ldd ]] && continue
         [[ -e "$NOLDD_BIN/$noldd_base" || -L "$NOLDD_BIN/$noldd_base" ]] && continue
         ln -s "$noldd_cmd" "$NOLDD_BIN/$noldd_base"
@@ -491,7 +494,8 @@ HOME="$SMOKE_HOME" PREFIX="$NOLDD_PREFIX" \
 noldd_rc=$?
 set -e
 if [[ "$noldd_rc" -ne 0 ]] && grep -q 'libssl.so.3' "$TMP/noldd.err" \
-    && grep -qx 'OLD-DAEMON' "$NOLDD_PREFIX/bin/scuffed-stat-tracker"; then
+    && grep -qx 'OLD-DAEMON' "$NOLDD_PREFIX/bin/scuffed-stat-tracker" \
+    && [[ ! -e "$NOLDD_BIN/ldd" && ! -L "$NOLDD_BIN/ldd" ]]; then
     pass "ldd missing from PATH: loader line names libssl.so.3 and the installed daemon stays"
 else
     fail "ldd missing from PATH: rc=$noldd_rc err=$(cat "$TMP/noldd.err")"
@@ -598,12 +602,14 @@ smoke_pkg "$BACK_PKG"
 cat > "$BACK_PKG/bin/scuffed-stat-tracker" << 'EOF'
 #!/bin/sh
 case "$0" in
-    */prefix-backstop/*)
+    */.scuffed-stat-tracker-smoke/*)
+        echo "scuffed-stat-tracker 9"
+        ;;
+    *)
         echo "error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory" >&2
         exit 127
         ;;
 esac
-echo "scuffed-stat-tracker 9"
 EOF
 chmod +x "$BACK_PKG/bin/scuffed-stat-tracker"
 printf 'OLD-DAEMON\n' > "$BACK_PREFIX/bin/scuffed-stat-tracker"
@@ -616,7 +622,7 @@ HOME="$SMOKE_HOME" PREFIX="$BACK_PREFIX" \
 back_rc=$?
 set -e
 if [[ "$back_rc" -ne 0 ]] && grep -qx 'OLD-DAEMON' "$BACK_PREFIX/bin/scuffed-stat-tracker" \
-    && grep -q 'previous copy was put back' "$TMP/back.err" \
+    && grep -q 'previous tracker was put back' "$TMP/back.err" \
     && grep -q 'libssl.so.3' "$TMP/back.err"; then
     pass "post-install check puts the previous daemon back"
 else
@@ -632,8 +638,7 @@ mkdir -p "$HANG_PKG/bin" "$HANG_PREFIX/bin"
 smoke_pkg "$HANG_PKG"
 cat > "$HANG_PKG/bin/scuffed-stat-tracker" << 'EOF'
 #!/bin/sh
-sleep 30
-echo "scuffed-stat-tracker 9"
+exec sleep 30
 EOF
 chmod +x "$HANG_PKG/bin/scuffed-stat-tracker"
 printf 'OLD-DAEMON\n' > "$HANG_PREFIX/bin/scuffed-stat-tracker"
@@ -646,6 +651,7 @@ HOME="$SMOKE_HOME" PREFIX="$HANG_PREFIX" \
 hang_rc=$?
 set -e
 if [[ "$hang_rc" -ne 0 ]] && grep -q 'timed out' "$TMP/hang.err" \
+    && ! grep -q 'Install the missing library' "$TMP/hang.err" \
     && grep -qx 'OLD-DAEMON' "$HANG_PREFIX/bin/scuffed-stat-tracker"; then
     pass "load check times out and leaves the installed daemon"
 else
@@ -655,6 +661,10 @@ fi
 
 # TMPDIR unusable must not fail a binary that does load. atomic_install
 # names its own directory; the load check must not call mktemp.
+OK_PKG="$TMP/pkg-smoke-ok"
+smoke_pkg "$OK_PKG"
+printf '%s\n' '#!/bin/sh' 'echo scuffed-stat-tracker 9' > "$OK_PKG/bin/scuffed-stat-tracker"
+chmod +x "$OK_PKG/bin/scuffed-stat-tracker"
 TMPDIR_PREFIX="$TMP/prefix-smoke-tmpdir"
 mkdir -p "$TMPDIR_PREFIX"
 set +e
@@ -662,7 +672,7 @@ HOME="$SMOKE_HOME" PREFIX="$TMPDIR_PREFIX" SKIP_INTEGRATION=1 \
     TMPDIR="$TMP/no-such-tmpdir" \
     SCUFFED_SYSTEMCTL=/bin/true \
     SCUFFED_PROC_ROOT="$SMOKE_PROC" \
-    "$BACK_PKG/install.sh" >"$TMP/tmpdir.out" 2>"$TMP/tmpdir.err"
+    "$OK_PKG/install.sh" >"$TMP/tmpdir.out" 2>"$TMP/tmpdir.err"
 tmpdir_rc=$?
 set -e
 if [[ "$tmpdir_rc" -eq 0 ]] && grep -q 'Installation complete' "$TMP/tmpdir.err"; then
@@ -670,6 +680,58 @@ if [[ "$tmpdir_rc" -eq 0 ]] && grep -q 'Installation complete' "$TMP/tmpdir.err"
 else
     fail "unusable TMPDIR failed a good install (rc=$tmpdir_rc)"
     cat "$TMP/tmpdir.err" >&2
+fi
+
+# A package file that is not executable (the same EACCES a noexec mount
+# gives the extracted copy) is checked from a staged copy on the install
+# filesystem, so the update still completes.
+MODE_PREFIX="$TMP/prefix-smoke-mode"
+mkdir -p "$MODE_PREFIX"
+chmod 644 "$OK_PKG/bin/scuffed-stat-tracker" "$OK_PKG/bin/stat-tracker-gui"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$MODE_PREFIX" SKIP_INTEGRATION=1 \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$OK_PKG/install.sh" >"$TMP/mode.out" 2>"$TMP/mode.err"
+mode_rc=$?
+set -e
+chmod 755 "$OK_PKG/bin/scuffed-stat-tracker" "$OK_PKG/bin/stat-tracker-gui"
+if [[ "$mode_rc" -eq 0 ]] && grep -q 'Installation complete' "$TMP/mode.err" \
+    && ! grep -q 'status 126' "$TMP/mode.err" \
+    && ! grep -q 'Permission denied' "$TMP/mode.err"; then
+    pass "a non-executable package copy is checked from the install directory"
+else
+    fail "a non-executable package copy was treated as a failed load (rc=$mode_rc)"
+    cat "$TMP/mode.err" >&2
+fi
+
+# Status 126 is not a missing library. A script whose interpreter is not
+# executable fails the same way execve fails on a noexec mount.
+NOEXEC_PKG="$TMP/pkg-smoke-noexec"
+NOEXEC_PREFIX="$TMP/prefix-smoke-noexec"
+NOEXEC_INT="$TMP/noexec-interp"
+smoke_pkg "$NOEXEC_PKG"
+printf '%s\n' '#!/bin/sh' 'echo ran' > "$NOEXEC_INT"
+chmod 644 "$NOEXEC_INT"
+printf '%s\n' "#!$NOEXEC_INT" 'echo scuffed-stat-tracker 9' > "$NOEXEC_PKG/bin/scuffed-stat-tracker"
+chmod 755 "$NOEXEC_PKG/bin/scuffed-stat-tracker"
+mkdir -p "$NOEXEC_PREFIX/bin"
+printf 'OLD-DAEMON\n' > "$NOEXEC_PREFIX/bin/scuffed-stat-tracker"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$NOEXEC_PREFIX" SKIP_INTEGRATION=1 \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$NOEXEC_PKG/install.sh" >"$TMP/noexec.out" 2>"$TMP/noexec.err"
+noexec_rc=$?
+set -e
+if [[ "$noexec_rc" -ne 0 ]] && grep -q 'status 126' "$TMP/noexec.err" \
+    && ! grep -q 'Missing libraries:' "$TMP/noexec.err" \
+    && ! grep -q 'Install the missing library' "$TMP/noexec.err" \
+    && grep -qx 'OLD-DAEMON' "$NOEXEC_PREFIX/bin/scuffed-stat-tracker"; then
+    pass "exec failure (status 126) is not reported as a missing library"
+else
+    fail "exec failure was reported as a missing library (rc=$noexec_rc)"
+    cat "$TMP/noexec.err" >&2
 fi
 
 # A bundled lib's own missing soname fails the package check, so the new
@@ -727,6 +789,25 @@ EOF
         fail "bundled lib fixture did not fail closed (rc=$elf_rc)"
         cat "$TMP/elf.err" >&2
     fi
+    # libmissing.so.1 is on LD_LIBRARY_PATH. The check clears that variable,
+    # so the same package is still refused.
+    set +e
+    HOME="$SMOKE_HOME" PREFIX="$ELF_PREFIX" \
+        PATH="$PATH" \
+        LD_LIBRARY_PATH="$ELF_BUILD" \
+        SCUFFED_SYSTEMCTL=/bin/true \
+        SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+        "$ELF_PKG/install.sh" >"$TMP/elf-ld.out" 2>"$TMP/elf-ld.err"
+    elf_ld_rc=$?
+    set -e
+    if [[ "$elf_ld_rc" -ne 0 ]] && grep -q 'libmissing.so.1' "$TMP/elf-ld.err" \
+        && grep -qx 'OLD-DAEMON' "$ELF_PREFIX/bin/scuffed-stat-tracker" \
+        && [[ ! -e "$ELF_PREFIX/lib/scuffed-stat-tracker/ocr/libfoo.so.1" ]]; then
+        pass "LD_LIBRARY_PATH cannot hide a soname the unit will not have"
+    else
+        fail "LD_LIBRARY_PATH hid a missing soname (rc=$elf_ld_rc)"
+        cat "$TMP/elf-ld.err" >&2
+    fi
 fi
 
 # The restart helper itself refuses when told the new binary did not run,
@@ -761,6 +842,25 @@ if [[ -n "$guard_out" ]] || grep -q 'try-restart' "$GUARD_LOG"; then
     fail "restart_running_daemon restarted when the flag was omitted: ${guard_out:-<empty>} $(cat "$GUARD_LOG")"
 else
     pass "restart_running_daemon does not restart when the flag is omitted"
+fi
+
+# start_enabled_daemon refuses to start when the smoke argument is not 1.
+# install.sh only calls it after a passing check, so this is a direct call.
+SMOKE_START="$TMP/start-smoke-ctl"
+cat > "$SMOKE_START" << EOF
+#!/bin/sh
+case "\$*" in
+    *is-enabled*) echo enabled ;;
+    *is-active*) echo inactive; exit 3 ;;
+esac
+exit 0
+EOF
+chmod +x "$SMOKE_START"
+start_out="$(start_enabled_daemon "$SMOKE_START" "$(date +%s)" 0)"
+if [[ "$start_out" == skip-smoke ]]; then
+    pass "start_enabled_daemon skips a binary that did not load"
+else
+    fail "start_enabled_daemon did not skip: ${start_out:-<empty>}"
 fi
 
 if [[ $FAILS -ne 0 ]]; then
