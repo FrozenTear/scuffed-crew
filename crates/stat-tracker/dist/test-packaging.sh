@@ -272,6 +272,190 @@ else
     pass "uninstall removed bundled libtesseract.so.5"
 fi
 
+# ── smoke check before restart (#953) ────────────────────────────────────────
+# A binary that cannot load must not restart a running tracker, must name
+# the missing soname (not a library that resolved, and not the old
+# "display stack/evdev" guess), and must exit non-zero. The in-app updater
+# treats exit 0 as success.
+#
+# ldd reports libc.so.6 as present and both libssl.so.3 and libcrypto.so.3
+# as missing. The loader text names only libssl.so.3, the way the dynamic
+# loader stops at the first missing soname. The message has to carry both
+# missing names, so a parser that prints the loader line alone, or every
+# soname on the map, fails this check.
+
+smoke_pkg() {
+    local pkg="$1"
+    mkdir -p "$pkg/bin" "$pkg/assets"
+    printf '%s\n' '#!/bin/sh' 'echo stat-tracker-gui' > "$pkg/bin/stat-tracker-gui"
+    chmod +x "$pkg/bin/stat-tracker-gui"
+    cp "$INSTALL" "$pkg/install.sh"
+    cp "$DIST/install-paths.sh" "$pkg/install-paths.sh"
+    cp "$DIST/systemd-unit.sh" "$DIST/import-session-env.sh" "$pkg/"
+    cp "$DIST/../assets/scuffed-stat-tracker.desktop" \
+        "$DIST/../assets/scuffed-stat-tracker.service" \
+        "$DIST/../assets/scuffed-stat-tracker-session.service" \
+        "$pkg/assets/"
+    chmod +x "$pkg/install.sh" "$pkg/import-session-env.sh"
+}
+
+SMOKE_PKG="$TMP/pkg-smoke"
+SMOKE_PREFIX="$TMP/prefix-smoke"
+SMOKE_HOME="$TMP/home-smoke"
+SMOKE_LOG="$TMP/systemctl-smoke.log"
+SMOKE_SHIM="$TMP/shim-smoke"
+SMOKE_PROC="$TMP/noproc-smoke"
+mkdir -p "$SMOKE_HOME" "$SMOKE_PREFIX" "$SMOKE_SHIM" "$SMOKE_PROC"
+smoke_pkg "$SMOKE_PKG"
+cat > "$SMOKE_PKG/bin/scuffed-stat-tracker" << 'EOF'
+#!/bin/sh
+echo "scuffed-stat-tracker: error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory" >&2
+exit 127
+EOF
+chmod +x "$SMOKE_PKG/bin/scuffed-stat-tracker"
+# libc resolved, two sonames missing. Leading whitespace matches ldd.
+cat > "$SMOKE_SHIM/ldd" << 'EOF'
+#!/bin/sh
+printf '%s\n' \
+    '	linux-vdso.so.1 (0x00007fff00000000)' \
+    '	libc.so.6 => /usr/lib/libc.so.6 (0x00007f0000000000)' \
+    '	libssl.so.3 => not found' \
+    '	libcrypto.so.3 => not found'
+EOF
+chmod +x "$SMOKE_SHIM/ldd"
+# Exit 0 for every call, including is-active, so the unit looks running.
+# try-restart would be recorded if the install restarted it.
+cat > "$SMOKE_SHIM/systemctl" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$SMOKE_LOG"
+exit 0
+EOF
+chmod +x "$SMOKE_SHIM/systemctl"
+rm -f "$SMOKE_LOG"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$SMOKE_PREFIX" \
+    PATH="$SMOKE_SHIM:$PATH" \
+    SCUFFED_SYSTEMCTL="$SMOKE_SHIM/systemctl" \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$SMOKE_PKG/install.sh" >"$TMP/smoke.out" 2>"$TMP/smoke.err"
+smoke_rc=$?
+set -e
+if [[ "$smoke_rc" -ne 0 ]]; then
+    pass "missing library: install exits non-zero (rc=$smoke_rc)"
+else
+    fail "missing library: install exited 0"
+    cat "$TMP/smoke.err" >&2
+fi
+if [[ -f "$SMOKE_LOG" ]] && grep -q 'try-restart' "$SMOKE_LOG"; then
+    fail "missing library: running tracker was restarted: $(cat "$SMOKE_LOG")"
+else
+    pass "missing library: running tracker was not restarted"
+fi
+if grep -q 'Restarted the running tracker' "$TMP/smoke.err"; then
+    fail "missing library: install said it restarted the tracker"
+else
+    pass "missing library: install did not say it restarted the tracker"
+fi
+missing_line="$(grep 'Missing library:' "$TMP/smoke.err" || true)"
+if [[ "$missing_line" == *"libssl.so.3"* && "$missing_line" == *"libcrypto.so.3"* \
+    && "$missing_line" != *"libc.so.6"* && "$missing_line" != *" not"* ]]; then
+    pass "missing library: message names libssl.so.3 and libcrypto.so.3"
+else
+    fail "missing library: message did not name the missing sonames: ${missing_line:-<none>}"
+    cat "$TMP/smoke.err" >&2
+fi
+if grep -q 'display stack' "$TMP/smoke.err"; then
+    fail "missing library: message still guesses display stack/evdev"
+else
+    pass "missing library: message does not guess display stack/evdev"
+fi
+if grep -q 'Installation complete' "$TMP/smoke.err"; then
+    fail "missing library: install reported complete"
+else
+    pass "missing library: install does not report complete"
+fi
+
+# ldd has nothing to say (not a dynamic executable). The loader line is
+# the only place the soname appears, and it must still be named.
+FALLBACK_PKG="$TMP/pkg-smoke-fallback"
+FALLBACK_PREFIX="$TMP/prefix-smoke-fallback"
+FALLBACK_LOG="$TMP/systemctl-smoke-fallback.log"
+FALLBACK_SHIM="$TMP/shim-smoke-fallback"
+mkdir -p "$FALLBACK_SHIM"
+smoke_pkg "$FALLBACK_PKG"
+cp "$SMOKE_PKG/bin/scuffed-stat-tracker" "$FALLBACK_PKG/bin/scuffed-stat-tracker"
+chmod +x "$FALLBACK_PKG/bin/scuffed-stat-tracker"
+cat > "$FALLBACK_SHIM/ldd" << 'EOF'
+#!/bin/sh
+echo '	not a dynamic executable'
+EOF
+chmod +x "$FALLBACK_SHIM/ldd"
+cat > "$FALLBACK_SHIM/systemctl" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$FALLBACK_LOG"
+exit 0
+EOF
+chmod +x "$FALLBACK_SHIM/systemctl"
+rm -f "$FALLBACK_LOG"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$FALLBACK_PREFIX" \
+    PATH="$FALLBACK_SHIM:$PATH" \
+    SCUFFED_SYSTEMCTL="$FALLBACK_SHIM/systemctl" \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$FALLBACK_PKG/install.sh" >"$TMP/smoke-fallback.out" 2>"$TMP/smoke-fallback.err"
+fallback_rc=$?
+set -e
+if [[ "$fallback_rc" -ne 0 ]]; then
+    pass "loader line: install exits non-zero (rc=$fallback_rc)"
+else
+    fail "loader line: install exited 0"
+fi
+if [[ -f "$FALLBACK_LOG" ]] && grep -q 'try-restart' "$FALLBACK_LOG"; then
+    fail "loader line: running tracker was restarted: $(cat "$FALLBACK_LOG")"
+else
+    pass "loader line: running tracker was not restarted"
+fi
+fallback_line="$(grep 'Missing library:' "$TMP/smoke-fallback.err" || true)"
+if [[ "$fallback_line" == *"libssl.so.3"* && "$fallback_line" != *"not a dynamic executable"* ]]; then
+    pass "loader line: message names libssl.so.3"
+else
+    fail "loader line: message did not name libssl.so.3: ${fallback_line:-<none>}"
+    cat "$TMP/smoke-fallback.err" >&2
+fi
+
+# The restart helper itself refuses when told the new binary did not run,
+# even if the unit is active. Omitting the flag still restarts (source builds).
+# shellcheck source=systemd-unit.sh
+source "$DIST/systemd-unit.sh"
+GUARD_LOG="$TMP/restart-guard.log"
+cat > "$TMP/guard-systemctl" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$GUARD_LOG"
+exit 0
+EOF
+chmod +x "$TMP/guard-systemctl"
+: > "$GUARD_LOG"
+guard_out="$(restart_running_daemon "$TMP/guard-systemctl" 0)"
+if [[ -n "$guard_out" ]] || grep -q 'try-restart' "$GUARD_LOG"; then
+    fail "restart_running_daemon restarted when the binary did not run: ${guard_out:-<empty>} $(cat "$GUARD_LOG")"
+else
+    pass "restart_running_daemon skips restart when the binary did not run"
+fi
+: > "$GUARD_LOG"
+guard_out="$(restart_running_daemon "$TMP/guard-systemctl" 1)"
+if [[ "$guard_out" == restarted ]] && grep -q 'try-restart' "$GUARD_LOG"; then
+    pass "restart_running_daemon still restarts when the binary ran"
+else
+    fail "restart_running_daemon did not restart a running unit: ${guard_out:-<empty>} $(cat "$GUARD_LOG")"
+fi
+: > "$GUARD_LOG"
+guard_out="$(restart_running_daemon "$TMP/guard-systemctl")"
+if [[ "$guard_out" == restarted ]] && grep -q 'try-restart' "$GUARD_LOG"; then
+    pass "restart_running_daemon still restarts when the flag is omitted"
+else
+    fail "restart_running_daemon without the flag did not restart: ${guard_out:-<empty>} $(cat "$GUARD_LOG")"
+fi
+
 if [[ $FAILS -ne 0 ]]; then
     echo "$FAILS check(s) failed" >&2
     exit 1
