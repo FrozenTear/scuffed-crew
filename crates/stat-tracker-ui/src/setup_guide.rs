@@ -180,7 +180,7 @@ pub fn user_facing_copy() -> &'static [&'static str] {
         "Check token",
         "Download reader pack",
         "Open setup guide",
-        "Skip",
+        "Skip setup",
         "Continue",
         "Finish",
         "Back",
@@ -1549,7 +1549,7 @@ pub fn view(guide: &GuideUi) -> Element<'_, Message> {
         ));
     }
     footer = footer.push(guide_button(
-        "Skip",
+        "Skip setup",
         false,
         Some(Message::Setup(SetupMessage::Skip)),
     ));
