@@ -1,5 +1,5 @@
 //! The Overview's right panel (spec p1): the season card ("49%" over its
-//! games, a bar with the rate marked, "Last 20 55% ▲ +6 vs season" and its
+//! games, a bar with the rate marked, "Last 20 55% ▲ +6 vs all time" and its
 //! sparkline, then how the rate is counted), "Needs a look · all seasons"
 //! with Review games, and the Companion card with its switch.
 //!
@@ -110,18 +110,29 @@ pub fn last_n<'a>(shown: &[&'a Game]) -> Vec<&'a Game> {
         .collect()
 }
 
-/// "▲ +6 vs season" (or "▼ -3 vs season") when both rates show.
-pub fn versus(last: &Record, season: &Record) -> Option<String> {
+/// "▲ +6 vs all time" (or "▼ -3 vs Season 5") when both rates show.
+/// `scope` is the card's scope ([`crate::overview_heroes::scope`]).
+pub fn versus(last: &Record, season: &Record, scope: &str) -> Option<String> {
     let (a, b) = (rate(last)?, rate(season)?);
     let d = a - b;
+    let against = scope_word(scope);
     Some(match d.signum() {
-        1 => format!("▲ +{d} vs season"),
-        -1 => format!("▼ {d} vs season"),
-        _ => "same as season".to_string(),
+        1 => format!("▲ +{d} vs {against}"),
+        -1 => format!("▼ {d} vs {against}"),
+        _ => format!("same as {against}"),
     })
 }
 
-/// "▲ +6 vs season" with the arrow in the icon font
+/// "all time", or the season name as written ("Season 5").
+fn scope_word(scope: &str) -> &str {
+    if scope.eq_ignore_ascii_case("all time") {
+        "all time"
+    } else {
+        scope
+    }
+}
+
+/// "▲ +6 vs all time" with the arrow in the icon font
 /// ([`crate::overview_page::glyph`]).
 fn versus_text(vs: &str) -> Element<'static, Message> {
     let mut chars = vs.chars();
@@ -218,7 +229,7 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
                     .font(FONT_BOLD)
                     .color(TEXT),
             );
-        if let Some(vs) = versus(&last, &season) {
+        if let Some(vs) = versus(&last, &season, &crate::overview_heroes::scope(app)) {
             line = line.push(
                 container(versus_text(&vs))
                     .padding(Padding::from([2, 8]))
@@ -292,6 +303,15 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
     parts.join(", ")
 }
 
+/// Empty "Needs a look" line. No games yet is not "every game is complete".
+pub fn needs_look_clear_line(games: usize) -> &'static str {
+    if games == 0 {
+        "Nothing to check yet."
+    } else {
+        "Nothing needs a look. Every game has a result, a map and a hero."
+    }
+}
+
 fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
     let count = crate::nav::needs_look_count(&app.games, app.live_game_session.as_deref());
     let mut col = Column::new()
@@ -299,7 +319,7 @@ fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
         .push(widgets::label_text("Needs a look · all seasons"));
     if count == 0 {
         col = col.push(
-            text("Nothing needs a look. Every game has a result, a map and a hero.")
+            text(needs_look_clear_line(app.games.len()))
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -449,10 +469,30 @@ mod tests {
     #[test]
     fn last_vs_season_needs_both_rates() {
         assert_eq!(
-            versus(&rec(11, 9, 0, 20), &rec(52, 55, 0, 110)).as_deref(),
-            Some("▲ +6 vs season")
+            versus(&rec(11, 9, 0, 20), &rec(52, 55, 0, 110), "All time").as_deref(),
+            Some("▲ +6 vs all time")
         );
-        assert_eq!(versus(&rec(3, 2, 0, 5), &rec(52, 55, 0, 110)), None);
+        assert_eq!(
+            versus(&rec(52, 55, 0, 110), &rec(11, 9, 0, 20), "Season 5").as_deref(),
+            Some("▼ -6 vs Season 5")
+        );
+        assert_eq!(
+            versus(&rec(11, 9, 0, 20), &rec(11, 9, 0, 20), "All time").as_deref(),
+            Some("same as all time")
+        );
+        assert_eq!(
+            versus(&rec(3, 2, 0, 5), &rec(52, 55, 0, 110), "Season 5"),
+            None
+        );
+    }
+
+    #[test]
+    fn nothing_to_check_when_there_are_no_games() {
+        assert_eq!(needs_look_clear_line(0), "Nothing to check yet.");
+        assert_eq!(
+            needs_look_clear_line(3),
+            "Nothing needs a look. Every game has a result, a map and a hero."
+        );
     }
 
     #[test]

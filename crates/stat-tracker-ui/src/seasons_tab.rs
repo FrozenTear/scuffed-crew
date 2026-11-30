@@ -294,8 +294,8 @@ pub fn current_sub(c: &Current) -> String {
     }
 }
 
-/// "▲ +6 vs season", "▼ -4 vs season" or "same as season", the
-/// Overview's words ([`crate::overview_side::versus`]).
+/// "▲ +6 vs season", "▼ -4 vs season" or "same as season".
+/// On this tab the form is compared with the season.
 pub fn delta_text(delta: i64) -> (Option<char>, String) {
     match delta {
         d if d > 0 => (Some('▲'), format!("+{d} vs season")),
@@ -307,14 +307,15 @@ pub fn delta_text(delta: i64) -> (Option<char>, String) {
 /// The Season dates card's words.
 pub fn dates_note(seasons: &[Season], fetched_at: Option<DateTime<Utc>>) -> String {
     if seasons.is_empty() {
-        return "No seasons yet, so every number is all time. Seasons are set on the website under /admin/seasons.".into();
+        return "No seasons yet, so every number is all time. Season dates come from the website."
+            .into();
     }
     match fetched_at {
         Some(at) => format!(
-            "Set on the website under /admin/seasons. Last refreshed {}.",
+            "Season dates come from the website. Last refreshed {}.",
             at.with_timezone(&Local).format("%b %-d, %H:%M")
         ),
-        None => "Set on the website under /admin/seasons. Not refreshed yet.".into(),
+        None => "Season dates come from the website. Not refreshed yet.".into(),
     }
 }
 
@@ -1114,14 +1115,17 @@ mod tests {
 
     #[test]
     fn dates_card_copy() {
-        assert!(dates_note(&[], None).starts_with("No seasons yet"));
+        assert_eq!(
+            dates_note(&[], None),
+            "No seasons yet, so every number is all time. Season dates come from the website."
+        );
         assert_eq!(
             dates_note(&seasons(), None),
-            "Set on the website under /admin/seasons. Not refreshed yet."
+            "Season dates come from the website. Not refreshed yet."
         );
         assert!(
             dates_note(&seasons(), Some(at(10, 20)))
-                .starts_with("Set on the website under /admin/seasons. Last refreshed Oct 20, ")
+                .starts_with("Season dates come from the website. Last refreshed Oct 20, ")
         );
     }
 
