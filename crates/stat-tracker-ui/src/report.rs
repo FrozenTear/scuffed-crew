@@ -36,8 +36,8 @@ use stat_tracker::report::{
 };
 
 use crate::theme::{
-    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_FEATURED,
-    SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
+    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, ON_ACCENT, SIZE_BODY,
+    SIZE_FEATURED, SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 use crate::{
     app::Message,
@@ -1219,11 +1219,8 @@ fn game_row(d: &ReportDialog) -> Element<'_, Message> {
         let mut chips = Row::new().spacing(6);
         for category in row.iter().copied() {
             let selected = d.is_picked(PickedKind::Game(category));
-            let mut chip = btn(
-                category.label(),
-                if selected { theme::ON_ACCENT } else { TEXT_2 },
-            )
-            .style(theme::chip(selected));
+            let mut chip = btn(category.label(), if selected { ON_ACCENT } else { TEXT_2 })
+                .style(theme::chip(selected));
             if !d.busy() && !d.sent() {
                 chip = chip.on_press(msg(ReportMessage::GameCategory(category)));
             }
