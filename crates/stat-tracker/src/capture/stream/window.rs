@@ -31,12 +31,30 @@ pub const WINDOW_MAP_WAIT: Duration = Duration::from_secs(15);
 pub const WINDOW_NOT_MAPPED: &str =
     "screencast share stays closed until the Overwatch window is up";
 
-/// Shown for as long as window capture is paused. The full screen is not recorded.
+/// Shown for as long as a window share that had started is paused.
+/// The full screen is not recorded.
 pub const WINDOW_PAUSED_NOTICE: &str =
     "Window capture stopped, so capture is paused. The full screen is not recorded.";
 
-/// Shown for as long as the opt-in full-screen shot is standing in.
+/// Shown for as long as the opt-in full-screen shot is standing in for a
+/// window share that had started.
 pub const WINDOW_FALLBACK_NOTICE: &str = "Window capture stopped. The tracker is capturing the full screen until the window share works again.";
+
+/// The game ran and the Overwatch window was never seen, so the share was
+/// not opened. Not "stopped": it never started.
+pub const WINDOW_NOT_SEEN_PAUSE: &str = "The Overwatch window was not seen, so the window share was not opened and capture is paused. The full screen is not recorded.";
+
+/// Same wait, with the full-screen opt-in on.
+pub const WINDOW_NOT_SEEN_FALLBACK: &str = "The Overwatch window was not seen, so the window share was not opened. The tracker is capturing the full screen until that window is seen.";
+
+/// Window mode on a backend that has no window stream, fallback off.
+pub const WINDOW_ROUTE_PAUSED: &str = "Window capture is on, but this capture method has no window stream, so capture is paused. The full screen is not recorded.";
+
+/// Window mode on a backend that has no window stream, fallback on.
+pub const WINDOW_ROUTE_FALLBACK: &str = "Window capture is on, but this capture method has no window stream. The tracker is capturing the full screen.";
+
+/// Focus reads keep coming back unreadable, so the share opens anyway.
+pub const WINDOW_FOCUS_UNREADABLE: &str = "The focused window could not be read, so the window share opened without waiting for Overwatch. Capture continues.";
 
 /// The only size bans, picks and rank read on this branch. Readers are unchanged.
 pub const READER_EXACT_W: u32 = 2560;
@@ -117,6 +135,41 @@ pub fn is_window_not_mapped(err: &str) -> bool {
 
 pub fn is_window_capture_paused(err: &str) -> bool {
     err.contains(WINDOW_PAUSED_NOTICE)
+        || err.contains(WINDOW_NOT_SEEN_PAUSE)
+        || err.contains(WINDOW_ROUTE_PAUSED)
+}
+
+/// What a grab does when window mode is on and this backend has no window stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteGrab {
+    /// Not window mode, or this backend has a window stream.
+    Proceed,
+    /// Pause. Do not capture the full screen.
+    Pause(&'static str),
+    /// Capture the full screen and keep the notice up.
+    FullScreen(&'static str),
+}
+
+/// Only the portal screen stream can share a window. Wayshot, X11, KDE
+/// direct and the screenshot portal cannot.
+pub fn backend_has_window_stream(
+    backend: super::super::types::CaptureBackend,
+    portal_stream: bool,
+) -> bool {
+    matches!(backend, super::super::types::CaptureBackend::Portal) && portal_stream
+}
+
+/// Window mode on a backend with no window stream follows the fallback
+/// switch. It never captures the full screen without a notice.
+pub fn route_window_grab(mode: CaptureMode, opt_in: bool, has_window_stream: bool) -> RouteGrab {
+    if !mode.is_window() || has_window_stream {
+        return RouteGrab::Proceed;
+    }
+    if opt_in {
+        RouteGrab::FullScreen(WINDOW_ROUTE_FALLBACK)
+    } else {
+        RouteGrab::Pause(WINDOW_ROUTE_PAUSED)
+    }
 }
 
 /// Whether the window session may open.
@@ -139,6 +192,9 @@ pub struct WindowWatch {
     /// A focus source can name the focused window. When it cannot, waiting
     /// would never end, so the session opens on the game process as before.
     pub can_observe: bool,
+    /// The latest focus read could not name a window. Fail open: do not
+    /// keep the share closed for the rest of the game.
+    pub unreadable: bool,
 }
 
 impl Default for WindowWatch {
@@ -148,6 +204,7 @@ impl Default for WindowWatch {
             seen: false,
             // Wait until the first focus read says whether it can see windows.
             can_observe: true,
+            unreadable: false,
         }
     }
 }
@@ -163,15 +220,30 @@ pub fn note_game(watch: &mut WindowWatch, running: bool, now: Instant) {
     }
 }
 
-pub fn note_focus(watch: &mut WindowWatch, can_observe: bool, overwatch_focused: bool) {
+pub fn note_focus(
+    watch: &mut WindowWatch,
+    can_observe: bool,
+    overwatch_focused: bool,
+    unreadable: bool,
+) {
     watch.can_observe = can_observe;
+    watch.unreadable = unreadable && !overwatch_focused;
     if overwatch_focused {
         watch.seen = true;
     }
 }
 
+/// A warning when window mode opens because focus could not be read.
+pub fn focus_open_warning(mode: CaptureMode, watch: WindowWatch) -> Option<&'static str> {
+    if mode.is_window() && watch.unreadable && !watch.seen {
+        Some(WINDOW_FOCUS_UNREADABLE)
+    } else {
+        None
+    }
+}
+
 pub fn window_ready(mode: CaptureMode, watch: WindowWatch, now: Instant) -> WindowReady {
-    if !mode.is_window() || !watch.can_observe || watch.seen {
+    if !mode.is_window() || !watch.can_observe || watch.seen || watch.unreadable {
         return WindowReady::Open;
     }
     let Some(since) = watch.running_since else {
@@ -192,18 +264,43 @@ static WATCH: Mutex<WindowWatch> = Mutex::new(WindowWatch {
     running_since: None,
     seen: false,
     can_observe: true,
+    unreadable: false,
 });
 
-/// The game process started or stopped. A stop forgets the window, so the
-/// next launch waits for its own window.
+/// The game process started or stopped. A stop forgets the window and
+/// takes the window notice down, so the next launch waits for its own window.
 pub fn note_game_running(running: bool) {
     note_game(&mut watch_slot(), running, Instant::now());
+    if !running {
+        super::super::state::set_window_notice("");
+    }
 }
 
 /// `can_observe` is false when this desktop has no focus source, or the
 /// focus gate is off. `overwatch_focused` latches until the game stops.
-pub fn note_overwatch_window(can_observe: bool, overwatch_focused: bool) {
-    note_focus(&mut watch_slot(), can_observe, overwatch_focused);
+/// `unreadable` is a focus read that could not name a window.
+pub fn note_overwatch_window(can_observe: bool, overwatch_focused: bool, unreadable: bool) {
+    note_focus(
+        &mut watch_slot(),
+        can_observe,
+        overwatch_focused,
+        unreadable,
+    );
+}
+
+/// The warning for the current watch, if focus is unreadable in window mode.
+pub fn current_focus_warning(mode: CaptureMode) -> Option<&'static str> {
+    focus_open_warning(mode, *watch_slot())
+}
+
+/// Keep the unreadable-focus warning on the frame notice, so the first
+/// good-sized frame does not take it down while focus is still unreadable.
+pub fn with_focus_warning(frame_notice: String, warning: Option<&str>) -> String {
+    match warning {
+        Some(warn) if frame_notice.is_empty() => warn.to_string(),
+        Some(warn) => format!("{warn} {frame_notice}"),
+        None => frame_notice,
+    }
 }
 
 pub fn current_ready(mode: CaptureMode) -> WindowReady {
@@ -217,7 +314,7 @@ pub fn exact_size_notice(width: u32, height: u32) -> Option<String> {
         None
     } else {
         Some(format!(
-            "This Overwatch window is {width}x{height}. Bans, picks and rank are read only at {READER_EXACT_W}x{READER_EXACT_H}, so those stay blank. The game still records."
+            "The shared window is {width}x{height}. Bans, picks and rank are read only at {READER_EXACT_W}x{READER_EXACT_H}, so those stay blank. The game still records."
         ))
     }
 }
@@ -362,7 +459,7 @@ mod tests {
             window_ready(CaptureMode::Window, watch, start + Duration::from_secs(1)),
             WindowReady::Wait
         );
-        note_focus(&mut watch, true, true);
+        note_focus(&mut watch, true, true, false);
         assert_eq!(
             window_ready(CaptureMode::Window, watch, start),
             WindowReady::Open
@@ -393,11 +490,78 @@ mod tests {
             window_ready(CaptureMode::Window, watch, start + WINDOW_MAP_WAIT),
             WindowReady::GiveUp
         );
-        note_focus(&mut watch, false, false);
+        note_focus(&mut watch, false, false, false);
         assert_eq!(
             window_ready(CaptureMode::Window, watch, start + WINDOW_MAP_WAIT),
             WindowReady::Open,
             "no focus source cannot wait forever"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_focus_source_opens_the_share_and_warns() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        note_game(&mut watch, true, start);
+        note_focus(&mut watch, true, false, true);
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start + WINDOW_MAP_WAIT),
+            WindowReady::Open,
+            "unreadable focus does not pause the share for the whole game"
+        );
+        assert_eq!(
+            focus_open_warning(CaptureMode::Window, watch),
+            Some(WINDOW_FOCUS_UNREADABLE)
+        );
+        note_focus(&mut watch, true, false, false);
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Wait,
+            "a good read that is not Overwatch waits again"
+        );
+        assert_eq!(focus_open_warning(CaptureMode::Window, watch), None);
+    }
+
+    #[test]
+    fn every_backend_without_a_window_stream_pauses_or_notifies() {
+        use super::super::super::types::CaptureBackend;
+        let cases = [
+            (CaptureBackend::Wayshot, false),
+            (CaptureBackend::X11, false),
+            (CaptureBackend::Kwin, false),
+            (CaptureBackend::Portal, false),
+            (CaptureBackend::None, false),
+        ];
+        for (backend, portal_stream) in cases {
+            let has = backend_has_window_stream(backend, portal_stream);
+            assert!(!has, "{backend:?}");
+            assert_eq!(
+                route_window_grab(CaptureMode::Window, false, has),
+                RouteGrab::Pause(WINDOW_ROUTE_PAUSED),
+                "{backend:?} paused"
+            );
+            assert_eq!(
+                route_window_grab(CaptureMode::Window, true, has),
+                RouteGrab::FullScreen(WINDOW_ROUTE_FALLBACK),
+                "{backend:?} fallback names itself"
+            );
+            assert!(
+                WINDOW_ROUTE_FALLBACK.contains("full screen"),
+                "{backend:?} fallback notice"
+            );
+            assert!(
+                WINDOW_ROUTE_PAUSED.contains("paused"),
+                "{backend:?} pause notice"
+            );
+        }
+        assert!(backend_has_window_stream(CaptureBackend::Portal, true));
+        assert_eq!(
+            route_window_grab(CaptureMode::Window, false, true),
+            RouteGrab::Proceed
+        );
+        assert_eq!(
+            route_window_grab(CaptureMode::Screen, false, false),
+            RouteGrab::Proceed
         );
     }
 
@@ -432,16 +596,53 @@ mod tests {
             }
         );
         assert!(is_window_capture_paused(WINDOW_PAUSED_NOTICE));
+        assert!(is_window_capture_paused(WINDOW_NOT_SEEN_PAUSE));
+        assert!(is_window_capture_paused(WINDOW_ROUTE_PAUSED));
         assert!(!is_window_capture_paused(WINDOW_FALLBACK_NOTICE));
+        assert!(!is_window_capture_paused(WINDOW_NOT_SEEN_FALLBACK));
+        assert!(!is_window_capture_paused(WINDOW_ROUTE_FALLBACK));
+        assert!(!is_window_capture_paused(WINDOW_FOCUS_UNREADABLE));
         assert!(is_window_not_mapped(WINDOW_NOT_MAPPED));
         assert!(!is_window_capture_paused("screencast stream ended"));
+    }
+
+    #[test]
+    fn an_unreadable_focus_warning_stays_on_the_frame_notice() {
+        let warn = WINDOW_FOCUS_UNREADABLE;
+        assert_eq!(with_focus_warning(String::new(), Some(warn)), warn);
+        let sized = with_focus_warning("The shared window is 1920x1080.".into(), Some(warn));
+        assert!(sized.starts_with(warn), "{sized}");
+        assert!(sized.contains("1920x1080"), "{sized}");
+        assert_eq!(
+            with_focus_warning("The shared window is 1920x1080.".into(), None),
+            "The shared window is 1920x1080."
+        );
+    }
+
+    #[test]
+    fn stopping_the_game_clears_the_window_notice() {
+        let src = include_str!("window.rs");
+        let start = src
+            .find("pub fn note_game_running")
+            .expect("note_game_running");
+        let body = &src[start..];
+        let end = body[1..].find("\npub fn ").expect("next fn") + 1;
+        let body = &body[..end];
+        assert!(
+            body.contains("set_window_notice(\"\")"),
+            "a stopped game must take the window notice down:\n{body}"
+        );
     }
 
     #[test]
     fn a_window_that_is_not_2560x1440_gets_an_exact_size_notice() {
         assert!(exact_size_notice(READER_EXACT_W, READER_EXACT_H).is_none());
         let notice = exact_size_notice(1920, 1080).unwrap();
-        assert!(notice.contains("1920x1080"), "{notice}");
+        assert!(
+            notice.contains("The shared window is 1920x1080"),
+            "{notice}"
+        );
+        assert!(!notice.contains("This Overwatch window"), "{notice}");
         assert!(notice.contains("2560x1440"), "{notice}");
         assert!(notice.contains("still records"), "{notice}");
         let odd = exact_size_notice(1650, 926).unwrap();

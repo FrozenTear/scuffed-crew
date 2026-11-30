@@ -295,7 +295,7 @@ impl FocusGuard {
         if !self.on {
             // The gate is off, so this process will not see the window.
             // Window capture then opens on the game process instead of waiting.
-            stat_tracker::capture::note_overwatch_window(false, false);
+            stat_tracker::capture::note_overwatch_window(false, false, false);
             return GateDecision::Read;
         }
         let Some(read) = self.read().await else {
@@ -308,7 +308,8 @@ impl FocusGuard {
         let applied = gate.apply(&read, now);
         let focused =
             matches!(&read, FocusRead::Window(ids) if ids.iter().any(|id| matches_overwatch(id)));
-        stat_tracker::capture::note_overwatch_window(self.source.is_some(), focused);
+        let unreadable = matches!(read, FocusRead::Unreadable(_));
+        stat_tracker::capture::note_overwatch_window(self.source.is_some(), focused, unreadable);
         log_read(before, &applied, &read);
         // Under the gate's lock, so status writes land in read order.
         if before != applied.status

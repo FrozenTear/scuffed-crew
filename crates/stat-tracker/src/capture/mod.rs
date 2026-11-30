@@ -233,6 +233,21 @@ pub async fn capture_screen_output_for(
     output_name: Option<&str>,
     kind: CaptureKind,
 ) -> Result<CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
+    let gate = prefs();
+    let has_stream = stream::backend_has_window_stream(
+        *backend,
+        matches!(backend, CaptureBackend::Portal) && portal_path() == route::PortalPath::Stream,
+    );
+    match stream::route_window_grab(gate.mode, gate.window_fullscreen_fallback, has_stream) {
+        stream::RouteGrab::Proceed => {}
+        stream::RouteGrab::Pause(notice) => {
+            state::set_window_notice(notice);
+            return Err(notice.into());
+        }
+        stream::RouteGrab::FullScreen(notice) => {
+            state::set_window_notice(notice);
+        }
+    }
     let started = std::time::Instant::now();
     let Some(name) = perf_backend_label(backend) else {
         return Err("no capture backend available".into());
@@ -992,5 +1007,24 @@ mod tests {
             auto_output_index([("eDP-1", 1920 * 1080), ("eDP-2", 2560 * 1600)]),
             Some(1)
         );
+    }
+
+    #[test]
+    fn capture_screen_output_for_gates_a_backend_with_no_window_stream() {
+        let src = include_str!("mod.rs");
+        let start = src
+            .find("pub async fn capture_screen_output_for")
+            .expect("capture_screen_output_for");
+        let rest = &src[start..];
+        let end = rest
+            .find("pub async fn list_outputs")
+            .expect("list_outputs");
+        let body = &rest[..end];
+        assert!(
+            body.contains("route_window_grab"),
+            "the grab must consult window mode before a full-screen capture:\n{body}"
+        );
+        assert!(body.contains("RouteGrab::Pause"));
+        assert!(body.contains("RouteGrab::FullScreen"));
     }
 }

@@ -334,8 +334,10 @@ On KDE and GNOME Wayland the tracker opens one screen-share (PipeWire) and
 hides the cursor, instead of taking a new screenshot for every frame. You
 are asked to allow that share once. The permission is remembered in
 `screencast-restore-token` inside the data directory, so it is not asked
-again after a reboot. Settings → Stored data → Delete all local match data
-removes that file too (and its `.tmp`), so the next share asks again.
+again after a reboot. Window capture (`capture_mode = "window"`) keeps its
+own permission in `screencast-restore-token-window`, so a rejected window
+token does not wipe the monitor token. Settings → Stored data → Delete all local match data
+removes both files (and their `.tmp` files), so the next share asks again.
 The compositor is offered a variable framerate with a cap of
 `screencast_max_fps` frames per second (4 when that key is unset).
 A frame is copied only when the tracker needs one. On KWin 6.1 or newer

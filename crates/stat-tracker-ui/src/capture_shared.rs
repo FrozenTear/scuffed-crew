@@ -16,6 +16,15 @@ use crate::theme::{self, FONT_MEDIUM, SIZE_META, TEXT_3};
 /// Under the capture preview.
 pub(crate) const PREVIEW_CAPTION: &str = "What the tracker sees. The scoreboard should be visible.";
 
+/// Check the picture always grabs the output, even in window mode. Say so.
+pub(crate) fn preview_caption(window_mode: bool) -> &'static str {
+    if window_mode {
+        "The whole monitor, not the Overwatch window. Check the picture does not open the window share."
+    } else {
+        PREVIEW_CAPTION
+    }
+}
+
 /// Before the GUI has found a capture backend.
 const LOOKING_FOR_BACKEND: &str = "Looking for a capture method…";
 
@@ -112,6 +121,15 @@ pub(crate) fn preview_error(app: &TrackerApp) -> Option<Element<'static, Message
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_the_picture_says_it_is_the_whole_monitor_in_window_mode() {
+        let caption = preview_caption(true);
+        assert!(caption.contains("whole monitor"), "{caption}");
+        assert!(caption.contains("not the Overwatch window"), "{caption}");
+        assert!(!caption.contains("What the tracker sees"), "{caption}");
+        assert_eq!(preview_caption(false), PREVIEW_CAPTION);
+    }
 
     #[test]
     fn the_button_says_what_capture_is_doing() {

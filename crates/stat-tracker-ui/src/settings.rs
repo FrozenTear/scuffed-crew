@@ -1301,7 +1301,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         .font(FONT_MEDIUM)
         .color(TEXT_3),
     );
-
     if let Some(note) = app.capture_env_note() {
         body = body.push(
             text(note)
@@ -1310,7 +1309,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .color(theme::DANGER),
         );
     }
-
     if !demo {
         let label = capture_shared::capture_button_label(app.backend.is_some(), app.capturing);
         let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT))
@@ -1339,10 +1337,12 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .height(iced::Length::Fixed(280.0)),
         );
         body = body.push(
-            text(capture_shared::PREVIEW_CAPTION)
-                .size(SIZE_LABEL)
-                .font(FONT_MEDIUM)
-                .color(TEXT_3),
+            text(capture_shared::preview_caption(
+                app.saved_config.capture_mode.is_window(),
+            ))
+            .size(SIZE_LABEL)
+            .font(FONT_MEDIUM)
+            .color(TEXT_3),
         );
     }
 

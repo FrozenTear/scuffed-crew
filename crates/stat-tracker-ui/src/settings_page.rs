@@ -24,7 +24,7 @@ use crate::form_widgets::DEMO_NOTE;
 use crate::settings_cards;
 use crate::settings_model::{
     AdvancedSection, AdvancedValues, COLUMN_GAP, EverydaySection, ReaderChoice, columns_for,
-    monitor_phrase, page_width,
+    monitor_phrase, page_width, stream_rows_apply,
 };
 use crate::settings_rows::{Tag, changed_dot, hairline, link, tag};
 use crate::settings_update::Msg;
@@ -273,7 +273,8 @@ fn advanced_values(app: &TrackerApp) -> AdvancedValues {
             .then(|| config.debug_portal_frames_enabled()),
         extra_reader: app.settings.displayed_reader().file_flag(),
         report_pictures: config.share_report_pictures,
-        window: config.capture_mode.is_window(),
+        window: config.capture_mode.is_window()
+            && stream_rows_apply(&app.desktop, app.session, config.capture_route),
     }
 }
 

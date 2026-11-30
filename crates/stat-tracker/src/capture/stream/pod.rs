@@ -539,17 +539,33 @@ mod tests {
         assert_ne!(mask & (1 << 3), mask);
     }
 
+    /// Id values inside SPA_TYPE_ID pods. A bare `2` also appears as
+    /// `SPA_PARAM_META_size`, so the crop type has to be the Id, not that key.
+    fn spa_id_values(bytes: &[u8]) -> Vec<u32> {
+        let mut values = Vec::new();
+        let mut at = 0;
+        while at + 12 <= bytes.len() {
+            let ty = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+            if ty == SPA_TYPE_ID {
+                let value = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap());
+                values.push(value);
+            }
+            at += 4;
+        }
+        values
+    }
+
     #[test]
-    fn video_crop_meta_pod_names_the_crop_and_its_size() {
+    fn video_crop_meta_pod_asks_for_video_crop_and_not_cursor() {
         let pod = video_crop_meta_pod();
         assert_eq!(read_u32(&pod, 4), Some(SPA_TYPE_OBJECT));
         assert_eq!(read_u32(&pod, 8), Some(SPA_TYPE_OBJECT_PARAM_META));
         assert_eq!(read_u32(&pod, 12), Some(SPA_PARAM_META));
-        assert!(
-            pod.windows(4)
-                .any(|w| w == SPA_META_VIDEO_CROP.to_le_bytes()),
-            "crop meta type"
-        );
+        let ids = spa_id_values(&pod);
+        // SPA_META_Cursor is 5. The size property key is 2, the same number
+        // as SPA_META_VideoCrop, and must not count as the crop type.
+        assert_eq!(ids, vec![SPA_META_VIDEO_CROP], "{ids:?}");
+        assert!(!ids.contains(&5), "cursor meta must not be requested");
         assert!(
             pod.windows(4)
                 .any(|w| w == (VIDEO_CROP_META_SIZE as u32).to_le_bytes()),

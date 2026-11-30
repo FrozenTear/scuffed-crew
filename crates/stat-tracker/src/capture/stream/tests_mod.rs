@@ -1249,6 +1249,18 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
     );
     assert!(body.contains("had_token"));
     assert!(body.contains("clear_portal_warn()"));
+    assert!(
+        body.contains("give_up_without_a_window"),
+        "a window that was never seen must not say the share stopped"
+    );
+    assert!(
+        body.contains("share_fallback_is_safe()"),
+        "a declined window share must not say an older screenshot continues while paused"
+    );
+    assert!(
+        body.contains("compare && !mode.is_window()"),
+        "window mode must not save a whole-output compare frame"
+    );
     let skip = src
         .find("fn note_tab_stream_miss(")
         .expect("note_tab_stream_miss");
@@ -1257,6 +1269,25 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
         timeout
             .contains("note_tab_stream_miss(delay_ms, super::tab::stream_miss_log_suppressed())"),
         "the first-Tab suppress flag must gate the miss log"
+    );
+    let window_first = timeout
+        .find("mode.is_window()")
+        .expect("a window Tab timeout is its own miss");
+    let shot = timeout
+        .find("TabTimeoutAction::Screenshot")
+        .expect("screenshot fallback");
+    assert!(
+        window_first < shot,
+        "a window-stream Tab timeout returns before any screenshot"
+    );
+    let early = &timeout[window_first..shot];
+    assert!(
+        early.contains("STREAM_MISS"),
+        "a late window frame is retried, not a final miss:\n{early}"
+    );
+    assert!(
+        !early.contains("set_window_notice"),
+        "a late window frame must not flash the pause notice:\n{early}"
     );
     let before = tab_timeout_counts().0;
     assert!(!note_tab_stream_miss(12, true));
@@ -1424,4 +1455,21 @@ fn a_declined_share_stops_prompts_and_captures_until_overwatch_starts() {
     });
     assert_eq!(second.matches(NO_CAPTURE_DECLINE_NOTICE).count(), 1);
     assert!(relaunch.is_none());
+}
+
+#[test]
+fn screenshot_with_calls_the_window_gate() {
+    let src = include_str!("mod.rs");
+    let start = src
+        .find("async fn screenshot_with(")
+        .expect("screenshot_with");
+    let rest = &src[start..];
+    let end = rest
+        .find("async fn take_fullscreen_shot(")
+        .expect("take_fullscreen_shot follows screenshot_with");
+    let body = &rest[..end];
+    assert!(
+        body.contains("window_shot_stop()"),
+        "screenshot_with must stop a full-screen shot in window mode:\n{body}"
+    );
 }

@@ -41,6 +41,7 @@ pub use policy::{
 pub use token::{any_restore_token_saved, remove_restore_token};
 // The notice constants are for tests in the parent module. The library
 // itself reaches them through `window::`.
+pub(crate) use window::{RouteGrab, backend_has_window_stream, route_window_grab};
 #[allow(unused_imports)]
 pub use window::{
     WINDOW_NOT_MAPPED, WINDOW_PAUSED_NOTICE, is_window_capture_paused, is_window_not_mapped,
@@ -411,7 +412,7 @@ pub async fn capture(
     apply_stall_reset(&mut state.watch);
     state.data_dir = Some(data_dir.to_path_buf());
     if !share_prompt_allowed(share_is_declined()) {
-        let safe = fallback_is_safe();
+        let safe = share_fallback_is_safe();
         drop(state);
         let notice = decline_notice(safe);
         if capture_while_declined(safe) {
@@ -430,16 +431,18 @@ pub async fn capture(
     }
     if state.live.is_none() && !state.opening {
         match window::current_ready(super::state::prefs().mode) {
-            WindowReady::Open => {}
+            WindowReady::Open => {
+                if let Some(notice) = window::current_focus_warning(super::state::prefs().mode) {
+                    super::state::set_window_notice(notice);
+                }
+            }
             WindowReady::Wait => {
                 drop(state);
                 return Err(window::WINDOW_NOT_MAPPED.into());
             }
             WindowReady::GiveUp => {
                 drop(state);
-                return screenshot_if_safe(output_name, window::WINDOW_NOT_MAPPED)
-                    .await
-                    .map(fresh_capture);
+                return give_up_without_a_window(output_name).await;
             }
         }
     }
@@ -522,7 +525,7 @@ pub async fn capture(
                     release_live(extra).await;
                 }
                 Err(err) => {
-                    let safe = fallback_is_safe();
+                    let safe = share_fallback_is_safe();
                     let action = apply_share_decline(
                         &err,
                         safe,
@@ -763,16 +766,23 @@ pub async fn capture(
             };
             if mode.is_window() {
                 let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-                super::state::set_window_notice(&window::frame_notice(
-                    mode,
-                    crate::capture::route::is_kde(&desktop),
-                    img.width(),
-                    img.height(),
-                ));
+                let notice = window::with_focus_warning(
+                    window::frame_notice(
+                        mode,
+                        crate::capture::route::is_kde(&desktop),
+                        img.width(),
+                        img.height(),
+                    ),
+                    window::current_focus_warning(mode),
+                );
+                super::state::set_window_notice(&notice);
             }
             // Only a grab that produced an image counts, as on every route.
             crate::perf::record_cpu(crate::perf::Stage::Capture, convert_cpu);
-            if compare {
+            // A window stream must not save a whole-output screenshot beside
+            // the frame. The compare pair is a debug flag, and those files
+            // stay on this PC, but the shot is still the whole monitor.
+            if compare && !mode.is_window() {
                 save_compare(data_dir, index, &img, output_name).await;
             }
             Ok(super::types::CapturedFrame {
@@ -874,6 +884,12 @@ async fn tab_timeout(
     output_name: Option<&str>,
     delay_ms: u64,
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
+    // A late frame on a live window stream is a miss, not a dead share.
+    // niri would otherwise screenshot, or flash the pause notice.
+    if super::state::prefs().mode.is_window() {
+        note_tab_stream_miss(delay_ms, super::tab::stream_miss_log_suppressed());
+        return Err(STREAM_MISS.into());
+    }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     match tab_timeout_action(&desktop, super::state::stream_was_forced()) {
         TabTimeoutAction::Screenshot => {
@@ -932,6 +948,32 @@ fn fallback_is_safe() -> bool {
     screenshot_fallback_is_safe(&desktop, super::state::stream_was_forced())
 }
 
+/// A declined window share with the fallback off is not "Older screenshot
+/// continues": nothing full-screen is taken.
+fn share_fallback_is_safe() -> bool {
+    let prefs = super::state::prefs();
+    if prefs.mode.is_window() && !prefs.window_fullscreen_fallback {
+        return false;
+    }
+    fallback_is_safe()
+}
+
+/// The window was never seen. Pause, or take the opt-in shot, with a notice
+/// that says the share was not opened.
+async fn give_up_without_a_window(
+    output_name: Option<&str>,
+) -> Result<super::types::CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
+    if super::state::prefs().window_fullscreen_fallback && fallback_is_safe() {
+        super::state::set_window_notice(window::WINDOW_NOT_SEEN_FALLBACK);
+        let (image, _) =
+            take_fullscreen_shot(output_name, window::WINDOW_NOT_SEEN_FALLBACK).await?;
+        super::state::set_window_notice(window::WINDOW_NOT_SEEN_FALLBACK);
+        return Ok(fresh_capture(image));
+    }
+    super::state::set_window_notice(window::WINDOW_NOT_SEEN_PAUSE);
+    Err(window::WINDOW_NOT_SEEN_PAUSE.into())
+}
+
 /// The method [`screenshot`] tries first on this desktop.
 fn planned_shot_method() -> ShotMethod {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -987,6 +1029,15 @@ async fn screenshot_with(
     if let Some(notice) = window_shot_stop() {
         return Err(notice.into());
     }
+    take_fullscreen_shot(output_name, why).await
+}
+
+/// The shot itself, with no window-mode gate. `screenshot_with` is the
+/// gated entry. Callers that already chose a notice use this directly.
+async fn take_fullscreen_shot(
+    output_name: Option<&str>,
+    why: &str,
+) -> Result<(DynamicImage, ShotMethod), Box<dyn std::error::Error + Send + Sync>> {
     if planned_shot_method() == ShotMethod::Wayshot {
         match super::wayshot::capture_with_output(output_name).await {
             Ok(image) => {
