@@ -457,18 +457,23 @@ else
 fi
 
 # ldd is not on PATH. The loader line is the only source of the soname.
-# A copy of the usual bin dirs, without ldd, so bash and the rest stay
-# available while command -v ldd fails.
+# One directory of symlinks, in PATH order, so the first directory that
+# has a name wins, the same way the shell looks a command up. A name is
+# skipped once it is linked. [[ -e ]] is not enough for that: it follows
+# the link, so a dangling name already linked (grub-ntldr-img on the CI
+# image, present under both /usr/bin and /bin) looks absent and ln fails.
 NOLDD_PKG="$TMP/pkg-smoke-noldd"
 NOLDD_PREFIX="$TMP/prefix-smoke-noldd"
 NOLDD_BIN="$TMP/bin-no-ldd"
 mkdir -p "$NOLDD_BIN"
-for noldd_dir in /usr/bin /bin; do
-    [[ -d "$noldd_dir" ]] || continue
+IFS=':' read -ra noldd_dirs <<< "$PATH"
+for noldd_dir in "${noldd_dirs[@]}"; do
+    [[ -n "$noldd_dir" && -d "$noldd_dir" ]] || continue
     for noldd_cmd in "$noldd_dir"/*; do
+        [[ -e "$noldd_cmd" || -L "$noldd_cmd" ]] || continue
         noldd_base="$(basename "$noldd_cmd")"
         [[ "$noldd_base" == ldd ]] && continue
-        [[ -e "$NOLDD_BIN/$noldd_base" ]] && continue
+        [[ -e "$NOLDD_BIN/$noldd_base" || -L "$NOLDD_BIN/$noldd_base" ]] && continue
         ln -s "$noldd_cmd" "$NOLDD_BIN/$noldd_base"
     done
 done
