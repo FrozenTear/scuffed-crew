@@ -19,7 +19,7 @@ use scuffed_types::Season;
 
 use crate::aggregate::{GameFilter, Record, SeasonWindow, filter_games};
 use crate::app::{Message, TrackerApp};
-use crate::model::{Game, Outcome, RoleFilter, game_card_in_progress};
+use crate::model::{Game, Outcome, RoleFilter};
 use crate::small_sample::{Sample, TOO_FEW, rate, sample};
 use crate::tab_bits;
 use crate::theme::SURFACE_2;
@@ -175,29 +175,29 @@ pub fn form(games: &[&Game], season_pct: Option<u32>) -> Option<Form> {
     })
 }
 
-/// Needs a look split by why, adding up to the top bar's count: a game
-/// with no outcome goes under its season; otherwise it is an unknown hero
-/// or a missing map, under "Any season".
+/// Needs a look split by why, adding up to the top bar's count. Each game
+/// is one reason ([`crate::nav::look_reason`], the same one Overview uses).
+/// A closed game with no result is no outcome under its season, even when
+/// the map or hero is also missing. An unknown hero comes next, even when
+/// the map is also missing. Only the map is what is left, under "Any season".
 pub fn needs_lines(games: &[Game], seasons: &[Season], live: Option<&str>) -> Vec<NeedLine> {
+    use crate::nav::{LookReason, look_reason};
     let mut by_season: Vec<(String, DateTime<Utc>, usize)> = Vec::new();
     let (mut no_season, mut hero, mut map) = (0, 0, 0);
     for g in games {
-        let playing = game_card_in_progress(&g.session_id, g.outcome, live);
-        if !g.needs_look(playing) {
-            continue;
-        }
-        if g.outcome == Outcome::Unknown && !playing {
-            match seasons.iter().find(|s| window(s).contains(g.played_at)) {
-                Some(s) => match by_season.iter_mut().find(|(n, _, _)| n == &s.name) {
-                    Some(entry) => entry.2 += 1,
-                    None => by_season.push((s.name.clone(), s.starts_at, 1)),
-                },
-                None => no_season += 1,
+        match look_reason(g, live) {
+            Some(LookReason::NoOutcome) => {
+                match seasons.iter().find(|s| window(s).contains(g.played_at)) {
+                    Some(s) => match by_season.iter_mut().find(|(n, _, _)| n == &s.name) {
+                        Some(entry) => entry.2 += 1,
+                        None => by_season.push((s.name.clone(), s.starts_at, 1)),
+                    },
+                    None => no_season += 1,
+                }
             }
-        } else if g.review_fields().contains(&"hero") {
-            hero += 1;
-        } else {
-            map += 1;
+            Some(LookReason::UnknownHero) => hero += 1,
+            Some(LookReason::NoMap) => map += 1,
+            None => {}
         }
     }
     by_season.sort_by_key(|s| std::cmp::Reverse(s.1));
@@ -205,14 +205,14 @@ pub fn needs_lines(games: &[Game], seasons: &[Season], live: Option<&str>) -> Ve
         .into_iter()
         .map(|(scope, _, count)| NeedLine {
             scope,
-            why: "no outcome",
+            why: LookReason::NoOutcome.seasons_why(),
             count,
         })
         .collect();
     for (scope, why, count) in [
-        ("No season", "no outcome", no_season),
-        ("Any season", "unknown hero", hero),
-        ("Any season", "no map", map),
+        ("No season", LookReason::NoOutcome.seasons_why(), no_season),
+        ("Any season", LookReason::UnknownHero.seasons_why(), hero),
+        ("Any season", LookReason::NoMap.seasons_why(), map),
     ] {
         if count > 0 {
             out.push(NeedLine {
@@ -1036,7 +1036,7 @@ mod tests {
                 ("Season 4".to_string(), "no outcome", 1),
                 ("No season".to_string(), "no outcome", 1),
                 ("Any season".to_string(), "unknown hero", 1),
-                ("Any season".to_string(), "no map", 1),
+                ("Any season".to_string(), "only the map", 1),
             ]
         );
         let sum: usize = lines.iter().map(|n| n.count).sum();
