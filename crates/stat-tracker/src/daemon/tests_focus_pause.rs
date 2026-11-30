@@ -4,7 +4,12 @@
 //! state and fake focus reads only.
 
 use super::focus::*;
-use super::tests_focus_gate::window;
+use super::pregame_dump::{
+    Classified, LoadingReject, PregamePhase, PregameWant, RejectLabel, Rejects, Seen,
+    keeps_checked, keeps_unfocused_pregame,
+};
+use super::tests_focus_gate::{FakeSource, window};
+use super::tests_pregame_dump::Run;
 use crate::main_tests::{game, session, test_now, word_streak};
 use crate::*;
 use std::time::Duration;
@@ -159,15 +164,366 @@ async fn the_poll_step_skips_only_on_another_window() {
     let mut paused = false;
     let source = FakeSource::new(window("firefox"));
     let guard = FocusGuard::new(true, Some(source.clone()), None);
-    assert!(poll_skip_with(Some(&guard), &mut paused, &mut st, now).await);
+    let mut logged = false;
+    let mut unfocused = false;
+    assert!(
+        poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await
+    );
     assert!(paused);
+    assert!(!unfocused);
     source.set(FocusRead::Unreadable("no answer".into()));
-    assert!(!poll_skip_with(Some(&guard), &mut paused, &mut st, now).await);
+    assert!(
+        !poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await
+    );
     assert!(!paused);
     source.set(window("overwatch.exe"));
-    assert!(!poll_skip_with(Some(&guard), &mut paused, &mut st, now).await);
-    assert!(!poll_skip_with(None, &mut paused, &mut st, now).await);
+    assert!(
+        !poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await
+    );
+    assert!(
+        !poll_skip_with(
+            None,
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused
+        )
+        .await
+    );
     let off = FocusGuard::new(false, Some(source.clone()), None);
     source.set(window("firefox"));
-    assert!(!poll_skip_with(Some(&off), &mut paused, &mut st, now).await);
+    assert!(
+        !poll_skip_with(
+            Some(&off),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await
+    );
+}
+
+const SELECT: Seen = Seen::Phase(PregamePhase::HeroSelect);
+const VOTE: Seen = Seen::Phase(PregamePhase::MapVote);
+
+/// One poll step: the focus gate, then the pre-game tracker if the poll reads.
+#[allow(clippy::too_many_arguments)]
+async fn feed(
+    guard: Option<&FocusGuard>,
+    paused: &mut bool,
+    logged: &mut bool,
+    st: &mut SessionState,
+    run: &mut Run,
+    now: Instant,
+    ms: u64,
+    seen: Seen,
+    frame: u32,
+    pregame: bool,
+) -> bool {
+    let mut unfocused = false;
+    let skip = poll_skip_with(guard, paused, st, now, pregame, logged, &mut unfocused).await;
+    if !skip {
+        run.tick(ms, seen, frame);
+    }
+    unfocused
+}
+
+#[tokio::test]
+async fn tabbed_out_during_hero_select_keeps_the_last_frame() {
+    let now = test_now();
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let source = FakeSource::new(window("overwatch.exe"));
+    let guard = FocusGuard::new(true, Some(source.clone()), None);
+    let mut run = Run::new();
+
+    // The vote and the first hero-select frame, while Overwatch is in front.
+    assert!(
+        !feed(
+            Some(&guard),
+            &mut paused,
+            &mut logged,
+            &mut st,
+            &mut run,
+            now,
+            0,
+            VOTE,
+            1,
+            true,
+        )
+        .await
+    );
+    assert!(
+        !feed(
+            Some(&guard),
+            &mut paused,
+            &mut logged,
+            &mut st,
+            &mut run,
+            now,
+            1_500,
+            SELECT,
+            2,
+            true,
+        )
+        .await
+    );
+    // Tabbed to another app. The pre-game is on, so the later hero-select
+    // frame is still read and becomes the last one when the screen ends.
+    source.set(window("zen"));
+    assert!(
+        feed(
+            Some(&guard),
+            &mut paused,
+            &mut logged,
+            &mut st,
+            &mut run,
+            now,
+            3_000,
+            SELECT,
+            3,
+            true,
+        )
+        .await,
+        "the read happens while another window is focused"
+    );
+    assert!(!paused, "the poll is not paused");
+    assert!(
+        feed(
+            Some(&guard),
+            &mut paused,
+            &mut logged,
+            &mut st,
+            &mut run,
+            now,
+            4_500,
+            Seen::Other,
+            4,
+            true,
+        )
+        .await
+    );
+    assert!(
+        run.names().contains(&("heroselect_last.png", 3)),
+        "last hero-select frame kept, got {:?}",
+        run.names()
+    );
+}
+
+#[tokio::test]
+async fn a_non_overwatch_frame_during_the_pregame_is_never_kept() {
+    let now = test_now();
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let source = FakeSource::new(window("overwatch.exe"));
+    let guard = FocusGuard::new(true, Some(source.clone()), None);
+    let mut run = Run::new();
+
+    // A pre-game screen first, so a folder is open, then a frame that is
+    // not one (another app). The poll reads it and the tracker drops it.
+    assert!(
+        !feed(
+            Some(&guard),
+            &mut paused,
+            &mut logged,
+            &mut st,
+            &mut run,
+            now,
+            0,
+            VOTE,
+            1,
+            true,
+        )
+        .await
+    );
+    source.set(window("zen"));
+    let unfocused = feed(
+        Some(&guard),
+        &mut paused,
+        &mut logged,
+        &mut st,
+        &mut run,
+        now,
+        1_500,
+        Seen::Other,
+        99,
+        true,
+    )
+    .await;
+    assert!(unfocused, "the other app's frame is read, then classified");
+    assert!(
+        !run.names().iter().any(|(_, frame)| *frame == 99),
+        "the other app's frame is not saved, got {:?}",
+        run.names()
+    );
+    // A near miss is a turned-down check, not an Overwatch pre-game screen,
+    // so an unfocused pre-game read does not keep it either.
+    let want = PregameWant {
+        rejected: RejectLabel::Loading.bit(),
+        ..PregameWant::default()
+    };
+    let near_miss = Classified {
+        seen: Seen::Other,
+        rejects: Rejects {
+            loading: Some(LoadingReject {
+                text: None,
+                ban_gate: false,
+            }),
+            ..Rejects::default()
+        },
+    };
+    assert!(
+        keeps_checked(want, &near_miss),
+        "a focused tick may still keep a near miss for the debug file"
+    );
+    assert!(!keeps_unfocused_pregame(want, &near_miss));
+    assert!(keeps_unfocused_pregame(
+        PregameWant::default(),
+        &Classified::from(SELECT)
+    ));
+}
+
+#[tokio::test]
+async fn outside_the_pregame_the_gate_still_pauses() {
+    let now = test_now();
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let source = FakeSource::new(window("zen"));
+    let guard = FocusGuard::new(true, Some(source.clone()), None);
+    let mut run = Run::new();
+    let mut unfocused = false;
+    assert!(
+        poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await
+    );
+    assert!(paused);
+    assert!(!unfocused);
+    // The paused tick never reaches the tracker, so no hero-select frame.
+    if !paused {
+        run.tick(0, SELECT, 1);
+    }
+    assert!(run.names().is_empty(), "{:?}", run.names());
+    // Back on Overwatch, reads go on, in or out of the pre-game.
+    source.set(window("overwatch.exe"));
+    assert!(
+        !poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await
+    );
+    assert!(!paused);
+}
+
+#[tokio::test]
+async fn window_none_is_no_focused_window_and_still_pauses() {
+    // `window=none` is a good read: the compositor said no window is
+    // focused (niri's FocusedWindow null, the overview), or a window is
+    // focused and has no id. A read that failed is `window=unknown` and
+    // does not pause.
+    let overview = super::focus::niri::parse_niri_reply(r#"{"Ok":{"FocusedWindow":null}}"#);
+    assert_eq!(overview, FocusRead::NoWindow);
+    assert_eq!(window_of(&overview), "none");
+    assert_eq!(window_of(&FocusRead::Window(Vec::new())), "none");
+    assert_eq!(
+        window_of(&FocusRead::Unreadable("niri socket: broken".into())),
+        "unknown"
+    );
+    let now = Instant::now();
+    let mut gate = FocusGate::new(true);
+    assert_eq!(gate.apply(&overview, now).decision, GateDecision::Pause);
+    assert_eq!(
+        gate.apply(&FocusRead::Window(Vec::new()), now).decision,
+        GateDecision::Pause
+    );
+    assert_eq!(
+        gate.apply(&FocusRead::Unreadable("niri socket: broken".into()), now)
+            .decision,
+        GateDecision::Read
+    );
+
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let mut unfocused = false;
+    let source = FakeSource::new(FocusRead::NoWindow);
+    let guard = FocusGuard::new(true, Some(source.clone()), None);
+    assert!(
+        poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await,
+        "no focused window pauses outside the pre-game"
+    );
+    assert!(paused);
+    assert!(!unfocused);
+    source.set(FocusRead::Unreadable("niri socket: broken".into()));
+    assert!(
+        !poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await,
+        "a failed focus read does not pause"
+    );
+    assert!(!paused);
 }

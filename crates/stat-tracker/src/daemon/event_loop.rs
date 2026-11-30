@@ -39,6 +39,8 @@ pub(crate) async fn run_loop(
     let mut game_was_running = false;
     // The poll's own focus pause edge (`daemon::focus::poll_pause`).
     let mut focus_paused = false;
+    // One pre-game read line per stretch of another window being focused.
+    let mut pregame_unfocused_logged = false;
     // The GUI's Stop button (and systemd) send SIGTERM, shut down as
     // gracefully as Ctrl+C, with a final sync.
     // `early_sigterm` is the same handler, registered before startup's wait
@@ -450,13 +452,24 @@ pub(crate) async fn run_loop(
                     }
                     continue;
                 }
-                // Focus gate: a pause skips this read only (see
-                // `daemon::focus::poll_pause`).
-                // The pre-game flag is for the focus log lines only.
-                daemon::focus::note_pregame(
-                    pregame_dump.as_ref().is_some_and(|d| d.in_pregame(Instant::now())),
-                );
-                if daemon::focus::poll_skip(&mut focus_paused, &mut st, Instant::now()).await {
+                // Focus gate: a pause skips this read only, except during the
+                // pre-game, when the poll still reads and the classifier
+                // keeps an Overwatch pre-game screen (`daemon::focus`).
+                let pregame_now = pregame_dump
+                    .as_ref()
+                    .is_some_and(|d| d.in_pregame(Instant::now()));
+                daemon::focus::note_pregame(pregame_now);
+                let mut unfocused_pregame = false;
+                if daemon::focus::poll_skip(
+                    &mut focus_paused,
+                    &mut st,
+                    Instant::now(),
+                    pregame_now,
+                    &mut pregame_unfocused_logged,
+                    &mut unfocused_pregame,
+                )
+                .await
+                {
                     tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: another window is focused");
                     if let Some(dump) = pregame_dump.as_mut() {
                         dump.note_focus_pause(Instant::now());
@@ -585,7 +598,9 @@ pub(crate) async fn run_loop(
                         let analyzed = stop_for_shutdown_or_key(
                             tokio::task::spawn_blocking(move || {
                             let analyze_started = Instant::now();
-                            if let Some(dir) = &dump_dir {
+                            if let Some(dir) = &dump_dir
+                                && !unfocused_pregame
+                            {
                                 save_frame_ring(dir, "poll", &img, POLL_DUMP_KEEP);
                             }
                             // One RGB view shared by the outcome + phase detectors
@@ -674,7 +689,12 @@ pub(crate) async fn run_loop(
                             let end_title_seen = titles.sure_end_title().is_some();
                             let pregame_seen = pregame_want.map(|(want, examples)| {
                                 let seen = daemon::pregame_dump::classify_checked(want, &phase, &rgb, &examples);
-                                (seen, daemon::pregame_dump::keeps_checked(want, &seen))
+                                let keep = if unfocused_pregame {
+                                    daemon::pregame_dump::keeps_unfocused_pregame(want, &seen)
+                                } else {
+                                    daemon::pregame_dump::keeps_checked(want, &seen)
+                                };
+                                (seen, keep)
                             });
                             // Result templates are not on the Tab frame. A
                             // polled outcome frame feeds the new reader's
@@ -686,7 +706,8 @@ pub(crate) async fn run_loop(
                                 words.into_taken(),
                                 || shadow::read_result(&img),
                             );
-                            if let Some(dir) = &on_hit_dir
+                            if !unfocused_pregame
+                                && let Some(dir) = &on_hit_dir
                                 && let Some((kind, outcome)) =
                                     poll_debug_hit(signal, prior_streak, OUTCOME_CONFIRM_WINDOW)
                             {
@@ -708,7 +729,9 @@ pub(crate) async fn run_loop(
                             // Rank training crops (consent on only): only the
                             // frames the kit took as a rank screen, cut on
                             // their own task.
-                            let _ = daemon::rank_training::offer_for_tick(rank_pngs.as_ref(), rank_crop, &img, &rgb);
+                            if !unfocused_pregame {
+                                let _ = daemon::rank_training::offer_for_tick(rank_pngs.as_ref(), rank_crop, &img, &rgb);
+                            }
                             stat_tracker::perf::record(
                                 stat_tracker::perf::Stage::PollAnalyze,
                                 analyze_started.elapsed(),
@@ -790,6 +813,28 @@ pub(crate) async fn run_loop(
                             .await;
                             return Ok(());
                         }
+                        // A pre-game read taken while another window is focused
+                        // keeps only an Overwatch pre-game screen. Anything
+                        // else is dropped here: no rank crop, no result, no
+                        // outcome, no post-game frame, and the stability
+                        // history does not take the other window's frame.
+                        let foreign = unfocused_pregame
+                            && !pregame
+                                .as_ref()
+                                .is_some_and(|(_, frame)| frame.is_some());
+                        let signal = if foreign { None } else { signal };
+                        let end_reel = if foreign { false } else { end_reel };
+                        let end_title_seen = if foreign { false } else { end_title_seen };
+                        let result_read = if foreign { None } else { result_read };
+                        let rank_pngs = if foreign { None } else { rank_pngs };
+                        let rank_seen = if foreign { None } else { rank_seen };
+                        let accolade_map = if foreign { None } else { accolade_map };
+                        let postgame = if foreign { None } else { postgame };
+                        if foreign {
+                            st.ocr_stability.reset();
+                        } else {
+                            st.ocr_stability = stability;
+                        }
                         // Report kit: this tick's rank screen crops, for the
                         // open game when it was active within the idle limit.
                         record_rank_crops(data_dir, st.active_game.as_ref(), rank_pngs.as_ref());
@@ -817,7 +862,6 @@ pub(crate) async fn run_loop(
                             // tab sees it on its next snapshot
                             refresh_snapshot(store, data_dir).await;
                         }
-                        st.ocr_stability = stability;
                         if let Some(dump) = pregame_dump.as_mut()
                             && (signal.is_some() || end_reel || end_title_seen)
                         {

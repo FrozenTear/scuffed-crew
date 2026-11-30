@@ -5,7 +5,13 @@
 //! this desktop, an error, a timeout), reads go on and the status is
 //! [`FocusGateStatus::Unreadable`], a warning state. Only a read that names
 //! another window, or says no window is focused where that is reliable,
-//! pauses.
+//! pauses. `window=none` in the log is that second case (no focused window,
+//! or a focused window with no id), not a failed read (`window=unknown`).
+//!
+//! While the poll's pre-game flag is on (the same `pregame=true` the focus
+//! lines already log), the poll does not pause. The frame is classified on
+//! that tick, and only an Overwatch pre-game screen is kept. Tab reads
+//! still pause. Outside the pre-game the poll pauses as before.
 //!
 //! Sources, in order: niri IPC when `NIRI_SOCKET` is set ([`niri`]); a
 //! KWin script on KDE Plasma Wayland ([`kwin`]); X11 or XWayland when
@@ -244,6 +250,8 @@ pub(crate) struct FocusGuard {
     /// another one and counts as unreadable.
     in_flight: Arc<std::sync::atomic::AtomicBool>,
     data_dir: Option<std::path::PathBuf>,
+    /// The last read's window label ([`window_of`]), for the pre-game log.
+    last_window: std::sync::Mutex<String>,
 }
 
 impl FocusGuard {
@@ -259,7 +267,16 @@ impl FocusGuard {
             gate: std::sync::Mutex::new(FocusGate::new(on)),
             in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             data_dir,
+            last_window: std::sync::Mutex::new("unknown".to_string()),
         }
+    }
+
+    /// The window label of the last completed read ([`window_of`]).
+    pub(crate) fn last_window(&self) -> String {
+        self.last_window
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     pub(crate) fn status(&self) -> FocusGateStatus {
@@ -297,6 +314,10 @@ impl FocusGuard {
             // the poll overlap, or a hung source): keep the last verdict.
             return decision_of(self.status());
         };
+        *self
+            .last_window
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = window_of(&read);
         let mut gate = self.gate.lock().unwrap_or_else(|err| err.into_inner());
         let before = gate.status();
         let applied = gate.apply(&read, now);
@@ -356,11 +377,13 @@ fn decision_of(status: FocusGateStatus) -> GateDecision {
 }
 
 /// Whether a game is in its pre-game at the latest poll tick, for the focus
-/// log lines only ([`note_pregame`]). Read by nothing that decides.
+/// log lines ([`note_pregame`]). The poll's pause decision takes the same
+/// flag as an argument, so a test can pass it without this static.
 static IN_PREGAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The poll arm says whether a game is in its pre-game now, so the focus
-/// lines can say it. Logging only: no decision reads it.
+/// lines can say it. The pause decision uses the bool the poll passes in,
+/// which is this same value.
 pub(crate) fn note_pregame(on: bool) {
     IN_PREGAME.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -397,7 +420,9 @@ fn log_read(before: FocusGateStatus, applied: &Applied, read: &FocusRead) {
         FocusGateStatus::Focused => {
             tracing::info!(target: "scuffed_stat_tracker", pregame, "focus gate: Overwatch is focused, reads go on");
         }
-        FocusGateStatus::NotFocused => {
+        // During the pre-game the poll logs its own line and keeps reading.
+        // Tab still pauses, and says so on its own line.
+        FocusGateStatus::NotFocused if !pregame => {
             tracing::info!(
                 target: "scuffed_stat_tracker",
                 window = %window_of(read),
@@ -480,9 +505,39 @@ pub(crate) async fn check_with(guard: Option<&FocusGuard>, now: Instant) -> Gate
 }
 
 /// The poll arm's focus step: check, then [`poll_pause`]. True when this
-/// tick reads nothing (another window is focused).
-pub(crate) async fn poll_skip(paused: &mut bool, st: &mut SessionState, now: Instant) -> bool {
-    poll_skip_with(GUARD.get(), paused, st, now).await
+/// tick reads nothing (another window is focused, and the pre-game is not
+/// on). `pregame` is the saver's flag for this tick. `unfocused_logged`
+/// is the poll's edge for the pre-game read line, so it is logged once per
+/// stretch. `unfocused_pregame` is set when this tick reads while another
+/// window is focused during the pre-game.
+pub(crate) async fn poll_skip(
+    paused: &mut bool,
+    st: &mut SessionState,
+    now: Instant,
+    pregame: bool,
+    unfocused_logged: &mut bool,
+    unfocused_pregame: &mut bool,
+) -> bool {
+    poll_skip_with(
+        GUARD.get(),
+        paused,
+        st,
+        now,
+        pregame,
+        unfocused_logged,
+        unfocused_pregame,
+    )
+    .await
+}
+
+/// What the poll does with one focus decision while `pregame` is on.
+/// A pause becomes a read, and the second value says this is that read.
+pub(crate) fn pregame_poll_decision(decision: GateDecision, pregame: bool) -> (GateDecision, bool) {
+    if pregame && decision == GateDecision::Pause {
+        (GateDecision::Read, true)
+    } else {
+        (decision, false)
+    }
 }
 
 /// [`poll_skip`] on a given gate.
@@ -491,8 +546,35 @@ pub(crate) async fn poll_skip_with(
     paused: &mut bool,
     st: &mut SessionState,
     now: Instant,
+    pregame: bool,
+    unfocused_logged: &mut bool,
+    unfocused_pregame: &mut bool,
 ) -> bool {
     let decision = check_with(guard, now).await;
+    let (decision, reading_unfocused) = pregame_poll_decision(decision, pregame);
+    *unfocused_pregame = reading_unfocused;
+    if reading_unfocused {
+        if !*unfocused_logged {
+            let window = guard
+                .map(FocusGuard::last_window)
+                .unwrap_or_else(|| "unknown".to_string());
+            tracing::info!(
+                target: "scuffed_stat_tracker",
+                window = %window,
+                pregame = true,
+                "focus gate: pre-game read while another window is focused"
+            );
+            *unfocused_logged = true;
+            // Same edge as a pause: a frame from the other window is not
+            // consecutive with the last Overwatch frame. Later ticks of
+            // this stretch keep the history the classifier adopts.
+            if !*paused {
+                st.ocr_stability.reset();
+            }
+        }
+    } else {
+        *unfocused_logged = false;
+    }
     poll_pause(paused, decision, st)
 }
 
