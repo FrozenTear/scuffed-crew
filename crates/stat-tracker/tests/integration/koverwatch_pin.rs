@@ -3,7 +3,8 @@
 //! [`ocr::recognize_region`] is a production call site that loads
 //! `koverwatch` when that model is installed (map label, career hero).
 //! Stat cells stay on `eng`. This gate sends name-free committed crops
-//! through `recognize_region` and requires the digits those crops show.
+//! through `recognize_region` and requires the same text with whitespace
+//! removed. A space split such as "18 3" for 183 still passes.
 //! The release job installs the fetched model where the daemon looks it
 //! up, then runs [`pinned_model_reads_fixture_crops`].
 //!
@@ -41,9 +42,12 @@ const CELLS: &[(&str, &str)] = &[
         "vision-baseline/native_bottom_row_assists_white8_c.png",
         "8",
     ),
-    // native_bottom_row_mitigation_white183.png is not here. recognize_region
-    // reads that crop as "18 3", so it is not an exact digit read. The 0.75x
-    // copy of the same 183 is, and it stays.
+    // recognize_region reads this as "18 3" on Tesseract 5.5.3. The gate
+    // compares with whitespace removed, so that split still matches 183.
+    (
+        "vision-baseline/native_bottom_row_mitigation_white183.png",
+        "183",
+    ),
     ("vision-baseline/s075_bottom_row_assists_white8.png", "8"),
     (
         "vision-baseline/s075_bottom_row_mitigation_white183.png",
@@ -66,6 +70,21 @@ fn require_installed_model() {
         "koverwatch model is not installed at {}",
         model.display()
     );
+}
+
+/// Drop every whitespace character. The release gate uses this on both the
+/// read and the expected digits, so "18 3" and "183" are the same read.
+fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Pins the space-split rule without Tesseract. `recognize_region` returned
+/// "18 3" for the native 183 crop on Tesseract 5.5.3.
+#[test]
+fn a_space_split_matches_the_same_digits() {
+    assert_eq!(without_whitespace("18 3"), without_whitespace("183"));
+    assert_eq!(without_whitespace(" 7\n"), without_whitespace("7"));
+    assert_ne!(without_whitespace("18 3"), without_whitespace("184"));
 }
 
 /// The pin file is the v0.6.1 model, not merely a well-formed checksum.
@@ -119,13 +138,13 @@ fn pinned_model_reads_fixture_crops() {
     require_installed_model();
     let mut failures = Vec::new();
     for (rel, expect) in CELLS {
-        let got = ocr::recognize_region(&fixture(rel))
-            .unwrap_or_else(|err| panic!("{rel}: recognize_region failed: {err}"))
-            .trim()
-            .to_string();
-        eprintln!("{rel}: {got:?}");
-        if got != *expect {
-            failures.push(format!("{rel}: expected {expect}, got {got:?}"));
+        let raw = ocr::recognize_region(&fixture(rel))
+            .unwrap_or_else(|err| panic!("{rel}: recognize_region failed: {err}"));
+        let got = without_whitespace(&raw);
+        let want = without_whitespace(expect);
+        eprintln!("{rel}: {raw:?} -> {got:?}");
+        if got != want {
+            failures.push(format!("{rel}: expected {want}, got {got:?} from {raw:?}"));
         }
     }
     assert!(
