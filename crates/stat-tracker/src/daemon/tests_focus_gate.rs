@@ -378,8 +378,15 @@ async fn a_window_share_keeps_reading_when_another_window_is_focused() {
     let source = FakeSource::new(window("Alacritty"));
     let guard = FocusGuard::new(true, Some(source), Some(dir.path().to_path_buf()));
     let now = Instant::now();
+    let first = guard.check_for(now, true).await;
+    assert_eq!(first, GateDecision::Read, "reads continue");
+    assert_ne!(guard.status(), FocusGateStatus::NotFocused);
+    // A monitor fallback pauses. Coming back to the window share clears it,
+    // including the snapshot the app reads.
+    let paused = guard.check_for(now, false).await;
+    assert_eq!(paused, GateDecision::Pause);
     let decision = guard.check_for(now, true).await;
-    assert_eq!(decision, GateDecision::Read, "reads continue");
+    assert_eq!(decision, GateDecision::Read, "reads continue again");
     assert_ne!(guard.status(), FocusGateStatus::NotFocused);
     let on_disk = stat_tracker::ocr_status::read_status(dir.path()).unwrap();
     assert_ne!(
