@@ -787,12 +787,16 @@ fn season_row(l: &SeasonLine, c: Cols, total: bool) -> Element<'static, Message>
     .into()
 }
 
+/// Label color of the Seasons "Now" chip. TEXT on ACCENT_SOFT over SURFACE
+/// is above 4.5:1. The chip draws this, and the contrast test locks it.
+const NOW_CHIP_TEXT: iced::Color = TEXT;
+
 fn now_chip() -> Element<'static, Message> {
     container(
         text("Now")
             .size(SIZE_LABEL)
             .font(FONT_EXTRABOLD)
-            .color(ACCENT),
+            .color(NOW_CHIP_TEXT),
     )
     .padding(Padding::from([1, 8]))
     .style(|_: &Theme| container::Style {
@@ -1140,5 +1144,48 @@ mod tests {
         app.games.clear();
         let _ = view(&app, 976.0);
         let _ = crate::maps_tab::view(&app, 976.0);
+    }
+
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(c: iced::Color) -> f32 {
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    fn contrast(a: iced::Color, b: iced::Color) -> f32 {
+        let (hi, lo) = {
+            let (la, lb) = (luminance(a), luminance(b));
+            if la > lb { (la, lb) } else { (lb, la) }
+        };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// ACCENT_SOFT is the accent at 16% over the seasons table, which sits
+    /// on SURFACE.
+    fn accent_soft_on_surface() -> iced::Color {
+        let src = crate::theme::ACCENT_SOFT;
+        let dst = crate::theme::SURFACE;
+        let a = src.a;
+        iced::Color {
+            r: src.r * a + dst.r * (1.0 - a),
+            g: src.g * a + dst.g * (1.0 - a),
+            b: src.b * a + dst.b * (1.0 - a),
+            a: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_now_badge_text_meets_contrast_on_the_soft_fill() {
+        let ratio = contrast(super::NOW_CHIP_TEXT, accent_soft_on_surface());
+        assert!(
+            ratio >= 4.5,
+            "Now badge text on ACCENT_SOFT over SURFACE is {ratio:.3}:1, need 4.5:1"
+        );
     }
 }
