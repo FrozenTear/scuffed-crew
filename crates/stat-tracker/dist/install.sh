@@ -120,7 +120,9 @@ report_load_failure() {
     while IFS= read -r line; do
         [[ -n "$line" ]] && missing+=("$line")
     done < <(missing_sonames "$bin" "$err")
-    if [[ ${#missing[@]} -gt 0 && "$status" -ne 126 && "$status" -ne 125 ]]; then
+    # 125 and 126 are handled before this function. A status that reaches
+    # here with a named soname is a library the player can install.
+    if [[ ${#missing[@]} -gt 0 ]]; then
         error "Install the package that provides ${missing[*]}, then run the update again."
         error "Missing libraries: ${missing[*]}"
         return 0
@@ -128,8 +130,8 @@ report_load_failure() {
     error "The binary could not be started (status $status)."
     if [[ -n "$err" ]]; then
         printf '%s\n' "$err" >&2 || true
-    elif [[ ${#missing[@]} -eq 0 ]]; then
-        error "The missing library could not be named."
+    else
+        error "The binary printed nothing."
     fi
 }
 
@@ -145,7 +147,9 @@ smoke_check_one() {
         info "$label binary runs ($out)"
         return 0
     fi
-    if [[ "$status" -eq 124 ]]; then
+    # 124 is timeout's own status. 137 is timeout -k sending KILL when the
+    # binary ignores the first signal. Both are the time cap.
+    if [[ "$status" -eq 124 || "$status" -eq 137 ]]; then
         error "$headline"
         error "The binary could not be started (status $status)."
         error "The load check timed out after $(smoke_timeout_secs)s."
@@ -428,15 +432,23 @@ install_bundled_tree() {
 # under TMPDIR, and a noexec /tmp makes execve of that copy fail with
 # EACCES (status 126) even when the binary can load. The staged tree keeps
 # bin/ next to lib/scuffed-stat-tracker so $ORIGIN still resolves, and it
-# skips bundled OpenSSL the way the install does. A failure removes the
-# stage and leaves the installed tracker, binaries and libs untouched.
+# skips bundled OpenSSL the way the install does. cp follows a symlink,
+# so a package binary that is a link is copied as the file it names.
+# The stage is removed on every way out, including a signal or a failed
+# copy, so a cancelled install does not leave a second copy of the
+# binaries and libs. SIGKILL cannot be caught; uninstall removes it.
 SMOKE_STAGE="$LIB_DIR/.scuffed-stat-tracker-smoke"
+remove_smoke_stage() { rm -rf -- "$SMOKE_STAGE"; }
+trap remove_smoke_stage EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 rm -rf -- "$SMOKE_STAGE"
 mkdir -p "$SMOKE_STAGE/bin" \
     "$SMOKE_STAGE/lib/scuffed-stat-tracker/ocr" \
     "$SMOKE_STAGE/lib/scuffed-stat-tracker/gui"
-cp -a -- "$DAEMON_BIN" "$SMOKE_STAGE/bin/scuffed-stat-tracker"
-cp -a -- "$GUI_BIN" "$SMOKE_STAGE/bin/stat-tracker-gui"
+cp -f -- "$DAEMON_BIN" "$SMOKE_STAGE/bin/scuffed-stat-tracker"
+cp -f -- "$GUI_BIN" "$SMOKE_STAGE/bin/stat-tracker-gui"
 chmod 755 "$SMOKE_STAGE/bin/scuffed-stat-tracker" "$SMOKE_STAGE/bin/stat-tracker-gui"
 if [[ -d "$PKG_ROOT/lib/scuffed-stat-tracker" ]]; then
     while IFS= read -r -d '' f; do
@@ -466,7 +478,8 @@ elif ! smoke_check_one "$SMOKE_STAGE/bin/stat-tracker-gui" "desktop app" \
     "The desktop app cannot load, so nothing already installed was replaced."; then
     smoke_failed=1
 fi
-rm -rf -- "$SMOKE_STAGE"
+remove_smoke_stage
+trap - EXIT HUP INT TERM
 if [[ "$smoke_failed" -ne 0 ]]; then
     exit 1
 fi
@@ -474,7 +487,7 @@ fi
 # Save the installed binaries before any library from this tarball is
 # written. A hard link keeps the inode, so a running tracker does not
 # treat the restored file as a new binary. cp -a is the fallback when
-# the link cannot be made.
+# the link cannot be made. Uninstall removes a hold a kill left behind.
 mkdir -p "$BIN_DIR"
 DAEMON_HOLD="$BIN_DIR/.scuffed-stat-tracker.previous"
 GUI_HOLD="$BIN_DIR/.stat-tracker-gui.previous"
