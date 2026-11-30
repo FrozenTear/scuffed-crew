@@ -196,8 +196,11 @@ The first command keeps saved games and settings. `--purge` deletes them too.
 `scuffed-stat-tracker-uninstall` does the same as the first command. It lists
 the files and asks before removing them. Add `--yes` to skip the question.
 
-The installer records each file it wrote. Uninstall removes those files and
-nothing else. A recorded path that leaves your home folder, or that contains
+The installer records each file it wrote. Uninstall removes those files.
+An interrupted update can also leave a temporary copy at
+`lib/.scuffed-stat-tracker-smoke` and two hidden previous binaries in
+`bin/`. Uninstall removes those three names too, and leaves every other
+file. A recorded path that leaves your home folder, or that contains
 `..`, is left alone. If that record is missing, uninstall shows the original
 files that are still there and asks first. Settings stay unless you also
 delete saved games.

@@ -421,6 +421,7 @@ pub struct TrackerApp {
     pub(crate) overlay_child: Option<CompanionChild>,
     overlay_spawn_blocked: bool,
     pub game_running: bool,
+    process_check: overlay::ProcessCheck,
     /// Open session shown as the Games in-progress card. `None` once it closes.
     pub live_game_session: Option<String>,
     pub overlay_hotkey: OverlayHotkey,
@@ -518,8 +519,9 @@ impl TrackerApp {
         let daemon = daemon::initial_view(&cli.data_dir);
         let live = cli.fixture.is_none();
         let (window_id, open) = window::open(window_settings());
+        let mut process_check = overlay::ProcessCheck::new(&saved_config.game_process_names);
         let process_running =
-            cli.fixture.is_some() || overlay::process_is_running(&saved_config.game_process_names);
+            cli.fixture.is_some() || process_check.is_running(&saved_config.game_process_names);
         let session_key = overlay::resolve_live_session_key(
             &cli.data_dir,
             cli.fixture.is_some(),
@@ -657,6 +659,7 @@ impl TrackerApp {
             overlay_child: None,
             overlay_spawn_blocked: false,
             game_running,
+            process_check,
             live_game_session,
             overlay_hotkey,
             companion_toggle_mtime: None,
@@ -794,10 +797,12 @@ impl TrackerApp {
         self.companion_enabled() && overlay::overlay_visible(&self.overlay_hold, self.game_running)
     }
 
-    fn apply_overlay_policy(&mut self) {
+    fn apply_overlay_policy(&mut self) -> Option<String> {
         let now = Utc::now();
         let process_running = self.fixture.is_some()
-            || overlay::process_is_running(&self.saved_config.game_process_names);
+            || self
+                .process_check
+                .is_running(&self.saved_config.game_process_names);
         let key = overlay::resolve_live_session_key(
             &self.data_dir,
             self.fixture.is_some(),
@@ -822,6 +827,7 @@ impl TrackerApp {
             }
         }
         self.game_running = key.is_some();
+        key
     }
 
     pub fn games_filter(&self) -> GameFilter {
@@ -2408,7 +2414,7 @@ impl TrackerApp {
             return self.toggle_overlay();
         }
 
-        self.apply_overlay_policy();
+        let _ = self.apply_overlay_policy();
         let want_overlay = self.overlay_showing();
         if let Some(err) = overlay::reconcile_companion(
             &mut self.overlay_child,
@@ -2526,13 +2532,7 @@ impl TrackerApp {
             self.replace_toast(crate::companion_gate::OFF_TOAST);
             return Task::none();
         }
-        self.apply_overlay_policy();
-        let key = overlay::live_session_key(
-            &self.data_dir,
-            &self.saved_config.game_process_names,
-            self.fixture.is_some(),
-            self.saved_config.session_window_secs,
-        );
+        let key = self.apply_overlay_policy();
         self.overlay_hold = overlay::toggle_hold(self.overlay_hold.clone(), key.as_deref());
         if let Err(e) =
             seasons::save_overlay_hidden_key(&self.data_dir, self.overlay_hold.persisted_key())
