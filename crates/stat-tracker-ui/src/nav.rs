@@ -4,7 +4,7 @@
 //! swapped in for 0.7 without touching the screens. `SCUFFED_TRACKER_LAYOUT=classic`
 //! keeps the 0.5 sidebar and the old Settings page as a fallback.
 //!
-//! The tab model ([`tabs`], [`needs_look_count`], [`bar_status`]) is pure
+//! The tab model ([`tabs`], [`needs_look_count`], [`look_reason`], [`bar_status`]) is pure
 //! so it can be tested without a window; how the bar fits a width is in
 //! [`crate::nav_fit`]. The "need a look" chip sends [`Msg::ShowNeedsLook`],
 //! handled here by [`update`].
@@ -18,7 +18,7 @@ use iced::{
 
 use crate::app::{Message, TrackerApp};
 use crate::icons::{self, Icon};
-use crate::model::{Game, RoleFilter, Screen, SeasonSel, game_card_in_progress};
+use crate::model::{Game, Outcome, RoleFilter, Screen, SeasonSel, game_card_in_progress};
 use crate::nav_fit::{
     BADGE_PAD_X, CHEVRON, CHIP_GAP, CHIP_GLYPH_GAP, CHIP_PAD_X, DOT, ICON, ICON_GAP, MIN_GAP,
     SIZE_BADGE, SIZE_BRAND, SIZE_CHIP, SIZE_STATUS, SIZE_TAB, StatusForm, TAB_PAD, TAB_PAD_PLAIN,
@@ -261,6 +261,56 @@ pub fn needs_look_count(games: &[Game], live: Option<&str>) -> usize {
         .iter()
         .filter(|g| counts_as_needs_look(g, live))
         .count()
+}
+
+/// Why one game needs a look. A game has one reason, so Seasons and
+/// Overview add up to [`needs_look_count`]. A closed game with no result
+/// is no outcome, even when the map or hero is also missing. An unknown
+/// hero comes next, even when the map is also missing. No map is what is
+/// left. On a closed game that means it has an outcome and a hero, and
+/// the map is missing. An open game is not filed under no outcome; a
+/// missing map on it is no map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookReason {
+    NoOutcome,
+    UnknownHero,
+    NoMap,
+}
+
+impl LookReason {
+    /// The Seasons card's short label.
+    pub fn seasons_why(self) -> &'static str {
+        match self {
+            Self::NoOutcome => "no outcome",
+            Self::UnknownHero => "unknown hero",
+            Self::NoMap => "no map, has an outcome",
+        }
+    }
+
+    /// Overview's phrase, after the count: "3 without an outcome".
+    pub fn overview_phrase(self) -> &'static str {
+        match self {
+            Self::NoOutcome => "without an outcome",
+            Self::UnknownHero => "with an unknown hero",
+            Self::NoMap => "with no map, has an outcome",
+        }
+    }
+}
+
+/// The one reason `game` needs a look, or `None` when it does not.
+/// Seasons and Overview both use this, so their no-map counts agree.
+pub fn look_reason(game: &Game, live: Option<&str>) -> Option<LookReason> {
+    let playing = game_card_in_progress(&game.session_id, game.outcome, live);
+    if !counts_as_needs_look(game, live) {
+        return None;
+    }
+    if game.outcome == Outcome::Unknown && !playing {
+        return Some(LookReason::NoOutcome);
+    }
+    if game.review_fields().contains(&"hero") {
+        return Some(LookReason::UnknownHero);
+    }
+    Some(LookReason::NoMap)
 }
 
 /// Copy for the header chip.
@@ -848,6 +898,54 @@ mod tests {
         assert_eq!(needs_look_count(&all, None), 4);
         assert_eq!(needs_look_count(&[ready], None), 0);
         assert_eq!(needs_look_count(&[], None), 0);
+    }
+
+    /// Seasons and Overview must name the same no-map count. A closed game
+    /// missing both an outcome and a map is "no outcome" only, so it is not
+    /// in that count. The open game is left out.
+    #[test]
+    fn seasons_and_overview_agree_on_the_no_map_count() {
+        let mut no_map = game("Ana", "");
+        no_map.session_id = "map".into();
+        let mut both = game("Ana", "Ilio5");
+        both.session_id = "both".into();
+        both.outcome = Outcome::Unknown;
+        let mut hero_and_map = game("Unknown", "");
+        hero_and_map.session_id = "hero-map".into();
+        hero_and_map.outcome = Outcome::Loss;
+        let mut no_outcome = game("Kiriko", "Busan");
+        no_outcome.session_id = "result".into();
+        no_outcome.outcome = Outcome::Unknown;
+        let mut ready = game("Mercy", "Ilios");
+        ready.session_id = "ready".into();
+        let mut live = game("Lucio", "Nepal");
+        live.session_id = "live".into();
+        live.outcome = Outcome::Unknown;
+
+        let games = vec![no_map, both, hero_and_map, no_outcome, ready, live.clone()];
+        let open = Some(live.session_id.as_str());
+        let lines = crate::seasons_tab::needs_lines(&games, &[], open);
+        let seasons_no_map: usize = lines
+            .iter()
+            .filter(|n| n.why.contains("no map"))
+            .map(|n| n.count)
+            .sum();
+        let (_dir, mut app) = app();
+        app.games = games.clone();
+        app.live_game_session = Some(live.session_id.clone());
+        let sentence = crate::overview_side::needs_look_parts(&app);
+
+        assert_eq!(seasons_no_map, 1, "lines: {lines:?}");
+        assert!(
+            sentence.contains("1 with no map, has an outcome"),
+            "{sentence}"
+        );
+        assert!(
+            !sentence.contains("3 with"),
+            "a game with two problems must count once: {sentence}"
+        );
+        let sum: usize = lines.iter().map(|n| n.count).sum();
+        assert_eq!(sum, needs_look_count(&games, open));
     }
 
     #[test]

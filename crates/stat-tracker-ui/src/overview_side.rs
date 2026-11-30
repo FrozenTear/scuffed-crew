@@ -12,7 +12,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
 
 use crate::aggregate::Record;
 use crate::app::{Message, TrackerApp};
-use crate::model::{Game, Outcome, game_card_in_progress};
+use crate::model::{Game, Outcome};
 use crate::session_bits::sparkline;
 use crate::theme::{
     self, BORDER, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL,
@@ -246,8 +246,11 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
 }
 
 /// What the count is made of: "150 without an outcome (3 of them in
-/// Season 5), 9 with an unknown hero".
+/// Season 5), 9 with an unknown hero, 12 with no map, has an outcome".
+/// Each game is one reason ([`crate::nav::look_reason`]), the same split
+/// Seasons uses, so the parts add up to the card's count.
 pub fn needs_look_parts(app: &TrackerApp) -> String {
+    use crate::nav::{LookReason, look_reason};
     let live = app.live_game_session.as_deref();
     let window = app.season_window();
     let mut no_outcome = 0;
@@ -255,26 +258,21 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
     let mut no_hero = 0;
     let mut no_map = 0;
     for g in &app.games {
-        let playing = game_card_in_progress(&g.session_id, g.outcome, live);
-        if g.outcome == Outcome::Unknown && !playing {
-            no_outcome += 1;
-            if window.is_some_and(|w| w.contains(g.played_at)) {
-                no_outcome_here += 1;
+        match look_reason(g, live) {
+            Some(LookReason::NoOutcome) => {
+                no_outcome += 1;
+                if window.is_some_and(|w| w.contains(g.played_at)) {
+                    no_outcome_here += 1;
+                }
             }
-        }
-        if g.needs_review() {
-            let fields = g.review_fields();
-            if fields.contains(&"hero") {
-                no_hero += 1;
-            }
-            if fields.iter().any(|f| *f == "map" || *f == "mode") {
-                no_map += 1;
-            }
+            Some(LookReason::UnknownHero) => no_hero += 1,
+            Some(LookReason::NoMap) => no_map += 1,
+            None => {}
         }
     }
     let mut parts = Vec::new();
     if no_outcome > 0 {
-        let mut p = format!("{no_outcome} without an outcome");
+        let mut p = format!("{no_outcome} {}", LookReason::NoOutcome.overview_phrase());
         if window.is_some() {
             p.push_str(&format!(
                 " ({no_outcome_here} of them in {})",
@@ -284,10 +282,13 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
         parts.push(p);
     }
     if no_hero > 0 {
-        parts.push(format!("{no_hero} with an unknown hero"));
+        parts.push(format!(
+            "{no_hero} {}",
+            LookReason::UnknownHero.overview_phrase()
+        ));
     }
     if no_map > 0 {
-        parts.push(format!("{no_map} with an unknown map"));
+        parts.push(format!("{no_map} {}", LookReason::NoMap.overview_phrase()));
     }
     parts.join(", ")
 }
