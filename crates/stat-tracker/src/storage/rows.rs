@@ -54,7 +54,9 @@ impl LocalStore {
                         &self.data_dir,
                         &match_data.session_id,
                         Some(&|m| {
-                            if !outcome_is_decided(&m.outcome) || unread {
+                            // A session marked unread must not blank a row
+                            // that already named its own read.
+                            if !outcome_is_decided(&m.outcome) {
                                 m.outcome = outcome.clone();
                                 m.outcome_source = source.clone();
                             }
@@ -69,6 +71,19 @@ impl LocalStore {
             let snaps = self.get_session_snapshots(&match_data.session_id).await?;
             carry_game_fields(&mut match_data, &snaps);
         }
+        // A decided row with no source is a pre-PR game (or one adopted
+        // from such a session). It keeps its result. A present source that
+        // is not a named read is unread. New automatic writes name a read,
+        // or mark unread, before they get here.
+        let keep_unsourced =
+            match_data.outcome_source.is_none() && outcome_is_decided(&match_data.outcome);
+        let stored = crate::model::gate_stored_outcome(
+            &match_data.outcome,
+            match_data.outcome_source.as_deref(),
+            keep_unsourced,
+        );
+        match_data.outcome = stored.outcome;
+        match_data.outcome_source = stored.source;
         let created: Option<PersonalMatch> =
             self.db.create("personal_match").content(match_data).await?;
         self.drop_if_deleted_meanwhile(created).await?;
@@ -121,7 +136,8 @@ impl LocalStore {
         let mut result = self
             .db
             .query(
-                "SELECT final_outcome, outcome_source FROM match_session WHERE session_id = $sid",
+                "SELECT final_outcome, outcome_source, last_capture_at FROM match_session \
+                 WHERE session_id = $sid ORDER BY last_capture_at DESC LIMIT 1",
             )
             .bind(("sid", session_id.to_string()))
             .await?;
@@ -170,6 +186,23 @@ impl LocalStore {
         &self,
         session: &MatchSession,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.write_session(session, false).await
+    }
+
+    /// Copy a session as stored. A pre-PR result with no source keeps that
+    /// result. Vacuum uses this so a rewrite does not mark old games unread.
+    pub(super) async fn create_session_kept(
+        &self,
+        session: &MatchSession,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.write_session(session, true).await
+    }
+
+    async fn write_session(
+        &self,
+        session: &MatchSession,
+        keep_unsourced: bool,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _rev = self.rev_guard();
         // A capture that was in flight when its game was deleted must not
         // bring the session row back.
@@ -180,6 +213,11 @@ impl LocalStore {
             );
             return Ok(());
         }
+        let stored = crate::model::gate_stored_outcome(
+            &session.final_outcome,
+            session.outcome_source.as_deref(),
+            keep_unsourced,
+        );
         self.db
             .query(
                 "UPSERT match_session SET hero = $hero, map_name = $map, role = $role, \
@@ -193,8 +231,8 @@ impl LocalStore {
             .bind(("started", session.started_at))
             .bind(("last", session.last_capture_at))
             .bind(("count", session.capture_count))
-            .bind(("outcome", session.final_outcome.clone()))
-            .bind(("source", session.outcome_source.clone()))
+            .bind(("outcome", stored.outcome))
+            .bind(("source", stored.source))
             .bind(("sid", session.session_id.clone()))
             .await?;
         Ok(())
@@ -415,4 +453,8 @@ struct SessionOutcome {
     #[serde(default)]
     #[surreal(default)]
     outcome_source: Option<String>,
+    #[serde(default)]
+    #[surreal(default)]
+    #[allow(dead_code)]
+    last_capture_at: Option<SurrealDatetime>,
 }

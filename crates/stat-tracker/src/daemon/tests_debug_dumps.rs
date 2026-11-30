@@ -124,14 +124,22 @@ fn fcg2_suspect_prev_raw_falls_back_to_accepted_drop_alone() {
 fn pending_outcome_expires() {
     let now = test_now();
 
-    let mut fresh = Some((detect::MatchOutcome::Defeat, now - Duration::from_secs(30)));
+    let mut fresh = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Defeat,
+        seen_at: now - Duration::from_secs(30),
+        source: Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string()),
+    });
     assert_eq!(
-        take_fresh_pending(&mut fresh, now),
+        take_fresh_pending(&mut fresh, now).map(|pending| pending.outcome),
         Some(detect::MatchOutcome::Defeat)
     );
     assert!(fresh.is_none());
 
-    let mut stale = Some((detect::MatchOutcome::Defeat, now - Duration::from_secs(200)));
+    let mut stale = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Defeat,
+        seen_at: now - Duration::from_secs(200),
+        source: None,
+    });
     assert_eq!(take_fresh_pending(&mut stale, now), None);
     assert!(stale.is_none());
 

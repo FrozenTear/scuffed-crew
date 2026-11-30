@@ -465,7 +465,7 @@ pub fn detect_outcome_with(
 /// `read_result_word` is color-scheme-independent.
 ///
 /// This entry point is ocr-v1's. The daemon's go through the reader switch:
-/// [`detect_outcome_signal_polled`] and [`detect_outcome_with`].
+/// [`detect_outcome_signal_polled`] and [`super::outcome_read::detect_outcome_with_source`].
 pub fn detect_outcome_signal(img: &DynamicImage) -> Option<(MatchOutcome, OutcomeSource)> {
     let rgb = crate::frame::rgb_view(img);
     detect_outcome_signal_with_rgb(img, &rgb)

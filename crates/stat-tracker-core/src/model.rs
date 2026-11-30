@@ -329,10 +329,10 @@ pub struct PersonalMatch {
     pub team_size: Option<u8>,
     /// The read behind [`Self::outcome`], when this row was written with one.
     ///
-    /// `Some("result_word" | "rank_screen" | "end_title" | "result_crop" |
-    /// "manual" | …)` names that read. `Some("unread")` means a win or loss
-    /// was withheld because nothing named a read: [`Self::outcome`] is
-    /// `unknown` and the game is still stored. `None` is a game recorded
+    /// `result_word`, `rank_screen`, `end_title`, `result_crop`, `manual`,
+    /// or `outcome_screen` (the seal) names that read. `unread` means a win
+    /// or loss was withheld because nothing named a read: [`Self::outcome`]
+    /// is `unknown` and the game is still stored. `None` is a game recorded
     /// before this field existed. Those rows still load, and the outcome
     /// string they already have is kept. Omitted from JSON when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -816,7 +816,7 @@ pub const OUTCOME_SOURCE_MANUAL: &str = "manual";
 /// Accolade result word.
 pub const OUTCOME_SOURCE_RESULT_WORD: &str = "result_word";
 
-/// Rank-update screen result word (the outcome screen).
+/// Rank-update screen result word.
 pub const OUTCOME_SOURCE_RANK_SCREEN: &str = "rank_screen";
 
 /// Centered end-title word.
@@ -825,6 +825,9 @@ pub const OUTCOME_SOURCE_END_TITLE: &str = "end_title";
 /// Scoreboard result crop or header line.
 pub const OUTCOME_SOURCE_RESULT_CROP: &str = "result_crop";
 
+/// The end-screen word a boundary seal required. Not the rank screen.
+pub const OUTCOME_SOURCE_OUTCOME_SCREEN: &str = "outcome_screen";
+
 /// What to store for an automatic outcome and the read that produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredOutcome {
@@ -832,25 +835,51 @@ pub struct StoredOutcome {
     pub source: Option<String>,
 }
 
-/// A non-empty source name, other than [`OUTCOME_SOURCE_UNREAD`].
-/// `unread` is the mark for "no read", not a read.
-/// Map a detector or words-pack layout id onto the stored source name.
+/// Map a detector or words-pack layout id onto a stored source name.
+/// End-title variants (`end_title`, `end_title_plain`) are `end_title`.
+/// An id that is not one of those reads is dropped.
 pub fn canonical_outcome_source(raw: &str) -> Option<String> {
-    let mapped = match raw.trim() {
-        "accolade" => OUTCOME_SOURCE_RESULT_WORD,
-        "tab_header" | "scoreboard_header" => OUTCOME_SOURCE_RESULT_CROP,
-        other => other,
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case(OUTCOME_SOURCE_UNREAD) {
+        return None;
+    }
+    let mapped = if layout_stem(raw, "accolade") {
+        OUTCOME_SOURCE_RESULT_WORD
+    } else if layout_stem(raw, "rank_screen") {
+        OUTCOME_SOURCE_RANK_SCREEN
+    } else if layout_stem(raw, "end_title") {
+        OUTCOME_SOURCE_END_TITLE
+    } else if raw == "tab_header" || raw == "scoreboard_header" {
+        OUTCOME_SOURCE_RESULT_CROP
+    } else if is_stored_source_name(raw) {
+        raw
+    } else {
+        return None;
     };
-    named_outcome_source(Some(mapped))
+    Some(mapped.to_string())
 }
 
+fn layout_stem(id: &str, stem: &str) -> bool {
+    id.strip_prefix(stem)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+}
+
+fn is_stored_source_name(name: &str) -> bool {
+    matches!(
+        name,
+        OUTCOME_SOURCE_MANUAL
+            | OUTCOME_SOURCE_RESULT_WORD
+            | OUTCOME_SOURCE_RANK_SCREEN
+            | OUTCOME_SOURCE_END_TITLE
+            | OUTCOME_SOURCE_RESULT_CROP
+            | OUTCOME_SOURCE_OUTCOME_SCREEN
+    )
+}
+
+/// A stored source name: one of the reads, or the member's correction.
+/// Empty, [`OUTCOME_SOURCE_UNREAD`], and unknown ids are not reads.
 pub fn named_outcome_source(source: Option<&str>) -> Option<String> {
-    let source = source?.trim();
-    if source.is_empty() || source.eq_ignore_ascii_case(OUTCOME_SOURCE_UNREAD) {
-        None
-    } else {
-        Some(source.to_string())
-    }
+    canonical_outcome_source(source?)
 }
 
 /// Store a decided outcome only when `source` names the read.
@@ -858,6 +887,12 @@ pub fn named_outcome_source(source: Option<&str>) -> Option<String> {
 /// [`OUTCOME_SOURCE_UNREAD`]). An outcome that is already unknown stays
 /// unknown and is not marked unread. The caller still stores the game.
 pub fn stored_outcome(label: &str, source: Option<&str>) -> StoredOutcome {
+    if source.is_some_and(|s| s.trim().eq_ignore_ascii_case(OUTCOME_SOURCE_UNREAD)) {
+        return StoredOutcome {
+            outcome: MatchOutcome::Unknown.to_string(),
+            source: Some(OUTCOME_SOURCE_UNREAD.to_string()),
+        };
+    }
     let parsed = MatchOutcome::parse_lenient(label);
     if !parsed.is_decided() {
         return StoredOutcome {
@@ -875,6 +910,23 @@ pub fn stored_outcome(label: &str, source: Option<&str>) -> StoredOutcome {
             source: Some(OUTCOME_SOURCE_UNREAD.to_string()),
         },
     }
+}
+
+/// [`stored_outcome`], except a restored pre-PR skeleton (`keep_unsourced`):
+/// a decided label with no named read stays, and the source stays absent.
+pub fn gate_stored_outcome(
+    label: &str,
+    source: Option<&str>,
+    keep_unsourced: bool,
+) -> StoredOutcome {
+    let parsed = MatchOutcome::parse_lenient(label);
+    if keep_unsourced && parsed.is_decided() && named_outcome_source(source).is_none() {
+        return StoredOutcome {
+            outcome: parsed.to_string(),
+            source: None,
+        };
+    }
+    stored_outcome(label, source)
 }
 
 #[cfg(test)]
@@ -907,6 +959,24 @@ mod outcome_source_tests {
         let stored = stored_outcome("victory", Some(OUTCOME_SOURCE_UNREAD));
         assert_eq!(stored.outcome, "unknown");
         assert_eq!(stored.source.as_deref(), Some(OUTCOME_SOURCE_UNREAD));
+    }
+
+    #[test]
+    fn an_end_title_variant_maps_and_an_unknown_id_is_dropped() {
+        assert_eq!(
+            canonical_outcome_source("end_title_plain").as_deref(),
+            Some(OUTCOME_SOURCE_END_TITLE)
+        );
+        assert_eq!(canonical_outcome_source("legacy"), None);
+        assert_eq!(
+            stored_outcome("victory", Some("end_title_plain"))
+                .source
+                .as_deref(),
+            Some(OUTCOME_SOURCE_END_TITLE)
+        );
+        let kept = gate_stored_outcome("victory", None, true);
+        assert_eq!(kept.outcome, "victory");
+        assert_eq!(kept.source, None);
     }
 
     #[test]

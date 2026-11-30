@@ -47,6 +47,10 @@ pub(crate) async fn apply_poll_decision(
         boundary::PollDecision::Open(open) => (open.candidates.clone(), None),
         _ => (Vec::new(), None),
     };
+    let confirmed = match &decision {
+        boundary::PollDecision::Update(update) => update.record_outcome,
+        _ => None,
+    };
     let commit = boundary::commit_poll(&mut state, decision, now);
     if let Some(closed) = commit.closed {
         let new_id = format!("{:016x}", rand_id());
@@ -124,7 +128,14 @@ pub(crate) async fn apply_poll_decision(
         return;
     };
     g.apply_boundary_state(&state);
-    if let Some(outcome) = commit.recorded_outcome {
+    // A decided result with no read can take the confirming read's name.
+    // A member correction already has source `manual`, so it is not this.
+    let repair = commit.recorded_outcome.is_none()
+        && confirmed == Some(g.outcome)
+        && g.outcome.is_decided()
+        && g.outcome_source.is_none();
+    if commit.recorded_outcome.is_some() || repair {
+        let outcome = commit.recorded_outcome.unwrap_or(g.outcome);
         g.touch_at(now);
         g.set_outcome_source(source.map(detect::match_end::OutcomeSource::id));
         // The progressed boards since the mark are read from `before`: the
@@ -404,7 +415,13 @@ pub(crate) async fn apply_poll_tick(
     {
         // No game open yet, applies to the next session if one opens
         // within the TTL.
-        st.pending_outcome = Some((outcome, now));
+        st.pending_outcome = Some(PendingOutcome {
+            outcome,
+            seen_at: now,
+            source: tick
+                .source
+                .and_then(|source| stat_tracker::model::named_outcome_source(Some(source.id()))),
+        });
     }
     // An open session is only closed by `decide_poll`. This arm starts a
     // session when nothing is active yet.

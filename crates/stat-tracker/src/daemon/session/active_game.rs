@@ -373,6 +373,7 @@ pub(crate) struct StaleHeldBoard {
     pub(crate) map: Option<String>,
     pub(crate) at: Option<chrono::DateTime<Utc>>,
     pub(crate) outcome: detect::MatchOutcome,
+    pub(crate) source: Option<String>,
     pub(crate) imported: bool,
     /// The skeleton's start and end, kept for an imported hold's rows.
     pub(crate) times: stat_tracker::model::MatchTimes,
@@ -386,6 +387,8 @@ pub(crate) struct ArchivedHold {
     pub(crate) hero: Option<String>,
     pub(crate) map: String,
     pub(crate) outcome: String,
+    /// The skeleton's read, when it named one. Absent on a pre-PR game.
+    pub(crate) source: Option<String>,
     pub(crate) at: chrono::DateTime<Utc>,
     /// Times to store on the hold's session. A fresh hold's own session
     /// gets empty times (none seen), so its length warns. An imported hold
@@ -442,6 +445,7 @@ pub(crate) fn admit_persisted_game(data_dir: &std::path::Path) -> ActiveAdmissio
         map: persisted.map.clone(),
         at: persisted.deferred_at,
         outcome: persisted.outcome,
+        source: persisted.outcome_source.clone(),
         imported: persisted.deferred_imported,
         times: persisted.match_times.clone(),
     });
@@ -862,11 +866,12 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                 // A fresh hold belongs to the next game. The skeleton map is
                 // the previous game, so keeping it would archive that board
                 // as Busan and a later GUI result would upload it as Busan.
-                let (session_id, map, outcome, times) = if hold.imported {
+                let (session_id, map, outcome, source, times) = if hold.imported {
                     (
                         session_id.clone(),
                         hold.map.unwrap_or_default(),
                         hold.outcome.to_string(),
+                        hold.source.clone(),
                         Some(hold.times),
                     )
                 } else {
@@ -874,6 +879,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                         format!("{:016x}", rand_id()),
                         String::new(),
                         "unknown".into(),
+                        None,
                         Some(stat_tracker::model::MatchTimes::default()),
                     )
                 };
@@ -889,6 +895,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                     hero: hold.hero,
                     map,
                     outcome,
+                    source,
                     at: hold.at.unwrap_or_else(Utc::now),
                     times,
                 }
@@ -921,16 +928,14 @@ pub(crate) async fn archive_stale_hold(
     archive: &ArchivedHold,
 ) {
     let hero = archive.hero.clone().unwrap_or_default();
-    let mut written = store_held_board(
+    let mut written = store_held_board_kept(
         store,
         data_dir,
         &archive.session_id,
         &hero,
         &archive.map,
         &archive.outcome,
-        detect::MatchOutcome::parse_lenient(&archive.outcome)
-            .is_decided()
-            .then_some("legacy"),
+        archive.source.as_deref(),
         archive.counters,
         archive.at,
     )
@@ -1018,12 +1023,9 @@ pub(crate) async fn write_imported_hold(
     let hero = held_board_hero(store, &game.session_id, game.deferred_hero.clone()).await;
     let map_name = game.map.clone().unwrap_or_default();
     let outcome = game.outcome.to_string();
-    let source = game
-        .outcome_source
-        .clone()
-        .or_else(|| game.outcome.is_decided().then(|| "legacy".to_string()));
+    let source = game.outcome_source.clone();
     let played_at = game.deferred_at.unwrap_or_else(Utc::now);
-    store_held_board(
+    store_held_board_kept(
         store,
         data_dir,
         &game.session_id,

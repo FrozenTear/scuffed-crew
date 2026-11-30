@@ -279,7 +279,7 @@ pub(crate) fn begin_retire(
         if let Some(outcome) = outcome {
             g.record_outcome(outcome);
             // The seal is the end-screen word the boundary already required.
-            g.set_outcome_source(Some("outcome_screen"));
+            g.set_outcome_source(Some(stat_tracker::model::OUTCOME_SOURCE_OUTCOME_SCREEN));
             g.note_sealed_end(outcome);
             tracing::info!(
                 target: "scuffed_stat_tracker",
@@ -756,16 +756,28 @@ pub(crate) fn open_detected_game(
 /// without the bound, an outcome from hours ago could stamp a future game.
 pub(crate) const PENDING_OUTCOME_TTL: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// A result the poller confirmed while no game was open, and the read behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingOutcome {
+    pub outcome: detect::MatchOutcome,
+    pub seen_at: Instant,
+    pub source: Option<String>,
+}
+
 /// Take the pending outcome if it is still fresh; stale ones are discarded.
 pub(crate) fn take_fresh_pending(
-    pending: &mut Option<(detect::MatchOutcome, Instant)>,
+    pending: &mut Option<PendingOutcome>,
     now: Instant,
-) -> Option<detect::MatchOutcome> {
-    let (outcome, seen_at) = pending.take()?;
-    if now.duration_since(seen_at) <= PENDING_OUTCOME_TTL {
-        Some(outcome)
+) -> Option<PendingOutcome> {
+    let parked = pending.take()?;
+    if now.saturating_duration_since(parked.seen_at) <= PENDING_OUTCOME_TTL {
+        Some(parked)
     } else {
-        tracing::debug!(target: "scuffed_stat_tracker", ?outcome, "discarding stale pending outcome");
+        tracing::debug!(
+            target: "scuffed_stat_tracker",
+            outcome = ?parked.outcome,
+            "discarding stale pending outcome"
+        );
         None
     }
 }

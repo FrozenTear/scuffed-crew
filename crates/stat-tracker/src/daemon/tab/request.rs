@@ -122,11 +122,10 @@ where
         let fresh_session = format!("{:016x}", rand_id());
         // Peeked, not taken: the pending outcome is taken when the fresh
         // session opens.
-        let mut pending = st.pending_outcome;
-        let seen = pending.map(|(_, at)| at);
+        let mut pending = st.pending_outcome.clone();
         let fresh = tab_opened_game(
             fresh_session.clone(),
-            take_fresh_pending(&mut pending, press).zip(seen),
+            take_fresh_pending(&mut pending, press),
             carried_deferred(Some(old)),
             press,
         );
@@ -369,18 +368,21 @@ pub(crate) fn carried_deferred(previous: Option<&ActiveGame>) -> Option<CarriedD
 /// game's end. No pre-game screen opened it, so it has no start.
 pub(crate) fn tab_opened_game(
     session_id: String,
-    inherited: Option<(detect::MatchOutcome, Instant)>,
+    inherited: Option<PendingOutcome>,
     carried: Option<CarriedDeferred>,
     now: Instant,
 ) -> ActiveGame {
     let mut opened = ActiveGame::open_at(
         session_id,
-        inherited.map_or(detect::MatchOutcome::Unknown, |(outcome, _)| outcome),
+        inherited
+            .as_ref()
+            .map_or(detect::MatchOutcome::Unknown, |pending| pending.outcome),
         Vec::new(),
         now,
     );
-    if let Some((outcome, seen_at)) = inherited {
-        opened.note_match_end(outcome, seen_at, 0);
+    if let Some(pending) = inherited {
+        opened.set_outcome_source(pending.source.as_deref());
+        opened.note_match_end(pending.outcome, pending.seen_at, 0);
     }
     if let Some((counters, hero, at)) = carried {
         opened.deferred = Some(counters);
@@ -401,8 +403,7 @@ pub(crate) async fn open_tab_game(
 ) {
     let carried = carried_deferred(st.active_game.as_ref());
     retire_active_game(st, store, data_dir, None, "superseded by Tab-opened game").await;
-    let seen = st.pending_outcome.map(|(_, at)| at);
-    let inherited = take_fresh_pending(&mut st.pending_outcome, now).zip(seen);
+    let inherited = take_fresh_pending(&mut st.pending_outcome, now);
     st.active_game = Some(tab_opened_game(session_id, inherited, carried, now));
     st.last_game_open = Some(now);
     clear_cadence_wakes(st);

@@ -655,6 +655,7 @@ pub(crate) async fn apply_capture_report(
                 let mut g = session_opened_by_split(
                     report.session_id.clone(),
                     report.outcome,
+                    report.outcome_source.as_deref(),
                     report.hero_auth.clone(),
                     report.career_panel,
                     report.gate_state,
@@ -827,7 +828,19 @@ pub(crate) async fn apply_capture_report(
                         session_id = %g.session_id,
                         "capture finished after the result was decided: re-sealing the session"
                     );
-                    if let Err(e) = store
+                    // A later frame that agrees can name a result that had
+                    // no read. A restored skeleton with no read keeps the
+                    // result it already stored.
+                    if g.outcome_source.is_none() && report.outcome == g.outcome {
+                        g.set_outcome_source(report.outcome_source.as_deref());
+                    }
+                    if g.outcome_source.is_none() && g.outcome_locked {
+                        tracing::info!(
+                            target: "scuffed_stat_tracker",
+                            session_id = %g.session_id,
+                            "re-seal left a restored result that has no read"
+                        );
+                    } else if let Err(e) = store
                         .set_session_outcome(
                             &g.session_id,
                             &g.outcome.to_string(),
@@ -855,6 +868,7 @@ pub(crate) async fn apply_capture_report(
 pub(crate) fn session_opened_by_split(
     session_id: String,
     outcome: detect::MatchOutcome,
+    outcome_source: Option<&str>,
     hero_auth: HeroAuthState,
     career_panel: bool,
     gate: Option<GateState>,
@@ -862,6 +876,9 @@ pub(crate) fn session_opened_by_split(
     now: Instant,
 ) -> ActiveGame {
     let mut g = ActiveGame::open_at(session_id, outcome, Vec::new(), now);
+    if outcome.is_decided() {
+        g.set_outcome_source(outcome_source);
+    }
     g.session_created = true;
     g.map = map;
     g.gate = gate;

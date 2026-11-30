@@ -440,7 +440,7 @@ struct FrameAnalysis {
     /// Result read off this frame only. A split stores this and never the
     /// inherited session outcome.
     frame_outcome: detect::MatchOutcome,
-    /// Outcome screen that produced [`Self::frame_outcome`], when one did.
+    /// Screen that produced [`Self::frame_outcome`], when one did.
     frame_outcome_source: Option<detect::match_end::OutcomeSource>,
     /// Full-image OCR (hero/map name lookup); the per-cell rows carry stats.
     /// OCR site T7, run under `reader = "ocr-v1"` only: always the empty
@@ -529,6 +529,8 @@ enum FrameAnalysisOutcome {
     /// this path when it has no table.
     NotAScoreboard {
         outcome: detect::MatchOutcome,
+        /// Read behind `outcome` when this frame produced it.
+        source: Option<String>,
         frame: image::DynamicImage,
         scan: detect::hero_portrait::RowScan,
     },
@@ -538,6 +540,8 @@ enum FrameAnalysisOutcome {
     /// stats at high confidence, so the frame is rejected instead.
     TeamSizeUncertain {
         outcome: detect::MatchOutcome,
+        /// Read behind `outcome` when this frame produced it.
+        source: Option<String>,
         frame: image::DynamicImage,
         scan: detect::hero_portrait::RowScan,
     },
@@ -687,7 +691,7 @@ struct SessionState {
     active_game: Option<ActiveGame>,
     /// Outcome detected by the poller while no game was open, applied to the
     /// next session that opens, if still fresh (`PENDING_OUTCOME_TTL`).
-    pending_outcome: Option<(detect::MatchOutcome, Instant)>,
+    pending_outcome: Option<PendingOutcome>,
     /// Last result-word OCR read, for confirmation: a word outcome is only
     /// trusted once two reads agree within `OUTCOME_CONFIRM_WINDOW`, so a single
     /// hallucinated OCR read can't finish the open game with a wrong outcome.
@@ -1054,3 +1058,7 @@ mod ocr_bench;
 
 #[cfg(test)]
 mod main_tests;
+
+#[cfg(test)]
+#[path = "main_tests/outcome_source.rs"]
+mod outcome_source_tests;

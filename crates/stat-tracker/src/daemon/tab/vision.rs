@@ -179,6 +179,12 @@ pub(crate) fn analyze_frame(
     } else {
         frame_outcome
     };
+    // The frame's read travels with a reject only when that read is the
+    // outcome being reported. The open game's own read is applied later.
+    let frame_source = (outcome == frame_outcome && frame_outcome.is_decided())
+        .then(|| frame_outcome_source.map(detect::match_end::OutcomeSource::id))
+        .flatten()
+        .map(str::to_string);
 
     let scoreboard = Arc::new(ocr::preprocess::crop_scoreboard(&img));
     // Pre-OCR preflight. Row dips or header stat labels accept a board, then
@@ -192,6 +198,7 @@ pub(crate) fn analyze_frame(
         detect::hero_portrait::ScoreboardPreflight::NotAScoreboard => {
             return FrameAnalysisOutcome::NotAScoreboard {
                 outcome,
+                source: frame_source.clone(),
                 frame: img,
                 scan: row_scan,
             };
@@ -199,6 +206,7 @@ pub(crate) fn analyze_frame(
         detect::hero_portrait::ScoreboardPreflight::TeamSizeUncertain => {
             return FrameAnalysisOutcome::TeamSizeUncertain {
                 outcome,
+                source: frame_source.clone(),
                 frame: img,
                 scan: row_scan,
             };

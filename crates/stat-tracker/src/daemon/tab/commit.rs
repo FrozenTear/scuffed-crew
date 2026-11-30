@@ -24,6 +24,61 @@ pub(crate) async fn store_held_board(
     counters: Counters,
     played_at: chrono::DateTime<Utc>,
 ) -> anyhow::Result<()> {
+    store_held_board_in(
+        store,
+        data_dir,
+        session_id,
+        hero,
+        map_name,
+        outcome,
+        outcome_source,
+        false,
+        counters,
+        played_at,
+    )
+    .await
+}
+
+/// A restored pre-PR skeleton: a decided label with no read keeps its result.
+pub(crate) async fn store_held_board_kept(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    session_id: &str,
+    hero: &str,
+    map_name: &str,
+    outcome: &str,
+    outcome_source: Option<&str>,
+    counters: Counters,
+    played_at: chrono::DateTime<Utc>,
+) -> anyhow::Result<()> {
+    store_held_board_in(
+        store,
+        data_dir,
+        session_id,
+        hero,
+        map_name,
+        outcome,
+        outcome_source,
+        true,
+        counters,
+        played_at,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn store_held_board_in(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    session_id: &str,
+    hero: &str,
+    map_name: &str,
+    outcome: &str,
+    outcome_source: Option<&str>,
+    keep_unsourced: bool,
+    counters: Counters,
+    played_at: chrono::DateTime<Utc>,
+) -> anyhow::Result<()> {
     #[cfg(test)]
     {
         let mut fail = FAIL_HELD_BOARD_SESSION
@@ -36,13 +91,14 @@ pub(crate) async fn store_held_board(
     }
     let played_at = SurrealDatetime::from(played_at);
     let hero = parse::canonical_hero(hero);
+    let stored = stat_tracker::model::gate_stored_outcome(outcome, outcome_source, keep_unsourced);
     let row = storage::PersonalMatch {
         id: None,
         hero: hero.clone(),
         map_name: map_name.to_string(),
         game_mode: parse::stored_game_mode(map_name),
         role: parse::guess_role_public(&hero),
-        outcome: outcome.to_string(),
+        outcome: stored.outcome,
         elims: counters.elims,
         deaths: counters.deaths,
         assists: counters.assists,
@@ -77,16 +133,23 @@ pub(crate) async fn store_held_board(
         rank_update: None,
         match_times: None,
         team_size: None,
-        outcome_source: outcome_source.map(str::to_string),
+        outcome_source: stored.source,
     };
     storage::append_match_log(data_dir, &row);
+    let stored_outcome = row.outcome.clone();
+    let stored_source = row.outcome_source.clone();
     store
         .insert_match(row)
         .await
         .map_err(anyhow::Error::from_boxed)
         .context("deferred board insert failed")?;
     if let Err(e) = store
-        .append_capture(session_id, played_at, outcome, outcome_source)
+        .append_capture(
+            session_id,
+            played_at,
+            &stored_outcome,
+            stored_source.as_deref(),
+        )
         .await
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to append the deferred board to the session");

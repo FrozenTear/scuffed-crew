@@ -2,6 +2,12 @@
 
 use crate::*;
 
+/// How a Tab grab ended, for the retry loop. A frame with no full
+/// scoreboard (the preflight's, or a board the new reader refuses), a Tab
+/// that got no fresh stream frame, and a share that is still opening are
+/// tried again ([`stat_tracker::tab_retry::TabResult::retries`]).
+/// A declined share, a team size the pitch does not settle, and an analysed
+/// frame the reader takes are not.
 pub(crate) fn tab_result(
     outcome: &FrameAnalysisOutcome,
     use_new_reader: bool,

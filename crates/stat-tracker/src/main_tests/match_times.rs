@@ -512,7 +512,11 @@ async fn a_split_or_an_inherited_result_is_the_new_games_end() {
     }
 
     let mut st = session(None, t0);
-    st.pending_outcome = Some((detect::MatchOutcome::Defeat, t0));
+    st.pending_outcome = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Defeat,
+        seen_at: t0,
+        source: Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string()),
+    });
     open_tab_game(
         &mut st,
         &store,
@@ -523,6 +527,11 @@ async fn a_split_or_an_inherited_result_is_the_new_games_end() {
     .await;
     let g = st.active_game.as_ref().unwrap();
     assert_eq!(g.outcome, detect::MatchOutcome::Defeat);
+    assert_eq!(
+        g.outcome_source.as_deref(),
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        "the parked read opens the next game with that source"
+    );
     assert_eq!(g.match_times.started_at, None);
     assert!(is_at(g.match_times.ended_at, t0));
 }
@@ -558,7 +567,16 @@ async fn a_tab_opened_game_records_with_no_start_and_its_end_from_a_board() {
     night.st.tab_press = Some(press);
     let mut report = rejected_report(&sid);
     report.outcome = detect::MatchOutcome::Defeat;
-    report.outcome_source = Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string());
+    // The rejected frame read Defeat from the end title. grab.rs carries
+    // that read on the report; this fixture is that report.
+    report.outcome_source = outcome_source_for_report(
+        detect::MatchOutcome::Defeat,
+        detect::MatchOutcome::Unknown,
+        None,
+        detect::MatchOutcome::Defeat,
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        false,
+    );
     let landed = press + Duration::from_secs(4);
     apply_capture_report(
         &mut night.st,

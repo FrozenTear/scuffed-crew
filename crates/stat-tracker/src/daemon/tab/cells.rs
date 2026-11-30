@@ -589,6 +589,33 @@ pub(crate) fn apply_new_reader(
     );
 }
 
+/// The read to store with `outcome`. A split takes the frame's read. When
+/// the open game and the frame agree, the game's read wins, and the frame's
+/// read fills in a game that has none. A member's `manual` read stays.
+pub(crate) fn outcome_source_for_report(
+    outcome: detect::MatchOutcome,
+    game_outcome: detect::MatchOutcome,
+    game_source: Option<&str>,
+    frame_outcome: detect::MatchOutcome,
+    frame_source: Option<&str>,
+    split: bool,
+) -> Option<String> {
+    let frame = (outcome == frame_outcome && frame_outcome.is_decided())
+        .then(|| frame_source.and_then(stat_tracker::model::canonical_outcome_source))
+        .flatten();
+    if split {
+        return frame;
+    }
+    if outcome == game_outcome && game_outcome.is_decided() {
+        let kept = stat_tracker::model::named_outcome_source(game_source);
+        if kept.as_deref() == Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL) {
+            return kept;
+        }
+        return kept.or(frame);
+    }
+    frame
+}
+
 /// Source of a sure words-pack result that was stored as `stored_result`.
 pub(crate) fn source_from_result_evidence(
     evidence: &shadow::result::ResultEvidence,

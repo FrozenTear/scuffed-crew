@@ -291,6 +291,7 @@ pub(crate) async fn handle_capture(
             }
             FrameAnalysisOutcome::NotAScoreboard {
                 outcome,
+                source,
                 frame,
                 scan,
             } => {
@@ -301,10 +302,11 @@ pub(crate) async fn handle_capture(
                     spectral_pitch = ?scan.spectral_pitch,
                     "capture rejected: not a scoreboard (saved to debug/rejected when debug_ocr is on)"
                 );
-                Err((outcome, frame, "preflight"))
+                Err((outcome, source, frame, "preflight"))
             }
             FrameAnalysisOutcome::TeamSizeUncertain {
                 outcome,
+                source,
                 frame,
                 scan,
             } => {
@@ -315,12 +317,12 @@ pub(crate) async fn handle_capture(
                     spectral_pitch = ?scan.spectral_pitch,
                     "capture rejected: row pitch does not settle 5v5 vs 6v6 (saved to debug/rejected when debug_ocr is on)"
                 );
-                Err((outcome, frame, "teamsize"))
+                Err((outcome, source, frame, "teamsize"))
             }
         };
         let analysis = match analysis {
             Ok(a) => a,
-            Err((outcome, frame, reason)) => {
+            Err((outcome, source, frame, reason)) => {
                 archive_rejected_map_label_crop(
                     ctx.debug_ocr,
                     data_dir,
@@ -356,7 +358,14 @@ pub(crate) async fn handle_capture(
                     map_replaces_text_fallback: false,
                     rejoin_carry: None,
                     finished_game_tab: None,
-                    outcome_source: None,
+                    outcome_source: outcome_source_for_report(
+                        outcome,
+                        game_outcome,
+                        req.outcome_source.as_deref(),
+                        outcome,
+                        source.as_deref(),
+                        false,
+                    ),
                 });
             }
         };
@@ -523,7 +532,14 @@ pub(crate) async fn handle_capture(
             map_replaces_text_fallback: false,
             rejoin_carry: None,
             finished_game_tab: None,
-            outcome_source: None,
+            outcome_source: outcome_source_for_report(
+                outcome,
+                game_outcome,
+                req.outcome_source.as_deref(),
+                frame_outcome,
+                frame_source,
+                false,
+            ),
         });
     }
 
@@ -870,13 +886,14 @@ pub(crate) async fn handle_capture(
             }
             let split = staged.split;
             outcome = staged.outcome;
-            let mut outcome_source = if outcome == game_outcome && game_outcome.is_decided() {
-                req.outcome_source.clone()
-            } else if outcome == frame_outcome && frame_outcome.is_decided() {
-                frame_source.map(str::to_string)
-            } else {
-                None
-            };
+            let mut outcome_source = outcome_source_for_report(
+                outcome,
+                game_outcome,
+                req.outcome_source.as_deref(),
+                frame_outcome,
+                frame_source,
+                split,
+            );
             outcome_label = outcome.to_string();
             parsed.outcome = outcome_label.clone();
             parsed.outcome_source = outcome_source.clone();
@@ -1091,8 +1108,10 @@ pub(crate) async fn handle_capture(
                     board,
                     pack_hero.as_deref(),
                 );
-                if let Some(source) =
-                    source_from_result_evidence(&req.result_evidence, &parsed.outcome)
+                if parsed.outcome_source.as_deref()
+                    != Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL)
+                    && let Some(source) =
+                        source_from_result_evidence(&req.result_evidence, &parsed.outcome)
                 {
                     parsed.outcome_source = Some(source);
                 }
@@ -1428,7 +1447,14 @@ pub(crate) async fn handle_capture(
                 map_replaces_text_fallback: false,
                 rejoin_carry: None,
                 finished_game_tab: None,
-                outcome_source: None,
+                outcome_source: outcome_source_for_report(
+                    outcome,
+                    game_outcome,
+                    req.outcome_source.as_deref(),
+                    frame_outcome,
+                    frame_source,
+                    false,
+                ),
             })
         }
     }

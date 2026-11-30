@@ -382,6 +382,7 @@ fn split_session_does_not_inherit_post_match_grace() {
     let opened = session_opened_by_split(
         "fresh".into(),
         detect::MatchOutcome::Unknown,
+        None,
         HeroAuthState::default(),
         false,
         None,
@@ -413,6 +414,7 @@ fn gap_split_keeps_the_frame_outcome_on_the_new_session() {
     let defeat = session_opened_by_split(
         "gap".into(),
         detect::MatchOutcome::Defeat,
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
         HeroAuthState::default(),
         false,
         None,
@@ -420,10 +422,15 @@ fn gap_split_keeps_the_frame_outcome_on_the_new_session() {
         Instant::now(),
     );
     assert_eq!(defeat.outcome, detect::MatchOutcome::Defeat);
+    assert_eq!(
+        defeat.outcome_source.as_deref(),
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE)
+    );
     assert!(defeat.outcome_recorded_at.is_some());
     let reset = session_opened_by_split(
         "reset".into(),
         detect::MatchOutcome::Unknown,
+        None,
         HeroAuthState {
             career_ever_ok: true,
             accepted_hero: Some("Zenyatta".into()),
@@ -443,6 +450,7 @@ fn gap_split_keeps_the_frame_outcome_on_the_new_session() {
     let seeded = session_opened_by_split(
         "seeded".into(),
         detect::MatchOutcome::Unknown,
+        None,
         HeroAuthState {
             career_ever_ok: true,
             accepted_hero: Some("Wrecking Ball".into()),
@@ -806,7 +814,11 @@ fn a_suspend_resume_keeps_the_debounce() {
     persist_active_game(dir.path(), Some(&g));
     let mut st = startup_session(dir.path());
     st.last_game_open = None;
-    st.pending_outcome = Some((detect::MatchOutcome::Victory, Instant::now()));
+    st.pending_outcome = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Victory,
+        seen_at: Instant::now(),
+        source: None,
+    });
     resume_after_suspend(&mut st, dir.path());
     assert!(
         st.pending_outcome.is_none(),

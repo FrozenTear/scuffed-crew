@@ -366,7 +366,11 @@ async fn a_word_with_no_open_game_still_notes_the_streak() {
     night.advance(Duration::from_secs(4));
     night.word_tick(detect::MatchOutcome::Victory, None).await;
     assert_eq!(
-        night.st.pending_outcome.map(|(outcome, _)| outcome),
+        night
+            .st
+            .pending_outcome
+            .as_ref()
+            .map(|pending| pending.outcome),
         Some(detect::MatchOutcome::Victory)
     );
     assert_eq!(
