@@ -262,13 +262,14 @@ pub(crate) async fn handle_capture(
                 let own_seeds = own_seeds.clone();
                 let names = names.clone();
                 async move {
-                    // Focus gate, per attempt: no grab while another window
-                    // is focused (an Alt+Tab press included).
                     if daemon::focus::tab_skip(Instant::now()).await {
                         return Ok(FrameAnalysisOutcome::NotFocused);
                     }
                     let grabbed = grab_tab_attempt(backend, capture_output, attempt).await;
                     let img = match grabbed {
+                        Ok(captured) if daemon::focus::skip_fallback(captured.stream.is_some()) => {
+                            return Ok(FrameAnalysisOutcome::NotFocused);
+                        }
                         Ok(captured) => captured.image,
                         Err(err) if capture::is_stream_miss(&err.to_string()) => {
                             return Ok(FrameAnalysisOutcome::StreamMiss);

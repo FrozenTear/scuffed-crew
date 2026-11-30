@@ -125,6 +125,14 @@ pub fn focus_follows_window(
     share_source(mode) == ShareSource::Window && window_stream && !monitor_fallback
 }
 
+/// Whether this frame is read when another window is focused. Decided from
+/// the frame after the grab: a window-stream frame is read, and a
+/// full-screen fallback is gated like a screen share. The notice from
+/// before the grab does not count, because the grab is what sets it.
+pub fn focus_reads_frame(window_mode: bool, from_stream: bool, other_focused: bool) -> bool {
+    !other_focused || (window_mode && from_stream)
+}
+
 /// A window-mode notice that means frames are the whole monitor.
 pub fn monitor_fallback_notice(notice: &str) -> bool {
     notice.contains("capturing the full screen")
@@ -712,6 +720,29 @@ mod tests {
         assert!(monitor_fallback_notice(WINDOW_FALLBACK_NOTICE));
         assert!(!monitor_fallback_notice("The shared window is 2560x1440."));
         assert!(!monitor_fallback_notice(WINDOW_ROUTE_PAUSED));
+    }
+
+    #[test]
+    fn the_first_fallback_frame_is_gated_like_a_screen_share() {
+        // The focus check runs before the grab, while the notice is still
+        // empty, so the old exception would read this frame.
+        assert!(focus_follows_window(CaptureMode::Window, true, false));
+        let fallback = focus_reads_frame(true, false, true);
+        let screen = focus_reads_frame(false, false, true);
+        assert!(!fallback, "the screenshot is not the window stream");
+        assert_eq!(fallback, screen, "gated like a screen share");
+        assert!(
+            !focus_reads_frame(false, true, true),
+            "a screen stream pauses"
+        );
+        assert!(
+            focus_reads_frame(true, true, true),
+            "the window stream still reads"
+        );
+        assert!(
+            focus_reads_frame(true, false, false),
+            "Overwatch focused reads"
+        );
     }
 
     #[test]

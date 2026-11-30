@@ -251,6 +251,9 @@ pub(crate) struct FocusGuard {
     /// A read still running (a hung source): the next check does not start
     /// another one and counts as unreadable.
     in_flight: Arc<std::sync::atomic::AtomicBool>,
+    /// The last completed read, before the window-share exception. A
+    /// fallback frame uses this after the grab.
+    raw_pause: std::sync::atomic::AtomicBool,
     data_dir: Option<std::path::PathBuf>,
 }
 
@@ -266,6 +269,7 @@ impl FocusGuard {
             source: source.filter(|_| on),
             gate: std::sync::Mutex::new(FocusGate::new(on)),
             in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            raw_pause: std::sync::atomic::AtomicBool::new(false),
             data_dir,
         }
     }
@@ -307,6 +311,7 @@ impl FocusGuard {
         if !self.on {
             // The gate is off, so this process will not see the window.
             // Window capture then opens on the game process instead of waiting.
+            self.note_raw(false);
             stat_tracker::capture::note_overwatch_window(false, false, false);
             return GateDecision::Read;
         }
@@ -327,6 +332,9 @@ impl FocusGuard {
             matches!(&read, FocusRead::Window(ids) if ids.iter().any(|id| matches_overwatch(id)));
         let unreadable = matches!(read, FocusRead::Unreadable(_));
         stat_tracker::capture::note_overwatch_window(self.source.is_some(), focused, unreadable);
+        // Kept before the exception rewrites it. The grab has not run yet,
+        // so a fallback frame decides again from this.
+        self.note_raw(raw.decision == GateDecision::Pause);
         let applied = verdict_for_share(raw, follows_window, before);
         if applied.status != raw.status {
             gate.set_status(applied.status);
@@ -344,6 +352,36 @@ impl FocusGuard {
             stat_tracker::ocr_status::publish_focus_gate(dir, applied.status);
         }
         applied.decision
+    }
+
+    fn note_raw(&self, pause: bool) {
+        self.raw_pause
+            .store(pause, std::sync::atomic::Ordering::Release);
+    }
+
+    /// After the grab. A frame that did not come from the window stream is
+    /// paused when another window is focused, the same as a screen share.
+    /// The pre-grab exception does not apply to it.
+    pub(crate) fn pauses_non_stream(&self, from_stream: bool, window_mode: bool) -> bool {
+        let other = self.raw_pause.load(std::sync::atomic::Ordering::Acquire);
+        if stat_tracker::capture::focus_reads_frame(window_mode, from_stream, other) {
+            return false;
+        }
+        self.show_pause();
+        true
+    }
+
+    /// Publish not focused, so a fallback frame shows the same pause as a
+    /// screen share. The pre-grab exception had hidden that status.
+    fn show_pause(&self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|err| err.into_inner());
+        if gate.status() == FocusGateStatus::NotFocused {
+            return;
+        }
+        gate.set_status(FocusGateStatus::NotFocused);
+        if let Some(dir) = &self.data_dir {
+            stat_tracker::ocr_status::publish_focus_gate(dir, FocusGateStatus::NotFocused);
+        }
     }
 
     /// One read, or `None` while another read is still running.
@@ -562,6 +600,16 @@ pub(crate) async fn poll_skip_with(
 /// attempt is skipped (another window is focused).
 pub(crate) async fn tab_skip(now: Instant) -> bool {
     check(now).await == GateDecision::Pause
+}
+
+/// After the grab. True when this frame is a full-screen fallback (or any
+/// frame that did not come from the window stream) and another window is
+/// focused, so the read is skipped like a screen share.
+pub(crate) fn skip_fallback(from_stream: bool) -> bool {
+    let Some(guard) = GUARD.get() else {
+        return false;
+    };
+    guard.pauses_non_stream(from_stream, stat_tracker::capture::window_capture_on())
 }
 
 /// The poll arm's pause, given the focus `decision` for this tick. True

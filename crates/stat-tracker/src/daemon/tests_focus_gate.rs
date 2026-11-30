@@ -401,6 +401,48 @@ async fn a_window_share_keeps_reading_when_another_window_is_focused() {
 }
 
 #[tokio::test]
+async fn the_first_fallback_frame_is_gated_like_a_screen_share() {
+    let guard = FocusGuard::new(true, Some(FakeSource::new(window("Alacritty"))), None);
+    // Before the grab the window exception says read. The notice is not set.
+    assert_eq!(
+        guard.check_for(Instant::now(), true).await,
+        GateDecision::Read
+    );
+    assert_ne!(guard.status(), FocusGateStatus::NotFocused);
+    // The grab then returns a screenshot. That frame pauses.
+    assert!(guard.pauses_non_stream(false, true));
+    assert_eq!(guard.status(), FocusGateStatus::NotFocused);
+    // A frame from the window stream still reads.
+    assert!(!guard.pauses_non_stream(true, true));
+    let screen = FocusGuard::new(true, Some(FakeSource::new(window("Alacritty"))), None);
+    assert_eq!(
+        screen.check_for(Instant::now(), false).await,
+        GateDecision::Pause
+    );
+    assert!(screen.pauses_non_stream(false, false));
+    assert!(
+        screen.pauses_non_stream(true, false),
+        "a screen stream pauses"
+    );
+}
+
+#[test]
+fn the_fallback_is_regated_after_the_grab() {
+    let poll = include_str!("event_loop.rs");
+    let grab_at = poll.find("capture::poll_grab(").expect("poll grab");
+    let again = poll[grab_at..]
+        .find("skip_fallback(")
+        .expect("re-gate after the grab");
+    assert!(again > 0);
+    let tab = include_str!("tab/grab.rs");
+    let attempt = tab.find("grab_tab_attempt(backend").expect("tab grab");
+    assert!(
+        tab[attempt..].contains("skip_fallback("),
+        "a tab fallback is gated after the grab"
+    );
+}
+
+#[tokio::test]
 async fn a_screen_share_still_pauses_when_another_window_is_focused() {
     let dir = tempfile::tempdir().unwrap();
     let source = FakeSource::new(window("Alacritty"));

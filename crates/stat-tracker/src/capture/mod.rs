@@ -154,7 +154,9 @@ pub fn window_capture_on() -> bool {
     state::prefs().mode.is_window()
 }
 
-pub use stream::{focus_follows_window, monitor_fallback_notice, selected_output_log};
+pub use stream::{
+    focus_follows_window, focus_reads_frame, monitor_fallback_notice, selected_output_log,
+};
 
 /// The running share is a window stream, so the focus gate follows that
 /// window. False for a screen share, and false when window mode has fallen
