@@ -741,8 +741,18 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     .padding(Padding::from([9, 18]))
     .style(with_ring(theme::ghost_btn(), !confirm.on_action))
     .on_press(Message::Pill(Msg::Keep));
-    let go = button(text(action).size(SIZE_BODY).font(FONT_SEMIBOLD).color(TEXT))
-        .padding(Padding::from([9, 18]));
+    let go_ink = if confirm.verb == DaemonVerb::Stop {
+        TEXT
+    } else {
+        theme::ON_ACCENT
+    };
+    let go = button(
+        text(action)
+            .size(SIZE_BODY)
+            .font(FONT_SEMIBOLD)
+            .color(go_ink),
+    )
+    .padding(Padding::from([9, 18]));
     let go = if confirm.verb == DaemonVerb::Stop {
         go.style(with_ring(theme::danger_btn(true), confirm.on_action))
     } else {

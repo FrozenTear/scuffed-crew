@@ -64,7 +64,8 @@ pub fn day_part<Tz: TimeZone>(start: DateTime<Tz>) -> (NaiveDate, String) {
 /// Session title and summary, in `tz`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionHead {
-    /// "Sunday night · Oct 18, 23:31 to 00:52".
+    /// "Sunday night · Oct 18, 23:31 to 00:52". One moment drops the
+    /// repeated clock: "Monday afternoon · Oct 19, 14:40".
     pub title: String,
     /// "5 games · 4-1 · 1 h 21 min".
     pub summary: String,
@@ -102,12 +103,15 @@ where
     let a = first.with_timezone(tz);
     let b = last.with_timezone(tz);
     let (day, part) = day_part(a.clone());
-    let title = format!(
-        "{part} · {}, {} to {}",
-        day.format("%b %-d"),
-        a.format("%H:%M"),
-        b.format("%H:%M"),
-    );
+    let date = day.format("%b %-d");
+    let start_clock = a.format("%H:%M").to_string();
+    let end_clock = b.format("%H:%M").to_string();
+    // "02:40 to 02:40" is one moment. Name it once.
+    let title = if start_clock == end_clock {
+        format!("{part} · {date}, {start_clock}")
+    } else {
+        format!("{part} · {date}, {start_clock} to {end_clock}")
+    };
     let count = |o: Outcome| games.iter().filter(|g| g.outcome == o).count();
     let (wins, losses, draws) = (
         count(Outcome::Win),
@@ -131,7 +135,10 @@ where
     if undecided > 0 {
         parts.push(format!("{undecided} undecided"));
     }
-    parts.push(duration_label((last - first).num_minutes()));
+    let minutes = (last - first).num_minutes();
+    if minutes > 0 {
+        parts.push(duration_label(minutes));
+    }
     if shown < games.len() {
         parts.push(format!("{shown} shown"));
     }
@@ -288,5 +295,25 @@ mod tests {
         let head = session_head_in(&groups[0], 2, None, &utc());
         assert_eq!(head.title, "Sunday evening · Oct 18, 20:00 to 20:50");
         assert_eq!(head.summary, "2 games · 1-1 · 50 min");
+    }
+
+    /// A one-game sitting is one moment: "Oct 19, 14:40", not
+    /// "14:40 to 14:40", and the summary leaves out "0 min".
+    #[test]
+    fn a_one_game_session_names_one_time_and_drops_zero_minutes() {
+        let afternoon = [game(Outcome::Win, "2026-10-19T14:40:00Z", &[])];
+        let refs: Vec<&Game> = afternoon.iter().collect();
+        let head = session_head_in(&refs, 1, None, &utc());
+        assert_eq!(head.title, "Monday afternoon · Oct 19, 14:40");
+        assert_eq!(head.summary, "1 game · 1-0");
+        assert!(!head.title.contains(" to "), "{}", head.title);
+        assert!(!head.summary.contains("min"), "{}", head.summary);
+
+        let night = [game(Outcome::Unknown, "2026-10-19T02:40:00Z", &[])];
+        let refs: Vec<&Game> = night.iter().collect();
+        let head = session_head_in(&refs, 1, None, &utc());
+        assert_eq!(head.title, "Sunday night · Oct 18, 02:40");
+        assert_eq!(head.summary, "1 game · 0-0 · 1 undecided");
+        assert!(!head.summary.contains("0 min"), "{}", head.summary);
     }
 }

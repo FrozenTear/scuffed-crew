@@ -1313,9 +1313,14 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
 
     if !demo {
         let label = capture_shared::capture_button_label(app.backend.is_some(), app.capturing);
-        let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT))
-            .padding(Padding::from([8, 16]))
-            .style(theme::chip(true));
+        let mut btn = button(
+            text(label)
+                .size(SIZE_META)
+                .font(FONT_SEMIBOLD)
+                .color(theme::ON_ACCENT),
+        )
+        .padding(Padding::from([8, 16]))
+        .style(theme::chip(true));
         if capture_shared::can_capture(app) {
             btn = btn.on_press(Message::CaptureNow);
         }

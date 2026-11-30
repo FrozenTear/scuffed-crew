@@ -425,7 +425,7 @@ pub fn bar<'a>() -> Element<'a, Message> {
             text(restart_label)
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT)
+                .color(theme::ON_ACCENT)
         )
         .padding(Padding::from([4, 10]))
         .style(theme::chip(true))

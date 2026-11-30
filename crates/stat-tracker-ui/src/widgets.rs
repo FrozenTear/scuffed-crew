@@ -91,7 +91,11 @@ pub fn sidebar(current: Screen) -> Element<'static, Message> {
                 text(screen.label())
                     .size(SIZE_BODY)
                     .font(FONT_SEMIBOLD)
-                    .color(if screen == current { TEXT } else { TEXT_2 }),
+                    .color(if screen == current {
+                        theme::ON_ACCENT
+                    } else {
+                        TEXT_2
+                    }),
             )
             .padding(Padding::from([10, 14]))
             .width(Fill)
@@ -193,7 +197,7 @@ fn segment_chip(
         text(label)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if selected { TEXT } else { TEXT_2 }),
+            .color(if selected { theme::ON_ACCENT } else { TEXT_2 }),
     )
     .padding(Padding::from([5, 12]))
     .style(theme::filter_segment(accent, selected))
@@ -306,7 +310,7 @@ pub fn toast_bar(msg: &str, action: Option<Message>) -> Element<'static, Message
                 text("Send this fix to help training")
                     .size(SIZE_META)
                     .font(FONT_SEMIBOLD)
-                    .color(TEXT),
+                    .color(theme::ON_ACCENT),
             )
             .padding(Padding::from([4, 10]))
             .style(theme::chip(true))
@@ -695,7 +699,7 @@ pub fn filter_chip(label: String, selected: bool, msg: Message) -> Element<'stat
         text(label)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if selected { TEXT } else { TEXT_2 }),
+            .color(if selected { theme::ON_ACCENT } else { TEXT_2 }),
     )
     .padding(Padding::from([6, 14]))
     .style(theme::chip(selected))
@@ -962,7 +966,7 @@ pub(crate) fn edit_form<'a>(form: &'a EditForm, _sid: &str) -> Element<'a, Messa
             text("Save corrections")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))

@@ -1612,9 +1612,15 @@ pub fn banner<'a>(
 
     let mut actions = row![].spacing(8);
     if let Some((label, on_press)) = model.primary {
-        let mut update_btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT))
-            .padding(Padding::from([8, 16]))
-            .style(theme::chip(on_press.is_some()));
+        let filled = on_press.is_some();
+        let mut update_btn = button(
+            text(label)
+                .size(SIZE_META)
+                .font(FONT_SEMIBOLD)
+                .color(if filled { theme::ON_ACCENT } else { TEXT }),
+        )
+        .padding(Padding::from([8, 16]))
+        .style(theme::chip(filled));
         if let Some(message) = on_press {
             update_btn = update_btn.on_press(message);
         }

@@ -124,16 +124,19 @@ fn session_card(
 ) -> Element<'static, Message> {
     let settled = crate::overview_page::settled_of(group.games.iter(), live);
     let title = session_title(group, &settled);
+    let mut heading = Row::new()
+        .align_y(Alignment::Center)
+        .push(text(title).size(20).font(FONT_BOLD).color(TEXT));
+    if shows_session_form(settled.len()) {
+        heading = heading.push(space().width(24)).push(
+            // Oldest first, leaving out the game being played.
+            sparkline(settled.iter().rev().copied()),
+        );
+    }
     panel(
         column![
             widgets::label_text(&session_label(group, now)),
-            row![
-                text(title).size(20).font(FONT_BOLD).color(TEXT),
-                space().width(24),
-                // Oldest first, leaving out the game being played.
-                sparkline(settled.iter().rev().copied()),
-            ]
-            .align_y(Alignment::Center),
+            heading,
             text(since_line(group))
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
@@ -143,6 +146,12 @@ fn session_card(
         .into(),
     )
     .into()
+}
+
+/// A one-mark strip reads as a stray dot after the record. Show it from
+/// two games.
+fn shows_session_form(games: usize) -> bool {
+    games >= 2
 }
 
 /// "4-1", draws as "3-3-1", then "· 1 undecided" (no rate).
@@ -505,6 +514,13 @@ mod tests {
     fn the_empty_column_says_first_run_only_before_any_game() {
         assert_eq!(empty_text(true), EMPTY);
         assert_eq!(empty_text(false), EMPTY_FILTERED);
+    }
+
+    #[test]
+    fn a_one_game_session_hides_the_form_strip() {
+        assert!(!shows_session_form(0));
+        assert!(!shows_session_form(1));
+        assert!(shows_session_form(2));
     }
 
     #[test]
