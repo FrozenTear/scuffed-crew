@@ -5,13 +5,13 @@
 //! them, so a fix to one shows on both.
 
 use iced::Element;
-use iced::widget::{Column, text};
+use iced::widget::{Column, checkbox, column, text};
 use stat_tracker::capture::CaptureBackend;
 use stat_tracker::config::Config;
 
 use crate::app::{Message, TrackerApp};
 use crate::settings::{NoteTone, SessionKind, capture_route_notes, show_kde_direct};
-use crate::theme::{self, FONT_MEDIUM, SIZE_META, TEXT_3};
+use crate::theme::{self, FONT_MEDIUM, SIZE_BODY, SIZE_META, TEXT_3};
 
 /// Under the capture preview.
 pub(crate) const PREVIEW_CAPTION: &str = "What the tracker sees. The scoreboard should be visible.";
@@ -105,6 +105,70 @@ pub(crate) fn push_route_notes<'a>(
         );
     }
     body
+}
+
+/// Overwatch window and Full-screen fallback on the classic Capture card.
+/// The same saved values as the 0.6 page, so both layouts match capture.
+pub(crate) fn classic_window_toggles(app: &TrackerApp, demo: bool) -> Element<'static, Message> {
+    let controls = stat_tracker::capture::window_controls(
+        crate::settings_model::stream_rows_apply(
+            &app.desktop,
+            app.session,
+            app.saved_config.capture_route,
+            app.outside_var(stat_tracker::config::CAPTURE_ENV)
+                .as_deref(),
+        ),
+        app.saved_config.capture_mode.is_window(),
+        app.saved_config.window_fullscreen_fallback,
+    );
+    let window_hint = if controls.no_stream {
+        "This capture method has no window stream. On, capture pauses unless Full-screen fallback is on."
+    } else {
+        "Asks the desktop to share the Overwatch window. Read the next time the tracker starts."
+    };
+    let fallback_hint = if controls.fallback_enabled {
+        "Off pauses. On captures the full screen only where a screenshot beside a share is already safe."
+    } else {
+        "Turn on Overwatch window first. This stays off."
+    };
+    let mut window = checkbox(controls.window_on)
+        .label("Overwatch window")
+        .size(16)
+        .text_size(SIZE_BODY)
+        .style(crate::form_widgets::checkbox_style);
+    if !demo && controls.window_enabled {
+        window = window.on_toggle(|on| {
+            Message::SettingsPage(crate::settings_update::Msg::Edit(
+                crate::settings_model::ConfigEdit::CaptureWindow(on),
+            ))
+        });
+    }
+    let mut fallback = checkbox(controls.fallback_on)
+        .label("Full-screen fallback")
+        .size(16)
+        .text_size(SIZE_BODY)
+        .style(crate::form_widgets::checkbox_style);
+    if !demo && controls.fallback_enabled {
+        fallback = fallback.on_toggle(|on| {
+            Message::SettingsPage(crate::settings_update::Msg::Edit(
+                crate::settings_model::ConfigEdit::WindowFullscreenFallback(on),
+            ))
+        });
+    }
+    column![
+        window,
+        text(window_hint)
+            .size(SIZE_META)
+            .font(FONT_MEDIUM)
+            .color(TEXT_3),
+        fallback,
+        text(fallback_hint)
+            .size(SIZE_META)
+            .font(FONT_MEDIUM)
+            .color(TEXT_3),
+    ]
+    .spacing(6)
+    .into()
 }
 
 /// The last capture's error, in red.

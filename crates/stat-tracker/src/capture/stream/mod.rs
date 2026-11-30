@@ -458,7 +458,19 @@ pub async fn capture(
         drop(state);
         return Err(SHARE_CLOSED_UNTIL_GAME.into());
     }
-    if state.live.is_none() && !state.opening {
+    let held_dead = state
+        .live
+        .as_ref()
+        .is_some_and(|live| live.stream.as_ref().is_some_and(|stream| !stream.alive()));
+    let window_mode = super::state::prefs().mode.is_window();
+    // A held session whose stream died is not a reason to skip the gate.
+    // On GNOME that restart was opening the picker after Overwatch exited.
+    if (state.live.is_none() && !state.opening)
+        || window::held_window_restart(window_mode, held_dead)
+    {
+        if window::held_window_restart(window_mode, held_dead) {
+            window::release_held_window();
+        }
         match window::current_ready(super::state::prefs().mode) {
             WindowReady::Open => {
                 if let Some(notice) = window::current_focus_warning(super::state::prefs().mode) {

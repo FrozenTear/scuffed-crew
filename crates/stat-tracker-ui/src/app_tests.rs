@@ -500,6 +500,12 @@ fn the_classic_ocr_notice_replaces_an_idle_health_line_and_follows_a_sync_proble
         super::health_with_ocr_notice(idle, Some(declined)),
         declined
     );
+    let route = format!("KDE direct capture is not available. {declined}");
+    assert_eq!(
+        super::health_with_ocr_notice(declined.into(), Some(&route)),
+        route,
+        "a route notice that already contains the decline is not shown twice"
+    );
     assert!(!declined.contains('\u{2014}'));
 }
 

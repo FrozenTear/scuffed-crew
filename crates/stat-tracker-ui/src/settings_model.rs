@@ -8,7 +8,6 @@
 //! a tracker restart ([`changes_waiting`]) against one list of keys only
 //! this app reads ([`APP_ONLY_KEYS`]). Nothing here draws.
 
-use stat_tracker::capture::CaptureBackend;
 use stat_tracker::config::{
     CaptureMode, CaptureRoute, Config, PauseOverride, SCREENCAST_MAX_FPS_DEFAULT,
     SCREENCAST_MAX_FPS_MAX, SCREENCAST_MAX_FPS_MIN, ocr_threads_override,
@@ -866,25 +865,21 @@ pub fn monitor_phrase(chosen: &str, outputs: &[String]) -> String {
 }
 
 /// Whether the screen stream rows do anything here. `STAT_TRACKER_CAPTURE`
-/// wins, then the backend the tracker chose, then the saved route.
-/// Never on X11. A window stream exists only for the portal screen stream.
+/// wins, then the saved route. The app's own detect at startup does not
+/// outrank that route: a method change is what the tracker uses after it
+/// restarts. Never on X11. A window stream exists only for the portal
+/// screen stream.
 pub fn stream_rows_apply(
     desktop: &str,
     session: SessionKind,
     route: CaptureRoute,
     capture_env: Option<&str>,
-    backend: Option<CaptureBackend>,
 ) -> bool {
     if session == SessionKind::X11 {
         return false;
     }
     if let Some(raw) = capture_env.map(str::trim).filter(|s| !s.is_empty()) {
         return stat_tracker::capture::env_selects_stream(raw);
-    }
-    if let Some(backend) = backend
-        && backend != CaptureBackend::Portal
-    {
-        return false;
     }
     match route {
         CaptureRoute::Screencast => true,

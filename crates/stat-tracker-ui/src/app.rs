@@ -2682,22 +2682,24 @@ pub use crate::hero_pack_hint::hero_pack_hint;
 const HEALTH_READY: &str = "Ready";
 const HEALTH_WAITING: &str = "Waiting for a capture";
 
-/// Tracker health with one more notice. Idle lines are replaced. A notice
-/// already in the line is not repeated. Anything else starts a new line.
 fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    match notice.map(str::trim).filter(|notice| !notice.is_empty()) {
-        None => base,
-        Some(notice) if base.contains(notice) => base,
-        Some(notice) if base == HEALTH_READY || base == HEALTH_WAITING => notice.to_string(),
-        Some(notice) => format!("{base}\n{notice}"),
+    let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) else {
+        return base;
+    };
+    if base.contains(notice) {
+        return base;
     }
+    let idle = base == HEALTH_READY || base == HEALTH_WAITING;
+    if !idle && notice.contains(base.as_str()) {
+        return notice.to_string();
+    }
+    if idle {
+        return notice.to_string();
+    }
+    format!("{base}\n{notice}")
 }
 
-/// A pid that is already gone, or that is not the tracker, is not a running
-/// tracker. Killing it was refused on purpose. Uninstall can continue.
-/// `disable --now` inside [`crate::uninstall::apply`] stops a unit systemd
-/// restarted after the old pid exited. `apply` then refuses to delete files
-/// if a tracker process is still alive.
+/// A dead pid is not a running tracker. Uninstall can continue.
 async fn uninstall_from_app(
     req: crate::uninstall::UninstallRequest,
 ) -> Result<crate::uninstall::UninstallReport, String> {
@@ -2841,11 +2843,8 @@ fn health_status_for(
             return status.to_string();
         }
     }
-    if data_dir.join("live_snapshot.json").exists() || !games.is_empty() {
-        HEALTH_READY.into()
-    } else {
-        HEALTH_WAITING.into()
-    }
+    let ready = data_dir.join("live_snapshot.json").exists() || !games.is_empty();
+    if ready { HEALTH_READY } else { HEALTH_WAITING }.into()
 }
 
 #[cfg(test)]

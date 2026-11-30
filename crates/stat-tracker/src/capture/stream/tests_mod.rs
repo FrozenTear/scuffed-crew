@@ -165,16 +165,21 @@ fn a_cancel_is_not_retried_and_kde_does_not_screenshot_a_late_tab() {
         FRESH_MISS_LIMIT
     ));
     let mut reads = 0u32;
-    assert!(!share_close_due(false, true, false, || {
+    assert!(!share_close_due(false, true, false, false, || {
         reads += 1;
         true
     }));
     assert_eq!(reads, 0);
-    assert!(share_close_due(true, true, false, || {
+    assert!(share_close_due(true, true, false, false, || {
         reads += 1;
         true
     }));
     assert_eq!(reads, 1);
+    assert!(
+        share_close_due(true, true, false, true, || false),
+        "a window share closes at game stop with no token"
+    );
+    assert!(!share_close_due(true, true, false, false, || false));
     let now = Instant::now();
     assert!(portal_warn_due(None, now, START_BACKOFF));
     assert!(!portal_warn_due(Some(now), now, START_BACKOFF));
@@ -1247,6 +1252,11 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
         body.contains("release_live("),
         "capture must drop the PipeWire thread off the session lock"
     );
+    assert!(
+        body.contains("|| window::held_window_restart("),
+        "a dead held window session must run the same gate as a fresh open"
+    );
+    assert!(body.contains("window::release_held_window()"));
     assert!(body.contains("had_token"));
     assert!(body.contains("clear_portal_warn()"));
     assert!(

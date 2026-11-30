@@ -43,7 +43,7 @@ const WINDOW_CAPTURE_HELP: &str = "Asks the desktop to share the Overwatch windo
 
 const WINDOW_NO_STREAM: &str = "This capture method has no window stream. On, capture pauses unless Full-screen fallback is on, and the app says so.";
 
-const WINDOW_FALLBACK_HELP: &str = "Off by default. Off pauses capture and says so, and the full screen is not recorded. On captures the whole screen and says so, except on a KDE screen stream, where a screenshot beside the share stays paused. On wayshot, X11, KDE direct and the screenshot portal this switch is what capture does. One late frame on a live window stream is tried again and does not switch to the full screen.";
+const WINDOW_FALLBACK_HELP: &str = "Off by default. Off pauses capture and says so, and the full screen is not recorded. On captures the whole screen only where a screenshot beside a share is already safe (niri and other wlroots desktops). A KDE screen stream, GNOME Automatic, and a desktop the tracker does not recognise stay paused. On wayshot, X11, KDE direct and the screenshot portal this switch is what capture does. One late frame on a live window stream is tried again and does not switch to the full screen.";
 /// Help under Monitor.
 const MONITOR_HELP: &str = "The outputs the tracker can see.";
 /// Help under the Report pictures row.
@@ -495,7 +495,6 @@ fn streams_here(app: &TrackerApp) -> bool {
         app.session,
         app.saved_config.capture_route,
         app.outside_var(CAPTURE_ENV).as_deref(),
-        app.backend,
     )
 }
 
@@ -787,6 +786,8 @@ mod tests {
         assert!(WINDOW_NO_STREAM.contains("no window stream"));
         assert!(WINDOW_NO_STREAM.contains("pauses"));
         assert!(WINDOW_FALLBACK_HELP.contains("KDE screen stream"));
+        assert!(WINDOW_FALLBACK_HELP.contains("GNOME Automatic"));
+        assert!(WINDOW_FALLBACK_HELP.contains("does not recognise"));
         assert!(WINDOW_FALLBACK_HELP.contains("wayshot"));
         assert!(WINDOW_FALLBACK_HELP.contains("tried again"));
         assert!(WINDOW_FALLBACK_HELP.contains("does not switch to the full screen"));

@@ -291,7 +291,7 @@ rate.
 | `capture_output` | Display/output name to capture (`--list-outputs`) |
 | `capture_route` | `auto` (default), `screencast`, `screenshot`, or `kwin` (KDE direct). See below. A non-empty `STAT_TRACKER_CAPTURE` wins over this |
 | `capture_mode` | `screen` (default, also when missing) or `window`. `window` asks the portal to share the Overwatch window (`SourceType` window, persist mode 2) instead of a monitor. Each mode keeps its own restore token. The choice is remembered. Not written while `screen`. Read when the tracker starts |
-| `window_fullscreen_fallback` | Off by default and not written while off. Only matters when `capture_mode` is `window`. On: if the window share stops, the tracker captures the full screen and says so until the window share works. Off: that failure pauses capture and says so, and the full screen is not recorded |
+| `window_fullscreen_fallback` | Off by default and not written while off. Only matters when `capture_mode` is `window`. Off: a failed window share, or a method with no window stream, pauses capture and says so, and the full screen is not recorded. On: the tracker captures the full screen and says so only where a screenshot beside a share is already safe (niri and other wlroots desktops). A KDE screen stream, GNOME Automatic, and a desktop the tracker does not recognise stay paused. On wayshot, X11, KDE direct and the screenshot portal there is no window stream, so this switch is what capture does |
 | `debug_portal_frames` | Off by default. Saves up to four Tab pairs under `{data_dir}/debug/portal-compare/` (`0001-stream.png` and `0001-screenshot.png`). Also `STAT_TRACKER_DEBUG_PORTAL_FRAMES=1`, which is not written to this file. The pictures stay on this machine and are not uploaded. Leave it off while a voice app is sharing the screen: the screenshot half can hit the KWin cursor crash |
 | `data_dir` | Store/log/debug location (default `~/.local/share/scuffed-stat-tracker`). Must be absolute. Required in the file: a `config.toml` without it does not load, and the default applies only when there is no file. `~` is not expanded, so write the full path. The systemd unit can write this path, the config dir, and the session runtime dir; a custom directory gets a drop-in at install (see below) |
 | `auto_detect.*` | Poll-based match start/end detection (interval, cooldown). `poll_interval_secs` is whole seconds; 4 means automatic (1.5 s with the new reader, 4 s otherwise). `poll_interval_ms`, when set, overrides that (500 to 10000). It is not written unless you set it |
@@ -337,11 +337,12 @@ are asked to allow that share once. The permission is remembered in
 again after a reboot. Window capture (`capture_mode = "window"`) keeps its
 own permission in `screencast-restore-token-window`, so a rejected window
 token does not wipe the monitor token. Full-screen fallback is off by
-default. On a KDE screen stream it never captures the full screen, because
-a screenshot beside the share is refused and capture stays paused. On
-wayshot, X11, KDE direct and the screenshot portal there is no window
-stream: window mode pauses, or captures the full screen when the fallback
-is on, and says which. Settings → Stored data → Delete all local match data
+default. It captures the full screen only where a screenshot beside a
+share is already safe (niri and other wlroots desktops). A KDE screen
+stream, GNOME Automatic, and a desktop the tracker does not recognise
+stay paused. On wayshot, X11, KDE direct and the screenshot portal there
+is no window stream: window mode pauses, or captures the full screen when
+the fallback is on, and says which. Settings → Stored data → Delete all local match data
 removes both files (and their `.tmp` files), so the next share asks again.
 The compositor is offered a variable framerate with a cap of
 `screencast_max_fps` frames per second (4 when that key is unset).

@@ -451,12 +451,15 @@ pub fn share_close_due(
     stream_route: bool,
     was_running: bool,
     running: bool,
+    window_mode: bool,
     restorable: impl FnOnce() -> bool,
 ) -> bool {
     if !should_close_share(stream_route, was_running, running, true) {
         return false;
     }
-    restorable()
+    // A window share with no token stays up, and the next game restarts it
+    // before the window exists. Close it when Overwatch exits either way.
+    window_mode || restorable()
 }
 
 /// Capture now on KDE must not open the screenshot portal while the daemon

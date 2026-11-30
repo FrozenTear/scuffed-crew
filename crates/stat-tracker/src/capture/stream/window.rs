@@ -53,9 +53,9 @@ pub const WINDOW_ROUTE_PAUSED: &str = "Window capture is on, but this capture me
 /// Window mode on a backend that has no window stream, fallback on.
 pub const WINDOW_ROUTE_FALLBACK: &str = "Window capture is on, but this capture method has no window stream. The tracker is capturing the full screen.";
 
-/// Focus reads keep coming back unreadable. The share stays closed.
-/// Capture continues: paused, or the full screen when the member opted in.
-pub const WINDOW_FOCUS_UNREADABLE: &str = "The focused window could not be read, so the window share stays closed until Overwatch is in front. Capture continues.";
+/// Focus could not be read, and the share is still closed. Nothing is
+/// captured during the wait. Not used once the share is open.
+pub const WINDOW_FOCUS_UNREADABLE: &str = "The focused window could not be read, so the window share stays closed. Nothing is captured until Overwatch is in front.";
 
 /// The wait ran out on unreadable focus, fallback off. The picker was not opened.
 pub const WINDOW_UNREADABLE_PAUSE: &str = "The focused window could not be read, so the window share was not opened and capture is paused. The full screen is not recorded.";
@@ -64,20 +64,16 @@ pub const WINDOW_UNREADABLE_PAUSE: &str = "The focused window could not be read,
 pub const WINDOW_UNREADABLE_FALLBACK: &str = "The focused window could not be read, so the window share was not opened. The tracker is capturing the full screen.";
 
 /// A declined picker in window mode, fallback off. One sentence.
-pub const WINDOW_DECLINED_PAUSE: &str =
-    "Screen share was declined, so capture is paused. The full screen is not recorded.";
+pub const WINDOW_DECLINED_PAUSE: &str = "Screen share was declined, so capture is paused until Overwatch is restarted. The full screen is not recorded.";
 
 /// A declined picker in window mode, fallback on. Not "Window capture stopped".
-pub const WINDOW_DECLINED_FALLBACK: &str =
-    "Screen share was declined. The tracker is capturing the full screen.";
+pub const WINDOW_DECLINED_FALLBACK: &str = "Screen share was declined. The tracker is capturing the full screen until Overwatch is restarted.";
 
 /// A timed-out picker in window mode, fallback off.
-pub const WINDOW_TIMEOUT_PAUSE: &str =
-    "Screen share permission timed out, so capture is paused. The full screen is not recorded.";
+pub const WINDOW_TIMEOUT_PAUSE: &str = "Screen share permission timed out, so capture is paused until Overwatch is restarted. The full screen is not recorded.";
 
 /// A timed-out picker in window mode, fallback on.
-pub const WINDOW_TIMEOUT_FALLBACK: &str =
-    "Screen share permission timed out. The tracker is capturing the full screen.";
+pub const WINDOW_TIMEOUT_FALLBACK: &str = "Screen share permission timed out. The tracker is capturing the full screen until Overwatch is restarted.";
 
 /// The only size bans, picks and rank read on this branch. Readers are unchanged.
 pub const READER_EXACT_W: u32 = 2560;
@@ -380,30 +376,51 @@ pub fn note_focus(
 
 /// A warning when window mode opens because focus could not be read.
 pub fn focus_open_warning(mode: CaptureMode, watch: WindowWatch) -> Option<&'static str> {
-    if mode.is_window() && watch.unreadable && !watch.seen {
+    // A desktop that cannot name windows does not get this sentence: the
+    // share opens after the wait, so "stays closed" would be wrong.
+    if mode.is_window() && watch.can_observe && watch.unreadable && !watch.seen {
         Some(WINDOW_FOCUS_UNREADABLE)
     } else {
         None
     }
 }
 
+/// A held window session whose stream died. The restart must use the same
+/// gate as a fresh open, not skip it because a session object is still held.
+pub fn held_window_restart(window_mode: bool, held_dead: bool) -> bool {
+    window_mode && held_dead
+}
+
+/// The shared window is gone when focus can no longer name it. Drop the
+/// latch so the gate waits for Overwatch again instead of opening at once.
+pub fn release_unreadable_seen(watch: &mut WindowWatch) {
+    if watch.unreadable {
+        watch.seen = false;
+    }
+}
+
+pub fn release_held_window() {
+    release_unreadable_seen(&mut watch_slot());
+}
+
 pub fn window_ready(mode: CaptureMode, watch: WindowWatch, now: Instant) -> WindowReady {
-    // An unreadable read does not open the picker. On GNOME Wayland every
-    // non-Overwatch read is unreadable, so opening here would ask for a
-    // window before Overwatch has one. The share opens when the Overwatch
-    // window has been seen, or when nothing can name windows (the focus
-    // gate is off, or this desktop has no source). Otherwise the wait runs
-    // out and capture pauses, or takes the opt-in full screen, with a warning.
-    if !mode.is_window() || !watch.can_observe || watch.seen {
+    // The share opens when Overwatch has been seen. A blind desktop (the
+    // focus gate is off, or nothing can name windows) waits the same map
+    // time, then opens, so the picker is not up before the window exists.
+    // An unreadable read never opens the picker: the wait ends in GiveUp.
+    if !mode.is_window() || watch.seen {
         return WindowReady::Open;
     }
     let Some(since) = watch.running_since else {
         return WindowReady::Wait;
     };
-    if now.saturating_duration_since(since) >= WINDOW_MAP_WAIT {
-        WindowReady::GiveUp
+    if now.saturating_duration_since(since) < WINDOW_MAP_WAIT {
+        return WindowReady::Wait;
+    }
+    if !watch.can_observe {
+        WindowReady::Open
     } else {
-        WindowReady::Wait
+        WindowReady::GiveUp
     }
 }
 
@@ -643,9 +660,46 @@ mod tests {
         );
         note_focus(&mut watch, false, false, false);
         assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Wait,
+            "a blind desktop does not open the picker on the first grab"
+        );
+        assert_eq!(
             window_ready(CaptureMode::Window, watch, start + WINDOW_MAP_WAIT),
             WindowReady::Open,
-            "no focus source cannot wait forever"
+            "after the wait a blind desktop opens, because it cannot see the window"
+        );
+    }
+
+    #[test]
+    fn a_dead_held_window_session_uses_the_same_gate() {
+        assert!(!held_window_restart(false, true));
+        assert!(!held_window_restart(true, false));
+        assert!(held_window_restart(true, true));
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        note_game(&mut watch, true, start);
+        note_focus(&mut watch, true, true, false);
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Open
+        );
+        note_focus(&mut watch, true, false, true);
+        release_unreadable_seen(&mut watch);
+        assert!(
+            !watch.seen,
+            "an unreadable read after the stream died forgets the window"
+        );
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Wait,
+            "the restart waits instead of opening the picker"
+        );
+        note_focus(&mut watch, true, true, false);
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Open,
+            "Overwatch in front lets the restart open"
         );
     }
 
@@ -676,8 +730,9 @@ mod tests {
         assert_eq!(
             focus_open_warning(CaptureMode::Window, watch),
             Some(WINDOW_FOCUS_UNREADABLE),
-            "capture continues with a visible warning"
+            "the wait says nothing is captured"
         );
+        assert!(!WINDOW_FOCUS_UNREADABLE.contains("Capture continues"));
         note_focus(&mut watch, true, false, false);
         assert_eq!(
             window_ready(CaptureMode::Window, watch, start),
@@ -691,11 +746,21 @@ mod tests {
             WindowReady::Open,
             "the share opens once Overwatch is in front"
         );
-        note_focus(&mut watch, false, false, true);
+        let mut blind = WindowWatch::default();
+        note_game(&mut blind, true, start);
+        note_focus(&mut blind, false, false, true);
         assert_eq!(
-            window_ready(CaptureMode::Window, watch, start),
-            WindowReady::Open,
-            "no focus source still opens, because waiting cannot end"
+            window_ready(CaptureMode::Window, blind, start),
+            WindowReady::Wait,
+            "no focus source waits out the map time"
+        );
+        assert_eq!(
+            window_ready(CaptureMode::Window, blind, start + WINDOW_MAP_WAIT),
+            WindowReady::Open
+        );
+        assert!(
+            focus_open_warning(CaptureMode::Window, blind).is_none(),
+            "a blind desktop does not say the share stays closed"
         );
     }
 

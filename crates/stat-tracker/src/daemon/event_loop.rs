@@ -272,6 +272,7 @@ pub(crate) async fn run_loop(
                             capture::stream_route_active(),
                             game_was_running,
                             running,
+                            capture::window_capture_on(),
                             || capture::share_restorable(data_dir),
                         ) {
                             capture::close_if_open().await;
@@ -430,6 +431,7 @@ pub(crate) async fn run_loop(
                     capture::stream_route_active(),
                     game_was_running,
                     running,
+                    capture::window_capture_on(),
                     || capture::share_restorable(data_dir),
                 ) {
                     capture::close_if_open().await;
@@ -1004,6 +1006,7 @@ pub(crate) async fn run_loop(
                     capture::stream_route_active(),
                     game_was_running,
                     running,
+                    capture::window_capture_on(),
                     || capture::share_restorable(data_dir),
                 ) {
                     capture::close_if_open().await;

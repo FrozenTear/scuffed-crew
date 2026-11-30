@@ -1292,6 +1292,7 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         );
     }
     body = capture_shared::push_route_notes(body, app);
+    body = body.push(capture_shared::classic_window_toggles(app, demo));
     body = body.push(field_caption("Monitor")).push(chips.wrap()).push(
         text(format!(
             "Detected: {}",
@@ -1319,7 +1320,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         }
         body = body.push(btn);
     }
-
     if let Some(err) = capture_shared::preview_error(app) {
         body = body.push(err);
     }

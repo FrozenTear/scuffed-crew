@@ -148,6 +148,12 @@ pub use stream::{
     note_overwatch_window, session_is_open, share_close_due, should_close_share,
 };
 
+/// Window capture is the saved mode. Used when a window share closes as
+/// Overwatch exits, with or without a restore token.
+pub fn window_capture_on() -> bool {
+    state::prefs().mode.is_window()
+}
+
 pub use stream::pause::{
     KeyHold, bridge_hold as stream_bridge_hold, decide_and_apply as decide_stream_pause,
     end_tab_stream_hold, key_hold as stream_key_hold, with_tab_stream_hold,
@@ -1054,6 +1060,43 @@ mod tests {
             body.contains("gate_for_backend"),
             "a missing backend must not use the window notice"
         );
+        let gate_call = body.find("gate_for_backend(").expect("gate call");
+        let gate_args =
+            &body[gate_call..body[gate_call..].find("apply_gate").unwrap_or(400) + gate_call];
+        assert!(
+            gate_args.contains("gate.mode"),
+            "feeding the gate screen mode must fail this test:\n{gate_args}"
+        );
+        assert!(
+            gate_args.contains("gate.window_fullscreen_fallback"),
+            "{gate_args}"
+        );
+        assert!(!gate_args.contains("CaptureMode::Screen"));
+        let paused = stream::apply_gate(
+            stream::gate_for_backend(
+                CaptureBackend::Wayshot,
+                false,
+                crate::config::CaptureMode::Window,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(paused.contains("paused"), "{paused}");
+        assert!(paused.contains("no window stream"), "{paused}");
+        assert_eq!(
+            stream::apply_gate(
+                stream::gate_for_backend(
+                    CaptureBackend::Wayshot,
+                    false,
+                    crate::config::CaptureMode::Screen,
+                    true,
+                )
+                .unwrap()
+            ),
+            Ok(None),
+            "screen mode must not pause"
+        );
         let oneshot_at = src
             .find("pub async fn capture_screen_oneshot")
             .expect("oneshot");
@@ -1068,5 +1111,30 @@ mod tests {
         );
         assert!(oneshot.contains("wayshot::capture_with_output"));
         assert!(oneshot.contains("x11::capture_with_output"));
+        let focus = include_str!("../daemon/focus/mod.rs");
+        assert!(
+            focus.contains("note_overwatch_window(self.source.is_some(), focused, unreadable)"),
+            "the focus guard must pass an unreadable read to window capture"
+        );
+        let stream = include_str!("stream/mod.rs");
+        assert!(
+            stream.contains("WINDOW_UNREADABLE_PAUSE"),
+            "give-up must name an unreadable focus read"
+        );
+        let reading = include_str!("../../../stat-tracker-ui/src/capture_reading.rs");
+        assert!(
+            reading.contains("window_controls("),
+            "the 0.6 page must draw the saved window controls"
+        );
+        let classic = include_str!("../../../stat-tracker-ui/src/settings.rs");
+        assert!(
+            classic.contains("classic_window_toggles("),
+            "the classic Capture card must offer the same switches"
+        );
+        let health = include_str!("../../../stat-tracker-ui/src/app.rs");
+        assert!(
+            health.contains("self.ocr_switch.capture_notice"),
+            "Tracker health must include the capture notice"
+        );
     }
 }
