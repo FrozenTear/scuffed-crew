@@ -2709,9 +2709,9 @@ pub fn sync_on_for(config: &Config) -> bool {
 
 pub use crate::hero_pack_hint::hero_pack_hint;
 
-pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
 #[cfg(test)]
 pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};
+pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
 
 /// A pid that is already gone, or that is not the tracker, is not a running
 /// tracker. Killing it was refused on purpose. Uninstall can continue.
