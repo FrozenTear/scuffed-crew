@@ -671,7 +671,14 @@ fn restart_on_the_pill_saves_first_and_a_refusal_holds_it() {
 // ---- keys (spec 2.8, D3) ----
 
 fn key(app: &mut TrackerApp, key: Key) {
-    let _ = app.update(Message::Pill(crate::status_pill::Msg::Key(key)));
+    let task = app.update(Message::Pill(crate::status_pill::Msg::Key(key)));
+    // These tests have no widget tree. Tab asks for the focus count, and
+    // nothing is focused, so the pill takes it.
+    if key == Key::Tab && task.units() > 0 && !app.pill.focused {
+        let _ = app.update(Message::Pill(crate::status_pill::Msg::TabFocus(
+            iced::advanced::widget::operation::focusable::Count::default(),
+        )));
+    }
 }
 
 #[test]

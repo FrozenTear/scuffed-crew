@@ -460,6 +460,32 @@ fn status_slot<'a>(
         .into()
 }
 
+/// Whether the status slot is wrapped in its tooltip. The rest of the bar
+/// is not looked at.
+#[cfg(test)]
+pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
+    use iced::advanced::widget::Tree;
+    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
+    let status = tracker_status::header_status_for(app);
+    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
+    let (label, time) = bar_status(status, last_game.as_deref(), fit.status);
+    let tip = pill_tip(app, status, fit.status, last_game.as_deref());
+    let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
+    let slot = status_slot(app, status, fit.status, label, time, chevron, tip);
+    let sample: Element<'_, Message> = iced::widget::tooltip(
+        iced::widget::text(""),
+        iced::widget::text(""),
+        iced::widget::tooltip::Position::Top,
+    )
+    .into();
+    let tag = Tree::new(&sample).tag;
+    fn has(tree: &Tree, tag: &iced::advanced::widget::tree::Tag) -> bool {
+        tree.tag == *tag || tree.children.iter().any(|child| has(child, tag))
+    }
+    has(&Tree::new(&slot), &tag)
+}
+
 /// The pill's tooltip lines (spec 1.6): the long words with the time, the
 /// detail where the state has one, what the unreadable pill does, the
 /// reason a start failed, and the menu line when a click opens the menu.
@@ -469,9 +495,10 @@ pub fn pill_tip(
     form: StatusForm,
     last_game: Option<&str>,
 ) -> Vec<(String, Color)> {
-    // The open menu sits under the pill. The tooltip would cover its
-    // first item (Restart tracker).
-    if app.pill.menu.is_some() {
+    // The drawn menu sits under the pill. The tooltip would cover its
+    // first item. A menu mark with no items draws nothing, so the tooltip
+    // stays.
+    if crate::status_pill::menu_is_drawn(app) {
         return Vec::new();
     }
     let (long, time) = bar_status(status, last_game, StatusForm::Long);

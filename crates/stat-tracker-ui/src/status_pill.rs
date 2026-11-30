@@ -12,15 +12,14 @@
 //! ([`crate::chrome::with_layers`]), always present, empty when closed,
 //! so the page keeps its scroll when either opens or closes.
 //!
-//! iced 0.14 buttons take no keyboard focus, so the pill keeps its own:
-//! Tab (when no field took it) lands on the pill and Tab again leaves it.
-//! A Games edit field does not take Tab. The first Tab leaves that field.
-//! The next Tab lands on the pill, and that Tab also takes focus off any
-//! field that still has it. On the pill, Space or Enter opens the menu (on
-//! the unreadable pill they open Settings, as a click does) and Down opens
-//! the menu in every state. In the menu, Up and Down move, Enter or Space
-//! chooses, Escape closes. A mouse press, or choosing an item, drops the
-//! pill's focus so a Games row's keys work again.
+//! iced 0.14 buttons take no keyboard focus, so the pill keeps its own.
+//! Text fields do not take Tab. When one is focused, Tab only leaves that
+//! field. The next Tab, with nothing focused, lands on the pill, and Tab
+//! again leaves it. On the pill, Space or Enter opens the menu (on the
+//! unreadable pill they open Settings, as a click does) and Down opens the
+//! menu in every state. In the menu, Up and Down move, Enter or Space
+//! chooses, Escape closes. A mouse or touch press, or choosing an item,
+//! drops the pill's focus so a Games row's keys work again.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -51,10 +50,6 @@ pub struct PillState {
     pub failure: Option<Failure>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
-    /// Tab already left a Games edit field. The next Tab may land on the
-    /// pill. Cleared when that field takes text again, when Edit opens,
-    /// and on a mouse press.
-    pub field_tab_released: bool,
     /// The menu is open, with this item marked for the keyboard.
     pub menu: Option<usize>,
     /// The mid-game confirm is open.
@@ -101,8 +96,11 @@ pub enum Msg {
     Keep,
     /// Stop tracker or Restart tracker in the confirm.
     Go,
-    /// Any mouse button press. Drops the pill's keyboard focus.
+    /// A mouse or touch press. Drops the pill's keyboard focus.
     Press,
+    /// What [`focusable::count`] saw after Tab. A focused field is left.
+    /// With nothing focused, the pill takes the Tab.
+    TabFocus(iced::advanced::widget::operation::focusable::Count),
     Key(Key),
 }
 
@@ -263,14 +261,6 @@ pub(crate) fn done(app: &mut TrackerApp, result: Result<String, String>) -> Task
     Task::perform(daemon::systemd_enabled(), Message::AutostartReady)
 }
 
-/// Typing in a Games edit field, or opening Edit, means that field has
-/// the keyboard again. The next Tab leaves the field.
-pub(crate) fn note_edit_keys(app: &mut TrackerApp, message: &Message) {
-    if matches!(message, Message::EditField(_, _) | Message::ToggleEdit) {
-        app.pill.field_tab_released = false;
-    }
-}
-
 /// [`Message::Pill`].
 pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
     match msg {
@@ -297,9 +287,9 @@ pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
         },
         Msg::Press => {
             app.pill.focused = false;
-            app.pill.field_tab_released = false;
             Task::none()
         }
+        Msg::TabFocus(count) => on_tab_focus(app, count),
         Msg::Key(key) => on_key(app, key),
     }
 }
@@ -382,21 +372,8 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
         if key != Key::Tab {
             return Task::none();
         }
-        // A Games edit field does not take Tab (iced text input never
-        // does). The first Tab only leaves the field, so the next Enter
-        // cannot start, restart or open Troubleshooting. The Tab after
-        // that lands on the pill and takes focus off any field still
-        // holding it.
-        let leave_edit = app.editing
-            && app.screen == crate::model::Screen::Games
-            && !app.pill.field_tab_released;
-        if leave_edit {
-            app.pill.field_tab_released = true;
-            return unfocus_fields();
-        }
-        app.pill.focused = true;
-        app.pill.field_tab_released = false;
-        return unfocus_fields();
+        // Ask the live tree. The answer is [`Msg::TabFocus`].
+        return tab_count();
     }
     match key {
         // Then the pinned Settings bar's buttons, when it shows (#776).
@@ -445,12 +422,14 @@ fn keys(
     from_event(event, status)
 }
 
-/// [`keys`] for one event. A mouse press drops the pill's focus even when
-/// a widget took the press. A key is none when a field already took it.
+/// [`keys`] for one event. A mouse or touch press drops the pill's focus
+/// even when a widget took the press. A key is none when a field already
+/// took it.
 fn from_event(event: iced::Event, status: iced::event::Status) -> Option<Message> {
     if matches!(
         event,
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
     ) {
         return Some(Message::Pill(Msg::Press));
     }
@@ -461,8 +440,28 @@ fn from_event(event: iced::Event, status: iced::event::Status) -> Option<Message
     key_message(&key, modifiers, status)
 }
 
-/// Take keyboard focus off every field. Tab onto the pill uses this so a
-/// Games edit field and the pill are not focused together.
+/// Count focused fields, then [`on_tab_focus`].
+fn tab_count() -> Task<Message> {
+    iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::count())
+        .map(|count| Message::Pill(Msg::TabFocus(count)))
+}
+
+/// A focused field loses the caret and the pill does not take that Tab.
+/// With nothing focused, the pill takes the Tab and no field is blurred.
+fn on_tab_focus(
+    app: &mut TrackerApp,
+    count: iced::advanced::widget::operation::focusable::Count,
+) -> Task<Message> {
+    if count.focused.is_some() {
+        return unfocus_fields();
+    }
+    app.pill.focused = true;
+    Task::none()
+}
+
+/// Take the caret out of every field. Only the Tab that leaves a focused
+/// field uses this, so a Settings field or a search box keeps Enter until
+/// that Tab.
 fn unfocus_fields() -> Task<Message> {
     iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
 }
@@ -656,14 +655,19 @@ pub const MENU_TOP_TWO_LINES: f32 = 44.0;
 /// The menu's width (spec 1.3: at most 280 px).
 pub const MENU_WIDTH: f32 = 260.0;
 
+/// The menu is open and has items, so [`menu_layer`] draws it.
+pub(crate) fn menu_is_drawn(app: &TrackerApp) -> bool {
+    app.pill.menu.is_some() && !items(app).is_empty()
+}
+
 /// The menu layer: a click-catcher over the window (a click outside closes
 /// the menu) and the menu right-aligned under the pill. `None` while the
-/// menu is closed.
+/// menu is closed or has nothing to show.
 pub(crate) fn menu_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
-    let at = app.pill.menu?;
-    if items(app).is_empty() {
+    if !menu_is_drawn(app) {
         return None;
     }
+    let at = app.pill.menu?;
     Some(
         responsive(move |size| {
             let catcher =
