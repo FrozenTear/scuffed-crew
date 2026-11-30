@@ -506,6 +506,11 @@ fn the_classic_ocr_notice_replaces_an_idle_health_line_and_follows_a_sync_proble
         route,
         "a route notice that already contains the decline is not shown twice"
     );
+    let ahead = format!("Sync paused: Website URL must use https.\n{declined}");
+    let joined = super::health_with_ocr_notice(ahead.clone(), Some(&route));
+    assert_eq!(joined.matches(declined).count(), 1, "{joined}");
+    assert!(joined.contains("Sync paused"), "{joined}");
+    assert!(joined.contains("KDE direct"), "{joined}");
     assert!(!declined.contains('\u{2014}'));
 }
 

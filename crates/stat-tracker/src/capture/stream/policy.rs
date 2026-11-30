@@ -135,6 +135,12 @@ pub(super) enum ReopenStep {
     KeepNoToken,
 }
 
+/// A held share that must not be reopened as if it were healthy.
+/// `alive()` stays true for portal Closed and for a 2 s pause.
+pub fn session_health_dead(alive: bool, health: StreamHealth) -> bool {
+    !alive || health_is_dead(health)
+}
+
 pub(super) fn health_is_dead(health: StreamHealth) -> bool {
     match health {
         StreamHealth::Error
@@ -284,11 +290,10 @@ pub fn should_try_stream(last_fail_age: Option<Duration>, backoff: Duration) -> 
     }
 }
 
-/// True on the running to not-running edge, and only when this process is
-/// on the screen stream and a restore token can reopen it without a prompt.
-/// That includes a forced `screencast` or Settings stream on niri, not only
-/// the KDE or GNOME default. Without a token the share stays up, so the
-/// next game does not ask again.
+/// True on the running to not-running edge when a restore token can reopen
+/// the screen stream without a prompt. A window share is closed by
+/// [`share_close_due`] even with no token, so this predicate staying false
+/// does not leave a window share up.
 pub fn should_close_share(
     stream_route: bool,
     was_running: bool,
@@ -468,10 +473,11 @@ pub fn capture_now_blocked_by_daemon_share(desktop: &str, daemon_share_open: boo
     daemon_share_open && is_kde(desktop)
 }
 
-/// Capture now's error when the daemon share is already open. Quitting
-/// Overwatch closes that share only after a permission token was saved.
-pub fn capture_now_blocked_message(token_saved: bool) -> &'static str {
-    if token_saved {
+/// Capture now's error when the daemon share is already open. A window
+/// share closes when Overwatch exits, with or without a token. A monitor
+/// share without a token stays up until the tracker stops.
+pub fn capture_now_blocked_message(token_saved: bool, window_mode: bool) -> &'static str {
+    if token_saved || window_mode {
         "The tracker is sharing the screen, so this screenshot was skipped. Quit Overwatch, or stop the tracker, so the share closes, then try again."
     } else {
         "The tracker is sharing the screen, so this screenshot was skipped. Stop the tracker so the share closes, then try again."

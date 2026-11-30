@@ -335,6 +335,12 @@ pub struct WindowWatch {
     /// The latest focus read could not name a window. Fail open: do not
     /// keep the share closed for the rest of the game.
     pub unreadable: bool,
+    /// Map-wait clock for a reopen. A blind desktop otherwise counts from
+    /// game start, so a restart at exit would open at once.
+    pub wait_from: Option<Instant>,
+    /// The seen latch was cleared for this dead share. A later Overwatch
+    /// focus may set it again. Clearing on every grab would undo that focus.
+    pub reopen_released: bool,
 }
 
 impl Default for WindowWatch {
@@ -345,6 +351,8 @@ impl Default for WindowWatch {
             // Wait until the first focus read says whether it can see windows.
             can_observe: true,
             unreadable: false,
+            wait_from: None,
+            reopen_released: false,
         }
     }
 }
@@ -358,6 +366,8 @@ pub fn note_game(watch: &mut WindowWatch, running: bool, now: Instant) {
         watch.running_since = None;
         watch.seen = false;
         watch.unreadable = false;
+        watch.wait_from = None;
+        watch.reopen_released = false;
     }
 }
 
@@ -385,22 +395,51 @@ pub fn focus_open_warning(mode: CaptureMode, watch: WindowWatch) -> Option<&'sta
     }
 }
 
-/// A held window session whose stream died. The restart must use the same
-/// gate as a fresh open, not skip it because a session object is still held.
+/// A held window session whose stream is dead by health (portal Closed, a
+/// 2 s pause, or a stream that is not alive). Every reopen path asks this
+/// before it opens another share.
 pub fn held_window_restart(window_mode: bool, held_dead: bool) -> bool {
     window_mode && held_dead
 }
 
-/// The shared window is gone when focus can no longer name it. Drop the
-/// latch so the gate waits for Overwatch again instead of opening at once.
-pub fn release_unreadable_seen(watch: &mut WindowWatch) {
-    if watch.unreadable {
-        watch.seen = false;
+/// Drop the seen latch once for this dead share and start the map wait
+/// again. A stale Focused verdict from an overlapping read does not keep
+/// the picker open. A later Overwatch focus may set the latch again.
+pub fn release_for_reopen(watch: &mut WindowWatch, now: Instant) {
+    if watch.reopen_released {
+        return;
     }
+    watch.seen = false;
+    watch.wait_from = Some(now);
+    watch.reopen_released = true;
 }
 
-pub fn release_held_window() {
-    release_unreadable_seen(&mut watch_slot());
+/// The one reopen gate. A health-dead window share releases the held
+/// window, then [`window_ready`] decides. Other callers get the gate with
+/// no release.
+pub fn reopen_gate(
+    mode: CaptureMode,
+    health_dead: bool,
+    watch: &mut WindowWatch,
+    now: Instant,
+) -> WindowReady {
+    if held_window_restart(mode.is_window(), health_dead) {
+        release_for_reopen(watch, now);
+    }
+    window_ready(mode, *watch, now)
+}
+
+pub fn apply_reopen_gate(window_mode: bool, health_dead: bool) -> WindowReady {
+    let mode = if window_mode {
+        CaptureMode::Window
+    } else {
+        CaptureMode::Screen
+    };
+    reopen_gate(mode, health_dead, &mut watch_slot(), Instant::now())
+}
+
+pub fn reopen_was_released() -> bool {
+    watch_slot().reopen_released
 }
 
 pub fn window_ready(mode: CaptureMode, watch: WindowWatch, now: Instant) -> WindowReady {
@@ -411,7 +450,7 @@ pub fn window_ready(mode: CaptureMode, watch: WindowWatch, now: Instant) -> Wind
     if !mode.is_window() || watch.seen {
         return WindowReady::Open;
     }
-    let Some(since) = watch.running_since else {
+    let Some(since) = watch.wait_from.or(watch.running_since) else {
         return WindowReady::Wait;
     };
     if now.saturating_duration_since(since) < WINDOW_MAP_WAIT {
@@ -433,6 +472,8 @@ static WATCH: Mutex<WindowWatch> = Mutex::new(WindowWatch {
     seen: false,
     can_observe: true,
     unreadable: false,
+    wait_from: None,
+    reopen_released: false,
 });
 
 /// The game process started or stopped. A stop forgets the window and
@@ -469,10 +510,6 @@ pub fn with_focus_warning(frame_notice: String, warning: Option<&str>) -> String
         Some(warn) => format!("{warn} {frame_notice}"),
         None => frame_notice,
     }
-}
-
-pub fn current_ready(mode: CaptureMode) -> WindowReady {
-    window_ready(mode, *watch_slot(), Instant::now())
 }
 
 /// Bans, picks and rank read only [`READER_EXACT_W`]x[`READER_EXACT_H`].
@@ -673,6 +710,22 @@ mod tests {
 
     #[test]
     fn a_dead_held_window_session_uses_the_same_gate() {
+        use super::super::policy::{StreamHealth, session_health_dead};
+        assert!(session_health_dead(true, StreamHealth::PortalClosed));
+        assert!(session_health_dead(
+            true,
+            StreamHealth::Paused {
+                paused_for: super::super::policy::PAUSED_PERSIST,
+            }
+        ));
+        assert!(!session_health_dead(
+            true,
+            StreamHealth::Paused {
+                paused_for: super::super::policy::PAUSED_PERSIST - Duration::from_millis(1),
+            }
+        ));
+        assert!(session_health_dead(false, StreamHealth::Streaming));
+        assert!(!session_health_dead(true, StreamHealth::Streaming));
         assert!(!held_window_restart(false, true));
         assert!(!held_window_restart(true, false));
         assert!(held_window_restart(true, true));
@@ -681,25 +734,52 @@ mod tests {
         note_game(&mut watch, true, start);
         note_focus(&mut watch, true, true, false);
         assert_eq!(
-            window_ready(CaptureMode::Window, watch, start),
-            WindowReady::Open
-        );
-        note_focus(&mut watch, true, false, true);
-        release_unreadable_seen(&mut watch);
-        assert!(
-            !watch.seen,
-            "an unreadable read after the stream died forgets the window"
-        );
-        assert_eq!(
-            window_ready(CaptureMode::Window, watch, start),
+            reopen_gate(CaptureMode::Window, true, &mut watch, start),
             WindowReady::Wait,
-            "the restart waits instead of opening the picker"
+            "a stale Focused latch must not open the picker after the share dies"
         );
+        assert!(!watch.seen);
         note_focus(&mut watch, true, true, false);
         assert_eq!(
-            window_ready(CaptureMode::Window, watch, start),
+            reopen_gate(CaptureMode::Window, true, &mut watch, start),
             WindowReady::Open,
-            "Overwatch in front lets the restart open"
+            "a later Overwatch focus may open"
+        );
+        let mut blind = WindowWatch::default();
+        note_game(&mut blind, true, start);
+        note_focus(&mut blind, false, false, false);
+        assert_eq!(
+            window_ready(CaptureMode::Window, blind, start + WINDOW_MAP_WAIT),
+            WindowReady::Open
+        );
+        let exit = start + WINDOW_MAP_WAIT + Duration::from_secs(1);
+        assert_eq!(
+            reopen_gate(CaptureMode::Window, true, &mut blind, exit),
+            WindowReady::Wait,
+            "a blind desktop restarts the map wait when the share dies"
+        );
+        assert_eq!(
+            reopen_gate(
+                CaptureMode::Window,
+                true,
+                &mut blind,
+                exit + WINDOW_MAP_WAIT
+            ),
+            WindowReady::Open
+        );
+        let src = include_str!("mod.rs");
+        let capture_at = src.find("pub async fn capture(").expect("capture");
+        let capture = &src[capture_at..src[capture_at..].find("\nasync fn ").unwrap() + capture_at];
+        assert_eq!(
+            capture.matches("apply_reopen_gate(").count(),
+            3,
+            "fresh open, session restart and poll reopen"
+        );
+        let loop_src = include_str!("../../daemon/event_loop.rs");
+        assert_eq!(
+            loop_src.matches("capture::window_capture_on()").count(),
+            3,
+            "each game-stop close must pass window mode"
         );
     }
 

@@ -1252,15 +1252,18 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
         body.contains("release_live("),
         "capture must drop the PipeWire thread off the session lock"
     );
-    assert!(
-        body.contains("|| window::held_window_restart("),
-        "a dead held window session must run the same gate as a fresh open"
+    assert_eq!(
+        body.matches("apply_reopen_gate(").count(),
+        3,
+        "the fresh gate, the session restart and the poll reopen must share one function"
     );
-    assert!(body.contains("window::release_held_window()"));
     assert!(body.contains("had_token"));
     assert!(body.contains("clear_portal_warn()"));
+    assert!(body.contains("stop_for_window("));
+    let stop_at = src.find("async fn stop_for_window(").expect("stop");
+    let stop_body = &src[stop_at..src[stop_at..].find("\nasync fn ").unwrap() + stop_at];
     assert!(
-        body.contains("give_up_without_a_window"),
+        stop_body.contains("give_up_without_a_window"),
         "a window that was never seen must not say the share stopped"
     );
     assert!(
@@ -1304,9 +1307,10 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
     assert_eq!(tab_timeout_counts().0, before);
     assert!(note_tab_stream_miss(12, false));
     assert_eq!(tab_timeout_counts().0, before + 1);
-    assert!(capture_now_blocked_message(true).contains("Quit Overwatch"));
-    assert!(!capture_now_blocked_message(false).contains("Quit Overwatch"));
-    assert!(capture_now_blocked_message(false).contains("Stop the tracker"));
+    assert!(capture_now_blocked_message(true, false).contains("Quit Overwatch"));
+    assert!(capture_now_blocked_message(false, true).contains("Quit Overwatch"));
+    assert!(!capture_now_blocked_message(false, false).contains("Quit Overwatch"));
+    assert!(capture_now_blocked_message(false, false).contains("Stop the tracker"));
 }
 
 #[test]

@@ -2683,20 +2683,7 @@ const HEALTH_READY: &str = "Ready";
 const HEALTH_WAITING: &str = "Waiting for a capture";
 
 fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) else {
-        return base;
-    };
-    if base.contains(notice) {
-        return base;
-    }
-    let idle = base == HEALTH_READY || base == HEALTH_WAITING;
-    if !idle && notice.contains(base.as_str()) {
-        return notice.to_string();
-    }
-    if idle {
-        return notice.to_string();
-    }
-    format!("{base}\n{notice}")
+    crate::focus_status::health_line(base, notice, HEALTH_READY, HEALTH_WAITING)
 }
 
 /// A dead pid is not a running tracker. Uninstall can continue.

@@ -196,7 +196,11 @@ pub async fn capture_screen_oneshot(
                     "Capture now skipped: the tracker is sharing the screen, and a screenshot beside it can crash KWin"
                 );
                 let token_saved = stream::any_restore_token_saved(data_dir);
-                return Err(stream::capture_now_blocked_message(token_saved).into());
+                return Err(stream::capture_now_blocked_message(
+                    token_saved,
+                    state::prefs().mode.is_window(),
+                )
+                .into());
             }
             if *backend == CaptureBackend::Kwin {
                 kwin::capture(output_name).await

@@ -108,6 +108,43 @@ impl FocusDisplay {
     }
 }
 
+/// Tracker health plus one notice. A sentence already on the line is not
+/// repeated, including when a route notice contains a decline that is
+/// already there beside a sync line.
+pub(crate) fn health_line(
+    base: String,
+    notice: Option<&str>,
+    ready: &str,
+    waiting: &str,
+) -> String {
+    let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) else {
+        return base;
+    };
+    if base.contains(notice) {
+        return base;
+    }
+    let idle = base == ready || base == waiting;
+    if !idle && notice.contains(base.as_str()) {
+        return notice.to_string();
+    }
+    let mut extra = notice.to_string();
+    for line in base.lines() {
+        let line = line.trim().trim_end_matches('.');
+        if line.len() > 12 && extra.contains(line) {
+            extra = extra.replace(line, "");
+        }
+    }
+    let extra = extra.trim().trim_start_matches('.').trim().to_string();
+    if extra.is_empty() {
+        return base;
+    }
+    if idle {
+        extra
+    } else {
+        format!("{base}\n{extra}")
+    }
+}
+
 /// The running tracker's focus value: `None` unless the status file is
 /// from the tracker that runs now (`daemon_pid`).
 pub fn live_focus(

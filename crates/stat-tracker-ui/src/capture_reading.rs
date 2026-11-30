@@ -487,8 +487,8 @@ fn capture_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
     rows
 }
 
-/// The stream this desktop will actually use: the env override, then the
-/// backend the tracker chose, then the saved route.
+/// The stream this desktop will use after a restart: the env override,
+/// then the saved route. Not the app's own detect from this session.
 fn streams_here(app: &TrackerApp) -> bool {
     stream_rows_apply(
         &app.desktop,

@@ -68,8 +68,9 @@ use policy::{
     decline_notice, drop_unstarted_stream, fallback_line_for, first_shot_method,
     fresh_miss_should_restart, health_is_dead, may_open_share, open_error_action, open_permit,
     poll_wait, portal_warn_due, quiet_poll_shot_due, reopen_step, reset_stall_on_game_start,
-    screenshot_fallback_is_safe, screenshot_skip_step, share_prompt_allowed, should_try_stream,
-    stall_fallback_at, tab_timeout_action, warn_share_declined, watch_after_close,
+    screenshot_fallback_is_safe, screenshot_skip_step, session_health_dead, share_prompt_allowed,
+    should_try_stream, stall_fallback_at, tab_timeout_action, warn_share_declined,
+    watch_after_close,
 };
 use session::{clear_portal_warn, open_session};
 use token::read_token_for;
@@ -374,6 +375,30 @@ fn fresh_capture(image: DynamicImage) -> super::types::CapturedFrame {
 
 /// Drop a PipeWire session off the async worker. Joining that thread can
 /// take the quit timeout, and the session mutex must not be held across it.
+/// The window gate said not to open. Retire a held share so the status
+/// does not stay "open" while the notice says it was not.
+async fn stop_for_window(
+    mut state: tokio::sync::MutexGuard<'static, CastState>,
+    output_name: Option<&str>,
+    ready: WindowReady,
+) -> Result<super::types::CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
+    if ready == WindowReady::Wait {
+        let notice = window::current_focus_warning(super::state::prefs().mode).unwrap_or("");
+        super::state::set_window_notice(notice);
+    }
+    let retired = state.live.take();
+    if retired.is_some() {
+        mark_share(false, state.data_dir.as_deref());
+    }
+    drop(state);
+    release_live(retired).await;
+    if ready == WindowReady::GiveUp {
+        give_up_without_a_window(output_name).await
+    } else {
+        Err(window::WINDOW_NOT_MAPPED.into())
+    }
+}
+
 async fn release_live(live: Option<Live>) {
     if let Some(live) = live {
         let _ = tokio::task::spawn_blocking(move || drop(live)).await;
@@ -458,35 +483,28 @@ pub async fn capture(
         drop(state);
         return Err(SHARE_CLOSED_UNTIL_GAME.into());
     }
-    let held_dead = state
-        .live
-        .as_ref()
-        .is_some_and(|live| live.stream.as_ref().is_some_and(|stream| !stream.alive()));
+    let (alive, health) = match state.live.as_ref().and_then(|live| live.stream.as_ref()) {
+        Some(stream) => (stream.alive(), health_now(stream)),
+        None => (true, StreamHealth::Streaming),
+    };
+    let held_dead = state.live.is_some() && session_health_dead(alive, health);
     let window_mode = super::state::prefs().mode.is_window();
-    // A held session whose stream died is not a reason to skip the gate.
-    // On GNOME that restart was opening the picker after Overwatch exited.
+    // A missing session and every dead held session, including portal
+    // Closed and a 2 s pause, use one gate. That gate releases the window.
     if (state.live.is_none() && !state.opening)
         || window::held_window_restart(window_mode, held_dead)
     {
-        if window::held_window_restart(window_mode, held_dead) {
-            window::release_held_window();
-        }
-        match window::current_ready(super::state::prefs().mode) {
+        match window::apply_reopen_gate(window_mode, held_dead) {
             WindowReady::Open => {
                 if let Some(notice) = window::current_focus_warning(super::state::prefs().mode) {
                     super::state::set_window_notice(notice);
                 }
             }
             WindowReady::Wait => {
-                let notice =
-                    window::current_focus_warning(super::state::prefs().mode).unwrap_or("");
-                super::state::set_window_notice(notice);
-                drop(state);
-                return Err(window::WINDOW_NOT_MAPPED.into());
+                return stop_for_window(state, output_name, WindowReady::Wait).await;
             }
             WindowReady::GiveUp => {
-                drop(state);
-                return give_up_without_a_window(output_name).await;
+                return stop_for_window(state, output_name, WindowReady::GiveUp).await;
             }
         }
     }
@@ -511,6 +529,12 @@ pub async fn capture(
         OpenPermit::Open => true,
     };
     if restart {
+        // The same gate as the top of capture. A restart must not open
+        // the picker when that gate says to wait.
+        match window::apply_reopen_gate(window_mode, held_dead) {
+            WindowReady::Open => {}
+            other => return stop_for_window(state, output_name, other).await,
+        }
         // Drop a dead session before asking for another, so the portal is
         // not holding two screen shares. The dialog runs in its own task.
         // This grab does not wait on it, and a second grab sees `opening`.
@@ -621,14 +645,23 @@ pub async fn capture(
         );
         match step {
             ReopenStep::Reopen(why) => {
-                tracing::warn!("{why}");
-                drop(stream);
-                let retired = state.live.take();
-                state.fresh_misses = 0;
-                mark_share(false, Some(data_dir));
-                drop(state);
-                release_live(retired).await;
-                return Box::pin(capture(output_name, kind, data_dir, debug_frames)).await;
+                let dead = session_health_dead(stream.alive(), health);
+                match window::apply_reopen_gate(super::state::prefs().mode.is_window(), dead) {
+                    WindowReady::Open => {
+                        tracing::warn!("{why}");
+                        drop(stream);
+                        let retired = state.live.take();
+                        state.fresh_misses = 0;
+                        mark_share(false, Some(data_dir));
+                        drop(state);
+                        release_live(retired).await;
+                        return Box::pin(capture(output_name, kind, data_dir, debug_frames)).await;
+                    }
+                    other => {
+                        drop(stream);
+                        return stop_for_window(state, output_name, other).await;
+                    }
+                }
             }
             ReopenStep::KeepNoToken => {
                 tracing::warn!("{REOPEN_NO_TOKEN}");
@@ -1020,12 +1053,18 @@ async fn give_up_without_a_window(
 ) -> Result<super::types::CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
     let prefs = super::state::prefs();
     let unreadable = window::current_focus_warning(prefs.mode).is_some();
-    let pause = if unreadable {
+    // A share that had started and was released says it stopped. A share
+    // that never opened does not.
+    let pause = if window::reopen_was_released() {
+        window::WINDOW_PAUSED_NOTICE
+    } else if unreadable {
         window::WINDOW_UNREADABLE_PAUSE
     } else {
         window::WINDOW_NOT_SEEN_PAUSE
     };
-    let full = if unreadable {
+    let full = if window::reopen_was_released() {
+        window::WINDOW_FALLBACK_NOTICE
+    } else if unreadable {
         window::WINDOW_UNREADABLE_FALLBACK
     } else {
         window::WINDOW_NOT_SEEN_FALLBACK

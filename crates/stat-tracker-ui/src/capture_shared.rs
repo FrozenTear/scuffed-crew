@@ -127,7 +127,7 @@ pub(crate) fn classic_window_toggles(app: &TrackerApp, demo: bool) -> Element<'s
         "Asks the desktop to share the Overwatch window. Read the next time the tracker starts."
     };
     let fallback_hint = if controls.fallback_enabled {
-        "Off pauses. On captures the full screen only where a screenshot beside a share is already safe."
+        "Off pauses. On captures the full screen only on niri and other wlroots desktops. A KDE screen stream and GNOME Automatic stay paused."
     } else {
         "Turn on Overwatch window first. This stays off."
     };
