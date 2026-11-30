@@ -1,15 +1,8 @@
 //! Uninstall the tracker from this computer.
 //!
-//! The path list is `crates/stat-tracker/dist/install-paths.sh`. The installer
-//! writes a manifest of the files it installed. This module removes exactly
-//! those entries, and only when each one resolves under the home folder or
-//! the install folder. An older install with no manifest falls back to that
-//! list and shows the files that are still there.
-//!
-//! A system package is whoever owns the running program. The folder is not
-//! consulted. An AppImage is removed like any other copy, including the
-//! AppImage file. The dialog shows `sudo pacman -R <pkg>` or
-//! `sudo apt remove <pkg>` when a package owns the program.
+//! Removes manifest entries under the home folder or the install folder,
+//! plus the load-check stage and the hidden previous binaries. A package
+//! owned copy is left for its package command. No manifest uses the path list.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -27,6 +20,9 @@ use crate::theme::{
 };
 
 pub(crate) use crate::uninstall_names::is_tracker_data_name;
+
+#[path = "uninstall_leftovers.rs"]
+mod leftovers;
 
 /// Shell source of the install path list. Parsed, not executed.
 pub const INSTALL_PATHS_SH: &str = include_str!("../../stat-tracker/dist/install-paths.sh");
@@ -724,10 +720,7 @@ fn apply_with_tracker_check(
     if !skipped.is_empty() {
         return Err(partial_message(&removed, &skipped));
     }
-    // A kill the installer cannot catch leaves the load-check stage and
-    // the hidden previous binaries. They are not on the manifest. The
-    // shell uninstaller removes the same three names.
-    if let Err(still) = remove_updater_leftovers(&req.home, &req.prefix) {
+    if let Err(still) = leftovers::remove_updater_leftovers(&req.home, &req.prefix) {
         left.push(still);
         return Err(partial_message(&removed, &left));
     }
@@ -956,66 +949,6 @@ fn run_systemctl(bin: &Path, args: &[&str]) -> Result<std::process::Output, Stri
     } else {
         Err(STOP_NOT_INSTALLED.into())
     }
-}
-
-/// `$PREFIX/lib/.scuffed-stat-tracker-smoke` and the two hidden previous
-/// binaries in `bin/`. A symlink is unlinked and not followed. A previous
-/// path that is a directory is left alone. A path outside the home folder
-/// and the install folder is left alone.
-fn remove_updater_leftovers(home: &Path, prefix: &Path) -> Result<(), PathBuf> {
-    if let Some(lib) = lib_dir(home, prefix)
-        && let Some(parent) = lib.parent()
-    {
-        remove_load_check_stage(&parent.join(".scuffed-stat-tracker-smoke"), home, prefix)?;
-    }
-    let bin = spec_path(home, prefix, PathClass::Bin);
-    if let Some(bin_dir) = bin.parent()
-        && bin_dir != Path::new("")
-    {
-        for name in [
-            ".scuffed-stat-tracker.previous",
-            ".stat-tracker-gui.previous",
-        ] {
-            remove_previous_binary(&bin_dir.join(name), home, prefix)?;
-        }
-    }
-    Ok(())
-}
-
-fn leftover_is_safe(path: &Path, home: &Path, prefix: &Path) -> bool {
-    !parent_is_symlink(path) && parents_are_real(path) && confined_path(path, home, prefix)
-}
-
-fn remove_load_check_stage(stage: &Path, home: &Path, prefix: &Path) -> Result<(), PathBuf> {
-    let meta = match fs::symlink_metadata(stage) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(stage.to_path_buf()),
-    };
-    if !leftover_is_safe(stage, home, prefix) {
-        return Ok(());
-    }
-    if meta.file_type().is_symlink() || meta.is_file() {
-        fs::remove_file(stage).map_err(|_| stage.to_path_buf())?;
-        return Ok(());
-    }
-    fs::remove_dir_all(stage).map_err(|_| stage.to_path_buf())
-}
-
-fn remove_previous_binary(hold: &Path, home: &Path, prefix: &Path) -> Result<(), PathBuf> {
-    let meta = match fs::symlink_metadata(hold) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(hold.to_path_buf()),
-    };
-    if !leftover_is_safe(hold, home, prefix) {
-        return Ok(());
-    }
-    // The installer only leaves a regular file or a symlink here.
-    if meta.is_dir() && !meta.file_type().is_symlink() {
-        return Ok(());
-    }
-    fs::remove_file(hold).map_err(|_| hold.to_path_buf())
 }
 
 fn lib_dir(home: &Path, prefix: &Path) -> Option<PathBuf> {
@@ -1969,82 +1902,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&neighbor).unwrap(), "neighbor\n");
         let config = spec_path(&home, &prefix, PathClass::Config).join("config.toml");
         assert!(fs::read_to_string(config).unwrap().contains("secret-token"));
-    }
-
-    /// SIGKILL cannot trap the installer's stage removal. The app removes
-    /// that stage and the hidden previous binaries, and leaves other names.
-    #[test]
-    fn uninstall_removes_the_load_check_stage_and_previous_binaries() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let lib = spec_path(&home, &prefix, PathClass::LibDir);
-        let stage = lib.parent().unwrap().join(".scuffed-stat-tracker-smoke");
-        write(&stage.join("bin/scuffed-stat-tracker"), "staged\n");
-        let bin = prefix.join("bin");
-        write(&bin.join(".scuffed-stat-tracker.previous"), "held-daemon\n");
-        write(&bin.join(".stat-tracker-gui.previous"), "held-gui\n");
-        write(&bin.join("neighbor-tool"), "neighbor\n");
-        write(&lib.parent().unwrap().join(".keep-me"), "keep\n");
-        let origin = decide(&bin.join("stat-tracker-gui"), &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(!stage.exists(), "load-check stage survived uninstall");
-        assert!(
-            !bin.join(".scuffed-stat-tracker.previous").exists(),
-            "previous daemon survived uninstall"
-        );
-        assert!(
-            !bin.join(".stat-tracker-gui.previous").exists(),
-            "previous desktop app survived uninstall"
-        );
-        assert_eq!(
-            fs::read_to_string(bin.join("neighbor-tool")).unwrap(),
-            "neighbor\n"
-        );
-        assert_eq!(
-            fs::read_to_string(lib.parent().unwrap().join(".keep-me")).unwrap(),
-            "keep\n"
-        );
-    }
-
-    /// The installer never leaves a directory under these names. A directory
-    /// that happens to use one is not deleted.
-    #[test]
-    fn uninstall_leaves_a_previous_path_that_is_a_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let hold = prefix.join("bin/.scuffed-stat-tracker.previous");
-        write(&hold.join("keep"), "keep\n");
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert_eq!(fs::read_to_string(hold.join("keep")).unwrap(), "keep\n");
-    }
-
-    #[test]
-    fn uninstall_unlinks_a_stage_symlink_without_following_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let real = dir.path().join("real-stage");
-        write(&real.join("secret"), "nope\n");
-        let lib = spec_path(&home, &prefix, PathClass::LibDir);
-        let stage = lib.parent().unwrap().join(".scuffed-stat-tracker-smoke");
-        std::os::unix::fs::symlink(&real, &stage).unwrap();
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(!stage.exists(), "stage symlink survived uninstall");
-        assert_eq!(
-            fs::read_to_string(real.join("secret")).unwrap(),
-            "nope\n",
-            "uninstall followed the stage symlink"
-        );
     }
 
     #[test]
