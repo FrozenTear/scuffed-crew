@@ -594,7 +594,7 @@ pub(super) static PREGAME_BLOCKS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 /// True while [`scope_pregame_no_shot`] is running a grab that must not
-/// fall back to a screenshot. No other window's pixels are written.
+/// fall back to a screenshot. No fallback screenshot is written.
 pub(super) fn pregame_blocks_screenshot() -> bool {
     let on = PREGAME_NO_SHOT.try_with(|_| ()).is_ok();
     #[cfg(test)]
@@ -746,6 +746,12 @@ pub(super) fn stall_fallback_at(
         return None;
     }
     Some(stall)
+}
+
+/// The screenshot a fallback names in its log. `None` when this desktop
+/// does not take one, or when the pre-game bypass refuses every fallback.
+pub(super) fn fallback_shot(blocked: bool, safe: bool, planned: ShotMethod) -> Option<ShotMethod> {
+    (!blocked && safe).then_some(planned)
 }
 
 /// `method` is the screenshot that is (or was) used, `None` when skipped.

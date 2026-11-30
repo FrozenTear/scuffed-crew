@@ -254,7 +254,7 @@ pub struct Config {
     /// drops any frame that is not an Overwatch pre-game screen. A screenshot
     /// route still pauses. While another window is known to have focus, a
     /// screencast grab that would fall back to a screenshot is skipped, so
-    /// no other window is written to a file. On
+    /// no fallback screenshot is written to a file. On
     /// ("Auto" in Settings, Only capture while Overwatch is in front, also
     /// when missing) and not written while on;
     /// `false` turns the gate off, the focused window is never read and

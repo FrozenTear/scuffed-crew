@@ -4,8 +4,8 @@
 use std::sync::atomic::Ordering;
 
 use super::policy::{
-    PREGAME_BLOCKS, ShotMethod, Stall, first_shot_method, scope_pregame_no_shot,
-    screenshot_fallback_is_safe,
+    PREGAME_BLOCKS, ShotMethod, Stall, fallback_line_for, fallback_shot, first_shot_method,
+    scope_pregame_no_shot, screenshot_fallback_is_safe,
 };
 use super::{screenshot, screenshot_if_safe, screenshot_with, stall_fallback};
 
@@ -135,4 +135,41 @@ async fn a_wayshot_failure_on_niri_does_not_fall_through_to_the_portal_during_pr
         assert_eq!(err.to_string(), why);
         bumped(before, why);
     }
+}
+
+#[test]
+fn a_blocked_fallback_does_not_name_the_method() {
+    let body = fn_body("fallback_line");
+    assert!(
+        body.contains("pregame_blocks_screenshot"),
+        "the log must see the pre-game block"
+    );
+    assert_eq!(
+        fallback_line_for(
+            "screencast backoff",
+            fallback_shot(true, true, ShotMethod::Wayshot)
+        ),
+        "screencast backoff; screenshot skipped"
+    );
+    assert_eq!(
+        fallback_line_for(
+            "screencast stream is not running",
+            fallback_shot(true, true, ShotMethod::Portal)
+        ),
+        "screencast stream is not running; screenshot skipped"
+    );
+    assert_eq!(
+        fallback_line_for(
+            "screencast backoff",
+            fallback_shot(false, true, ShotMethod::Wayshot)
+        ),
+        "screencast backoff; falling back to a wayshot screenshot"
+    );
+    assert_eq!(
+        fallback_line_for(
+            "screencast backoff",
+            fallback_shot(false, true, ShotMethod::Portal)
+        ),
+        "screencast backoff; falling back to Older screenshot"
+    );
 }

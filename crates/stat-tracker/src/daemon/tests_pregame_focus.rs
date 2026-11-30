@@ -301,6 +301,11 @@ fn the_tabbed_out_poll_branch_only_calls_unfocused_poll() {
     );
     let reader = fn_source("read_unfocused");
     assert!(reader.contains("detect_phase_polled_quiet"));
+    let flat: String = body.split_whitespace().collect();
+    assert!(
+        flat.contains("capture::scope_pregame_no_shot(unfocused_pregame,capture::poll_grab(backend,capture_output,outcome_only)"),
+        "the bypass flag must be what turns the no-screenshot scope on"
+    );
 }
 
 fn strip_comments(src: &str) -> String {

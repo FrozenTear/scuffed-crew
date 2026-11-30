@@ -12,7 +12,7 @@
 //! poll does not pause. The frame is classified on that tick, and only an
 //! Overwatch pre-game screen is kept. A screenshot route still pauses. A
 //! screencast grab that would fall back to a screenshot is skipped, so no
-//! other window is written to disk. Tab reads still pause.
+//! fallback screenshot is written to disk. Tab reads still pause.
 //! Outside the pre-game the poll pauses as before. `window=none` is a good
 //! read (no focused window, or a focused window with no id) and pauses
 //! outside that screencast pre-game. `window=unknown` is a failed read and
@@ -619,7 +619,16 @@ pub(crate) async fn tab_skip(now: Instant) -> bool {
 /// Whether a skipped Tab is an info line: every press during the pre-game,
 /// and the first press of a stretch outside it. Later presses are debug.
 pub(crate) fn tab_ignored_is_info() -> bool {
-    in_pregame() || !TAB_STRETCH_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    tab_ignored_is_info_with(in_pregame(), &TAB_STRETCH_LOGGED)
+}
+
+/// [`tab_ignored_is_info`] on a given pre-game flag and stretch bit, so a
+/// test does not share the process-wide ones.
+pub(crate) fn tab_ignored_is_info_with(
+    pregame: bool,
+    logged: &std::sync::atomic::AtomicBool,
+) -> bool {
+    pregame || !logged.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The poll arm's pause, given the focus `decision` for this tick. True

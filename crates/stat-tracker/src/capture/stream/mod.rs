@@ -7,11 +7,8 @@
 //! If the portal is down, the open is logged as unavailable and the token
 //! is kept. If the session cannot start, or a grab sees no frame within
 //! [`SCREENCAST_FRAME_WAIT`], a screenshot is used only where that is safe
-//! (niri, wlroots, forced GNOME), including a dead, reopening, or quiet
-//! stream ([`QUIET_STALL`]). A tabbed-out pre-game poll skips that fallback,
-//! wayshot included, and writes no file. KDE skips it and logs. A failed
-//! start waits [`START_BACKOFF`]. A decline or a token-less timeout stops
-//! asking until the next Overwatch launch. Shutdown aborts the dialog.
+//! (niri, wlroots, forced GNOME), including a quiet stream ([`QUIET_STALL`]).
+//! A tabbed-out pre-game poll skips that fallback and writes no file.
 //!
 //! [`QUIET_STALL`]: policy::QUIET_STALL
 
@@ -58,11 +55,7 @@ use policy::{
 use session::{clear_portal_warn, open_session};
 use token::read_token;
 
-/// Health for a decision, after the pause fail-safe has had its look: a
-/// resume the compositor never answered trips there first, so a stream the
-/// tracker paused is not reopened with pausing still on.
-/// A portal session that closed ends the stream from outside: tell the
-/// pause fail-safe before it judges a resume or a death.
+/// Health after the pause fail-safe, including a portal close from outside.
 fn mark_if_portal_closed(stream: &pw::Handle) {
     mark_external_if(portal_session_closed(), stream);
 }
@@ -890,9 +883,16 @@ fn planned_shot_method() -> ShotMethod {
     first_shot_method(&desktop, super::wayshot::is_available())
 }
 
-/// The line logged before a fallback screenshot, naming the method tried first.
+/// The line logged before a fallback. A refused grab says the shot was skipped.
 fn fallback_line(why: &str) -> String {
-    fallback_line_for(why, fallback_is_safe().then(planned_shot_method))
+    fallback_line_for(
+        why,
+        policy::fallback_shot(
+            policy::pregame_blocks_screenshot(),
+            fallback_is_safe(),
+            planned_shot_method(),
+        ),
+    )
 }
 
 async fn screenshot(

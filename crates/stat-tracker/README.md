@@ -28,8 +28,8 @@ install paths and the `.desktop` entry stay the same).
   route, including Older screenshot, still pauses. While another window is
   known to have focus, a screencast grab that would fall back to a screenshot
   (a declined share, a stall, the start backoff, forced-stream GNOME, or a
-  wayshot failure on niri or wlroots) is skipped, so no other window is
-  written to disk. Tab reads still pause.
+  wayshot failure on niri or wlroots) is skipped, so no fallback screenshot
+  is written to disk. Tab reads still pause.
   - niri: the IPC socket (`NIRI_SOCKET`), which also lists XWayland windows.
   - KDE Plasma Wayland: a small KWin script, loaded over D-Bus
     (`org.kde.KWin /Scripting`), reports the active window to the tracker.

@@ -718,28 +718,35 @@ async fn a_tabbed_out_stretch_keeps_the_phase_thumbnail() {
     );
 }
 
-#[tokio::test]
-async fn a_tab_in_another_window_is_info_once_per_stretch_unless_pregame() {
-    note_pregame(false);
-    let now = test_now();
-    assert!(!tab_skip(now).await, "no installed gate reads on");
+#[test]
+fn a_tab_in_another_window_is_info_once_per_stretch_unless_pregame() {
+    let stretch = std::sync::atomic::AtomicBool::new(false);
     assert!(
-        tab_ignored_is_info(),
+        tab_ignored_is_info_with(false, &stretch),
         "the first press of a stretch is info"
     );
     assert!(
-        !tab_ignored_is_info(),
+        !tab_ignored_is_info_with(false, &stretch),
         "a later press in that stretch is debug"
     );
-    note_pregame(true);
-    assert!(tab_ignored_is_info(), "pre-game presses stay info");
-    assert!(tab_ignored_is_info());
-    note_pregame(false);
-    assert!(!tab_skip(now).await);
     assert!(
-        tab_ignored_is_info(),
+        tab_ignored_is_info_with(true, &stretch),
+        "pre-game presses stay info"
+    );
+    assert!(tab_ignored_is_info_with(true, &stretch));
+    stretch.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        tab_ignored_is_info_with(false, &stretch),
         "focus returning starts a new stretch"
     );
+    let skip = crate::main_tests::source_text::fn_source("tab_skip");
+    assert!(
+        skip.contains("TAB_STRETCH_LOGGED.store(false"),
+        "a Tab check that reads clears the stretch"
+    );
+    let info = crate::main_tests::source_text::fn_source("tab_ignored_is_info");
+    assert!(info.contains("in_pregame()"));
+    assert!(info.contains("TAB_STRETCH_LOGGED"));
 }
 
 #[test]
