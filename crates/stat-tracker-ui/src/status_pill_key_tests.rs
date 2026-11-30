@@ -128,7 +128,7 @@ fn two_tabs_in_one_batch_land_and_then_leave() {
     assert!(first.units() > 0 && app.pill.tab_wait);
     let second = app.update(Message::Pill(Msg::Key(Key::Tab)));
     assert_eq!(second.units(), 0);
-    assert_eq!(app.pill.tab_more, 1);
+    assert_eq!(app.pill.tab_after.len(), 1);
     let seq = app.pill.tab_seq;
     let task = app.update(Message::Pill(Msg::TabFocus {
         count: Count::default(),
@@ -301,12 +301,15 @@ fn the_tab_tasks_own_answer_lands() {
     assert!(!app.pill.tab_wait);
 }
 
-/// After a keyboard delete the ring sits on the next row. Tab does not
-/// land on the status button, and Enter opens that row.
+/// After a keyboard delete the ring sits on the next row. Tab drops
+/// that ring. Enter in the same batch does not open the row. The next
+/// Tab reaches the status button. Enter while the ring is still there
+/// opens the row.
 #[test]
-fn tab_after_a_keyboard_delete_opens_the_ringed_row() {
+fn tab_after_a_keyboard_delete_drops_the_ring() {
     use crate::fixtures_games::NORMAL;
     use crate::games_rows::Focus;
+    use iced::advanced::widget::operation::focusable::Count;
 
     let (_dir, mut app) = games();
     app.daemon.pid = Some(4242);
@@ -316,15 +319,199 @@ fn tab_after_a_keyboard_delete_opens_the_ringed_row() {
     let Focus::Row(sid) = app.games_tab.focus.clone() else {
         panic!("delete left no row ring: {:?}", app.games_tab.focus);
     };
-    assert!(app.expanded.is_none());
-    let task = app.update(Message::Pill(Msg::Key(Key::Tab)));
-    assert_eq!(task.units(), 0, "the row ring keeps Tab");
-    assert!(!app.pill.focused);
-    assert_eq!(app.games_tab.focus, Focus::Row(sid.clone()));
     row_enter(&mut app);
-    assert_eq!(app.expanded.as_deref(), Some(sid.as_str()));
-    assert_eq!(app.pill.menu, None);
+    assert_eq!(
+        app.expanded.as_deref(),
+        Some(sid.as_str()),
+        "Enter while the ring is up opens that row"
+    );
+    app.expanded = None;
+    app.games_tab.focus = Focus::Row(sid);
+    let tab = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert_eq!(tab.units(), 0);
+    assert_eq!(app.games_tab.focus, Focus::None);
+    assert!(!app.pill.focused);
+    row_enter(&mut app);
+    assert_eq!(app.expanded, None, "Enter in the same batch opens nothing");
     assert_eq!(app.pill.in_flight, None);
+    let next = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(next.units() > 0, "the next Tab asks for the count");
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(app.pill.focused, "the next Tab reaches the status button");
+}
+
+/// Two Tabs while a field has the caret leave the field and then land.
+#[test]
+fn two_tabs_with_a_caret_leave_then_land() {
+    use crate::fixtures_games::NORMAL;
+    use crate::model::EditField;
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = games();
+    app.expanded = Some(NORMAL.into());
+    let _ = app.update(Message::ToggleEdit);
+    let _ = app.update(Message::EditField(EditField::Elims, "72".into()));
+    let first = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(first.units() > 0);
+    let second = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert_eq!(second.units(), 0);
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count: Count {
+            focused: Some(0),
+            total: 4,
+        },
+        seq: app.pill.tab_seq,
+    }));
+    assert!(task.units() > 0, "the caret is left");
+    assert!(app.pill.focused, "the second Tab lands");
+    assert!(app.editing);
+    assert_eq!(app.edit.elims, "72");
+}
+
+/// Tab and Esc in one batch, with Edit open and no caret. Esc waits for
+/// the count, so the correction stays and the status button does not
+/// stay focused.
+#[test]
+fn tab_and_escape_in_one_batch_keep_the_correction() {
+    use crate::fixtures_games::NORMAL;
+    use crate::model::EditField;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    let _ = app.update(Message::ToggleEdit);
+    let _ = app.update(Message::EditField(EditField::Elims, "72".into()));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Games(crate::games_table::Msg::Escape));
+    assert!(app.editing, "Esc waits until the count is answered");
+    assert_eq!(app.edit.elims, "72");
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: iced::advanced::widget::operation::focusable::Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(app.editing);
+    assert_eq!(app.edit.elims, "72");
+    assert!(!app.pill.focused, "Esc then drops the status button");
+    assert_eq!(app.pill.in_flight, None);
+}
+
+/// A field that takes Esc in the same batch as Tab drops its own caret.
+/// The count must not then land.
+#[test]
+fn a_field_that_takes_escape_keeps_the_status_button_unfocused() {
+    let (_dir, mut app) = live();
+    app.daemon.pid = Some(4242);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::FieldTook));
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: iced::advanced::widget::operation::focusable::Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(!app.pill.focused);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
+    assert_eq!(app.pill.in_flight, None);
+    assert_eq!(app.pill.menu, None);
+}
+
+/// Three Tabs with nothing focused end focused, the same as one at a
+/// time (G7). With the Settings bar up, two Tabs ring Discard and three
+/// move to the primary button (G5, G6).
+#[test]
+fn queued_tabs_follow_one_at_a_time() {
+    use crate::settings::SettingsField;
+    use crate::settings_bar::BarButton;
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = live();
+    for _ in 0..3 {
+        let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    }
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert_eq!(task.units(), 0);
+    assert!(app.pill.focused, "G7: the third Tab lands again");
+    assert!(app.page_state.bar.focus.is_none());
+
+    let (_dir, mut app) = live();
+    app.screen = crate::model::Screen::Settings;
+    let _ = app.update(Message::SettingsText(SettingsField::Cooldown, "45".into()));
+    app.daemon.pid = Some(4242);
+    assert!(crate::settings_bar::shows(&app));
+    for _ in 0..2 {
+        let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    }
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(!app.pill.focused);
+    assert_eq!(
+        app.page_state.bar.focus,
+        Some(BarButton::Discard),
+        "G5: the second Tab rings Discard"
+    );
+
+    let (_dir, mut app) = live();
+    app.screen = crate::model::Screen::Settings;
+    let _ = app.update(Message::SettingsText(SettingsField::Cooldown, "45".into()));
+    app.daemon.pid = Some(4242);
+    for _ in 0..3 {
+        let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    }
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(!app.pill.focused);
+    assert_eq!(
+        app.page_state.bar.focus,
+        Some(BarButton::Primary),
+        "G6: the third Tab moves along the bar"
+    );
+}
+
+/// A count that finds the row wanting the Tab by then does not land (G8).
+#[test]
+fn a_late_count_yields_to_the_row() {
+    use crate::fixtures_games::NORMAL;
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = games();
+    app.expanded = Some(NORMAL.into());
+    let _ = app.update(Message::ToggleEdit);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(app.pill.tab_wait);
+    app.editing = false;
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(!app.pill.focused, "G8: the row keeps this Tab");
+}
+
+/// A Tab that arrives while a count is pending still goes to the row
+/// when the row wants it (G12). It is not queued behind the count.
+#[test]
+fn a_pending_tab_still_goes_to_the_row() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_rows::Focus;
+
+    let (_dir, mut app) = games();
+    app.expanded = Some(NORMAL.into());
+    let _ = app.update(Message::ToggleEdit);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(app.pill.tab_wait);
+    app.editing = false;
+    let second = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert_eq!(second.units(), 0, "G12");
+    assert_eq!(app.games_tab.focus, Focus::DeleteButton);
+    assert!(!app.pill.focused);
 }
 
 /// Enter the way the listeners see it. The status button's listener runs

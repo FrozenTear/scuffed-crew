@@ -16,6 +16,8 @@ fn live() -> (tempfile::TempDir, TrackerApp) {
     app.game_running = false;
     app.live_game_session = None;
     app.toast = None;
+    app.notes_dialog = None;
+    assert!(crate::chrome::top_dialog(&app).is_none());
     (dir, app)
 }
 
@@ -43,6 +45,8 @@ fn games() -> (tempfile::TempDir, TrackerApp) {
     app.live_game_session = None;
     app.toast = None;
     app.screen = crate::model::Screen::Games;
+    app.notes_dialog = None;
+    assert!(crate::chrome::top_dialog(&app).is_none());
     (dir, app)
 }
 
@@ -989,8 +993,11 @@ fn the_key_listener_reads_plain_keys_only() {
     let tab = K::Named(Named::Tab);
     assert!(key_message(&tab, plain, iced::event::Status::Ignored).is_some());
     assert!(
-        key_message(&tab, plain, iced::event::Status::Captured).is_none(),
-        "a field that took the key keeps it"
+        matches!(
+            key_message(&tab, plain, iced::event::Status::Captured),
+            Some(Message::Pill(Msg::FieldTook))
+        ),
+        "a field that took the key keeps it; the pill only notes the count"
     );
 }
 

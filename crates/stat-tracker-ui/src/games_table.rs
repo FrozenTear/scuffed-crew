@@ -50,10 +50,10 @@ pub enum Msg {
     CancelDelete,
     /// The strip's Delete game.
     Delete(String),
-    /// Tab from the status button, decided before its focus count returns.
-    /// On an open row it moves the ring onto Delete game and back off.
-    /// In the delete strip it moves between Cancel and Delete game. An
-    /// open search keeps the ring where it is.
+    /// Tab the status button handed over when the key arrived. No count
+    /// starts. An open row moves the ring onto Delete game and back off.
+    /// The ring a delete left is dropped. The strip swaps Cancel and
+    /// Delete game. An open search keeps the ring where it is.
     Tab,
     /// Space no widget took: press the focused button.
     Space,
@@ -69,6 +69,14 @@ pub enum Msg {
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
+    // A row key beside a Tab that is still counting waits for the count.
+    // Tab is already the pill's decision for this key. Esc and Enter wait.
+    if app.pill.tab_wait && is_key(&msg) && !matches!(msg, Msg::Tab) {
+        app.pill
+            .tab_after
+            .push(crate::status_pill::TabAfter::Page(msg));
+        return iced::Task::none();
+    }
     // A picker that Edit, the delete confirm or another row replaced is
     // gone: it must not keep taking Enter and Delete.
     if !matches!(msg, Msg::Picker(crate::games_picker::Msg::Open(..)))
@@ -119,9 +127,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
             match focus {
                 Focus::Cancel => *focus = Focus::ConfirmDelete,
                 Focus::ConfirmDelete => *focus = Focus::Cancel,
-                // The panel's other controls are iced widgets with no
-                // focus of their own, so Delete game is its one Tab stop.
-                Focus::DeleteButton => *focus = Focus::None,
+                // Delete game is the open row's one Tab stop. The ring a
+                // delete left drops the same way.
+                Focus::DeleteButton | Focus::Row(_) => *focus = Focus::None,
                 _ if app.expanded.is_some() && !app.editing => *focus = Focus::DeleteButton,
                 _ => {}
             }
