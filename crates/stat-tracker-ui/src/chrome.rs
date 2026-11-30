@@ -466,7 +466,7 @@ mod tests {
 mod tree_tests;
 
 #[cfg(test)]
-pub(crate) use tree_tests::headless;
+pub(crate) use tree_tests::{headless, texts_of};
 
 #[cfg(test)]
 #[path = "chrome_focus_tests.rs"]
