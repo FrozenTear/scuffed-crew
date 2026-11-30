@@ -29,6 +29,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         &tonight,
         tonight_compact_columns(content_width),
         app.live_game_session.as_deref(),
+        app.games_list_unreadable(),
     );
     let heroes_shelf = heroes_shelf(&stats, heroes_columns(content_width));
     let bottom = row![
@@ -70,6 +71,7 @@ fn tonight_shelf(
     games: &[&Game],
     compact_cols: usize,
     live: Option<&str>,
+    list_unreadable: bool,
 ) -> Element<'static, Message> {
     let in_progress = |g: &Game| game_card_in_progress(&g.session_id, g.outcome, live);
     let cols = compact_cols.max(1);
@@ -77,7 +79,9 @@ fn tonight_shelf(
         .spacing(GRID_GAP)
         .width(Fill);
     if games.is_empty() {
-        col = col.push(widgets::empty_surface(TONIGHT_EMPTY));
+        if !list_unreadable {
+            col = col.push(widgets::empty_surface(TONIGHT_EMPTY));
+        }
         return col.into();
     }
     col = col.push(widgets::featured_game_card(games[0], in_progress(games[0])));

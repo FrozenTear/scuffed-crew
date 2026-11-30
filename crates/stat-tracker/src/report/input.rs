@@ -184,7 +184,10 @@ impl GameReportInput {
         built_at: DateTime<Utc>,
     ) -> Result<Self, ReportError> {
         let mut kit = super::kit::load(&config.data_dir, session_id);
-        let snapshot = crate::storage::read_snapshot(&config.data_dir);
+        // A missing or unreadable list leaves this report without stored
+        // rows. The GUI keeps the parse error and shows it; a report has
+        // no list to draw.
+        let snapshot = crate::storage::read_snapshot(&config.data_dir).ok();
         // A game from before alpha.8 (or one whose kit was pruned) has no
         // saved reads. Its stored row still names the game, so the report
         // carries those values and the session id, with no pictures.

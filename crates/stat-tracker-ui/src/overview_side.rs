@@ -27,14 +27,15 @@ pub const LAST_N: usize = 20;
 /// The panel for `settled`: the filtered games less one still being played
 /// ([`crate::overview_page::settled`]).
 pub fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Message> {
-    column![
-        season_card(app, settled),
-        needs_look_card(app),
-        companion_card(app)
-    ]
-    .spacing(crate::overview_page::GAP)
-    .width(Fill)
-    .into()
+    let mut col = column![season_card(app, settled)]
+        .spacing(crate::overview_page::GAP)
+        .width(Fill);
+    // An unreadable list has no games to review. The warning card on the
+    // page says so; this card must not claim every game is fine.
+    if !app.games_list_unreadable() {
+        col = col.push(needs_look_card(app));
+    }
+    col.push(companion_card(app)).into()
 }
 
 fn panel<'a>(content: Element<'a, Message>, warn: bool) -> Element<'a, Message> {

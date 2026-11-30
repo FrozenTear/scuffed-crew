@@ -407,6 +407,11 @@ pub struct TrackerApp {
     pub ocr_switch: settings::OcrSwitchView,
     pub vacuum_busy: bool,
     pub(crate) snapshot_mtime: Option<SystemTime>,
+    /// Parse error for `live_snapshot.json` when the file is present.
+    /// `None` when it is missing or valid.
+    pub(crate) snapshot_error: Option<String>,
+    /// The current [`Self::snapshot_error`] was already logged.
+    snapshot_warn_logged: bool,
     seasons_url: Option<String>,
     last_seasons_attempt: Option<DateTime<Utc>>,
     /// Last update check started (GUI-7). `None` in fixture mode.
@@ -443,15 +448,21 @@ pub struct TrackerApp {
 
 impl TrackerApp {
     pub fn new(cli: Cli) -> (Self, Task<Message>) {
-        let snap = if let Some(kind) = cli.fixture {
-            snapshot::install_fixture(&cli.data_dir, kind).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "fixture install failed");
-                snapshot::load_snapshot(&cli.data_dir)
-            })
+        let loaded = if let Some(kind) = cli.fixture {
+            match snapshot::install_fixture(&cli.data_dir, kind) {
+                Ok(snapshot) => snapshot::LoadedSnapshot {
+                    snapshot,
+                    unreadable: None,
+                },
+                Err(e) => {
+                    tracing::warn!(error = %e, "fixture install failed");
+                    snapshot::load_with_status(&cli.data_dir)
+                }
+            }
         } else {
-            snapshot::load_snapshot(&cli.data_dir)
+            snapshot::load_with_status(&cli.data_dir)
         };
-        let games = games_from_snapshot(&snap);
+        let games = games_from_snapshot(&loaded.snapshot);
         let mut seasons = seasons::load_cache(&cli.data_dir);
         if seasons.seasons.is_empty()
             && let Some(json) = cli.fixture.and_then(crate::fixtures::seasons_json)
@@ -496,6 +507,7 @@ impl TrackerApp {
                 .sync
                 .as_ref()
                 .map(|s| (s.server_url.as_str(), s.token.as_str())),
+            loaded.unreadable.is_some(),
         );
         let overlay_hotkey = seasons::load_overlay_hotkey(&cli.data_dir);
         let installed_version = update::current_version();
@@ -643,6 +655,8 @@ impl TrackerApp {
             ocr_switch: settings::OcrSwitchView::default(),
             vacuum_busy: false,
             snapshot_mtime,
+            snapshot_error: loaded.unreadable.clone(),
+            snapshot_warn_logged: false,
             seasons_url,
             last_seasons_attempt,
             last_update_check: None,
@@ -673,6 +687,7 @@ impl TrackerApp {
             page_state,
             games_tab: Default::default(),
         };
+        snapshot::log_unreadable_once(&mut app.snapshot_warn_logged, app.snapshot_error.as_deref());
         app.refresh_token_rejected();
         app.refresh_kit_sessions();
 
@@ -2348,17 +2363,25 @@ impl TrackerApp {
         }
     }
 
+    /// Re-read the game list. A parse error is logged once until a later
+    /// read succeeds.
+    fn reload_games(&mut self) {
+        let loaded = snapshot::load_with_status(&self.data_dir);
+        snapshot::log_unreadable_once(&mut self.snapshot_warn_logged, loaded.unreadable.as_deref());
+        self.snapshot_error = loaded.unreadable;
+        self.games = self.games_tab.games_from(&loaded.snapshot);
+        self.refresh_kit_sessions();
+        self.live_status = crate::tracker_status::classic_live_status(&self.games);
+        self.refresh_health();
+    }
+
     fn tick_rest(&mut self) -> Task<Message> {
         self.expire_refused_toast();
         if self.fixture.is_none() {
             let mtime = snapshot::snapshot_mtime(&self.data_dir);
             if mtime != self.snapshot_mtime {
                 self.snapshot_mtime = mtime;
-                let snap = snapshot::load_snapshot(&self.data_dir);
-                self.games = self.games_tab.games_from(&snap);
-                self.refresh_kit_sessions();
-                self.live_status = crate::tracker_status::classic_live_status(&self.games);
-                self.refresh_health();
+                self.reload_games();
                 self.clock = Utc::now();
             }
             self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
@@ -2625,6 +2648,11 @@ impl TrackerApp {
         hero_pack_hint(self.sync_on(), self.ocr_switch.packs.as_ref())
     }
 
+    /// `live_snapshot.json` is present and could not be parsed.
+    pub(crate) fn games_list_unreadable(&self) -> bool {
+        self.snapshot_error.is_some()
+    }
+
     pub(crate) fn health_now(&self) -> String {
         let base = health_with_ocr_notice(
             health_status_for(
@@ -2634,6 +2662,7 @@ impl TrackerApp {
                     .sync
                     .as_ref()
                     .map(|s| (s.server_url.as_str(), s.token.as_str())),
+                self.games_list_unreadable(),
             ),
             self.ocr_switch.health_notice.as_deref(),
         );
@@ -2680,20 +2709,9 @@ pub fn sync_on_for(config: &Config) -> bool {
 
 pub use crate::hero_pack_hint::hero_pack_hint;
 
-const HEALTH_READY: &str = "Ready";
-const HEALTH_WAITING: &str = "Waiting for a capture";
-
-/// Tracker health with a notice: the tracker's own (`settings::daemon_health_notice`)
-/// or a declined screen share. It takes the place of the two idle lines;
-/// after a sync problem or an earlier notice it starts a new line, as the
-/// keyboard notice ends with a shell command.
-fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    match notice {
-        None => base,
-        Some(notice) if base == HEALTH_READY || base == HEALTH_WAITING => notice.to_string(),
-        Some(notice) => format!("{base}\n{notice}"),
-    }
-}
+pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
+#[cfg(test)]
+pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};
 
 /// A pid that is already gone, or that is not the tracker, is not a running
 /// tracker. Killing it was refused on purpose. Uninstall can continue.
@@ -2823,31 +2841,6 @@ fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
     }
     tracing::warn!(error = %error, "failed to remember installed version");
     seen.write_error_logged = true;
-}
-
-fn health_status_for(
-    data_dir: &std::path::Path,
-    games: &[Game],
-    sync: Option<(&str, &str)>,
-) -> String {
-    if let Some((url, token)) = sync {
-        let url = url.trim();
-        if !url.is_empty()
-            && let Err(e) = stat_tracker::config::validate_sync_server_url(url)
-        {
-            return format!("Sync paused: {}", e.message());
-        }
-        if !url.is_empty()
-            && let Some(status) = stat_tracker::sync::auth_pause_status(data_dir, url, token)
-        {
-            return status.to_string();
-        }
-    }
-    if data_dir.join("live_snapshot.json").exists() || !games.is_empty() {
-        HEALTH_READY.into()
-    } else {
-        HEALTH_WAITING.into()
-    }
 }
 
 #[cfg(test)]

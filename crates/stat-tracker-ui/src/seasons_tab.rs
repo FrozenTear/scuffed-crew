@@ -403,21 +403,23 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
 
     let mut table = column![tab_bits::label("All seasons")].spacing(8);
     if m.all_time.record.games == 0 {
-        table = table.push(
-            text(none_copy(
-                m.filtered,
-                "Older seasons show here once you have games in them.",
-            ))
-            .size(SIZE_META)
-            .font(FONT_MEDIUM)
-            .color(TEXT_2),
-        );
+        if !app.games_list_unreadable() {
+            table = table.push(
+                text(none_copy(
+                    m.filtered,
+                    "Older seasons show here once you have games in them.",
+                ))
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+            );
+        }
     } else {
         table = table.push(season_table(&m, c));
     }
     let need_total: usize = m.needs.iter().map(|n| n.count).sum();
     let rail_cards = [
-        needs_card(&m.needs, need_total),
+        needs_card(&m.needs, need_total, !app.games_list_unreadable()),
         tab_bits::card(
             column![
                 tab_bits::label("Season dates"),
@@ -807,15 +809,17 @@ fn now_chip() -> Element<'static, Message> {
     .into()
 }
 
-fn needs_card(needs: &[NeedLine], total: usize) -> Element<'static, Message> {
+fn needs_card(needs: &[NeedLine], total: usize, claim_clear: bool) -> Element<'static, Message> {
     let mut col = column![tab_bits::label("Needs a look · by season")].spacing(4);
     if total == 0 {
-        col = col.push(
-            text("Nothing needs a look.")
-                .size(SIZE_META)
-                .font(FONT_MEDIUM)
-                .color(TEXT_2),
-        );
+        if claim_clear {
+            col = col.push(
+                text("Nothing needs a look.")
+                    .size(SIZE_META)
+                    .font(FONT_MEDIUM)
+                    .color(TEXT_2),
+            );
+        }
         return tab_bits::card(col.into(), false, 16.0);
     }
     col = col.push(
