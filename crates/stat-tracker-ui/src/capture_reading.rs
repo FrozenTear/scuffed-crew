@@ -10,7 +10,7 @@
 
 use iced::widget::{Column, button, column, container, image, row, text};
 use iced::{Alignment, Element, Fill, Length, Padding};
-use stat_tracker::config::{CAPTURE_ENV, CaptureRoute, OCR_ENV, SCREENCAST_PAUSE_ENV};
+use stat_tracker::config::{CAPTURE_ENV, CaptureMode, CaptureRoute, OCR_ENV, SCREENCAST_PAUSE_ENV};
 
 use crate::app::{Message, TrackerApp};
 use crate::capture_shared;
@@ -38,6 +38,10 @@ use crate::theme::{
 /// Help under Check the picture.
 const CHECK_PICTURE_HELP: &str =
     "Takes one capture and shows it, so you can see the scoreboard is in frame.";
+
+const WINDOW_CAPTURE_HELP: &str = "Asks the desktop to share the Overwatch window instead of a monitor. The choice is remembered. The tracker restarts to use it. On KDE a windowed game includes the title bar, so borderless is the size the readers expect.";
+
+const WINDOW_FALLBACK_HELP: &str = "Off by default. When it is off, a failed window share pauses capture and says so, and the full screen is not recorded. When it is on, the tracker captures the whole screen until the window share works, and says so the whole time.";
 /// Help under Monitor.
 const MONITOR_HELP: &str = "The outputs the tracker can see.";
 /// Help under the Report pictures row.
@@ -416,8 +420,42 @@ fn capture_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
             .push(hint(capture_shared::PREVIEW_CAPTION));
     }
 
+    let window_on = config.capture_mode == CaptureMode::Window;
+    let window_toggle: Option<Box<dyn Fn(bool) -> Message>> = (!demo).then(|| {
+        Box::new(|on| Message::SettingsPage(Msg::Edit(ConfigEdit::CaptureWindow(on))))
+            as Box<dyn Fn(bool) -> Message>
+    });
+    let window_row = setting_row(
+        title_line(
+            "Overwatch window",
+            window_on,
+            crate::settings_bar::part_tag(app, |c| c.capture_mode),
+        ),
+        vec![hint(WINDOW_CAPTURE_HELP)],
+        switch(window_on, window_toggle),
+    );
+    let fallback_toggle: Option<Box<dyn Fn(bool) -> Message>> = (!demo && window_on).then(|| {
+        Box::new(|on| Message::SettingsPage(Msg::Edit(ConfigEdit::WindowFullscreenFallback(on))))
+            as Box<dyn Fn(bool) -> Message>
+    });
+    let fallback_row = setting_row(
+        title_line(
+            "Full-screen fallback",
+            config.window_fullscreen_fallback,
+            crate::settings_bar::part_tag(app, |c| c.window_fullscreen_fallback),
+        ),
+        vec![hint(if window_on {
+            WINDOW_FALLBACK_HELP
+        } else {
+            "Turn on Overwatch window first. This stays off, and the full screen is not used as a fallback."
+        })],
+        switch(config.window_fullscreen_fallback, fallback_toggle),
+    );
+
     let mut rows = vec![
         method,
+        window_row,
+        fallback_row,
         monitor,
         check.into(),
         settings_rows::processes_row(app, demo),

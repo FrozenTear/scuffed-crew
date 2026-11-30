@@ -29,10 +29,13 @@ pub(crate) mod x11;
 pub(crate) use stat_tracker::ocr_status::FocusGateStatus;
 
 /// Window ids that count as Overwatch, matched exactly and ignoring ASCII
-/// case: the Battle.net (Wine) build's app id or class, and the Steam
-/// (Proton) build's. Not a `steam_app_` prefix: other Steam games must not
-/// count. Taken from window rules with the game closed; the value in a
-/// live game is not confirmed yet.
+/// case. Not a `steam_app_` prefix: other Steam games must not count.
+///
+/// * `overwatch.exe`: Wine's native Wayland driver.
+/// * `steam_app_2357570`: Proton under XWayland (Steam app 2357570).
+///
+/// TODO: Battle.net through Lutris may show `steam_app_0` or a umu id.
+/// Those are unconfirmed, so they are not in this list.
 pub(crate) const OVERWATCH_WINDOW_IDS: &[&str] = &["overwatch.exe", "steam_app_2357570"];
 
 /// While the focus stays unreadable, at most one warn line this often.
@@ -290,6 +293,9 @@ impl FocusGuard {
     /// One focus check at `now`. Off, it reads nothing and always reads on.
     pub(crate) async fn check(&self, now: Instant) -> GateDecision {
         if !self.on {
+            // The gate is off, so this process will not see the window.
+            // Window capture then opens on the game process instead of waiting.
+            stat_tracker::capture::note_overwatch_window(false, false);
             return GateDecision::Read;
         }
         let Some(read) = self.read().await else {
@@ -300,6 +306,9 @@ impl FocusGuard {
         let mut gate = self.gate.lock().unwrap_or_else(|err| err.into_inner());
         let before = gate.status();
         let applied = gate.apply(&read, now);
+        let focused =
+            matches!(&read, FocusRead::Window(ids) if ids.iter().any(|id| matches_overwatch(id)));
+        stat_tracker::capture::note_overwatch_window(self.source.is_some(), focused);
         log_read(before, &applied, &read);
         // Under the gate's lock, so status writes land in read order.
         if before != applied.status
@@ -395,7 +404,7 @@ fn log_read(before: FocusGateStatus, applied: &Applied, read: &FocusRead) {
     let pregame = in_pregame();
     match applied.status {
         FocusGateStatus::Focused => {
-            tracing::info!(target: "scuffed_stat_tracker", pregame, "focus gate: Overwatch is focused, reads go on");
+            tracing::info!(target: "scuffed_stat_tracker", window = %window_of(read), pregame, "focus gate: Overwatch is focused, reads go on");
         }
         FocusGateStatus::NotFocused => {
             tracing::info!(

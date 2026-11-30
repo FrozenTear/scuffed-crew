@@ -697,12 +697,10 @@ impl TrackerApp {
         let mut tasks = vec![fetch, open.map(Message::WindowOpened)];
         if live {
             tasks.push(check_reader_packs(app.data_dir.clone(), false));
-            stat_tracker::capture::set_prefs(stat_tracker::capture::CapturePrefs {
-                data_dir: app.data_dir.clone(),
-                route: app.saved_config.capture_route,
-                debug_frames: app.saved_config.debug_portal_frames_enabled(),
-                max_fps: app.saved_config.screencast_max_fps(),
-            });
+            stat_tracker::capture::set_prefs(stat_tracker::capture::CapturePrefs::from_config(
+                app.data_dir.clone(),
+                &app.saved_config,
+            ));
             tasks.push(Task::perform(
                 daemon::refresh_service_cache(),
                 Message::ServiceInstallRefreshed,

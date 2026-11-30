@@ -324,7 +324,7 @@ pub fn is_share_closed_until_game(err: &str) -> bool {
 }
 
 pub fn is_share_opening(err: &str) -> bool {
-    err.contains(OPEN_IN_PROGRESS)
+    err.contains(OPEN_IN_PROGRESS) || super::window::is_window_not_mapped(err)
 }
 
 /// The sentence for a declined share. A desktop where a screenshot is not

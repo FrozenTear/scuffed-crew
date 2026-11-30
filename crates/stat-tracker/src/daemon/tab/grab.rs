@@ -349,7 +349,7 @@ pub(crate) async fn handle_capture(
                     tracing::info!(target: "scuffed_stat_tracker", "Tab capture missed: the previous screenshot was still running");
                 }
                 if matches!(analysis, FrameAnalysisOutcome::PortalPaused) {
-                    tracing::info!(target: "scuffed_stat_tracker", "Tab capture missed: the screenshot portal is not answering");
+                    tracing::info!(target: "scuffed_stat_tracker", "Tab capture missed: the screenshot portal is not answering, or window capture is paused");
                 }
                 return Ok(CaptureReport {
                     best_guess: None,

@@ -66,6 +66,9 @@ fn only_the_exact_overwatch_ids_match_ignoring_case() {
         "battle.net.exe",
         "xoverwatch.exe",
         "overwatch.exe ",
+        // Battle.net through Lutris is unconfirmed. Do not match these.
+        "steam_app_0",
+        "umu-run",
         "",
     ] {
         assert!(!matches_overwatch(id), "{id}");

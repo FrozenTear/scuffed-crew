@@ -17,6 +17,8 @@ pub(super) fn prefs() -> CapturePrefs {
             route: crate::config::CaptureRoute::Auto,
             debug_frames: false,
             max_fps: crate::config::SCREENCAST_MAX_FPS_DEFAULT,
+            mode: crate::config::CaptureMode::Screen,
+            window_fullscreen_fallback: false,
         })
 }
 
@@ -112,7 +114,37 @@ pub fn set_notice_sink(sink: impl Fn(&str) + Send + Sync + 'static) {
 /// ([`route_notice`]) and what the screenshot portal is up to. Empty when
 /// there is nothing to say.
 pub fn capture_notice() -> String {
-    notice_text(&route_notice().unwrap_or_default(), portal_state())
+    let base = notice_text(&route_notice().unwrap_or_default(), portal_state());
+    let extra = window_notice();
+    match (base.is_empty(), extra.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => base,
+        (true, false) => extra,
+        (false, false) => format!("{base}. {extra}"),
+    }
+}
+
+static WINDOW_NOTICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn window_notice() -> String {
+    WINDOW_NOTICE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+}
+
+/// The window-capture sentence under the capture method. Empty clears it.
+/// A repeat of the same text does not publish again.
+pub(crate) fn set_window_notice(text: &str) {
+    let mut slot = WINDOW_NOTICE.lock().unwrap_or_else(|err| err.into_inner());
+    if *slot == text {
+        return;
+    }
+    text.clone_into(&mut slot);
+    drop(slot);
+    if let Some(sink) = NOTICE_SINK.get() {
+        sink(&capture_notice());
+    }
 }
 
 /// The prompt notice: a request waits on a permission dialog, perhaps.

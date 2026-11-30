@@ -621,12 +621,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // Tessdata generation is triggered manually via --generate-tessdata or the GUI button.
     // Don't run it at daemon startup, it can take minutes and blocks Tab capture.
 
-    capture::set_prefs(capture::CapturePrefs {
-        data_dir: config.data_dir.clone(),
-        route: config.capture_route,
-        debug_frames: config.debug_portal_frames_enabled(),
-        max_fps: config.screencast_max_fps(),
-    });
+    capture::set_prefs(capture::CapturePrefs::from_config(
+        config.data_dir.clone(),
+        &config,
+    ));
     // Pause the screen stream between grabs where the compositor handles it.
     // Decided next to the backend probe: on KDE the KWin version read can
     // take a few seconds (D-Bus, a 3 s retry, the binary). No stream is

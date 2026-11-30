@@ -113,6 +113,8 @@ pub fn is_expected_poll_miss(err: &str) -> bool {
         || stream::is_share_opening(err)
         || stream::is_declined_capture(err)
         || stream::is_share_closed_until_game(err)
+        || stream::is_window_not_mapped(err)
+        || stream::is_window_capture_paused(err)
         || stream::is_stream_miss(err)
         || err.contains(stream::pw::NO_STREAM_FRAME)
         || err.contains(portal::SHOT_BACKOFF)
@@ -122,7 +124,9 @@ pub fn is_expected_poll_miss(err: &str) -> bool {
 /// of the game: a declined share, or screenshot requests paused after the
 /// portal stopped answering.
 pub fn is_lasting_poll_miss(err: &str) -> bool {
-    stream::is_declined_capture(err) || err.contains(portal::SHOT_BACKOFF)
+    stream::is_declined_capture(err)
+        || stream::is_window_capture_paused(err)
+        || err.contains(portal::SHOT_BACKOFF)
 }
 
 /// A grab error from a screenshot portal that is not answering: a request
@@ -130,12 +134,15 @@ pub fn is_lasting_poll_miss(err: &str) -> bool {
 /// requests are paused or held after one ([`portal::SHOT_BACKOFF`]). The
 /// portal code logs its own WARN for these.
 pub fn is_portal_unanswered(err: &str) -> bool {
-    err.contains(portal::SHOT_UNANSWERED)
+    // A paused window capture uses the same quiet Tab miss as a portal that
+    // stopped answering: not an error, and not retried inside the pause.
+    err.contains(portal::SHOT_UNANSWERED) || stream::is_window_capture_paused(err)
 }
 
 pub use stream::{
     STREAM_MISS, close_if_open, is_declined_capture, is_share_opening, is_stream_miss,
-    note_game_running, note_game_seen, session_is_open, share_close_due, should_close_share,
+    is_window_capture_paused, is_window_not_mapped, note_game_running, note_game_seen,
+    note_overwatch_window, session_is_open, share_close_due, should_close_share,
 };
 
 pub use stream::pause::{
@@ -150,7 +157,7 @@ pub use stream::remove_restore_token;
 
 /// A saved restore token can reopen the share without a prompt.
 pub fn share_restorable(data_dir: &std::path::Path) -> bool {
-    stream::restore_token_saved(data_dir)
+    stream::restore_token_saved_for(data_dir, state::prefs().mode)
 }
 
 pub async fn capture_screen_output(
@@ -179,7 +186,7 @@ pub async fn capture_screen_oneshot(
                 tracing::warn!(
                     "Capture now skipped: the tracker is sharing the screen, and a screenshot beside it can crash KWin"
                 );
-                let token_saved = stream::restore_token_saved(data_dir);
+                let token_saved = stream::any_restore_token_saved(data_dir);
                 return Err(stream::capture_now_blocked_message(token_saved).into());
             }
             if *backend == CaptureBackend::Kwin {
@@ -729,6 +736,8 @@ mod tests {
             stream::policy::NO_CAPTURE_DECLINE_NOTICE.to_string(),
             stream::policy::timeout_notice(false).to_string(),
             stream::policy::SHARE_CLOSED_UNTIL_GAME.to_string(),
+            stream::WINDOW_NOT_MAPPED.to_string(),
+            stream::WINDOW_PAUSED_NOTICE.to_string(),
             stream::STREAM_MISS.to_string(),
             stream::pw::NO_STREAM_FRAME.to_string(),
             format!("portal screenshot: {}", portal::SHOT_BACKOFF),
@@ -751,10 +760,15 @@ mod tests {
             "Screen share was declined",
             "Screen share permission timed out: no captures until Overwatch is restarted",
             backoff.as_str(),
+            stream::WINDOW_PAUSED_NOTICE,
         ] {
             assert!(is_lasting_poll_miss(lasting), "{lasting}");
             assert!(is_expected_poll_miss(lasting), "{lasting}");
         }
+        assert!(
+            !is_lasting_poll_miss(stream::WINDOW_NOT_MAPPED),
+            "waiting for the window is not a pause that lasts the game"
+        );
         for passing in [stream::STREAM_MISS, "capture failed: EIO"] {
             assert!(!is_lasting_poll_miss(passing), "{passing}");
         }
