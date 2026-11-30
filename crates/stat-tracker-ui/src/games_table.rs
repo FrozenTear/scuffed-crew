@@ -179,6 +179,7 @@ pub fn clear_focus(app: &mut TrackerApp) {
 /// there is safe and saves building the list. A Games tab message skips
 /// it too, as [`update`] runs it once for that message.
 pub(crate) fn before_message(app: &mut TrackerApp, message: &Message) {
+    crate::status_pill::note_edit_keys(app, message);
     crate::games_delete::drop_stale_note(app);
     if !matches!(message, Message::Tick | Message::Games(_)) {
         drop_hidden_open_row(app);

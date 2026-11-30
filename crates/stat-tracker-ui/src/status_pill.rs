@@ -263,6 +263,14 @@ pub(crate) fn done(app: &mut TrackerApp, result: Result<String, String>) -> Task
     Task::perform(daemon::systemd_enabled(), Message::AutostartReady)
 }
 
+/// Typing in a Games edit field, or opening Edit, means that field has
+/// the keyboard again. The next Tab leaves the field.
+pub(crate) fn note_edit_keys(app: &mut TrackerApp, message: &Message) {
+    if matches!(message, Message::EditField(_, _) | Message::ToggleEdit) {
+        app.pill.field_tab_released = false;
+    }
+}
+
 /// [`Message::Pill`].
 pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
     match msg {
