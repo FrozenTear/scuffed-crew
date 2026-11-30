@@ -417,6 +417,23 @@ fn a_field_that_takes_escape_keeps_the_status_button_unfocused() {
     assert_eq!(app.pill.menu, None);
 }
 
+/// Tab, Down, Tab in one batch: Down opens the menu after the count
+/// lands, and the second Tab closes it. The status button stays focused.
+#[test]
+fn tab_down_tab_in_one_batch_keeps_the_status_button_focused() {
+    use iced::advanced::widget::operation::focusable::Count;
+    let (_dir, mut app) = live();
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Down)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(app.pill.focused);
+    assert!(app.pill.menu.is_none());
+}
+
 /// Three Tabs with nothing focused end focused, the same as one at a
 /// time (G7). With the Settings bar up, two Tabs ring Discard and three
 /// move to the primary button (G5, G6).
