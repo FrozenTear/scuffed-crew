@@ -248,9 +248,10 @@ pub fn tabs(current: Screen, needs_look: usize) -> Vec<Tab> {
         .collect()
 }
 
-/// Whether `game` counts in the chip and shows under its filter: the rule
-/// is [`Game::needs_look`], with the open session (`live`) not counted for
-/// its missing result.
+/// Whether `game` counts in the chip and shows under its filter.
+/// [`look_reason`] is that check. It matches [`Game::needs_look`] for the
+/// open session (`live`), whose missing result is not counted. The card
+/// mark calls [`Game::needs_look`] on its own.
 pub fn counts_as_needs_look(game: &Game, live: Option<&str>) -> bool {
     look_reason(game, live).is_some()
 }
@@ -268,8 +269,9 @@ pub fn needs_look_count(games: &[Game], live: Option<&str>) -> usize {
 /// is no outcome, even when the map or hero is also missing. An unknown
 /// hero comes next, even when the map is also missing. Only the map is
 /// what is left. That game has a known hero, and it is not filed under
-/// no outcome. An open game with a missing map stays in this bucket:
-/// its result is not in yet.
+/// no outcome. An open game with a known hero and a missing map stays in
+/// this bucket: its result is not in yet. An open game with no map and an
+/// unknown hero is an unknown hero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LookReason {
     NoOutcome,
@@ -288,12 +290,13 @@ impl LookReason {
     }
 
     /// Overview's phrase, after the count: "12 missing only a map".
-    /// The hero phrase says "more" so it does not claim the Heroes
-    /// chip's full unknown-hero count.
+    /// The hero phrase is "with an unknown hero". Overview puts "more"
+    /// in front of it only when a no-outcome part comes first, so it does
+    /// not claim the Heroes chip's full unknown-hero count.
     pub fn overview_phrase(self) -> &'static str {
         match self {
             Self::NoOutcome => "without an outcome",
-            Self::UnknownHero => "more with an unknown hero",
+            Self::UnknownHero => "with an unknown hero",
             Self::NoMap => "missing only a map",
         }
     }
@@ -930,7 +933,7 @@ mod tests {
         assert_eq!(
             look_reason(&open_map, Some("open-map")),
             Some(LookReason::NoMap),
-            "an open game with no map stays in the no-map bucket"
+            "an open game with a known hero and no map stays in the no-map bucket"
         );
 
         let games = vec![no_map, both, hero_and_map, no_outcome, ready, open_map];
@@ -965,6 +968,72 @@ mod tests {
         assert_eq!(overview_sum, total);
         let seasons_sum: usize = lines.iter().map(|n| n.count).sum();
         assert_eq!(seasons_sum, total);
+    }
+
+    /// "more" belongs only after a no-outcome part. With every game
+    /// decided, the hero line is just "with an unknown hero".
+    #[test]
+    fn overview_omits_more_when_every_game_has_a_result() {
+        let mut hero = game("Unknown", "Busan");
+        hero.session_id = "hero".into();
+        let mut map = game("Ana", "");
+        map.session_id = "map".into();
+        let mut ready = game("Mercy", "Ilios");
+        ready.session_id = "ready".into();
+        let (_dir, mut app) = app();
+        app.games = vec![hero, map, ready];
+        app.live_game_session = None;
+        assert_eq!(
+            crate::overview_side::needs_look_parts(&app),
+            "1 with an unknown hero, 1 missing only a map"
+        );
+    }
+
+    /// The card mark calls [`Game::needs_look`]. The chip and the Games
+    /// filter use [`look_reason`]. Those stay the same predicate.
+    #[test]
+    fn look_reason_matches_needs_look() {
+        let mut rows = Vec::new();
+        let mut push = |id: &str, hero: &str, map: &str, outcome: Outcome| {
+            let mut g = game(hero, map);
+            g.session_id = id.into();
+            g.outcome = outcome;
+            rows.push(g);
+        };
+        push("ready", "Ana", "Busan", Outcome::Win);
+        push("map", "Ana", "", Outcome::Win);
+        push("hero", "Unknown", "Busan", Outcome::Win);
+        push("hero-map", "Unknown", "", Outcome::Loss);
+        push("result", "Kiriko", "Busan", Outcome::Unknown);
+        push("result-map", "Ana", "", Outcome::Unknown);
+        push("result-both", "Unknown", "", Outcome::Unknown);
+        push("open-map", "Ana", "", Outcome::Unknown);
+        push("open-hero", "Unknown", "", Outcome::Unknown);
+        push("open-ready", "Lucio", "Nepal", Outcome::Unknown);
+        let mut unsure = game("Kiriko", "Ilios");
+        unsure.session_id = "unsure".into();
+        unsure.suspect_fields = vec!["dmg".into()];
+        rows.push(unsure);
+
+        for g in &rows {
+            let live = match g.session_id.as_str() {
+                "open-map" | "open-hero" | "open-ready" => Some(g.session_id.as_str()),
+                _ => None,
+            };
+            let playing = game_card_in_progress(&g.session_id, g.outcome, live);
+            assert_eq!(
+                look_reason(g, live).is_some(),
+                g.needs_look(playing),
+                "{}",
+                g.session_id
+            );
+        }
+        let open_hero = rows.iter().find(|g| g.session_id == "open-hero").unwrap();
+        assert_eq!(
+            look_reason(open_hero, Some("open-hero")),
+            Some(LookReason::UnknownHero),
+            "an open game with no map and an unknown hero is an unknown hero"
+        );
     }
 
     #[test]

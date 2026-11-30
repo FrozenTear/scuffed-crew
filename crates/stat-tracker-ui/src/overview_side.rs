@@ -247,8 +247,9 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
 
 /// What the count is made of: "150 without an outcome (3 of them in
 /// Season 5), 9 more with an unknown hero, 12 missing only a map".
-/// Each game is one reason ([`crate::nav::look_reason`]), the same split
-/// Seasons uses, so the parts add up to the card's count.
+/// "more" is added only when a no-outcome part comes first. Each game is
+/// one reason ([`crate::nav::look_reason`]), the same split Seasons uses,
+/// so the parts add up to the card's count.
 pub fn needs_look_parts(app: &TrackerApp) -> String {
     use crate::nav::{LookReason, look_reason};
     let live = app.live_game_session.as_deref();
@@ -282,10 +283,14 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
         parts.push(p);
     }
     if no_hero > 0 {
-        parts.push(format!(
-            "{no_hero} {}",
+        // "more" only follows a no-outcome part. Alone, it reads as extra
+        // games on top of the card's total.
+        let phrase = if no_outcome > 0 {
+            "more with an unknown hero"
+        } else {
             LookReason::UnknownHero.overview_phrase()
-        ));
+        };
+        parts.push(format!("{no_hero} {phrase}"));
     }
     if no_map > 0 {
         parts.push(format!("{no_map} {}", LookReason::NoMap.overview_phrase()));
