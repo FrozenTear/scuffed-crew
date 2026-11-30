@@ -581,13 +581,15 @@ for keep in "" 0; do
 done
 pass "an update that began with the tracker stopped does not start it"
 
-# The new daemon does not run: do not start it, and do not report success.
-# install.sh exits non-zero so the in-app updater does not treat this as
-# a successful update (#953).
+# The new daemon does not run: do not start it, do not restart it, and do
+# not replace the binary already installed. FAKE_STATE=active so a restart
+# would be recorded (an inactive unit never reaches try-restart). install.sh
+# exits non-zero so the in-app updater does not treat this as success (#953).
 cp "$PKG/bin/scuffed-stat-tracker" "$TMP/daemon-good"
+live_before="$(cksum "$PREFIX/bin/scuffed-stat-tracker")"
 printf '%s\n' '#!/bin/sh' 'exit 1' > "$PKG/bin/scuffed-stat-tracker"
 chmod +x "$PKG/bin/scuffed-stat-tracker"
-rm -f "$LOG" "$PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
+rm -f "$LOG"
 set +e
 env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
     -u XDG_RUNTIME_DIR \
@@ -595,23 +597,25 @@ env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
     PREFIX="$PREFIX" \
     SCUFFED_PROC_ROOT="$PROC" \
     SCUFFED_SYSTEMCTL="$START_CTL" \
-    FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="$UPDATE_STOP" \
+    FAKE_ENABLED=enabled FAKE_STATE=active FAKE_STOPPED_AT="$UPDATE_STOP" \
     bash "$PKG/install.sh" 2> "$ERR"
 smoke_rc=$?
 set -e
 cp "$TMP/daemon-good" "$PKG/bin/scuffed-stat-tracker"
 chmod +x "$PKG/bin/scuffed-stat-tracker"
 [[ "$smoke_rc" -ne 0 ]] || fail "install exited 0 after --version failed: $(cat "$ERR")"
+[[ "$(cksum "$PREFIX/bin/scuffed-stat-tracker")" == "$live_before" ]] \
+    || fail "installed daemon was replaced after --version failed"
 started && fail "unit was started after the --version check failed: $(cat "$LOG")"
 if [[ -f "$LOG" ]] && grep -q 'try-restart' "$LOG"; then
     fail "tracker was restarted after --version failed: $(cat "$LOG")"
 fi
-grep -q 'The installed tracker cannot start' "$ERR" \
+grep -q 'nothing already installed was replaced' "$ERR" \
     || fail "failed --version was not explained: $(cat "$ERR")"
 if grep -q 'Installation complete' "$ERR"; then
     fail "failed --version reported Installation complete: $(cat "$ERR")"
 fi
-pass "a daemon that fails --version is not started and the install fails"
+pass "a daemon that fails --version is not started, not restarted, and not installed"
 
 FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="$UPDATE_STOP" FAKE_START_FAILS=1 \
     run_start_install

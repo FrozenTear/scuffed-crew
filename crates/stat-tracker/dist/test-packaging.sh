@@ -331,6 +331,18 @@ printf '%s\n' "\$*" >> "$SMOKE_LOG"
 exit 0
 EOF
 chmod +x "$SMOKE_SHIM/systemctl"
+# What a running install already has. A failed pre-check must not change it,
+# including a library this tarball would otherwise add.
+mkdir -p "$SMOKE_PREFIX/bin" "$SMOKE_PREFIX/lib/scuffed-stat-tracker/ocr" \
+    "$SMOKE_PREFIX/share/scuffed-stat-tracker"
+printf 'OLD-DAEMON\n' > "$SMOKE_PREFIX/bin/scuffed-stat-tracker"
+printf 'OLD-GUI\n' > "$SMOKE_PREFIX/bin/stat-tracker-gui"
+printf 'OLD-LIB\n' > "$SMOKE_PREFIX/lib/scuffed-stat-tracker/ocr/liblept.so.5"
+printf 'OLD-MANIFEST\n' > "$SMOKE_PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
+mkdir -p "$SMOKE_PKG/lib/scuffed-stat-tracker/ocr"
+printf 'NEW-LIB\n' > "$SMOKE_PKG/lib/scuffed-stat-tracker/ocr/libarchive.so.13"
+snap_prefix() { find "$1" -type f -exec cksum {} + | sort; }
+smoke_before="$(snap_prefix "$SMOKE_PREFIX")"
 rm -f "$SMOKE_LOG"
 set +e
 HOME="$SMOKE_HOME" PREFIX="$SMOKE_PREFIX" \
@@ -356,13 +368,34 @@ if grep -q 'Restarted the running tracker' "$TMP/smoke.err"; then
 else
     pass "missing library: install did not say it restarted the tracker"
 fi
-missing_line="$(grep 'Missing library:' "$TMP/smoke.err" || true)"
+missing_line="$(grep 'Missing libraries:' "$TMP/smoke.err" || true)"
 if [[ "$missing_line" == *"libssl.so.3"* && "$missing_line" == *"libcrypto.so.3"* \
     && "$missing_line" != *"libc.so.6"* && "$missing_line" != *" not"* ]]; then
     pass "missing library: message names libssl.so.3 and libcrypto.so.3"
 else
     fail "missing library: message did not name the missing sonames: ${missing_line:-<none>}"
     cat "$TMP/smoke.err" >&2
+fi
+smoke_last="$(grep -v '^[[:space:]]*$' "$TMP/smoke.err" | tail -n 1)"
+if [[ "$smoke_last" == *'Missing libraries:'*'libssl.so.3'* ]]; then
+    pass "missing library: sonames are the last log line"
+else
+    fail "missing library: last line was not the soname list: ${smoke_last:-<none>}"
+fi
+if grep -q 'run the update again' "$TMP/smoke.err"; then
+    pass "missing library: message says to run the update again"
+else
+    fail "missing library: no next step in the message"
+fi
+smoke_after="$(snap_prefix "$SMOKE_PREFIX")"
+if [[ "$smoke_before" == "$smoke_after" ]] \
+    && [[ ! -e "$SMOKE_PREFIX/lib/scuffed-stat-tracker/ocr/libarchive.so.13" ]] \
+    && grep -qx 'OLD-DAEMON' "$SMOKE_PREFIX/bin/scuffed-stat-tracker" \
+    && grep -qx 'OLD-LIB' "$SMOKE_PREFIX/lib/scuffed-stat-tracker/ocr/liblept.so.5"; then
+    pass "missing library: installed daemon, libs and manifest were not changed"
+else
+    fail "missing library: installed files changed"
+    printf 'before:\n%s\nafter:\n%s\n' "$smoke_before" "$smoke_after" >&2
 fi
 if grep -q 'display stack' "$TMP/smoke.err"; then
     fail "missing library: message still guesses display stack/evdev"
@@ -415,7 +448,7 @@ if [[ -f "$FALLBACK_LOG" ]] && grep -q 'try-restart' "$FALLBACK_LOG"; then
 else
     pass "loader line: running tracker was not restarted"
 fi
-fallback_line="$(grep 'Missing library:' "$TMP/smoke-fallback.err" || true)"
+fallback_line="$(grep 'Missing libraries:' "$TMP/smoke-fallback.err" || true)"
 if [[ "$fallback_line" == *"libssl.so.3"* && "$fallback_line" != *"not a dynamic executable"* ]]; then
     pass "loader line: message names libssl.so.3"
 else
@@ -423,8 +456,277 @@ else
     cat "$TMP/smoke-fallback.err" >&2
 fi
 
+# ldd is not on PATH. The loader line is the only source of the soname.
+# A copy of the usual bin dirs, without ldd, so bash and the rest stay
+# available while command -v ldd fails.
+NOLDD_PKG="$TMP/pkg-smoke-noldd"
+NOLDD_PREFIX="$TMP/prefix-smoke-noldd"
+NOLDD_BIN="$TMP/bin-no-ldd"
+mkdir -p "$NOLDD_BIN"
+for noldd_dir in /usr/bin /bin; do
+    [[ -d "$noldd_dir" ]] || continue
+    for noldd_cmd in "$noldd_dir"/*; do
+        noldd_base="$(basename "$noldd_cmd")"
+        [[ "$noldd_base" == ldd ]] && continue
+        [[ -e "$NOLDD_BIN/$noldd_base" ]] && continue
+        ln -s "$noldd_cmd" "$NOLDD_BIN/$noldd_base"
+    done
+done
+smoke_pkg "$NOLDD_PKG"
+cp "$SMOKE_PKG/bin/scuffed-stat-tracker" "$NOLDD_PKG/bin/scuffed-stat-tracker"
+chmod +x "$NOLDD_PKG/bin/scuffed-stat-tracker"
+mkdir -p "$NOLDD_PREFIX/bin"
+printf 'OLD-DAEMON\n' > "$NOLDD_PREFIX/bin/scuffed-stat-tracker"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$NOLDD_PREFIX" \
+    PATH="$NOLDD_BIN" \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$NOLDD_PKG/install.sh" >"$TMP/noldd.out" 2>"$TMP/noldd.err"
+noldd_rc=$?
+set -e
+if [[ "$noldd_rc" -ne 0 ]] && grep -q 'libssl.so.3' "$TMP/noldd.err" \
+    && grep -qx 'OLD-DAEMON' "$NOLDD_PREFIX/bin/scuffed-stat-tracker"; then
+    pass "ldd missing from PATH: loader line names libssl.so.3 and the installed daemon stays"
+else
+    fail "ldd missing from PATH: rc=$noldd_rc err=$(cat "$TMP/noldd.err")"
+fi
+
+# The loader text is not a missing soname (a symbol version). It must be
+# printed unchanged, including a backslash, and not through echo -e.
+GLIBC_PKG="$TMP/pkg-smoke-glibc"
+GLIBC_PREFIX="$TMP/prefix-smoke-glibc"
+GLIBC_SHIM="$TMP/shim-smoke-glibc"
+mkdir -p "$GLIBC_SHIM"
+smoke_pkg "$GLIBC_PKG"
+cat > "$GLIBC_PKG/bin/scuffed-stat-tracker" << 'EOF'
+#!/bin/sh
+printf '%s\n' 'version GLIBC_2.39 not found \t' >&2
+exit 1
+EOF
+chmod +x "$GLIBC_PKG/bin/scuffed-stat-tracker"
+cat > "$GLIBC_SHIM/ldd" << 'EOF'
+#!/bin/sh
+printf '%s\n' '	libc.so.6 => /usr/lib/libc.so.6 (0x1)'
+EOF
+chmod +x "$GLIBC_SHIM/ldd"
+mkdir -p "$GLIBC_PREFIX/bin"
+printf 'OLD-DAEMON\n' > "$GLIBC_PREFIX/bin/scuffed-stat-tracker"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$GLIBC_PREFIX" \
+    PATH="$GLIBC_SHIM:$PATH" \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$GLIBC_PKG/install.sh" >"$TMP/glibc.out" 2>"$TMP/glibc.err"
+glibc_rc=$?
+set -e
+glibc_last="$(grep -v '^[[:space:]]*$' "$TMP/glibc.err" | tail -n 1)"
+if [[ "$glibc_rc" -ne 0 ]] && grep -F -q 'version GLIBC_2.39 not found \t' "$TMP/glibc.err" \
+    && [[ "$glibc_last" == *'version GLIBC_2.39 not found \t'* ]] \
+    && grep -qx 'OLD-DAEMON' "$GLIBC_PREFIX/bin/scuffed-stat-tracker"; then
+    pass "unnamed loader text is kept literally and the installed daemon stays"
+else
+    fail "unnamed loader text was lost or the install changed files: rc=$glibc_rc last=${glibc_last:-<none>}"
+    cat "$TMP/glibc.err" >&2
+fi
+
+# SKIP_INTEGRATION does not skip the load check.
+SKIP_PREFIX="$TMP/prefix-smoke-skip"
+mkdir -p "$SKIP_PREFIX/bin"
+printf 'OLD-DAEMON\n' > "$SKIP_PREFIX/bin/scuffed-stat-tracker"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$SKIP_PREFIX" SKIP_INTEGRATION=1 \
+    PATH="$SMOKE_SHIM:$PATH" \
+    SCUFFED_SYSTEMCTL="$SMOKE_SHIM/systemctl" \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$SMOKE_PKG/install.sh" >"$TMP/skip.out" 2>"$TMP/skip.err"
+skip_rc=$?
+set -e
+if [[ "$skip_rc" -ne 0 ]] && grep -qx 'OLD-DAEMON' "$SKIP_PREFIX/bin/scuffed-stat-tracker" \
+    && [[ ! -e "$SKIP_PREFIX/lib/scuffed-stat-tracker/ocr/libarchive.so.13" ]]; then
+    pass "SKIP_INTEGRATION: a binary that cannot load still fails and changes nothing"
+else
+    fail "SKIP_INTEGRATION failure path changed the install or exited 0 (rc=$skip_rc)"
+fi
+
+# Only the desktop app cannot load. The installed daemon stays.
+GUI_PKG="$TMP/pkg-smoke-gui"
+GUI_PREFIX="$TMP/prefix-smoke-gui"
+mkdir -p "$GUI_PKG/bin" "$GUI_PREFIX/bin"
+smoke_pkg "$GUI_PKG"
+cat > "$GUI_PKG/bin/scuffed-stat-tracker" << 'EOF'
+#!/bin/sh
+echo "scuffed-stat-tracker 9"
+EOF
+cat > "$GUI_PKG/bin/stat-tracker-gui" << 'EOF'
+#!/bin/sh
+echo "stat-tracker-gui: error while loading shared libraries: libgtk-3.so.0: cannot open shared object file: No such file or directory" >&2
+exit 127
+EOF
+chmod +x "$GUI_PKG/bin/scuffed-stat-tracker" "$GUI_PKG/bin/stat-tracker-gui"
+printf 'OLD-DAEMON\n' > "$GUI_PREFIX/bin/scuffed-stat-tracker"
+printf 'OLD-GUI\n' > "$GUI_PREFIX/bin/stat-tracker-gui"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$GUI_PREFIX" \
+    PATH="$PATH" \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$GUI_PKG/install.sh" >"$TMP/gui.out" 2>"$TMP/gui.err"
+gui_rc=$?
+set -e
+if [[ "$gui_rc" -ne 0 ]] && grep -q 'libgtk-3.so.0' "$TMP/gui.err" \
+    && grep -q 'desktop app cannot load' "$TMP/gui.err" \
+    && grep -qx 'OLD-DAEMON' "$GUI_PREFIX/bin/scuffed-stat-tracker" \
+    && grep -qx 'OLD-GUI' "$GUI_PREFIX/bin/stat-tracker-gui"; then
+    pass "desktop app that cannot load is refused before anything is replaced"
+else
+    fail "desktop app load failure was not refused cleanly (rc=$gui_rc)"
+    cat "$TMP/gui.err" >&2
+fi
+
+# Package copy loads, installed copy does not (bundled OpenSSL is skipped,
+# so the two checks can disagree). The previous daemon is put back.
+BACK_PKG="$TMP/pkg-smoke-backstop"
+BACK_PREFIX="$TMP/prefix-backstop"
+mkdir -p "$BACK_PKG/bin" "$BACK_PREFIX/bin"
+smoke_pkg "$BACK_PKG"
+cat > "$BACK_PKG/bin/scuffed-stat-tracker" << 'EOF'
+#!/bin/sh
+case "$0" in
+    */prefix-backstop/*)
+        echo "error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory" >&2
+        exit 127
+        ;;
+esac
+echo "scuffed-stat-tracker 9"
+EOF
+chmod +x "$BACK_PKG/bin/scuffed-stat-tracker"
+printf 'OLD-DAEMON\n' > "$BACK_PREFIX/bin/scuffed-stat-tracker"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$BACK_PREFIX" \
+    PATH="$PATH" \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$BACK_PKG/install.sh" >"$TMP/back.out" 2>"$TMP/back.err"
+back_rc=$?
+set -e
+if [[ "$back_rc" -ne 0 ]] && grep -qx 'OLD-DAEMON' "$BACK_PREFIX/bin/scuffed-stat-tracker" \
+    && grep -q 'previous copy was put back' "$TMP/back.err" \
+    && grep -q 'libssl.so.3' "$TMP/back.err"; then
+    pass "post-install check puts the previous daemon back"
+else
+    fail "post-install check did not restore the previous daemon (rc=$back_rc)"
+    echo "live: $(cat "$BACK_PREFIX/bin/scuffed-stat-tracker" 2>/dev/null || echo missing)" >&2
+    cat "$TMP/back.err" >&2
+fi
+
+# A hang is cut off. The installed daemon is not replaced.
+HANG_PKG="$TMP/pkg-smoke-hang"
+HANG_PREFIX="$TMP/prefix-smoke-hang"
+mkdir -p "$HANG_PKG/bin" "$HANG_PREFIX/bin"
+smoke_pkg "$HANG_PKG"
+cat > "$HANG_PKG/bin/scuffed-stat-tracker" << 'EOF'
+#!/bin/sh
+sleep 30
+echo "scuffed-stat-tracker 9"
+EOF
+chmod +x "$HANG_PKG/bin/scuffed-stat-tracker"
+printf 'OLD-DAEMON\n' > "$HANG_PREFIX/bin/scuffed-stat-tracker"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$HANG_PREFIX" \
+    SCUFFED_SMOKE_TIMEOUT=1 \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$HANG_PKG/install.sh" >"$TMP/hang.out" 2>"$TMP/hang.err"
+hang_rc=$?
+set -e
+if [[ "$hang_rc" -ne 0 ]] && grep -q 'timed out' "$TMP/hang.err" \
+    && grep -qx 'OLD-DAEMON' "$HANG_PREFIX/bin/scuffed-stat-tracker"; then
+    pass "load check times out and leaves the installed daemon"
+else
+    fail "load check timeout did not fail closed (rc=$hang_rc)"
+    cat "$TMP/hang.err" >&2
+fi
+
+# TMPDIR unusable must not fail a binary that does load. atomic_install
+# names its own directory; the load check must not call mktemp.
+TMPDIR_PREFIX="$TMP/prefix-smoke-tmpdir"
+mkdir -p "$TMPDIR_PREFIX"
+set +e
+HOME="$SMOKE_HOME" PREFIX="$TMPDIR_PREFIX" SKIP_INTEGRATION=1 \
+    TMPDIR="$TMP/no-such-tmpdir" \
+    SCUFFED_SYSTEMCTL=/bin/true \
+    SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+    "$BACK_PKG/install.sh" >"$TMP/tmpdir.out" 2>"$TMP/tmpdir.err"
+tmpdir_rc=$?
+set -e
+if [[ "$tmpdir_rc" -eq 0 ]] && grep -q 'Installation complete' "$TMP/tmpdir.err"; then
+    pass "unusable TMPDIR does not fail a binary that loads"
+else
+    fail "unusable TMPDIR failed a good install (rc=$tmpdir_rc)"
+    cat "$TMP/tmpdir.err" >&2
+fi
+
+# A bundled lib's own missing soname fails the package check, so the new
+# lib is never copied over the installed tree. Real ELF, real ldd.
+if ! command -v gcc >/dev/null 2>&1; then
+    fail "gcc is required to build the bundled-lib fixture"
+else
+    ELF_PKG="$TMP/pkg-smoke-elf"
+    ELF_PREFIX="$TMP/prefix-smoke-elf"
+    ELF_BUILD="$TMP/elf-build"
+    mkdir -p "$ELF_BUILD" "$ELF_PKG/bin" "$ELF_PKG/lib/scuffed-stat-tracker/ocr" "$ELF_PREFIX/bin" \
+        "$ELF_PREFIX/lib/scuffed-stat-tracker/ocr"
+    smoke_pkg "$ELF_PKG"
+    cat > "$ELF_BUILD/miss.c" << 'EOF'
+void missing(void) {}
+EOF
+    cat > "$ELF_BUILD/foo.c" << 'EOF'
+void missing(void);
+void f(void) { missing(); }
+EOF
+    cat > "$ELF_BUILD/main.c" << 'EOF'
+void f(void);
+int main(void) { f(); return 0; }
+EOF
+    gcc -shared -o "$ELF_BUILD/libmissing.so.1" -Wl,-soname,libmissing.so.1 "$ELF_BUILD/miss.c"
+    ln -s libmissing.so.1 "$ELF_BUILD/libmissing.so"
+    # shellcheck disable=SC2016 # $ORIGIN is a linker token, not a shell variable
+    gcc -shared -o "$ELF_BUILD/libfoo.so.1" \
+        -Wl,-soname,libfoo.so.1 "$ELF_BUILD/foo.c" \
+        -L"$ELF_BUILD" -Wl,--no-as-needed -lmissing -Wl,--as-needed \
+        -Wl,-rpath,'$ORIGIN'
+    ln -s libfoo.so.1 "$ELF_BUILD/libfoo.so"
+    # shellcheck disable=SC2016 # $ORIGIN is a linker token, not a shell variable
+    gcc -o "$ELF_PKG/bin/scuffed-stat-tracker" "$ELF_BUILD/main.c" \
+        -L"$ELF_BUILD" -Wl,--no-as-needed -lfoo -Wl,--as-needed \
+        -Wl,-rpath,'$ORIGIN/../lib/scuffed-stat-tracker/ocr'
+    cp -a "$ELF_BUILD/libfoo.so.1" "$ELF_PKG/lib/scuffed-stat-tracker/ocr/libfoo.so.1"
+    chmod +x "$ELF_PKG/bin/scuffed-stat-tracker"
+    printf 'OLD-DAEMON\n' > "$ELF_PREFIX/bin/scuffed-stat-tracker"
+    printf 'OLD-LIB\n' > "$ELF_PREFIX/lib/scuffed-stat-tracker/ocr/liblept.so.5"
+    set +e
+    HOME="$SMOKE_HOME" PREFIX="$ELF_PREFIX" \
+        PATH="$PATH" \
+        SCUFFED_SYSTEMCTL=/bin/true \
+        SCUFFED_PROC_ROOT="$SMOKE_PROC" \
+        "$ELF_PKG/install.sh" >"$TMP/elf.out" 2>"$TMP/elf.err"
+    elf_rc=$?
+    set -e
+    if [[ "$elf_rc" -ne 0 ]] && grep -q 'libmissing.so.1' "$TMP/elf.err" \
+        && grep -qx 'OLD-DAEMON' "$ELF_PREFIX/bin/scuffed-stat-tracker" \
+        && grep -qx 'OLD-LIB' "$ELF_PREFIX/lib/scuffed-stat-tracker/ocr/liblept.so.5" \
+        && [[ ! -e "$ELF_PREFIX/lib/scuffed-stat-tracker/ocr/libfoo.so.1" ]]; then
+        pass "bundled lib with a missing soname is not installed"
+    else
+        fail "bundled lib fixture did not fail closed (rc=$elf_rc)"
+        cat "$TMP/elf.err" >&2
+    fi
+fi
+
 # The restart helper itself refuses when told the new binary did not run,
-# even if the unit is active. Omitting the flag still restarts (source builds).
+# even if the unit is active. Omitting the flag also refuses: a caller
+# that forgets it must not restart. The source installer passes 1.
 # shellcheck source=systemd-unit.sh
 source "$DIST/systemd-unit.sh"
 GUARD_LOG="$TMP/restart-guard.log"
@@ -450,10 +752,10 @@ else
 fi
 : > "$GUARD_LOG"
 guard_out="$(restart_running_daemon "$TMP/guard-systemctl")"
-if [[ "$guard_out" == restarted ]] && grep -q 'try-restart' "$GUARD_LOG"; then
-    pass "restart_running_daemon still restarts when the flag is omitted"
+if [[ -n "$guard_out" ]] || grep -q 'try-restart' "$GUARD_LOG"; then
+    fail "restart_running_daemon restarted when the flag was omitted: ${guard_out:-<empty>} $(cat "$GUARD_LOG")"
 else
-    fail "restart_running_daemon without the flag did not restart: ${guard_out:-<empty>} $(cat "$GUARD_LOG")"
+    pass "restart_running_daemon does not restart when the flag is omitted"
 fi
 
 if [[ $FAILS -ne 0 ]]; then

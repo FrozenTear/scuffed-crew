@@ -58,6 +58,8 @@ error() { echo -e "${RED}[error ]${NC} $*" >&2 || true; }
 # When ldd cannot say (it is missing, or the file is not a dynamic
 # executable), the loader line is used instead:
 # "error while loading shared libraries: libssl.so.3: cannot open ...".
+# LD_LIBRARY_PATH and LD_PRELOAD are cleared so a library the unit will
+# not have cannot hide a miss.
 missing_sonames() {
     local bin="$1" loader_err="$2"
     local line soname
@@ -65,7 +67,7 @@ missing_sonames() {
     if command -v ldd >/dev/null 2>&1; then
         while IFS= read -r line; do
             [[ -n "$line" ]] && names+=("$line")
-        done < <(ldd "$bin" 2>/dev/null | awk '
+        done < <(env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "$bin" 2>/dev/null | awk '
             $2 == "=>" && $3 == "not" && $4 == "found" && $1 ~ /^lib.+\.so/ { print $1 }
         ' || true)
     fi
@@ -81,33 +83,65 @@ missing_sonames() {
     fi
 }
 
-# Run the daemon that was just installed. On success set SMOKE_OK=1.
-# On failure name every missing soname and return 1. The caller exits
-# before restart_running_daemon, so a tracker that is already running
-# keeps that process (systemd holds the previous binary until a restart).
-smoke_check_daemon() {
-    local bin="$1" out err errfile
-    local -a missing=()
-    SMOKE_OK=0
-    errfile="$(mktemp)"
-    if out="$("$bin" --version 2>"$errfile")"; then
-        rm -f -- "$errfile"
-        SMOKE_OK=1
-        info "daemon binary runs ($out)"
-        return 0
-    fi
-    err="$(cat "$errfile" 2>/dev/null || true)"
-    rm -f -- "$errfile"
-    error "The installed tracker cannot start. It was not restarted, so a tracker that is already running stays running."
-    mapfile -t missing < <(missing_sonames "$bin" "$err")
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        error "Missing library: ${missing[*]}"
+# --version, with the loader environment the unit will have. Combined
+# stdout and stderr are printed. No temp file: mktemp follows TMPDIR, and
+# a missing TMPDIR must not turn a working binary into a failed check.
+# `timeout` caps a hang (the in-app updater waits up to an hour).
+# SCUFFED_SMOKE_TIMEOUT overrides the 30s cap in tests.
+run_smoke_version() {
+    local bin="$1" limit="${SCUFFED_SMOKE_TIMEOUT:-30}"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout --foreground "$limit" env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
     else
-        error "daemon --version failed, and the missing library could not be named."
+        env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
+    fi
+}
+
+# Failure text. The last line is the soname list when we know it: the
+# in-app updater shows only the last non-empty log line. Loader text that
+# is not a soname (for example "version GLIBC_2.39 not found") is printed
+# with printf, not echo -e, so backslashes in it stay literal.
+report_load_failure() {
+    local bin="$1" err="$2" headline="$3"
+    local line
+    local -a missing=()
+    error "$headline"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && missing+=("$line")
+    done < <(missing_sonames "$bin" "$err")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        error "Install the package that provides ${missing[*]}, then run the update again."
+        error "Missing libraries: ${missing[*]}"
+    else
+        error "Install the missing library, then run the update again."
         if [[ -n "$err" ]]; then
-            error "$err"
+            printf '%s\n' "$err" >&2 || true
+        else
+            error "The missing library could not be named."
         fi
     fi
+}
+
+# Run `bin --version`. On success print "$label binary runs (...)".
+# On failure print "$headline" and the missing sonames, and return 1.
+# Does not set SMOKE_OK: the caller does that only after the installed
+# copy has loaded, which is what a later restart is allowed to start.
+smoke_check_one() {
+    local bin="$1" label="$2" headline="$3"
+    local out status limit
+    out="$(run_smoke_version "$bin")" && status=0 || status=$?
+    if [[ "$status" -eq 0 ]]; then
+        info "$label binary runs ($out)"
+        return 0
+    fi
+    if [[ "$status" -eq 124 ]]; then
+        limit="${SCUFFED_SMOKE_TIMEOUT:-30}"
+        error "$headline"
+        error "The load check timed out after ${limit}s."
+        error "Install the missing library, then run the update again."
+        return 1
+    fi
+    report_load_failure "$bin" "$out" "$headline"
     return 1
 }
 
@@ -264,6 +298,23 @@ case "$(uname -s)" in
         ;;
 esac
 
+# Before any file under PREFIX is replaced. The package copy's RUNPATH
+# ($ORIGIN/../lib/scuffed-stat-tracker/ocr for the daemon, .../gui for the
+# app) resolves inside this extracted tree, which has the same layout as
+# the install. A failure leaves the installed tracker, binaries and libs
+# untouched, so a running daemon's own binary poll has nothing new to
+# switch onto. Bundled OpenSSL in the tree can make this pass and the
+# installed copy fail, because the install skips those sonames; the check
+# after the binaries are in place puts the previous binaries back.
+if ! smoke_check_one "$DAEMON_BIN" "daemon" \
+    "This tracker cannot load, so nothing already installed was replaced."; then
+    exit 1
+fi
+if ! smoke_check_one "$GUI_BIN" "desktop app" \
+    "The desktop app cannot load, so nothing already installed was replaced."; then
+    exit 1
+fi
+
 arch="$(uname -m)"
 if [[ "$arch" != "x86_64" && "$arch" != "amd64" ]]; then
     warn "Release binaries are built for x86_64; this machine is $arch, so they may not run."
@@ -399,17 +450,57 @@ elif [[ -d "$PKG_ROOT/lib" ]] && compgen -G "$PKG_ROOT/lib/*" >/dev/null; then
 fi
 
 mkdir -p "$BIN_DIR"
-atomic_install "$DAEMON_BIN" "$BIN_DIR/scuffed-stat-tracker" 755
-atomic_install "$GUI_BIN" "$BIN_DIR/stat-tracker-gui" 755
-MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker" "$BIN_DIR/stat-tracker-gui")
-info "Installed binaries → $BIN_DIR"
-
-# Before restart_running_daemon, further down. A binary that cannot load
-# (for example libssl.so.3 missing) must not replace a running tracker,
-# and this install must fail so the in-app updater does not report success.
-if ! smoke_check_daemon "$BIN_DIR/scuffed-stat-tracker"; then
+# Keep the previous binaries until the installed copies have loaded.
+# The package check can pass while this one fails: bundled OpenSSL is
+# skipped on the way in, so the host library is what the installed
+# binary actually loads. A failure puts the previous files back and
+# exits before any restart.
+DAEMON_HOLD="$BIN_DIR/.scuffed-stat-tracker.previous"
+GUI_HOLD="$BIN_DIR/.stat-tracker-gui.previous"
+copy_aside() {
+    local src="$1" dest="$2"
+    rm -f -- "$dest"
+    if [[ -e "$src" || -L "$src" ]]; then
+        cp -a -- "$src" "$dest"
+    fi
+}
+put_back() {
+    local live="$1" held="$2"
+    if [[ -e "$held" || -L "$held" ]]; then
+        mv -f -- "$held" "$live"
+    else
+        rm -f -- "$live"
+    fi
+}
+if ! copy_aside "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" \
+    || ! copy_aside "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"; then
+    rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
+    error "Could not save the installed binaries before replacing them, so they were left as they are."
     exit 1
 fi
+atomic_install "$DAEMON_BIN" "$BIN_DIR/scuffed-stat-tracker" 755
+atomic_install "$GUI_BIN" "$BIN_DIR/stat-tracker-gui" 755
+if [[ -e "$DAEMON_HOLD" || -e "$GUI_HOLD" ]]; then
+    restore_note="The previous copy was put back."
+else
+    restore_note="The new copy was removed."
+fi
+if ! smoke_check_one "$BIN_DIR/scuffed-stat-tracker" "daemon" \
+    "The installed tracker cannot load. $restore_note"; then
+    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
+    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    exit 1
+fi
+if ! smoke_check_one "$BIN_DIR/stat-tracker-gui" "desktop app" \
+    "The installed app cannot load. $restore_note"; then
+    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
+    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    exit 1
+fi
+rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
+SMOKE_OK=1
+MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker" "$BIN_DIR/stat-tracker-gui")
+info "Installed binaries → $BIN_DIR"
 
 if [[ -f "$PKG_ROOT/uninstall.sh" ]]; then
     atomic_install "$PKG_ROOT/uninstall.sh" "$BIN_DIR/scuffed-stat-tracker-uninstall" 755
@@ -563,16 +654,10 @@ else
         warn "session environment was not imported; the oneshot retries when the daemon starts"
     fi
     # After the session import, so a restarted daemon starts with it.
-    # The smoke check above already exited when the new binary cannot
-    # load. This gate is the second lock: never restart onto a binary
-    # that did not run.
-    if [[ "$SMOKE_OK" -eq 1 ]]; then
-        if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN" "$SMOKE_OK")" == restarted ]]; then
-            info "Restarted the running tracker service on the new version (a game in progress is not kept)"
-        fi
-    else
-        error "Not restarting the running tracker: the installed binary cannot start."
-        exit 1
+    # Reaching here means both load checks passed (SMOKE_OK=1). The
+    # helper skips the restart when that argument is not 1.
+    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN" "$SMOKE_OK")" == restarted ]]; then
+        info "Restarted the running tracker service on the new version (a game in progress is not kept)"
     fi
     info "Installed systemd service → $SYSTEMD_DIR (this installer does not enable or disable it)"
     info "ExecStart=$DAEMON_EXEC"
@@ -602,9 +687,9 @@ mv "$MANIFEST.tmp" "$MANIFEST"
 info "Wrote install manifest → $MANIFEST"
 
 # ── Smoke check ───────────────────────────────────────────────────────────────
-# Already run, immediately after the binaries were installed. A failure
-# exits there, before restart_running_daemon, so this point is only
-# reached when SMOKE_OK=1. The name below is what start_enabled_daemon reads.
+# The package copy was checked before anything was replaced, and the
+# installed copy was checked before this point. SMOKE_OK is 1 here.
+# start_enabled_daemon reads it and will not start a binary that did not load.
 
 # Optional tray (Hide-to-tray). Missing is fine - the Iced window still starts.
 appindicator_found=0
@@ -651,6 +736,8 @@ if [[ "$INSTALLED_UNITS" -eq 1 ]]; then
             warn "Start it from the app, or run: systemctl --user start $UNIT"
             ;;
         skip-smoke)
+            # The load checks exit before this when a binary cannot load.
+            # start_enabled_daemon still returns this word if SMOKE_OK is not 1.
             info "The tracker service is stopped. Not starting it: the daemon --version check failed."
             ;;
         skip-kept-stopped)

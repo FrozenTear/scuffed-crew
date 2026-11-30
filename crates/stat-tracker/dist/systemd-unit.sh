@@ -91,11 +91,12 @@ install_user_units() {
 # deleted binary until a restart). A stopped or never-enabled unit is left
 # alone. Prints "restarted" when it restarted the unit; never fails the
 # install.
-# $2 is 1 when that binary ran (--version). Any other value skips the
-# restart and leaves the running tracker on its current process. Callers
-# that omit it keep the previous behavior (a source build restarts).
+# $2 is 1 only when that binary loaded (--version). Any other value,
+# including a caller that omits it, skips the restart. The source-build
+# installer passes 1. The tarball installer passes 1 only after the
+# installed copy has loaded.
 restart_running_daemon() {
-    local systemctl_bin="$1" smoke_ok="${2:-1}"
+    local systemctl_bin="$1" smoke_ok="${2:-0}"
     local unit="scuffed-stat-tracker.service"
     if [[ "$smoke_ok" != 1 ]]; then
         return 0
