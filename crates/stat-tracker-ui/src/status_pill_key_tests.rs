@@ -385,6 +385,7 @@ fn tab_and_escape_in_one_batch_keep_the_correction() {
     let _ = app.update(Message::ToggleEdit);
     let _ = app.update(Message::EditField(EditField::Elims, "72".into()));
     let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Escape)));
     let _ = app.update(Message::Games(crate::games_table::Msg::Escape));
     assert!(app.editing, "Esc waits until the count is answered");
     assert_eq!(app.edit.elims, "72");
@@ -405,7 +406,7 @@ fn a_field_that_takes_escape_keeps_the_status_button_unfocused() {
     let (_dir, mut app) = live();
     app.daemon.pid = Some(4242);
     let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
-    let _ = app.update(Message::Pill(Msg::FieldTook));
+    let _ = app.update(Message::Pill(Msg::FieldTook(Key::Escape)));
     let _ = app.update(Message::Pill(Msg::TabFocus {
         count: iced::advanced::widget::operation::focusable::Count::default(),
         seq: app.pill.tab_seq,
@@ -531,13 +532,154 @@ fn a_pending_tab_still_goes_to_the_row() {
     assert!(!app.pill.focused);
 }
 
+/// Both listeners' copies of Enter or Space, between a Tab and its count.
+/// The key is handled once: the menu opens, and no menu item runs.
+#[test]
+fn both_copies_of_a_key_between_tab_and_its_count_run_once() {
+    use crate::fixtures_games::NORMAL;
+    use crate::model::EditField;
+    use iced::advanced::widget::operation::focusable::Count;
+
+    for key in [Key::Enter, Key::Space] {
+        for games_first in [false, true] {
+            let (_dir, mut app) = games();
+            app.daemon.pid = Some(4242);
+            app.expanded = Some(NORMAL.into());
+            let _ = app.update(Message::ToggleEdit);
+            let _ = app.update(Message::EditField(EditField::Elims, "72".into()));
+            let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+            let pill = Message::Pill(Msg::Key(key));
+            let games = Message::Games(crate::games_table::Msg::Enter);
+            let games = if key == Key::Space {
+                Message::Games(crate::games_table::Msg::Space)
+            } else {
+                games
+            };
+            if games_first {
+                let _ = app.update(games);
+                let _ = app.update(pill);
+            } else {
+                let _ = app.update(pill);
+                let _ = app.update(games);
+            }
+            let _ = app.update(Message::Pill(Msg::TabFocus {
+                count: Count::default(),
+                seq: app.pill.tab_seq,
+            }));
+            assert_eq!(
+                app.pill.in_flight, None,
+                "{key:?} games_first={games_first}"
+            );
+            assert_eq!(app.pill.menu, Some(0), "{key:?} games_first={games_first}");
+            assert!(app.editing, "{key:?}");
+            assert_eq!(app.edit.elims, "72");
+            assert_eq!(app.screen, crate::model::Screen::Games);
+        }
+    }
+}
+
+/// Set map is open with no caret. Tab, Esc, Tab in one batch closes the
+/// search and the replayed Tab rings Delete game (H10).
+#[test]
+fn a_replayed_tab_after_escape_rings_delete_game() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_picker::{Field, Picker};
+    use crate::games_rows::Focus;
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    app.games_tab.picker = Some(Picker {
+        sid: NORMAL.into(),
+        field: Field::Map,
+        query: "Ilios".into(),
+        picked: None,
+        active: 0,
+        top: 0,
+    });
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Escape)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(app.games_tab.picker.is_none(), "Esc closed the search");
+    assert_eq!(app.games_tab.focus, Focus::DeleteButton, "H10");
+    assert!(!app.pill.focused);
+    assert_eq!(app.pill.in_flight, None);
+}
+
+/// Two Tabs with Set map open and no caret do not land. Enter picks the
+/// highlighted name (H11).
+#[test]
+fn two_tabs_with_the_picker_open_do_not_land() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_picker::{Field, Picker};
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    app.games_tab.picker = Some(Picker {
+        sid: NORMAL.into(),
+        field: Field::Map,
+        query: "Ilios".into(),
+        picked: None,
+        active: 0,
+        top: 0,
+    });
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert!(!app.pill.focused, "H11: the second Tab does not land");
+    row_enter(&mut app);
+    assert_eq!(
+        app.games_tab
+            .picker
+            .as_ref()
+            .and_then(|p| p.picked.as_deref()),
+        Some("Ilios")
+    );
+    row_enter(&mut app);
+    assert_eq!(app.pill.in_flight, None);
+    assert_eq!(app.pill.menu, None);
+}
+
+/// A Tab replayed while the mid-game confirm is open moves onto Restart
+/// and does not focus the status button (H12).
+#[test]
+fn a_replayed_tab_moves_the_confirm() {
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = super::running();
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    app.pill.confirm = Some(Confirm {
+        verb: crate::daemon::DaemonVerb::Restart,
+        on_action: false,
+    });
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count::default(),
+        seq: app.pill.tab_seq,
+    }));
+    assert_eq!(
+        app.pill.confirm.map(|c| c.on_action),
+        Some(true),
+        "H12: the replayed Tab moves onto Restart"
+    );
+    assert!(!app.pill.focused);
+}
+
 /// Enter the way the listeners see it. The status button's listener runs
 /// first. The Games listener runs only while it is subscribed.
 fn row_enter(app: &mut crate::app::TrackerApp) {
+    // The status button is the one listener. It forwards Enter to the row.
     let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
-    if !owns_keys(app) && crate::games_panel::listens(app) {
-        let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
-    }
 }
 
 /// Finish the Tab task with no tree. The count is empty and the seq is

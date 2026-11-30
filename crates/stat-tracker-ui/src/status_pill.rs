@@ -65,8 +65,8 @@ pub struct PillState {
     /// and then leave. With a caret, the later Tabs run after the leave,
     /// so the next one lands.
     pub(crate) tab_after: Vec<TabAfter>,
-    /// A field took a key while the count was in flight, so a count that
-    /// finds no caret must not land.
+    /// Esc or Enter that a widget took while the count was in flight, so
+    /// a count that then finds no caret must not land.
     pub(crate) tab_field_took: bool,
     /// Bumped by a press so a count already in flight cannot land late.
     pub tab_seq: u8,
@@ -131,9 +131,10 @@ pub enum Msg {
         seq: u8,
     },
     Key(Key),
-    /// A field took a key. While a count is in flight, the count must
-    /// not land if it then finds no caret.
-    FieldTook,
+    /// Esc or Enter that a widget took. While a count is in flight, the
+    /// count must not land if it then finds no caret. Esc also cancels
+    /// an open map or hero search. Other captured keys send nothing.
+    FieldTook(Key),
 }
 
 /// A key that arrived while a Tab was waiting for its focus count.
@@ -141,9 +142,6 @@ pub enum Msg {
 pub(crate) enum TabAfter {
     Tab,
     Key(Key),
-    /// A Games row key. Replayed as a pill key when the pill owns the
-    /// keys by then, and as the row key otherwise.
-    Page(crate::games_table::Msg),
 }
 
 /// The keys the pill, its menu and its confirm answer to.
@@ -155,6 +153,8 @@ pub enum Key {
     Up,
     Down,
     Escape,
+    /// Delete on an open Games row. The status button itself does not use it.
+    Delete,
 }
 
 /// The words of an item.
@@ -338,9 +338,16 @@ pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
         }
         Msg::TabFocus { count, seq } => on_tab_focus(app, count, seq),
         Msg::Key(key) => on_key(app, key),
-        Msg::FieldTook => {
+        Msg::FieldTook(key) => {
             if app.pill.tab_wait {
                 app.pill.tab_field_took = true;
+            }
+            // The search box takes Esc. That still cancels the search.
+            if key == Key::Escape && app.games_tab.picker.is_some() {
+                return crate::games_table::update(
+                    app,
+                    crate::games_table::Msg::Picker(crate::games_picker::Msg::Cancel),
+                );
             }
             Task::none()
         }
@@ -399,7 +406,7 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
             }
             Key::Enter | Key::Space if confirm.on_action => update(app, Msg::Go),
             Key::Enter | Key::Space | Key::Escape => update(app, Msg::Keep),
-            Key::Up | Key::Down => Task::none(),
+            Key::Up | Key::Down | Key::Delete => Task::none(),
         };
     }
     if let Some(at) = app.pill.menu {
@@ -415,6 +422,7 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
             Key::Down => app.pill.menu = Some((at + 1) % len),
             Key::Enter | Key::Space => return choose(app, list[at]),
             Key::Escape | Key::Tab => app.pill.menu = None,
+            Key::Delete => {}
         }
         return Task::none();
     }
@@ -423,12 +431,13 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
     }
     if !app.pill.focused {
         if key != Key::Tab {
-            // A key beside a Tab that is still counting. It runs when
-            // the count is answered, not before.
+            // One copy. A key beside a count still in flight runs when
+            // the count is answered. Otherwise the row gets it now.
             if app.pill.tab_wait {
                 app.pill.tab_after.push(TabAfter::Key(key));
+                return Task::none();
             }
-            return Task::none();
+            return forward_row_key(app, key);
         }
         // The row does not need the count. No count is started. A key
         // in the same batch sees the ring move before it runs.
@@ -458,7 +467,7 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
             return app.update(Message::Nav(crate::nav::Msg::ShowFocusSetting));
         }
         Key::Enter | Key::Space => open_menu(app),
-        Key::Up => {}
+        Key::Up | Key::Delete => {}
     }
     Task::none()
 }
@@ -482,7 +491,8 @@ pub(crate) fn listen(app: &TrackerApp, subs: &mut Vec<iced::Subscription<Message
     owns_keys(app)
 }
 
-/// A key no field took, or a mouse or touch press.
+/// A key, or a mouse or touch press. Esc or Enter that a widget took is
+/// noted. Any other key a widget took sends nothing.
 fn keys(
     event: iced::Event,
     status: iced::event::Status,
@@ -492,8 +502,8 @@ fn keys(
 }
 
 /// [`keys`] for one event. A mouse or touch press drops the pill's focus
-/// even when a widget took the press. A key is none when a field already
-/// took it.
+/// even when a widget took the press. Esc or Enter that a widget took is
+/// [`Msg::FieldTook`]. Any other key a widget took is none.
 fn from_event(event: iced::Event, status: iced::event::Status) -> Option<Message> {
     if matches!(
         event,
@@ -537,6 +547,11 @@ fn on_tab_focus(
     if field_took || app.games_tab.picker.is_some() || row_takes_tab(app) {
         return replay_waiting(app);
     }
+    // A mid-game confirm already has the keys. The replayed Tab moves
+    // it. Landing here would take that Tab as well.
+    if app.pill.confirm.is_some() {
+        return replay_waiting(app);
+    }
     app.pill.focused = true;
     replay_waiting(app)
 }
@@ -550,7 +565,6 @@ fn replay_waiting(app: &mut TrackerApp) -> Task<Message> {
         tasks.push(match step {
             TabAfter::Tab => settled_tab(app),
             TabAfter::Key(key) => on_key(app, key),
-            TabAfter::Page(msg) => replay_page_key(app, msg),
         });
     }
     Task::batch(tasks)
@@ -577,23 +591,22 @@ fn settled_tab(app: &mut TrackerApp) -> Task<Message> {
     Task::none()
 }
 
-fn replay_page_key(app: &mut TrackerApp, msg: crate::games_table::Msg) -> Task<Message> {
-    if owns_keys(app) {
-        let Some(key) = page_key(&msg) else {
-            return Task::none();
-        };
-        return on_key(app, key);
+/// Esc, Enter, Space, Delete and the arrows for an open Games row. The
+/// status button is the only listener, so each key is forwarded once.
+fn forward_row_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
+    if !crate::games_panel::listens(app) {
+        return Task::none();
     }
+    let msg = match key {
+        Key::Escape => crate::games_table::Msg::Escape,
+        Key::Enter => crate::games_table::Msg::Enter,
+        Key::Space => crate::games_table::Msg::Space,
+        Key::Delete => crate::games_table::Msg::DeleteKey,
+        Key::Up => crate::games_table::Msg::Picker(crate::games_picker::Msg::Move(-1)),
+        Key::Down => crate::games_table::Msg::Picker(crate::games_picker::Msg::Move(1)),
+        Key::Tab => return Task::none(),
+    };
     crate::games_table::update(app, msg)
-}
-
-fn page_key(msg: &crate::games_table::Msg) -> Option<Key> {
-    match msg {
-        crate::games_table::Msg::Escape => Some(Key::Escape),
-        crate::games_table::Msg::Enter => Some(Key::Enter),
-        crate::games_table::Msg::Space => Some(Key::Space),
-        _ => None,
-    }
 }
 
 /// The Games row wants this Tab for its own ring, right now. Edit fields
@@ -609,14 +622,18 @@ pub(crate) fn unfocus_fields() -> Task<Message> {
     iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
 }
 
-/// [`keys`] for one key press: none when a field already took it.
+/// [`keys`] for one key press. Esc or Enter that a widget took is noted.
+/// Any other key a widget took is none.
 fn key_message(
     key: &iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
     status: iced::event::Status,
 ) -> Option<Message> {
     if status == iced::event::Status::Captured {
-        return Some(Message::Pill(Msg::FieldTook));
+        return pill_key(key, modifiers).and_then(|key| match key {
+            Key::Escape | Key::Enter => Some(Message::Pill(Msg::FieldTook(key))),
+            _ => None,
+        });
     }
     pill_key(key, modifiers).map(|key| Message::Pill(Msg::Key(key)))
 }
@@ -636,6 +653,7 @@ pub fn pill_key(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers)
         K::Named(Named::ArrowUp) => Some(Key::Up),
         K::Named(Named::ArrowDown) => Some(Key::Down),
         K::Named(Named::Escape) => Some(Key::Escape),
+        K::Named(Named::Delete) => Some(Key::Delete),
         K::Character(c) if c.as_str() == " " => Some(Key::Space),
         _ => None,
     }

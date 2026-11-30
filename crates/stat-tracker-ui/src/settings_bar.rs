@@ -691,7 +691,7 @@ pub(crate) fn leave_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
         }
         Key::Escape => LeaveButton::Cancel,
         Key::Enter | Key::Space => confirm.focus,
-        Key::Up | Key::Down => return Task::none(),
+        Key::Up | Key::Down | Key::Delete => return Task::none(),
     };
     update(
         app,
@@ -741,7 +741,7 @@ pub(crate) fn focus_key(app: &mut TrackerApp, key: Key) -> Option<Task<Message>>
                 },
             ));
         }
-        Key::Up | Key::Down => {}
+        Key::Up | Key::Down | Key::Delete => {}
     }
     Some(Task::none())
 }

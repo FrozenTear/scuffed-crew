@@ -69,12 +69,10 @@ pub enum Msg {
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
-    // A row key beside a Tab that is still counting waits for the count.
-    // Tab is already the pill's decision for this key. Esc and Enter wait.
+    // The status button is the one key listener. A row key that also
+    // arrives while a count is pending is the listener's second copy.
+    // Tab is the button's own forward, so it still runs.
     if app.pill.tab_wait && is_key(&msg) && !matches!(msg, Msg::Tab) {
-        app.pill
-            .tab_after
-            .push(crate::status_pill::TabAfter::Page(msg));
         return iced::Task::none();
     }
     // A picker that Edit, the delete confirm or another row replaced is

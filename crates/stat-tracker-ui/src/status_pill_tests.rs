@@ -993,11 +993,27 @@ fn the_key_listener_reads_plain_keys_only() {
     let tab = K::Named(Named::Tab);
     assert!(key_message(&tab, plain, iced::event::Status::Ignored).is_some());
     assert!(
-        matches!(
-            key_message(&tab, plain, iced::event::Status::Captured),
-            Some(Message::Pill(Msg::FieldTook))
-        ),
-        "a field that took the key keeps it; the pill only notes the count"
+        key_message(&tab, plain, iced::event::Status::Captured).is_none(),
+        "a captured Tab does not drop the caret"
+    );
+    let esc = K::Named(Named::Escape);
+    assert!(matches!(
+        key_message(&esc, plain, iced::event::Status::Captured),
+        Some(Message::Pill(Msg::FieldTook(Key::Escape)))
+    ));
+    let enter = K::Named(Named::Enter);
+    assert!(matches!(
+        key_message(&enter, plain, iced::event::Status::Captured),
+        Some(Message::Pill(Msg::FieldTook(Key::Enter)))
+    ));
+    assert!(
+        key_message(
+            &K::Character("a".into()),
+            plain,
+            iced::event::Status::Captured
+        )
+        .is_none(),
+        "a typed character sends no second message"
     );
 }
 

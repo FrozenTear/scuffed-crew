@@ -898,25 +898,28 @@ pub(crate) fn key_cap(label: &'static str) -> Element<'static, Message> {
         .into()
 }
 
-/// Whether Esc, Enter, Space and Delete go to the Games tab: only under
-/// the top tabs, while a row is open or has the focus after a delete (the
-/// classic card has its own keys). Tab is not one of these keys. The
-/// status button handles it and forwards it when the row wants the ring.
+/// Whether the status button forwards Esc, Enter, Space, Delete and the
+/// arrows to the Games tab: only under the top tabs, while a row is open
+/// or has the focus after a delete (the classic card has its own keys).
+/// There is no second key listener. Tab is forwarded when the row wants
+/// its ring.
 pub fn listens(app: &TrackerApp) -> bool {
     let row_focus = matches!(app.games_tab.focus, games_rows::Focus::Row(_));
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs
 }
 
-/// Esc, Enter, Space, Delete, Up or Down that no widget took (so never
-/// while a text input has the focus; Up and Down move the picker's
-/// highlight). Tab is not here: the status button is the one Tab handler
-/// and hands an open row its ring when that row wants it. Esc closes the
+/// The row-key mapping, checked here. The status button forwards these
+/// keys itself. Nothing subscribes to this. Esc, Enter, Space, Delete,
+/// Up or Down that no widget took (so never while a text input has the
+/// focus; Up and Down move the picker's highlight). Tab is not here: the
+/// status button hands an open row its ring when that row wants it. Esc closes the
 /// picker, cancels the delete strip or an edit, else closes the row.
 /// Enter and Space press the focused button, Enter else closes the row.
 /// Delete opens the delete confirm ([`crate::games_table::update`]). The
 /// picker's search box takes Esc, so a taken Esc cancels the picker (a
 /// no-op when none is open). An edit field's Enter is
 /// [`crate::games_table::Msg::EditSubmit`], not this Enter.
+#[cfg(test)]
 pub fn close_keys(
     event: iced::Event,
     status: iced::event::Status,
@@ -928,6 +931,7 @@ pub fn close_keys(
     key_msg(&key, status).map(Message::Games)
 }
 
+#[cfg(test)]
 fn key_msg(key: &iced::keyboard::Key, status: iced::event::Status) -> Option<Msg> {
     use iced::keyboard::{Key, key::Named};
     if status != iced::event::Status::Ignored {
@@ -994,6 +998,10 @@ mod tests {
         let delete = Key::Named(Named::Delete);
         assert_eq!(key_msg(&delete, Status::Ignored), Some(Msg::DeleteKey));
         assert_eq!(key_msg(&delete, Status::Captured), None);
+        let mouse = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: iced::Point::ORIGIN,
+        });
+        assert!(close_keys(mouse, Status::Ignored, iced::window::Id::unique()).is_none());
     }
 
     /// Esc cancels the edit first, then closes; Enter never closes over
