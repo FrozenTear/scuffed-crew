@@ -865,6 +865,7 @@ pub(crate) async fn apply_capture_report(
 /// `career_ever_ok` is per game. It is set when this capture read the career
 /// panel. A flag carried from the previous game does not. Portrait switch
 /// state does not carry.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn session_opened_by_split(
     session_id: String,
     outcome: detect::MatchOutcome,

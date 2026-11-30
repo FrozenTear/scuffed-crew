@@ -40,6 +40,7 @@ pub(crate) async fn store_held_board(
 }
 
 /// A restored pre-PR skeleton: a decided label with no read keeps its result.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board_kept(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
