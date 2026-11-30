@@ -414,6 +414,16 @@ pub fn release_for_reopen(watch: &mut WindowWatch, now: Instant) {
     watch.reopen_released = true;
 }
 
+/// A new share is up. The next dead share must release again. The game
+/// stopping is not the only time the latch clears.
+pub fn note_share_opened(watch: &mut WindowWatch) {
+    watch.reopen_released = false;
+}
+
+pub fn note_share_opened_now() {
+    note_share_opened(&mut watch_slot());
+}
+
 /// The one reopen gate. A health-dead window share releases the held
 /// window, then [`window_ready`] decides. Other callers get the gate with
 /// no release.
@@ -780,6 +790,37 @@ mod tests {
             loop_src.matches("capture::window_capture_on()").count(),
             3,
             "each game-stop close must pass window mode"
+        );
+    }
+
+    #[test]
+    fn two_dead_shares_in_one_game_each_release() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        note_game(&mut watch, true, start);
+        note_focus(&mut watch, true, true, false);
+        assert_eq!(
+            reopen_gate(CaptureMode::Window, true, &mut watch, start),
+            WindowReady::Wait
+        );
+        note_focus(&mut watch, true, true, false);
+        assert_eq!(
+            reopen_gate(CaptureMode::Window, true, &mut watch, start),
+            WindowReady::Open
+        );
+        note_share_opened(&mut watch);
+        let exit = start + Duration::from_secs(30);
+        assert_eq!(
+            reopen_gate(CaptureMode::Window, true, &mut watch, exit),
+            WindowReady::Wait,
+            "the second death releases again and does not open the picker"
+        );
+        assert!(!watch.seen);
+        assert_eq!(watch.wait_from, Some(exit));
+        let src = include_str!("mod.rs");
+        assert!(
+            src.contains("window::note_share_opened_now()"),
+            "a successful reopen must re-arm the release"
         );
     }
 

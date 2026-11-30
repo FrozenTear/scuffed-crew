@@ -373,10 +373,9 @@ fn fresh_capture(image: DynamicImage) -> super::types::CapturedFrame {
     }
 }
 
-/// Drop a PipeWire session off the async worker. Joining that thread can
-/// take the quit timeout, and the session mutex must not be held across it.
 /// The window gate said not to open. Retire a held share so the status
-/// does not stay "open" while the notice says it was not.
+/// does not stay "open" while the notice says it was not. A pending Tab
+/// reopen is dropped with the share, so it cannot open a new one later.
 async fn stop_for_window(
     mut state: tokio::sync::MutexGuard<'static, CastState>,
     output_name: Option<&str>,
@@ -390,6 +389,7 @@ async fn stop_for_window(
     if retired.is_some() {
         mark_share(false, state.data_dir.as_deref());
     }
+    state.watch = watch_after_close(std::mem::take(&mut state.watch));
     drop(state);
     release_live(retired).await;
     if ready == WindowReady::GiveUp {
@@ -399,6 +399,8 @@ async fn stop_for_window(
     }
 }
 
+/// Drop a PipeWire session off the async worker. Joining that thread can
+/// take the quit timeout, and the session mutex must not be held across it.
 async fn release_live(live: Option<Live>) {
     if let Some(live) = live {
         let _ = tokio::task::spawn_blocking(move || drop(live)).await;
@@ -549,6 +551,8 @@ pub async fn capture(
         // A token written during the open does not count.
         let mode = super::state::prefs().mode;
         let had_token = read_token_for(&data_dir, mode).is_some();
+        // This share is the successful reopen. The next death must release.
+        window::note_share_opened_now();
         if let Some(task) = state.open_task.take() {
             task.abort();
         }
