@@ -94,6 +94,42 @@ pub fn share_source(mode: CaptureMode) -> ShareSource {
     }
 }
 
+/// What `capture outputs` logs as `selected` for a window share. The portal
+/// shares the window picked in the share dialog, so a monitor name would be
+/// the wrong thing to name.
+pub const WINDOW_SELECTED_LOG: &str = "window (picked in share dialog)";
+
+/// The `selected` value of the startup `capture outputs` line. A window
+/// share names the dialog, never a monitor. A screen share is the configured
+/// output, else the first available, else `<none>`.
+pub fn selected_output_log<'a>(
+    mode: CaptureMode,
+    configured: Option<&'a str>,
+    first_available: Option<&'a str>,
+) -> &'a str {
+    if share_source(mode) == ShareSource::Window {
+        WINDOW_SELECTED_LOG
+    } else {
+        configured.or(first_available).unwrap_or("<none>")
+    }
+}
+
+/// The focus gate follows the game window only while the active share is a
+/// window stream. A screen or monitor share still pauses, and so does a
+/// window mode that has fallen back to a monitor share.
+pub fn focus_follows_window(
+    mode: CaptureMode,
+    window_stream: bool,
+    monitor_fallback: bool,
+) -> bool {
+    share_source(mode) == ShareSource::Window && window_stream && !monitor_fallback
+}
+
+/// A window-mode notice that means frames are the whole monitor.
+pub fn monitor_fallback_notice(notice: &str) -> bool {
+    notice.contains("capturing the full screen")
+}
+
 /// A window stream is already the game. Fitting it to a monitor would
 /// crop it or reopen a Wayland connection on every frame.
 pub fn skip_output_fit(mode: CaptureMode) -> bool {
@@ -638,6 +674,44 @@ mod tests {
         assert_eq!(share_source(CaptureMode::Screen), ShareSource::Monitor);
         assert_eq!(PERSIST_MODE_EXPLICITLY_REVOKED, 2);
         assert_ne!(WINDOW_TOKEN_FILE, "screencast-restore-token");
+    }
+
+    #[test]
+    fn window_mode_logs_the_share_dialog_and_not_a_monitor() {
+        assert_eq!(
+            selected_output_log(CaptureMode::Window, Some("DP-4"), Some("DP-3")),
+            "window (picked in share dialog)"
+        );
+        assert_eq!(
+            selected_output_log(CaptureMode::Screen, Some("DP-4"), Some("DP-3")),
+            "DP-4"
+        );
+        assert_eq!(
+            selected_output_log(CaptureMode::Screen, None, Some("DP-3")),
+            "DP-3"
+        );
+        assert_eq!(
+            selected_output_log(CaptureMode::Screen, None, None),
+            "<none>"
+        );
+    }
+
+    #[test]
+    fn the_focus_gate_follows_a_window_share_and_pauses_a_monitor_share() {
+        assert!(focus_follows_window(CaptureMode::Window, true, false));
+        assert!(
+            !focus_follows_window(CaptureMode::Window, true, true),
+            "a window mode that fell back to the monitor still pauses"
+        );
+        assert!(
+            !focus_follows_window(CaptureMode::Window, false, false),
+            "no window stream means the share is not a window"
+        );
+        assert!(!focus_follows_window(CaptureMode::Screen, true, false));
+        assert!(monitor_fallback_notice(WINDOW_ROUTE_FALLBACK));
+        assert!(monitor_fallback_notice(WINDOW_FALLBACK_NOTICE));
+        assert!(!monitor_fallback_notice("The shared window is 2560x1440."));
+        assert!(!monitor_fallback_notice(WINDOW_ROUTE_PAUSED));
     }
 
     #[test]

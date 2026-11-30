@@ -1266,11 +1266,11 @@ pub(crate) async fn log_selected_output(backend: capture::CaptureBackend, config
     if let Ok(outputs) = capture::list_outputs(backend).await {
         // `.first()`, not `[0]`: zero outputs (headless / compositor hiccup)
         // must not panic the daemon at startup.
-        let selected = config
-            .capture_output
-            .as_deref()
-            .or_else(|| outputs.first().map(String::as_str))
-            .unwrap_or("<none>");
+        let selected = capture::selected_output_log(
+            config.capture_mode,
+            config.capture_output.as_deref(),
+            outputs.first().map(String::as_str),
+        );
         tracing::info!(
             target: "scuffed_stat_tracker",
             available = ?outputs,

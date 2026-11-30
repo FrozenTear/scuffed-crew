@@ -112,6 +112,11 @@ impl FocusGate {
         self.status
     }
 
+    /// Replace the stored status after a window share rewrites a pause.
+    pub(crate) fn set_status(&mut self, status: FocusGateStatus) {
+        self.status = status;
+    }
+
     /// Back to the state before any read: [`FocusGateStatus::Unknown`], or
     /// [`FocusGateStatus::Off`] when the gate is off. The warn clock stays.
     pub(crate) fn reset(&mut self) {
@@ -292,6 +297,13 @@ impl FocusGuard {
 
     /// One focus check at `now`. Off, it reads nothing and always reads on.
     pub(crate) async fn check(&self, now: Instant) -> GateDecision {
+        self.check_for(now, stat_tracker::capture::focus_follows_game_window())
+            .await
+    }
+
+    /// [`check`] with the window-share exception passed in, so a test can
+    /// hold a window share and a screen share apart from the process prefs.
+    pub(crate) async fn check_for(&self, now: Instant, follows_window: bool) -> GateDecision {
         if !self.on {
             // The gate is off, so this process will not see the window.
             // Window capture then opens on the game process instead of waiting.
@@ -301,16 +313,30 @@ impl FocusGuard {
         let Some(read) = self.read().await else {
             // Another check's read is still running (the Tab capture and
             // the poll overlap, or a hung source): keep the last verdict.
-            return decision_of(self.status());
+            let status = self.status();
+            let decision = decision_of(status);
+            if follows_window && decision == GateDecision::Pause {
+                return GateDecision::Read;
+            }
+            return decision;
         };
         let mut gate = self.gate.lock().unwrap_or_else(|err| err.into_inner());
         let before = gate.status();
-        let applied = gate.apply(&read, now);
+        let raw = gate.apply(&read, now);
         let focused =
             matches!(&read, FocusRead::Window(ids) if ids.iter().any(|id| matches_overwatch(id)));
         let unreadable = matches!(read, FocusRead::Unreadable(_));
         stat_tracker::capture::note_overwatch_window(self.source.is_some(), focused, unreadable);
-        log_read(before, &applied, &read);
+        let applied = verdict_for_share(raw, follows_window, before);
+        if applied.status != raw.status {
+            gate.set_status(applied.status);
+        }
+        // A rewritten not-focused verdict is not a pause and not a claim
+        // that Overwatch is the focused window. The startup line already
+        // said the gate follows the game window.
+        if applied.status == raw.status {
+            log_read(before, &applied, &read);
+        }
         // Under the gate's lock, so status writes land in read order.
         if before != applied.status
             && let Some(dir) = &self.data_dir
@@ -353,6 +379,28 @@ struct InFlight(Arc<std::sync::atomic::AtomicBool>);
 impl Drop for InFlight {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// A window share does not pause and is not published as not focused.
+/// A monitor share, including a window mode that fell back to one, keeps
+/// the verdict the read produced.
+pub(crate) fn verdict_for_share(
+    applied: Applied,
+    follows_window: bool,
+    before: FocusGateStatus,
+) -> Applied {
+    if !follows_window || applied.status != FocusGateStatus::NotFocused {
+        return applied;
+    }
+    Applied {
+        status: if before == FocusGateStatus::NotFocused {
+            FocusGateStatus::Focused
+        } else {
+            before
+        },
+        decision: GateDecision::Read,
+        warn: false,
     }
 }
 
@@ -439,15 +487,19 @@ static GUARD: std::sync::OnceLock<FocusGuard> = std::sync::OnceLock::new();
 pub(crate) fn install(on: bool, data_dir: &std::path::Path) {
     let kind = on.then(|| source_kind(&DesktopEnv::from_env())).flatten();
     let source = kind.map(|kind| make_source(kind, data_dir));
-    match (on, &source) {
-        (false, _) => {
-            tracing::info!(target: "scuffed_stat_tracker", "focus gate off (capture_only_on_screen = false): reads go on whatever window is focused");
-        }
-        (true, Some(source)) => {
-            tracing::info!(target: "scuffed_stat_tracker", source = source.name(), "focus gate on: reads pause while another window is focused");
-        }
-        (true, None) => {
-            tracing::info!(target: "scuffed_stat_tracker", "focus gate on, but no focus source for this desktop (no NIRI_SOCKET, not KDE Wayland, no DISPLAY): reads go on, status unreadable");
+    if stat_tracker::capture::focus_follows_game_window() {
+        tracing::info!(target: "scuffed_stat_tracker", "focus gate off: window capture follows the game window");
+    } else {
+        match (on, &source) {
+            (false, _) => {
+                tracing::info!(target: "scuffed_stat_tracker", "focus gate off (capture_only_on_screen = false): reads go on whatever window is focused");
+            }
+            (true, Some(source)) => {
+                tracing::info!(target: "scuffed_stat_tracker", source = source.name(), "focus gate on: reads pause while another window is focused");
+            }
+            (true, None) => {
+                tracing::info!(target: "scuffed_stat_tracker", "focus gate on, but no focus source for this desktop (no NIRI_SOCKET, not KDE Wayland, no DISPLAY): reads go on, status unreadable");
+            }
         }
     }
     let guard = FocusGuard::new(on, source, Some(data_dir.to_path_buf()));

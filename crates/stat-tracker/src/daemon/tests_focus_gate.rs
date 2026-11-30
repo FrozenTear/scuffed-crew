@@ -371,3 +371,36 @@ fn x11_says_not_focused_only_on_a_positively_x11_session() {
         assert_eq!(source_kind(&env), Some(SourceKind::X11 { wayland: true }));
     }
 }
+
+#[tokio::test]
+async fn a_window_share_keeps_reading_when_another_window_is_focused() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = FakeSource::new(window("Alacritty"));
+    let guard = FocusGuard::new(true, Some(source), Some(dir.path().to_path_buf()));
+    let now = Instant::now();
+    let decision = guard.check_for(now, true).await;
+    assert_eq!(decision, GateDecision::Read, "reads continue");
+    assert_ne!(guard.status(), FocusGateStatus::NotFocused);
+    let on_disk = stat_tracker::ocr_status::read_status(dir.path()).unwrap();
+    assert_ne!(
+        on_disk.focus_gate,
+        FocusGateStatus::NotFocused,
+        "no pause warning in the snapshot"
+    );
+    let mut paused = false;
+    let mut st = crate::main_tests::session(None, now);
+    assert!(!poll_pause(&mut paused, decision, &mut st));
+    assert!(!paused);
+}
+
+#[tokio::test]
+async fn a_screen_share_still_pauses_when_another_window_is_focused() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = FakeSource::new(window("Alacritty"));
+    let guard = FocusGuard::new(true, Some(source), Some(dir.path().to_path_buf()));
+    let decision = guard.check_for(Instant::now(), false).await;
+    assert_eq!(decision, GateDecision::Pause);
+    assert_eq!(guard.status(), FocusGateStatus::NotFocused);
+    let on_disk = stat_tracker::ocr_status::read_status(dir.path()).unwrap();
+    assert_eq!(on_disk.focus_gate, FocusGateStatus::NotFocused);
+}

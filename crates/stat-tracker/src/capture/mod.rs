@@ -154,6 +154,19 @@ pub fn window_capture_on() -> bool {
     state::prefs().mode.is_window()
 }
 
+pub use stream::{focus_follows_window, monitor_fallback_notice, selected_output_log};
+
+/// The running share is a window stream, so the focus gate follows that
+/// window. False for a screen share, and false when window mode has fallen
+/// back to a monitor share.
+pub fn focus_follows_game_window() -> bool {
+    focus_follows_window(
+        state::prefs().mode,
+        state::stream_route_active(),
+        monitor_fallback_notice(&state::current_window_notice()),
+    )
+}
+
 pub use stream::pause::{
     KeyHold, bridge_hold as stream_bridge_hold, decide_and_apply as decide_stream_pause,
     end_tab_stream_hold, key_hold as stream_key_hold, with_tab_stream_hold,

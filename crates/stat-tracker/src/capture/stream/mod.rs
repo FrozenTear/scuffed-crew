@@ -41,7 +41,10 @@ pub use policy::{
 pub use token::{any_restore_token_saved, remove_restore_token};
 // The notice constants are for tests in the parent module. The library
 // itself reaches them through `window::`.
-pub use window::{CaptureSurface, WindowControls, window_controls};
+pub use window::{
+    CaptureSurface, WindowControls, focus_follows_window, monitor_fallback_notice,
+    selected_output_log, window_controls,
+};
 #[allow(unused_imports)]
 pub use window::{
     WINDOW_NOT_MAPPED, WINDOW_PAUSED_NOTICE, is_window_capture_paused, is_window_not_mapped,
