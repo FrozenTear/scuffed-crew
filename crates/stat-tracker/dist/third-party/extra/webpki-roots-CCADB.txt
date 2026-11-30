@@ -1,0 +1,12 @@
+webpki-roots 1.0.6 and 0.26.11 (the 0.26.11 crate is a semver shim of the same data).
+
+The crate README says the underlying data is used via the CCADB Data Usage
+Terms and that the data in the crate is a derived work of the CCADB data.
+The generated source comment says:
+
+This library is automatically generated from the Mozilla
+IncludedCACertificateReportPEMCSV report via ccadb.org.
+
+The CDLA-Permissive-2.0 text is CDLA-Permissive-2.0.txt in this directory.
+Credit: root certificates trusted by Mozilla, from the Common CA Database
+(https://www.ccadb.org/).

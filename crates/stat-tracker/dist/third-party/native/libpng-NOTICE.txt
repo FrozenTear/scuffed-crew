@@ -1,0 +1,6 @@
+libpng16.so.16, the Ubuntu 22.04 library bundled next to Leptonica.
+The legal read pinned jammy libpng 1.6.37. The license text shipped here is
+the upstream LICENSE at tag v1.6.37 (libpng-1.6.37-LICENSE), which contains
+the PNG Reference Library License version 2 and the earlier libpng license.
+The bundle step records the dpkg version actually copied, in MANIFEST.tsv,
+when that file is present.

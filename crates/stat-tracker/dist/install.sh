@@ -12,6 +12,7 @@
 #   assets/scuffed-stat-tracker.desktop
 #   assets/scuffed-stat-tracker.service
 #   assets/scuffed-stat-tracker-session.service
+#   share/licenses/scuffed-stat-tracker/  (third-party license texts)
 #   import-session-env.sh   (reads compositor environ; installed under PREFIX)
 #   systemd-unit.sh         (sourced; rewrites ExecStart to $PREFIX/bin)
 #   install-paths.sh        (sourced; the only list of install paths)
@@ -353,6 +354,22 @@ if [[ -f "$PKG_ROOT/install-paths.sh" ]]; then
     LIST_DEST="$(_path_or_die list install-paths.sh)"
     atomic_install "$PKG_ROOT/install-paths.sh" "$LIST_DEST" 644
     MANIFEST_ENTRIES+=("$LIST_DEST")
+fi
+
+# License texts. The tarball path is the directory uninstall removes files
+# from, via the manifest. A tree with no license dir (an older tarball) is
+# left unchanged.
+LICENSE_SRC="$PKG_ROOT/share/licenses/scuffed-stat-tracker"
+if [[ -d "$LICENSE_SRC" ]]; then
+    LICENSE_DEST="$(_path_or_die licenses scuffed-stat-tracker)"
+    while IFS= read -r -d '' f; do
+        rel="${f#"$LICENSE_SRC"/}"
+        dest_file="$LICENSE_DEST/$rel"
+        mkdir -p "$(dirname "$dest_file")"
+        atomic_install "$f" "$dest_file" 644
+        MANIFEST_ENTRIES+=("$dest_file")
+    done < <(find "$LICENSE_SRC" -type f -print0)
+    info "Installed license texts → $LICENSE_DEST"
 fi
 
 # Upgrade cleanup: v0.4.0 wrote sonames into $PREFIX/lib (the GUI RUNPATH).

@@ -1,0 +1,22 @@
+Koverwatch training font. License: unconfirmed.
+
+What is shipped: tessdata/koverwatch.traineddata, a fine-tune of the Apache-2.0
+tessdata_best eng model (see tessdata/NOTES.txt). The font file is not in the tarball.
+
+Provenance of the font the model was trained on: the file name used in
+training is BigNoodleTooKorean.ttf, fetched as
+https://font.download/dl/font/koverwatch.zip
+both by the release workflow ("Train koverwatch OCR model") and by the
+daemon flag --generate-tessdata, which copies the TTF into the user's
+font directory. The 30 Nov 2026 legal read of that font's name table
+reported: "All rights reserved ... authorized for use by Sentinel Type
+licensees only & may not be copied or distributed" (vendor YoonDesign,
+designer James Arboghast / Sentinel Type). font.download listed it as
+"Free Trial". The legal read did not find a license we hold for that font.
+
+This notice does not claim a license for the font. "Unconfirmed" means we
+are not stating an SPDX id or any other grant for it.
+
+Decision (30 Nov 2026, FrozenTear): the alpha keeps this font and this
+recognition model. No retrain. The model file and the font file in the
+repository are unchanged.

@@ -1,0 +1,14 @@
+Tesseract 5.5.3, built in CI from the upstream tag.
+License: Apache-2.0. Text: tesseract-5.5.3-LICENSE (the upstream LICENSE at
+that tag). The tag has no NOTICE file.
+
+The build changes CMakeLists.txt so the shared library SONAME is
+libtesseract.so.5. Upstream 5.5 would emit libtesseract.so.5.5. The change
+is in crates/stat-tracker/dist/build-tesseract.sh. Apache-2.0 section 4(b):
+modified files must carry a notice that they were changed.
+
+Other build flags: OPENMP_BUILD=OFF, DISABLE_TIFF=ON, DISABLE_CURL=ON,
+DISABLE_ARCHIVE=ON, ENABLE_NATIVE=OFF, BUILD_TRAINING_TOOLS=OFF.
+OpenMP is off, so libgomp is not linked. TIFF is off, so this library does
+not pull libtiff or JBIG-KIT. Leptonica is our 1.82.0 build with PNG and
+zlib only (see leptonica-BUILD.txt).
