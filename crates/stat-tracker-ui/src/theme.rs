@@ -1,4 +1,4 @@
-//! Rev 2 dark tokens from `docs/notes/stat-tracker-gui-redesign-2026-09-02.md`.
+//! Rev 2 dark tokens. This file (`theme.rs`) is the source.
 //!
 //! Urbanist is the labelled *tracker product face* (OFL; bundled TTFs).
 //! `radius-card` 16 is a documented product exception. Inner pad 12, page pad 24/32.

@@ -13,7 +13,7 @@ Native **Iced 0.14** (wgpu) tracker GUI for the Scuffed Crew stat tracker.
 - Does **not** change the daemon, OCR, capture, sync, or store schema
 - Does **not** open SurrealKV for match edits; the running daemon applies queued commands and refreshes the snapshot. Compact / delete on Settings open the store only after the service is stopped.
 
-Design: `docs/notes/stat-tracker-gui-redesign-2026-09-02.md` rev 2 tokens + rev 3 responsive layout (branch `docs/tracker-gui-redesign`). Tokens: `radius-card` 16, `radius-inner` 12, page pad 24/32, Urbanist, role tints, `border` / `text-3` / `ok` / `danger`.
+Design: rev 2 tokens live in `src/theme.rs` (`radius-card` 16, `radius-inner` 12, page pad 24/32, Urbanist, role tints, `border` / `text-3` / `ok` / `danger`). The rev 3 responsive layout writeup is on branch `docs/tracker-gui-redesign` and is not in this tree.
 
 0.6 Design: the Scuffed Tracker 0.6 redesign spec FrozenTear approved (variant A, top tabs). The 0.6 layout puts the tabs across the top (Overview, Games, Heroes, Maps, Seasons, Settings) with the tracker status and a "need a look" chip at the right, and a new Settings page. Every tab has its 0.6 screen since 0.6.0-alpha.1.
 
