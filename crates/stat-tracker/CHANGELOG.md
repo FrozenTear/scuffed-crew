@@ -24,11 +24,11 @@ summary, then the highlights, and tucks the remaining text under Details.
 ### Highlights
 
 - With Read my rank after Comp games on, a 6v6 Role Queue rank stays with 6v6 Role Queue on your PC and is never filed with 5v5 Role Queue or Open Queue, and the Games tab names that queue.
-- The Heroes tab in the top tabs layout has a When banned view for how often each hero was banned and your record in those games. The classic sidebar does not have it yet.
+- The Heroes tab in the top tabs layout shows when each hero was banned: how often, your record and win rate in those games, and how many of the bans were yours and the enemy's. The classic sidebar does not have this yet.
 - The Games Rank column shows the rank as text, including a signed zero when it did not move, and a map chip that does not fit is shortened with the full name in a tooltip.
 - In the top tabs layout the status at the top starts, restarts and stops the tracker, and stopping or restarting during a match asks first.
 
-In more detail:
+The same changes are written out below.
 
 - The desktop app keeps your place on a page when a toast, the restart bar or a dialog shows up or goes away, instead of jumping back to the top, in both the default top tabs layout and the classic sidebar. In the classic sidebar the toast and the restart bar now float over the bottom of the page, as in the top tabs, instead of pushing the page down. The page keeps a fixed reserved space at the bottom, enough for a few-line toast and the restart bar, so the last control can scroll clear of them. A longer toast (a systemd or copy-command error) scrolls inside the toast, with a gutter so the scrollbar does not cover the text, and dismissing it does not move the page (#806).
 - While a dialog is open, the keyboard stays in it: it starts with the focus, Tab and Shift+Tab move only between its own fields, the page under it no longer takes typing or Enter, and Esc closes it (now What leaves your PC too) and puts you back in the field you were in, including when you opened the dialog with a click on a page button, not a field you had already left by clicking elsewhere on the page (#806).
