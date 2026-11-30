@@ -139,7 +139,11 @@ impl TrackerApp {
         now: Instant,
     ) {
         let pid = self.daemon.pid;
-        self.ocr_switch.capture_notice = crate::settings::daemon_capture_notice(status, pid);
+        let capture = crate::settings::daemon_capture_notice(status, pid);
+        if capture != self.ocr_switch.capture_notice {
+            self.ocr_switch.capture_notice = capture;
+            self.refresh_health();
+        }
         self.ocr_switch.input_notice = daemon_input_notice(status, pid);
         crate::vision_size_notice::observe(self, status);
         self.page_state.focus.observe(live_focus(status, pid), now);

@@ -499,40 +499,103 @@ fn auto_monitor_follows_the_tracker_rule() {
 
 #[test]
 fn stream_rows_apply_only_where_the_stream_runs() {
+    let none = (None, None);
     assert!(stream_rows_apply(
         "KDE",
         SessionKind::Wayland,
-        CaptureRoute::Auto
+        CaptureRoute::Auto,
+        none.0,
+        none.1
     ));
     assert!(stream_rows_apply(
         "GNOME",
         SessionKind::Wayland,
-        CaptureRoute::Auto
+        CaptureRoute::Auto,
+        None,
+        None
     ));
     assert!(!stream_rows_apply(
         "niri",
         SessionKind::Wayland,
-        CaptureRoute::Auto
+        CaptureRoute::Auto,
+        None,
+        None
     ));
     assert!(stream_rows_apply(
         "niri",
         SessionKind::Wayland,
-        CaptureRoute::Screencast
+        CaptureRoute::Screencast,
+        None,
+        None
     ));
     assert!(!stream_rows_apply(
         "KDE",
         SessionKind::Wayland,
-        CaptureRoute::Screenshot
+        CaptureRoute::Screenshot,
+        None,
+        None
     ));
     assert!(!stream_rows_apply(
         "KDE",
         SessionKind::Wayland,
-        CaptureRoute::Kwin
+        CaptureRoute::Kwin,
+        None,
+        None
     ));
     assert!(!stream_rows_apply(
         "KDE",
         SessionKind::X11,
-        CaptureRoute::Screencast
+        CaptureRoute::Screencast,
+        None,
+        None
+    ));
+    assert!(
+        !stream_rows_apply(
+            "niri",
+            SessionKind::Wayland,
+            CaptureRoute::Screencast,
+            Some("wayshot"),
+            None
+        ),
+        "STAT_TRACKER_CAPTURE wins over the saved route"
+    );
+    assert!(stream_rows_apply(
+        "niri",
+        SessionKind::Wayland,
+        CaptureRoute::Screenshot,
+        Some("screencast"),
+        Some(stat_tracker::capture::CaptureBackend::Wayshot)
+    ));
+    assert!(
+        !stream_rows_apply(
+            "KDE",
+            SessionKind::Wayland,
+            CaptureRoute::Screencast,
+            None,
+            Some(stat_tracker::capture::CaptureBackend::Wayshot)
+        ),
+        "the backend the tracker chose wins over a saved stream"
+    );
+    assert!(!stream_rows_apply(
+        "KDE",
+        SessionKind::Wayland,
+        CaptureRoute::Screencast,
+        None,
+        Some(stat_tracker::capture::CaptureBackend::X11)
+    ));
+    assert!(!stream_rows_apply(
+        "KDE",
+        SessionKind::Wayland,
+        CaptureRoute::Screencast,
+        None,
+        Some(stat_tracker::capture::CaptureBackend::Kwin)
+    ));
+    assert!(!stream_rows_apply(
+        "KDE",
+        SessionKind::Wayland,
+        CaptureRoute::Screenshot,
+        None,
+        Some(stat_tracker::capture::CaptureBackend::Portal)
     ));
 }
 

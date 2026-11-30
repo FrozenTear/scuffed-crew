@@ -336,7 +336,12 @@ are asked to allow that share once. The permission is remembered in
 `screencast-restore-token` inside the data directory, so it is not asked
 again after a reboot. Window capture (`capture_mode = "window"`) keeps its
 own permission in `screencast-restore-token-window`, so a rejected window
-token does not wipe the monitor token. Settings → Stored data → Delete all local match data
+token does not wipe the monitor token. Full-screen fallback is off by
+default. On a KDE screen stream it never captures the full screen, because
+a screenshot beside the share is refused and capture stays paused. On
+wayshot, X11, KDE direct and the screenshot portal there is no window
+stream: window mode pauses, or captures the full screen when the fallback
+is on, and says which. Settings → Stored data → Delete all local match data
 removes both files (and their `.tmp` files), so the next share asks again.
 The compositor is offered a variable framerate with a cap of
 `screencast_max_fps` frames per second (4 when that key is unset).

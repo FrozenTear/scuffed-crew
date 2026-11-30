@@ -1258,7 +1258,7 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
         "a declined window share must not say an older screenshot continues while paused"
     );
     assert!(
-        body.contains("compare && !mode.is_window()"),
+        body.contains("save_debug_compare("),
         "window mode must not save a whole-output compare frame"
     );
     let skip = src

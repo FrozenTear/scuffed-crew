@@ -41,12 +41,13 @@ pub use policy::{
 pub use token::{any_restore_token_saved, remove_restore_token};
 // The notice constants are for tests in the parent module. The library
 // itself reaches them through `window::`.
-pub(crate) use window::{RouteGrab, backend_has_window_stream, route_window_grab};
+pub use window::{CaptureSurface, WindowControls, window_controls};
 #[allow(unused_imports)]
 pub use window::{
     WINDOW_NOT_MAPPED, WINDOW_PAUSED_NOTICE, is_window_capture_paused, is_window_not_mapped,
     note_overwatch_window,
 };
+pub(crate) use window::{apply_gate, gate_for_backend};
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -255,8 +256,16 @@ fn apply_share_decline(
     SHARE_DECLINED.store(true, Ordering::Release);
     *last_fail = None;
     if let Some(notice) = action.notice {
+        let prefs = super::state::prefs();
+        let notice = window::single_share_notice(
+            prefs.mode.is_window(),
+            prefs.window_fullscreen_fallback,
+            notice,
+        )
+        .unwrap_or(notice);
         let mut already = DECLINE_LOGGED.swap(true, Ordering::AcqRel);
         warn_share_declined(&mut already, notice);
+        super::state::set_window_notice(if prefs.mode.is_window() { notice } else { "" });
         crate::ocr_status::publish_share_notice(data_dir, notice);
     }
     action
@@ -412,8 +421,28 @@ pub async fn capture(
     apply_stall_reset(&mut state.watch);
     state.data_dir = Some(data_dir.to_path_buf());
     if !share_prompt_allowed(share_is_declined()) {
+        let prefs = super::state::prefs();
         let safe = share_fallback_is_safe();
         drop(state);
+        if prefs.mode.is_window() {
+            // The dialog already published one sentence. Do not add
+            // "Window capture stopped" or leave the focus warning up.
+            if prefs.window_fullscreen_fallback && safe {
+                let (image, _) =
+                    take_fullscreen_shot(output_name, window::WINDOW_DECLINED_FALLBACK).await?;
+                return Ok(fresh_capture(image));
+            }
+            let existing = super::state::current_window_notice();
+            let notice = if existing.is_empty() {
+                window::WINDOW_DECLINED_PAUSE
+            } else {
+                existing.as_str()
+            };
+            if existing.is_empty() {
+                super::state::set_window_notice(window::WINDOW_DECLINED_PAUSE);
+            }
+            return Err(notice.to_string().into());
+        }
         let notice = decline_notice(safe);
         if capture_while_declined(safe) {
             return screenshot(output_name, notice).await.map(fresh_capture);
@@ -437,6 +466,9 @@ pub async fn capture(
                 }
             }
             WindowReady::Wait => {
+                let notice =
+                    window::current_focus_warning(super::state::prefs().mode).unwrap_or("");
+                super::state::set_window_notice(notice);
                 drop(state);
                 return Err(window::WINDOW_NOT_MAPPED.into());
             }
@@ -732,8 +764,14 @@ pub async fn capture(
             if log_summary {
                 state.last_timing_log = Instant::now();
             }
-            let compare =
-                debug_frames && kind == CaptureKind::Tab && state.compare_saved < COMPARE_LIMIT;
+            let window_mode = super::state::prefs().mode.is_window();
+            let compare = window::save_debug_compare(
+                debug_frames,
+                kind == CaptureKind::Tab,
+                window_mode,
+                state.compare_saved,
+                COMPARE_LIMIT,
+            );
             let index = state.compare_saved;
             if compare {
                 state.compare_saved += 1;
@@ -782,7 +820,7 @@ pub async fn capture(
             // A window stream must not save a whole-output screenshot beside
             // the frame. The compare pair is a debug flag, and those files
             // stay on this PC, but the shot is still the whole monitor.
-            if compare && !mode.is_window() {
+            if compare {
                 save_compare(data_dir, index, &img, output_name).await;
             }
             Ok(super::types::CapturedFrame {
@@ -936,6 +974,11 @@ fn note_fallback(state: &mut CastState, message: &str) {
 async fn while_opening(
     output_name: Option<&str>,
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
+    // A window share that is still opening must not screenshot. On niri
+    // that shot hits the window gate and flashes the pause notice.
+    if window::quiet_while_opening(super::state::prefs().mode) {
+        return Err(OPEN_IN_PROGRESS.into());
+    }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if screenshot_fallback_is_safe(&desktop, super::state::stream_was_forced()) {
         return screenshot(output_name, OPEN_IN_PROGRESS).await;
@@ -963,15 +1006,26 @@ fn share_fallback_is_safe() -> bool {
 async fn give_up_without_a_window(
     output_name: Option<&str>,
 ) -> Result<super::types::CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
-    if super::state::prefs().window_fullscreen_fallback && fallback_is_safe() {
-        super::state::set_window_notice(window::WINDOW_NOT_SEEN_FALLBACK);
-        let (image, _) =
-            take_fullscreen_shot(output_name, window::WINDOW_NOT_SEEN_FALLBACK).await?;
-        super::state::set_window_notice(window::WINDOW_NOT_SEEN_FALLBACK);
+    let prefs = super::state::prefs();
+    let unreadable = window::current_focus_warning(prefs.mode).is_some();
+    let pause = if unreadable {
+        window::WINDOW_UNREADABLE_PAUSE
+    } else {
+        window::WINDOW_NOT_SEEN_PAUSE
+    };
+    let full = if unreadable {
+        window::WINDOW_UNREADABLE_FALLBACK
+    } else {
+        window::WINDOW_NOT_SEEN_FALLBACK
+    };
+    if prefs.window_fullscreen_fallback && fallback_is_safe() {
+        super::state::set_window_notice(full);
+        let (image, _) = take_fullscreen_shot(output_name, full).await?;
+        super::state::set_window_notice(full);
         return Ok(fresh_capture(image));
     }
-    super::state::set_window_notice(window::WINDOW_NOT_SEEN_PAUSE);
-    Err(window::WINDOW_NOT_SEEN_PAUSE.into())
+    super::state::set_window_notice(pause);
+    Err(pause.into())
 }
 
 /// The method [`screenshot`] tries first on this desktop.

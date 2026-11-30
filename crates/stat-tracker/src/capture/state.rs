@@ -135,16 +135,21 @@ fn window_notice() -> String {
 
 /// The window-capture sentence under the capture method. Empty clears it.
 /// A repeat of the same text does not publish again.
-pub(crate) fn set_window_notice(text: &str) {
+pub(crate) fn set_window_notice(text: &str) -> bool {
     let mut slot = WINDOW_NOTICE.lock().unwrap_or_else(|err| err.into_inner());
     if *slot == text {
-        return;
+        return false;
     }
     text.clone_into(&mut slot);
     drop(slot);
     if let Some(sink) = NOTICE_SINK.get() {
         sink(&capture_notice());
     }
+    true
+}
+
+pub(crate) fn current_window_notice() -> String {
+    window_notice()
 }
 
 /// The prompt notice: a request waits on a permission dialog, perhaps.

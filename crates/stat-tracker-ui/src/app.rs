@@ -2624,7 +2624,13 @@ impl TrackerApp {
     }
 
     pub(crate) fn health_now(&self) -> String {
-        let base = health_with_ocr_notice(
+        [
+            self.ocr_switch.health_notice.as_deref(),
+            self.ocr_switch.share_notice.as_deref(),
+            self.ocr_switch.capture_notice.as_deref(),
+        ]
+        .into_iter()
+        .fold(
             health_status_for(
                 &self.data_dir,
                 &self.games,
@@ -2633,17 +2639,12 @@ impl TrackerApp {
                     .as_ref()
                     .map(|s| (s.server_url.as_str(), s.token.as_str())),
             ),
-            self.ocr_switch.health_notice.as_deref(),
-        );
-        health_with_ocr_notice(base, self.ocr_switch.share_notice.as_deref())
+            health_with_ocr_notice,
+        )
     }
 
-    /// A click on "Use classic OCR (Tesseract)". Turning it on is at once.
-    /// Turning it off first looks at the reader packs in the tracker's data
-    /// dir, off the UI thread: the box changes when that look comes back
-    /// ([`Message::ReaderPacksChecked`]). With a pack missing, or a tracker
-    /// version that cannot yet, the box stays ticked and the reason is shown
-    /// next to it.
+    /// A click on "Use classic OCR (Tesseract)". On is immediate. Off checks
+    /// packs off the UI thread and stays ticked when a pack is missing.
     pub(crate) fn toggle_classic_ocr(&mut self, want_classic: bool) -> Task<Message> {
         if self.fixture.is_some() {
             // Demo mode saves nothing and has no packs to look at.
@@ -2681,13 +2682,12 @@ pub use crate::hero_pack_hint::hero_pack_hint;
 const HEALTH_READY: &str = "Ready";
 const HEALTH_WAITING: &str = "Waiting for a capture";
 
-/// Tracker health with a notice: the tracker's own (`settings::daemon_health_notice`)
-/// or a declined screen share. It takes the place of the two idle lines;
-/// after a sync problem or an earlier notice it starts a new line, as the
-/// keyboard notice ends with a shell command.
+/// Tracker health with one more notice. Idle lines are replaced. A notice
+/// already in the line is not repeated. Anything else starts a new line.
 fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    match notice {
+    match notice.map(str::trim).filter(|notice| !notice.is_empty()) {
         None => base,
+        Some(notice) if base.contains(notice) => base,
         Some(notice) if base == HEALTH_READY || base == HEALTH_WAITING => notice.to_string(),
         Some(notice) => format!("{base}\n{notice}"),
     }

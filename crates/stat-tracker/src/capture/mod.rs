@@ -5,7 +5,9 @@ mod outputs;
 pub mod portal;
 mod route;
 pub use flight::is_busy as is_capture_busy;
-pub use route::{KWIN_DIRECT_DEFAULT_ON_KDE, KwinProbe, SessionKind, is_gnome, is_kde};
+pub use route::{
+    KWIN_DIRECT_DEFAULT_ON_KDE, KwinProbe, SessionKind, env_selects_stream, is_gnome, is_kde,
+};
 mod select;
 mod state;
 mod stream;
@@ -23,6 +25,7 @@ pub use state::{
     stream_was_forced,
 };
 use state::{note_grab_worked, portal_path, prefs};
+pub use stream::{CaptureSurface, WindowControls, window_controls};
 use tab::SUPPRESS_STREAM_MISS_LOG;
 pub use tab::{
     FIRST_TAB_OPEN_WAIT, OUTCOME_POLL_LOCK_WAIT, OpeningTab, first_tab_while_opening,
@@ -195,7 +198,19 @@ pub async fn capture_screen_oneshot(
                 portal::capture(output_name).await
             }
         }
-        _ => capture_screen_output(backend, output_name).await,
+        CaptureBackend::Wayshot => wayshot::capture_with_output(output_name).await,
+        CaptureBackend::X11 => x11::capture_with_output(output_name).await,
+        // Check the picture always grabs the output. The window-mode gate
+        // would pause wayshot and X11 with a tracker sentence.
+        CaptureBackend::None => Err("no capture backend available".into()),
+    }
+}
+
+/// Log a route-gate notice once per distinct sentence, so a paused game
+/// is an info line in daemon.log and not only a TRACE poll skip.
+fn note_route_notice(notice: &str) {
+    if state::set_window_notice(notice) {
+        tracing::info!("{notice}");
     }
 }
 
@@ -234,19 +249,23 @@ pub async fn capture_screen_output_for(
     kind: CaptureKind,
 ) -> Result<CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
     let gate = prefs();
-    let has_stream = stream::backend_has_window_stream(
+    let portal_stream =
+        matches!(backend, CaptureBackend::Portal) && portal_path() == route::PortalPath::Stream;
+    let grab = stream::gate_for_backend(
         *backend,
-        matches!(backend, CaptureBackend::Portal) && portal_path() == route::PortalPath::Stream,
-    );
-    match stream::route_window_grab(gate.mode, gate.window_fullscreen_fallback, has_stream) {
-        stream::RouteGrab::Proceed => {}
-        stream::RouteGrab::Pause(notice) => {
-            state::set_window_notice(notice);
+        portal_stream,
+        gate.mode,
+        gate.window_fullscreen_fallback,
+    )?;
+    let announced = match stream::apply_gate(grab) {
+        Err(notice) => {
+            note_route_notice(notice);
             return Err(notice.into());
         }
-        stream::RouteGrab::FullScreen(notice) => {
-            state::set_window_notice(notice);
-        }
+        Ok(notice) => notice,
+    };
+    if let Some(notice) = announced {
+        note_route_notice(notice);
     }
     let started = std::time::Instant::now();
     let Some(name) = perf_backend_label(backend) else {
@@ -1020,11 +1039,34 @@ mod tests {
             .find("pub async fn list_outputs")
             .expect("list_outputs");
         let body = &rest[..end];
+        let paused = body.find("Err(notice)").expect("pause arm");
+        let after = &body[paused..];
         assert!(
-            body.contains("route_window_grab"),
-            "the grab must consult window mode before a full-screen capture:\n{body}"
+            after.contains("return Err(notice.into())"),
+            "removing the pause return must fail this test:\n{after}"
         );
-        assert!(body.contains("RouteGrab::Pause"));
-        assert!(body.contains("RouteGrab::FullScreen"));
+        assert!(
+            after.find("return Err(notice.into())").unwrap()
+                < after.find("Wayshot").expect("backends follow the gate"),
+            "the pause returns before any backend grab"
+        );
+        assert!(
+            body.contains("gate_for_backend"),
+            "a missing backend must not use the window notice"
+        );
+        let oneshot_at = src
+            .find("pub async fn capture_screen_oneshot")
+            .expect("oneshot");
+        let oneshot = &src[oneshot_at
+            ..src[oneshot_at..]
+                .find("fn note_route_notice")
+                .expect("note_route")
+                + oneshot_at];
+        assert!(
+            !oneshot.contains("capture_screen_output("),
+            "check the picture must not run the window gate:\n{oneshot}"
+        );
+        assert!(oneshot.contains("wayshot::capture_with_output"));
+        assert!(oneshot.contains("x11::capture_with_output"));
     }
 }

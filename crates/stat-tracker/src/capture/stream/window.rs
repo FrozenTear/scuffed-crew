@@ -53,8 +53,31 @@ pub const WINDOW_ROUTE_PAUSED: &str = "Window capture is on, but this capture me
 /// Window mode on a backend that has no window stream, fallback on.
 pub const WINDOW_ROUTE_FALLBACK: &str = "Window capture is on, but this capture method has no window stream. The tracker is capturing the full screen.";
 
-/// Focus reads keep coming back unreadable, so the share opens anyway.
-pub const WINDOW_FOCUS_UNREADABLE: &str = "The focused window could not be read, so the window share opened without waiting for Overwatch. Capture continues.";
+/// Focus reads keep coming back unreadable. The share stays closed.
+/// Capture continues: paused, or the full screen when the member opted in.
+pub const WINDOW_FOCUS_UNREADABLE: &str = "The focused window could not be read, so the window share stays closed until Overwatch is in front. Capture continues.";
+
+/// The wait ran out on unreadable focus, fallback off. The picker was not opened.
+pub const WINDOW_UNREADABLE_PAUSE: &str = "The focused window could not be read, so the window share was not opened and capture is paused. The full screen is not recorded.";
+
+/// The wait ran out on unreadable focus, fallback on.
+pub const WINDOW_UNREADABLE_FALLBACK: &str = "The focused window could not be read, so the window share was not opened. The tracker is capturing the full screen.";
+
+/// A declined picker in window mode, fallback off. One sentence.
+pub const WINDOW_DECLINED_PAUSE: &str =
+    "Screen share was declined, so capture is paused. The full screen is not recorded.";
+
+/// A declined picker in window mode, fallback on. Not "Window capture stopped".
+pub const WINDOW_DECLINED_FALLBACK: &str =
+    "Screen share was declined. The tracker is capturing the full screen.";
+
+/// A timed-out picker in window mode, fallback off.
+pub const WINDOW_TIMEOUT_PAUSE: &str =
+    "Screen share permission timed out, so capture is paused. The full screen is not recorded.";
+
+/// A timed-out picker in window mode, fallback on.
+pub const WINDOW_TIMEOUT_FALLBACK: &str =
+    "Screen share permission timed out. The tracker is capturing the full screen.";
 
 /// The only size bans, picks and rank read on this branch. Readers are unchanged.
 pub const READER_EXACT_W: u32 = 2560;
@@ -137,6 +160,33 @@ pub fn is_window_capture_paused(err: &str) -> bool {
     err.contains(WINDOW_PAUSED_NOTICE)
         || err.contains(WINDOW_NOT_SEEN_PAUSE)
         || err.contains(WINDOW_ROUTE_PAUSED)
+        || err.contains(WINDOW_UNREADABLE_PAUSE)
+        || err.contains(WINDOW_DECLINED_PAUSE)
+        || err.contains(WINDOW_TIMEOUT_PAUSE)
+}
+
+/// One sentence for a declined or timed-out picker in window mode.
+/// Other notices pass through. This replaces "Older screenshot continues"
+/// and "Window capture stopped" so the two are not shown together.
+pub fn single_share_notice(window_mode: bool, opt_in: bool, notice: &str) -> Option<&'static str> {
+    if !window_mode {
+        return None;
+    }
+    if notice.contains("was declined") {
+        return Some(if opt_in && notice.contains("Older screenshot") {
+            WINDOW_DECLINED_FALLBACK
+        } else {
+            WINDOW_DECLINED_PAUSE
+        });
+    }
+    if notice.contains("timed out") {
+        return Some(if opt_in && notice.contains("Older screenshot") {
+            WINDOW_TIMEOUT_FALLBACK
+        } else {
+            WINDOW_TIMEOUT_PAUSE
+        });
+    }
+    None
 }
 
 /// What a grab does when window mode is on and this backend has no window stream.
@@ -170,6 +220,100 @@ pub fn route_window_grab(mode: CaptureMode, opt_in: bool, has_window_stream: boo
     } else {
         RouteGrab::Pause(WINDOW_ROUTE_PAUSED)
     }
+}
+
+/// No capture backend. Not a window-mode pause: there is no method to blame.
+pub const NO_BACKEND: &str = "no capture backend available";
+
+/// What the route gate does with one grab. `Err` is a pause: the caller
+/// must not capture. `Ok(Some)` is a full-screen shot that keeps the notice.
+/// `Ok(None)` leaves the backend's own capture in charge.
+pub fn apply_gate(grab: RouteGrab) -> Result<Option<&'static str>, &'static str> {
+    match grab {
+        RouteGrab::Proceed => Ok(None),
+        RouteGrab::Pause(notice) => Err(notice),
+        RouteGrab::FullScreen(notice) => Ok(Some(notice)),
+    }
+}
+
+/// The gate for one backend. [`CaptureBackend::None`](super::super::types::CaptureBackend::None)
+/// is not a capture method, so it does not use the window-mode notice.
+pub fn gate_for_backend(
+    backend: super::super::types::CaptureBackend,
+    portal_stream: bool,
+    mode: CaptureMode,
+    opt_in: bool,
+) -> Result<RouteGrab, &'static str> {
+    if matches!(backend, super::super::types::CaptureBackend::None) {
+        return Err(NO_BACKEND);
+    }
+    Ok(route_window_grab(
+        mode,
+        opt_in,
+        backend_has_window_stream(backend, portal_stream),
+    ))
+}
+
+/// How Settings draws the two window switches. The shown positions are the
+/// saved values capture will use. A method with no window stream still
+/// shows them, and the fallback stays editable, because that switch is
+/// what capture does there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowControls {
+    pub window_on: bool,
+    pub window_enabled: bool,
+    pub fallback_on: bool,
+    pub fallback_enabled: bool,
+    /// This method cannot share a window. The window switch stays editable.
+    pub no_stream: bool,
+}
+
+pub fn window_controls(
+    has_stream: bool,
+    saved_window: bool,
+    saved_fallback: bool,
+) -> WindowControls {
+    WindowControls {
+        window_on: saved_window,
+        window_enabled: true,
+        fallback_on: saved_window && saved_fallback,
+        fallback_enabled: saved_window,
+        no_stream: !has_stream,
+    }
+}
+
+/// A capture method the member can be on. Screencast is the only one
+/// with a window stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSurface {
+    Wayshot,
+    X11,
+    KdeDirect,
+    Screenshot,
+    Screencast,
+}
+
+impl CaptureSurface {
+    pub fn has_window_stream(self) -> bool {
+        matches!(self, Self::Screencast)
+    }
+}
+
+/// Debug compare pairs are whole-output shots. Window mode does not save them.
+pub fn save_debug_compare(
+    debug_frames: bool,
+    tab: bool,
+    window_mode: bool,
+    saved: u32,
+    limit: u32,
+) -> bool {
+    debug_frames && tab && !window_mode && saved < limit
+}
+
+/// A window share that is still opening must not take a screenshot.
+/// That shot would hit the window gate and flash the pause notice.
+pub fn quiet_while_opening(mode: CaptureMode) -> bool {
+    mode.is_window()
 }
 
 /// Whether the window session may open.
@@ -217,6 +361,7 @@ pub fn note_game(watch: &mut WindowWatch, running: bool, now: Instant) {
     } else {
         watch.running_since = None;
         watch.seen = false;
+        watch.unreadable = false;
     }
 }
 
@@ -243,7 +388,13 @@ pub fn focus_open_warning(mode: CaptureMode, watch: WindowWatch) -> Option<&'sta
 }
 
 pub fn window_ready(mode: CaptureMode, watch: WindowWatch, now: Instant) -> WindowReady {
-    if !mode.is_window() || !watch.can_observe || watch.seen || watch.unreadable {
+    // An unreadable read does not open the picker. On GNOME Wayland every
+    // non-Overwatch read is unreadable, so opening here would ask for a
+    // window before Overwatch has one. The share opens when the Overwatch
+    // window has been seen, or when nothing can name windows (the focus
+    // gate is off, or this desktop has no source). Otherwise the wait runs
+    // out and capture pauses, or takes the opt-in full screen, with a warning.
+    if !mode.is_window() || !watch.can_observe || watch.seen {
         return WindowReady::Open;
     }
     let Some(since) = watch.running_since else {
@@ -499,19 +650,33 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_focus_source_opens_the_share_and_warns() {
+    fn an_unreadable_focus_read_does_not_open_the_picker() {
         let start = Instant::now();
         let mut watch = WindowWatch::default();
         note_game(&mut watch, true, start);
         note_focus(&mut watch, true, false, true);
         assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Wait,
+            "one unreadable read must not open the picker"
+        );
+        assert_eq!(
+            window_ready(
+                CaptureMode::Window,
+                watch,
+                start + WINDOW_MAP_WAIT - Duration::from_millis(1)
+            ),
+            WindowReady::Wait
+        );
+        assert_eq!(
             window_ready(CaptureMode::Window, watch, start + WINDOW_MAP_WAIT),
-            WindowReady::Open,
-            "unreadable focus does not pause the share for the whole game"
+            WindowReady::GiveUp,
+            "the wait ends without opening the picker"
         );
         assert_eq!(
             focus_open_warning(CaptureMode::Window, watch),
-            Some(WINDOW_FOCUS_UNREADABLE)
+            Some(WINDOW_FOCUS_UNREADABLE),
+            "capture continues with a visible warning"
         );
         note_focus(&mut watch, true, false, false);
         assert_eq!(
@@ -519,7 +684,106 @@ mod tests {
             WindowReady::Wait,
             "a good read that is not Overwatch waits again"
         );
-        assert_eq!(focus_open_warning(CaptureMode::Window, watch), None);
+        assert!(focus_open_warning(CaptureMode::Window, watch).is_none());
+        note_focus(&mut watch, true, true, false);
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Open,
+            "the share opens once Overwatch is in front"
+        );
+        note_focus(&mut watch, false, false, true);
+        assert_eq!(
+            window_ready(CaptureMode::Window, watch, start),
+            WindowReady::Open,
+            "no focus source still opens, because waiting cannot end"
+        );
+    }
+
+    #[test]
+    fn shown_switches_match_what_each_method_captures() {
+        use super::super::super::types::CaptureBackend;
+        for surface in [
+            CaptureSurface::Wayshot,
+            CaptureSurface::X11,
+            CaptureSurface::KdeDirect,
+            CaptureSurface::Screenshot,
+            CaptureSurface::Screencast,
+        ] {
+            for saved_window in [false, true] {
+                for saved_fallback in [false, true] {
+                    let shown =
+                        window_controls(surface.has_window_stream(), saved_window, saved_fallback);
+                    assert_eq!(shown.window_on, saved_window, "{surface:?}");
+                    assert!(shown.window_enabled, "{surface:?} stays editable");
+                    assert_eq!(
+                        shown.fallback_on,
+                        saved_window && saved_fallback,
+                        "{surface:?}"
+                    );
+                    assert_eq!(shown.fallback_enabled, saved_window, "{surface:?}");
+                    assert_eq!(shown.no_stream, !surface.has_window_stream());
+                    let grab = route_window_grab(
+                        if saved_window {
+                            CaptureMode::Window
+                        } else {
+                            CaptureMode::Screen
+                        },
+                        saved_fallback,
+                        surface.has_window_stream(),
+                    );
+                    let claimed = if !shown.window_on || surface.has_window_stream() {
+                        RouteGrab::Proceed
+                    } else if shown.fallback_on {
+                        RouteGrab::FullScreen(WINDOW_ROUTE_FALLBACK)
+                    } else {
+                        RouteGrab::Pause(WINDOW_ROUTE_PAUSED)
+                    };
+                    assert_eq!(
+                        grab, claimed,
+                        "{surface:?} window={saved_window} fallback={saved_fallback}"
+                    );
+                    let effect = apply_gate(grab);
+                    match claimed {
+                        RouteGrab::Pause(notice) => assert_eq!(effect, Err(notice)),
+                        RouteGrab::FullScreen(notice) => assert_eq!(effect, Ok(Some(notice))),
+                        RouteGrab::Proceed => assert_eq!(effect, Ok(None)),
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            gate_for_backend(CaptureBackend::None, false, CaptureMode::Window, false),
+            Err(NO_BACKEND)
+        );
+        assert!(!NO_BACKEND.contains("capture method"));
+        assert!(quiet_while_opening(CaptureMode::Window));
+        assert!(!quiet_while_opening(CaptureMode::Screen));
+        assert!(!save_debug_compare(true, true, true, 0, 4));
+        assert!(save_debug_compare(true, true, false, 0, 4));
+        assert_eq!(
+            single_share_notice(
+                true,
+                true,
+                "Screen share was declined: Older screenshot continues until Overwatch is restarted"
+            ),
+            Some(WINDOW_DECLINED_FALLBACK)
+        );
+        assert_eq!(
+            single_share_notice(
+                true,
+                false,
+                "Screen share was declined: no captures until Overwatch is restarted"
+            ),
+            Some(WINDOW_DECLINED_PAUSE)
+        );
+        assert!(
+            single_share_notice(
+                false,
+                true,
+                "Screen share was declined: Older screenshot continues until Overwatch is restarted"
+            )
+            .is_none()
+        );
     }
 
     #[test]
