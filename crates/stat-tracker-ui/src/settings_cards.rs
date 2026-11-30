@@ -64,7 +64,7 @@ fn toggle<'a>(enabled: bool, f: impl Fn(bool) -> Message + 'a) -> Toggle<'a> {
     enabled.then(|| Box::new(f) as Box<dyn Fn(bool) -> Message + 'a>)
 }
 
-/// The status strip's check, the Website account's too.
+/// The check on a signed-in Website account.
 pub(crate) fn check_icon(size: f32) -> Element<'static, Message> {
     image(crate::icons::handle(crate::icons::Icon::Check))
         .width(size)
