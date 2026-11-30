@@ -971,6 +971,7 @@ impl TrackerApp {
             Message::ToggleEdit => {
                 // Enter over the form must not open the delete strip.
                 crate::games_table::clear_focus(self);
+                self.pill.field_tab_released = false;
                 if self.editing {
                     self.editing = false;
                 } else if let Some(sid) = &self.expanded
@@ -982,6 +983,9 @@ impl TrackerApp {
                 Task::none()
             }
             Message::EditField(field, value) => {
+                // Typing means the field has the keyboard again, so the
+                // next Tab leaves the field instead of landing on the pill.
+                self.pill.field_tab_released = false;
                 self.edit.set(field, value);
                 Task::none()
             }

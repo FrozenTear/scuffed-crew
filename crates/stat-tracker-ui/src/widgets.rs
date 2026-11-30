@@ -987,11 +987,15 @@ fn edit_input_id(field: EditField) -> iced::widget::Id {
 }
 
 fn field_input<'a>(label: &'static str, value: &'a str, field: EditField) -> Element<'a, Message> {
+    // Enter stays in the field. Without on_submit, iced lets Enter through
+    // and the status pill treats it as its own key.
+    let keep = Message::EditField(field, value.to_string());
     column![
         label_text(label),
         text_input(label, value)
             .id(edit_input_id(field))
             .on_input(move |v| Message::EditField(field, v))
+            .on_submit(keep)
             .padding(Padding::from([8, 10]))
             .size(SIZE_BODY)
             .style(theme::text_input_style)

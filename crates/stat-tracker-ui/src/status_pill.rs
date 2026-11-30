@@ -14,9 +14,13 @@
 //!
 //! iced 0.14 buttons take no keyboard focus, so the pill keeps its own:
 //! Tab (when no field took it) lands on the pill and Tab again leaves it.
-//! On the pill, Space or Enter opens the menu (on the unreadable pill they
-//! open Settings, as a click does) and Down opens the menu in every state.
-//! In the menu, Up and Down move, Enter or Space chooses, Escape closes.
+//! A Games edit field does not take Tab. The first Tab leaves that field.
+//! The next Tab lands on the pill, and that Tab also takes focus off any
+//! field that still has it. On the pill, Space or Enter opens the menu (on
+//! the unreadable pill they open Settings, as a click does) and Down opens
+//! the menu in every state. In the menu, Up and Down move, Enter or Space
+//! chooses, Escape closes. A mouse press, or choosing an item, drops the
+//! pill's focus so a Games row's keys work again.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -47,6 +51,10 @@ pub struct PillState {
     pub failure: Option<Failure>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
+    /// Tab already left a Games edit field. The next Tab may land on the
+    /// pill. Cleared when that field takes text again, when Edit opens,
+    /// and on a mouse press.
+    pub field_tab_released: bool,
     /// The menu is open, with this item marked for the keyboard.
     pub menu: Option<usize>,
     /// The mid-game confirm is open.
@@ -93,6 +101,8 @@ pub enum Msg {
     Keep,
     /// Stop tracker or Restart tracker in the confirm.
     Go,
+    /// Any mouse button press. Drops the pill's keyboard focus.
+    Press,
     Key(Key),
 }
 
@@ -207,6 +217,7 @@ pub(crate) fn request(app: &mut TrackerApp, verb: DaemonVerb) -> Task<Message> {
 /// else runs. The confirm's Go, and a verb that does not ask first,
 /// come here.
 pub(crate) fn run(app: &mut TrackerApp, verb: DaemonVerb) -> Task<Message> {
+    app.pill.focused = false;
     if app.fixture.is_some() || app.daemon_busy {
         return Task::none();
     }
@@ -276,6 +287,11 @@ pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             Some(confirm) => run(app, confirm.verb),
             None => Task::none(),
         },
+        Msg::Press => {
+            app.pill.focused = false;
+            app.pill.field_tab_released = false;
+            Task::none()
+        }
         Msg::Key(key) => on_key(app, key),
     }
 }
@@ -288,6 +304,7 @@ fn open_menu(app: &mut TrackerApp) {
 /// started meanwhile) does nothing.
 fn choose(app: &mut TrackerApp, item: Item) -> Task<Message> {
     app.pill.menu = None;
+    app.pill.focused = false;
     if !items(app).contains(&item) {
         return Task::none();
     }
@@ -354,9 +371,24 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
         return task;
     }
     if !app.pill.focused {
-        // Tab from the page lands on the pill, the bar's one focus stop.
-        app.pill.focused = key == Key::Tab;
-        return Task::none();
+        if key != Key::Tab {
+            return Task::none();
+        }
+        // A Games edit field does not take Tab (iced text input never
+        // does). The first Tab only leaves the field, so the next Enter
+        // cannot start, restart or open Troubleshooting. The Tab after
+        // that lands on the pill and takes focus off any field still
+        // holding it.
+        let leave_edit = app.editing
+            && app.screen == crate::model::Screen::Games
+            && !app.pill.field_tab_released;
+        if leave_edit {
+            app.pill.field_tab_released = true;
+            return unfocus_fields();
+        }
+        app.pill.focused = true;
+        app.pill.field_tab_released = false;
+        return unfocus_fields();
     }
     match key {
         // Then the pinned Settings bar's buttons, when it shows (#776).
@@ -396,17 +428,35 @@ pub(crate) fn listen(app: &TrackerApp, subs: &mut Vec<iced::Subscription<Message
     owns_keys(app)
 }
 
-/// A key press no field took, as a pill key.
+/// A key no field took, or any mouse button press.
 fn keys(
     event: iced::Event,
     status: iced::event::Status,
     _window: iced::window::Id,
 ) -> Option<Message> {
+    from_event(event, status)
+}
+
+/// [`keys`] for one event. A mouse press drops the pill's focus even when
+/// a widget took the press. A key is none when a field already took it.
+fn from_event(event: iced::Event, status: iced::event::Status) -> Option<Message> {
+    if matches!(
+        event,
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+    ) {
+        return Some(Message::Pill(Msg::Press));
+    }
     let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event
     else {
         return None;
     };
     key_message(&key, modifiers, status)
+}
+
+/// Take keyboard focus off every field. Tab onto the pill uses this so a
+/// Games edit field and the pill are not focused together.
+fn unfocus_fields() -> Task<Message> {
+    iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
 }
 
 /// [`keys`] for one key press: none when a field already took it.

@@ -188,9 +188,312 @@ fn the_keys_open_move_choose_and_close_the_menu() {
     key(&mut app, Key::Enter);
     assert_eq!(app.pill.in_flight, Some(DaemonVerb::Stop));
     assert_eq!(app.pill.menu, None);
-    // Tab leaves the pill.
+    // Choosing dropped the pill's focus. Tab lands on it, and Tab again leaves.
+    assert!(!app.pill.focused && !owns_keys(&app));
+    key(&mut app, Key::Tab);
+    assert!(app.pill.focused && owns_keys(&app));
     key(&mut app, Key::Tab);
     assert!(!app.pill.focused && !owns_keys(&app));
+}
+
+/// Tab, then Enter twice, in a Games edit field. Enter is the field's, and
+/// the Tab that leaves the field does not hand the pill the next two
+/// Enters: no Start, no Restart, no Troubleshooting, and the typed
+/// correction stays.
+#[test]
+fn tab_enter_enter_in_a_games_edit_field_keeps_the_correction() {
+    use crate::model::{EditField, EditForm, Screen};
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, clipboard, layout::Limits};
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key as IcedKey, Modifiers};
+    use iced::mouse::Cursor;
+    use iced::{Event, Point, Rectangle, Size};
+
+    for (name, running_tracker, failed) in [
+        ("stopped", false, false),
+        ("running", true, false),
+        ("error", false, true),
+    ] {
+        let (_dir, mut app) = if running_tracker { running() } else { live() };
+        if failed {
+            app.pill.failure = Some(Failure {
+                verb: DaemonVerb::Start,
+                reason: "systemctl failed".into(),
+            });
+        }
+        app.screen = Screen::Games;
+        app.editing = true;
+        app.expanded = Some("game-1".into());
+        app.edit = EditForm {
+            session_id: "game-1".into(),
+            elims: "72".into(),
+            ..EditForm::default()
+        };
+        let edit = app.edit.clone();
+
+        let mut form = crate::widgets::edit_form(&edit, "game-1");
+        let renderer = crate::chrome::headless();
+        let size = Size::new(1280.0, 900.0);
+        let mut tree = Tree::new(&form);
+        let node =
+            form.as_widget_mut()
+                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        form.as_widget_mut().operate(
+            &mut tree,
+            Layout::new(&node),
+            &renderer,
+            &mut FocusId {
+                id: iced::widget::Id::new("edit-elims"),
+            },
+        );
+
+        let viewport = Rectangle::new(Point::ORIGIN, size);
+        let send_key = |form: &mut iced::Element<'_, crate::app::Message>,
+                        tree: &mut Tree,
+                        named: Named|
+         -> (bool, Vec<crate::app::Message>) {
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            let event = Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: IcedKey::Named(named),
+                modified_key: IcedKey::Named(named),
+                physical_key: iced::keyboard::key::Physical::Unidentified(
+                    iced::keyboard::key::NativeCode::Unidentified,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: None,
+                repeat: false,
+            });
+            form.as_widget_mut().update(
+                tree,
+                &event,
+                Layout::new(&node),
+                Cursor::Unavailable,
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &viewport,
+            );
+            (shell.is_event_captured(), messages)
+        };
+
+        let (captured, messages) = send_key(&mut form, &mut tree, Named::Enter);
+        assert!(captured, "{name}: Enter in the field is captured");
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                crate::app::Message::EditField(EditField::Elims, v) if v == "72"
+            )),
+            "{name}: Enter keeps the typed value, {messages:?}"
+        );
+        for message in messages {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.edit.elims, "72", "{name}");
+        assert_eq!(app.pill.in_flight, None, "{name}");
+        assert_eq!(app.screen, Screen::Games, "{name}");
+
+        let (captured, _) = send_key(&mut form, &mut tree, Named::Tab);
+        assert!(!captured, "{name}: the field does not take Tab");
+        key(&mut app, Key::Tab);
+        assert!(
+            !app.pill.focused && app.pill.field_tab_released,
+            "{name}: Tab leaves the edit field and does not open the pill"
+        );
+        assert!(!owns_keys(&app), "{name}: a Games row keeps its keys");
+        form.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut UnfocusAll);
+
+        for _ in 0..2 {
+            let (captured, messages) = send_key(&mut form, &mut tree, Named::Enter);
+            assert!(!captured, "{name}: Enter after Tab is not the field's");
+            assert!(messages.is_empty(), "{name}: {messages:?}");
+            key(&mut app, Key::Enter);
+        }
+        assert_eq!(app.pill.in_flight, None, "{name}");
+        assert_eq!(app.pill.menu, None, "{name}");
+        assert_eq!(app.pill.confirm, None, "{name}");
+        assert_eq!(app.screen, Screen::Games, "{name}");
+        assert!(app.editing, "{name}");
+        assert_eq!(app.edit.elims, "72", "{name}");
+        assert!(
+            !app.page_state.is_open(AdvancedSection::Troubleshooting),
+            "{name}"
+        );
+    }
+}
+
+struct FocusId {
+    id: iced::widget::Id,
+}
+
+impl iced::advanced::widget::Operation for FocusId {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if id == Some(&self.id) {
+            state.focus();
+        }
+    }
+}
+
+/// The Tab after the one that left the edit field lands on the pill.
+/// Typing in the field again makes the next Tab leave the field.
+#[test]
+fn the_tab_after_leaving_a_games_edit_field_lands_on_the_pill() {
+    let (_dir, mut app) = live();
+    app.screen = crate::model::Screen::Games;
+    app.editing = true;
+    app.edit.elims = "72".into();
+    key(&mut app, Key::Tab);
+    assert!(!app.pill.focused && app.pill.field_tab_released);
+    key(&mut app, Key::Enter);
+    key(&mut app, Key::Enter);
+    assert_eq!((app.pill.menu, app.pill.in_flight), (None, None));
+    assert_eq!(app.edit.elims, "72");
+    key(&mut app, Key::Tab);
+    assert!(app.pill.focused && !app.pill.field_tab_released);
+    // A click back in the field, then more typing: the next Tab leaves
+    // the field again instead of opening the pill.
+    send(&mut app, Msg::Press);
+    assert!(!app.pill.focused);
+    let _ = app.update(Message::EditField(
+        crate::model::EditField::Elims,
+        "723".into(),
+    ));
+    assert_eq!(app.edit.elims, "723");
+    assert!(!app.pill.field_tab_released);
+    key(&mut app, Key::Tab);
+    assert!(!app.pill.focused && app.pill.field_tab_released);
+    assert_eq!(app.edit.elims, "723");
+}
+
+/// A mouse press drops the pill's focus, including a press a widget took,
+/// and does not close an open menu. The Games row keys come back.
+#[test]
+fn a_mouse_press_clears_pill_focus() {
+    use iced::event::Status;
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{Event, Point};
+
+    let (_dir, mut app) = running();
+    app.screen = crate::model::Screen::Games;
+    app.expanded = Some("game-1".into());
+    key(&mut app, Key::Tab);
+    assert!(app.pill.focused && owns_keys(&app));
+    send(&mut app, Msg::Toggle);
+    assert_eq!(app.pill.menu, Some(0));
+    for button in [Button::Left, Button::Right, Button::Middle] {
+        app.pill.focused = true;
+        app.pill.field_tab_released = true;
+        let event = Event::Mouse(Mouse::ButtonPressed(button));
+        let msg = from_event(event, Status::Captured).expect("a press");
+        let _ = app.update(msg);
+        assert!(!app.pill.focused, "{button:?}");
+        assert!(!app.pill.field_tab_released, "{button:?}");
+        assert_eq!(app.pill.menu, Some(0), "{button:?}: the menu stays open");
+    }
+    app.pill.menu = None;
+    app.pill.focused = true;
+    send(&mut app, Msg::Press);
+    assert!(!app.pill.focused && !owns_keys(&app));
+    app.pill.focused = true;
+    let moved = Event::Mouse(Mouse::CursorMoved {
+        position: Point::ORIGIN,
+    });
+    assert!(from_event(moved, Status::Ignored).is_none());
+    assert!(app.pill.focused);
+}
+
+/// Choosing a menu item drops the pill's focus in every menu: Start,
+/// Restart and Troubleshooting.
+#[test]
+fn a_menu_choice_clears_pill_focus() {
+    let (_dir, mut app) = live();
+    key(&mut app, Key::Tab);
+    key(&mut app, Key::Enter);
+    key(&mut app, Key::Enter);
+    assert!(!app.pill.focused && !owns_keys(&app));
+    assert_eq!(app.pill.in_flight, Some(DaemonVerb::Start));
+
+    let (_dir, mut app) = running();
+    key(&mut app, Key::Tab);
+    key(&mut app, Key::Enter);
+    key(&mut app, Key::Enter);
+    assert!(!app.pill.focused);
+    assert_eq!(app.pill.in_flight, Some(DaemonVerb::Restart));
+
+    let (_dir, mut app) = live();
+    app.pill.failure = Some(Failure {
+        verb: DaemonVerb::Start,
+        reason: "systemctl failed".into(),
+    });
+    key(&mut app, Key::Tab);
+    assert!(app.pill.focused);
+    key(&mut app, Key::Enter);
+    key(&mut app, Key::Enter);
+    assert!(!app.pill.focused && !owns_keys(&app));
+    assert_eq!(app.screen, crate::model::Screen::Settings);
+    assert!(app.page_state.is_open(AdvancedSection::Troubleshooting));
+}
+
+/// The status tooltip, including its menu hint, is not drawn while the
+/// menu is open, and it is back when the menu closes.
+#[test]
+fn the_status_tooltip_is_hidden_while_the_menu_is_open() {
+    let (_dir, mut app) = running();
+    let closed = crate::nav::pill_tip(&app, status(&app), StatusForm::Long, Some("00:40"));
+    assert!(closed.iter().any(|(line, _)| line == MENU_HINT));
+    assert!(bar_has_tooltip(&app));
+    send(&mut app, Msg::Toggle);
+    assert!(app.pill.menu.is_some());
+    assert!(crate::nav::pill_tip(&app, status(&app), StatusForm::Long, Some("00:40")).is_empty());
+    assert!(!bar_has_tooltip(&app));
+    send(&mut app, Msg::Close);
+    assert!(app.pill.menu.is_none());
+    assert!(bar_has_tooltip(&app));
+}
+
+fn bar_has_tooltip(app: &TrackerApp) -> bool {
+    use iced::advanced::widget::Tree;
+    let bar = crate::nav::top_bar(app, 1280.0);
+    let sample: iced::Element<'_, Message> = iced::widget::tooltip(
+        iced::widget::text(""),
+        iced::widget::text(""),
+        iced::widget::tooltip::Position::Top,
+    )
+    .into();
+    let tag = Tree::new(&sample).tag;
+    fn walk(tree: &Tree, tag: &iced::advanced::widget::tree::Tag) -> bool {
+        tree.tag == *tag || tree.children.iter().any(|child| walk(child, tag))
+    }
+    walk(&Tree::new(&bar), &tag)
+}
+
+struct UnfocusAll;
+
+impl iced::advanced::widget::Operation for UnfocusAll {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        state.unfocus();
+    }
 }
 
 #[test]
@@ -336,13 +639,17 @@ fn a_failed_start_keeps_the_error_until_the_next_verb() {
             reason: "tracker exited at once".into(),
         })
     );
-    // The menu: the reason, Troubleshooting, then Retry.
-    send(&mut app, Msg::Toggle);
-    assert!(menu_layer(&app).is_some());
-    assert_eq!(items(&app), [Item::Troubleshooting, Item::Retry]);
+    // The menu: the reason, Troubleshooting, then Retry. The tooltip,
+    // including the menu hint, is hidden while that menu is open.
     let tip = crate::nav::pill_tip(&app, HeaderStatus::StartFailed, StatusForm::Long, None);
     assert!(tip.iter().any(|(line, _)| line == "tracker exited at once"));
     assert!(tip.iter().any(|(line, _)| line == MENU_HINT));
+    send(&mut app, Msg::Toggle);
+    assert!(menu_layer(&app).is_some());
+    assert_eq!(items(&app), [Item::Troubleshooting, Item::Retry]);
+    assert!(
+        crate::nav::pill_tip(&app, HeaderStatus::StartFailed, StatusForm::Long, None).is_empty()
+    );
     send(&mut app, Msg::Choose(Item::Troubleshooting));
     assert_eq!(app.screen, crate::model::Screen::Settings);
     assert!(app.page_state.is_open(AdvancedSection::Troubleshooting));

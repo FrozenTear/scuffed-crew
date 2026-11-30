@@ -435,6 +435,10 @@ fn status_slot<'a>(
     tip: Vec<(String, Color)>,
 ) -> Element<'a, Message> {
     let body = crate::status_pill::pill(app, status, form, label, time, chevron);
+    // An empty tip (the menu is open) must not draw a box over the menu.
+    if tip.is_empty() {
+        return body;
+    }
     let mut lines = column![].spacing(2);
     for (words, color) in tip {
         lines = lines.push(text(words).size(SIZE_STATUS).font(FONT_MEDIUM).color(color));
@@ -465,6 +469,11 @@ pub fn pill_tip(
     form: StatusForm,
     last_game: Option<&str>,
 ) -> Vec<(String, Color)> {
+    // The open menu sits under the pill. The tooltip would cover its
+    // first item (Restart tracker).
+    if app.pill.menu.is_some() {
+        return Vec::new();
+    }
     let (long, time) = bar_status(status, last_game, StatusForm::Long);
     let first = match time {
         Some(time) => format!("{long} {time}"),
