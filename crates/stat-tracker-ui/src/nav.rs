@@ -249,8 +249,9 @@ pub fn tabs(current: Screen, needs_look: usize) -> Vec<Tab> {
 }
 
 /// Whether `game` counts in the chip and shows under its filter.
-/// [`look_reason`] is that check. It matches [`Game::needs_look`] for the
-/// open session (`live`), whose missing result is not counted. The card
+/// [`look_reason`] is that check. It matches
+/// `Game::needs_look(game_card_in_progress(..))`, so the open session's
+/// (`live`) missing result is not counted. The card
 /// mark calls [`Game::needs_look`] on its own.
 pub fn counts_as_needs_look(game: &Game, live: Option<&str>) -> bool {
     look_reason(game, live).is_some()

@@ -285,12 +285,15 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
     if no_hero > 0 {
         // "more" only follows a no-outcome part. Alone, it reads as extra
         // games on top of the card's total.
-        let phrase = if no_outcome > 0 {
-            "more with an unknown hero"
+        let line = if no_outcome > 0 {
+            format!(
+                "{no_hero} more {}",
+                LookReason::UnknownHero.overview_phrase()
+            )
         } else {
-            LookReason::UnknownHero.overview_phrase()
+            format!("{no_hero} {}", LookReason::UnknownHero.overview_phrase())
         };
-        parts.push(format!("{no_hero} {phrase}"));
+        parts.push(line);
     }
     if no_map > 0 {
         parts.push(format!("{no_map} {}", LookReason::NoMap.overview_phrase()));
