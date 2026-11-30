@@ -79,7 +79,7 @@ pub(crate) fn game(
         outcome_locked: false,
         last_board_pressed_at: None,
         match_times: Default::default(),
-        outcome_source: None,
+        outcome_source: outcome.is_decided().then(|| "end_title".into()),
     }
 }
 
@@ -1189,7 +1189,7 @@ impl Night {
             signal: Some(outcome),
             signal_confirmed: true,
             accolade_map: None,
-            source: None,
+            source: Some(detect::match_end::OutcomeSource::EndTitle),
         };
         self.apply_resolved_tick(tick, None).await;
     }

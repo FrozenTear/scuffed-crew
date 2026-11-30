@@ -308,6 +308,7 @@ fn sample_snapshot() -> Snapshot {
             last_capture_at: dt(2026, 9, 2, 21, 14),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         },
         MatchSession {
             session_id: "sess-s16-1".into(),
@@ -318,6 +319,7 @@ fn sample_snapshot() -> Snapshot {
             last_capture_at: dt(2026, 8, 18, 19, 40),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         },
     ];
     Snapshot {

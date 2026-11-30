@@ -558,6 +558,7 @@ async fn a_tab_opened_game_records_with_no_start_and_its_end_from_a_board() {
     night.st.tab_press = Some(press);
     let mut report = rejected_report(&sid);
     report.outcome = detect::MatchOutcome::Defeat;
+    report.outcome_source = Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string());
     let landed = press + Duration::from_secs(4);
     apply_capture_report(
         &mut night.st,
