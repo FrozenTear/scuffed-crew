@@ -906,13 +906,16 @@ pub fn listens(app: &TrackerApp) -> bool {
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs
 }
 
-/// Esc, Enter, Tab, Space, Delete, Up or Down that no widget took (so
-/// never while a text input has the focus; Up and Down move the picker's
-/// highlight): Esc closes the picker, cancels the delete
-/// strip or an edit, else closes the row; Enter and Space press the
-/// focused button, Enter else closes the row; Delete opens the delete
-/// confirm ([`crate::games_table::update`]). The picker's search box takes
-/// Esc, so a taken Esc cancels the picker (a no-op when none is open).
+/// Esc, Enter, Space, Delete, Up or Down that no widget took (so never
+/// while a text input has the focus; Up and Down move the picker's
+/// highlight). Tab is not here: the status button is the one Tab handler
+/// and hands an open row its ring when that row wants it. Esc closes the
+/// picker, cancels the delete strip or an edit, else closes the row.
+/// Enter and Space press the focused button, Enter else closes the row.
+/// Delete opens the delete confirm ([`crate::games_table::update`]). The
+/// picker's search box takes Esc, so a taken Esc cancels the picker (a
+/// no-op when none is open). An edit field's Enter is
+/// [`crate::games_table::Msg::EditSubmit`], not this Enter.
 pub fn close_keys(
     event: iced::Event,
     status: iced::event::Status,
@@ -933,7 +936,8 @@ fn key_msg(key: &iced::keyboard::Key, status: iced::event::Status) -> Option<Msg
     match key {
         Key::Named(Named::Escape) => Some(Msg::Escape),
         Key::Named(Named::Enter) => Some(Msg::Enter),
-        Key::Named(Named::Tab) => Some(Msg::Tab),
+        // The status button decides Tab, then may forward it to the row.
+        Key::Named(Named::Tab) => None,
         Key::Named(Named::Space) => Some(Msg::Space),
         Key::Named(Named::Delete) => Some(Msg::DeleteKey),
         // The search box leaves Up and Down: they move the picker's
@@ -976,7 +980,11 @@ mod tests {
         assert_eq!(key_msg(&enter, Status::Ignored), Some(Msg::Enter));
         assert_eq!(key_msg(&enter, Status::Captured), None);
         let tab = Key::Named(Named::Tab);
-        assert_eq!(key_msg(&tab, Status::Ignored), Some(Msg::Tab));
+        assert_eq!(
+            key_msg(&tab, Status::Ignored),
+            None,
+            "Tab is the status button's"
+        );
         assert_eq!(key_msg(&tab, Status::Captured), None);
         let space = Key::Named(Named::Space);
         assert_eq!(key_msg(&space, Status::Ignored), Some(Msg::Space));

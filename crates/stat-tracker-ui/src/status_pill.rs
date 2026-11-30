@@ -14,12 +14,14 @@
 //!
 //! iced 0.14 buttons take no keyboard focus, so the pill keeps its own.
 //! Text fields do not take Tab. When one is focused, Tab only leaves that
-//! field. The next Tab, with nothing focused, lands on the pill, and Tab
-//! again leaves it. On the pill, Space or Enter opens the menu (on the
-//! unreadable pill they open Settings, as a click does) and Down opens the
-//! menu in every state. In the menu, Up and Down move, Enter or Space
-//! chooses, Escape closes. A mouse or touch press, or choosing an item,
-//! drops the pill's focus so a Games row's keys work again.
+//! field. The next Tab lands on the pill when nothing else wants it, and
+//! Tab again leaves it. An open Games row that is not being edited wants
+//! that Tab for its own ring, so the pill does not take it. On the pill,
+//! Space or Enter opens the menu (on the unreadable pill they open
+//! Settings, as a click does) and Down opens the menu in every state. In
+//! the menu, Up and Down move, Enter or Space chooses, Escape closes. A
+//! mouse or touch press, or choosing an item, drops the pill's focus and
+//! the Settings bar's ring so a Games row's keys work again.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -50,6 +52,11 @@ pub struct PillState {
     pub failure: Option<Failure>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
+    /// A Tab is waiting for the focus count. A second Tab in that window
+    /// is dropped, so two counts cannot both land.
+    pub tab_wait: bool,
+    /// Bumped by a press so a count already in flight cannot land late.
+    pub tab_seq: u8,
     /// The menu is open, with this item marked for the keyboard.
     pub menu: Option<usize>,
     /// The mid-game confirm is open.
@@ -96,11 +103,17 @@ pub enum Msg {
     Keep,
     /// Stop tracker or Restart tracker in the confirm.
     Go,
-    /// A mouse or touch press. Drops the pill's keyboard focus.
+    /// A mouse or touch press. Drops the pill's keyboard focus, the
+    /// Settings bar's ring, and any Tab count still in flight.
     Press,
-    /// What [`focusable::count`] saw after Tab. A focused field is left.
-    /// With nothing focused, the pill takes the Tab.
-    TabFocus(iced::advanced::widget::operation::focusable::Count),
+    /// The focus count for one Tab. `seq` drops a count a press already
+    /// cancelled. A focused field is left. An open Games row that is not
+    /// being edited takes the Tab for its own ring. Otherwise the pill
+    /// takes it.
+    TabFocus {
+        count: iced::advanced::widget::operation::focusable::Count,
+        seq: u8,
+    },
     Key(Key),
 }
 
@@ -287,9 +300,12 @@ pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
         },
         Msg::Press => {
             app.pill.focused = false;
+            app.pill.tab_wait = false;
+            app.pill.tab_seq = app.pill.tab_seq.wrapping_add(1);
+            app.page_state.bar.focus = None;
             Task::none()
         }
-        Msg::TabFocus(count) => on_tab_focus(app, count),
+        Msg::TabFocus { count, seq } => on_tab_focus(app, count, seq),
         Msg::Key(key) => on_key(app, key),
     }
 }
@@ -372,8 +388,12 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
         if key != Key::Tab {
             return Task::none();
         }
-        // Ask the live tree. The answer is [`Msg::TabFocus`].
-        return tab_count();
+        // One count at a time. A second Tab before it returns must not land too.
+        if app.pill.tab_wait {
+            return Task::none();
+        }
+        app.pill.tab_wait = true;
+        return tab_count(app);
     }
     match key {
         // Then the pinned Settings bar's buttons, when it shows (#776).
@@ -413,7 +433,7 @@ pub(crate) fn listen(app: &TrackerApp, subs: &mut Vec<iced::Subscription<Message
     owns_keys(app)
 }
 
-/// A key no field took, or any mouse button press.
+/// A key no field took, or a mouse or touch press.
 fn keys(
     event: iced::Event,
     status: iced::event::Status,
@@ -440,29 +460,55 @@ fn from_event(event: iced::Event, status: iced::event::Status) -> Option<Message
     key_message(&key, modifiers, status)
 }
 
-/// Count focused fields, then [`on_tab_focus`].
-fn tab_count() -> Task<Message> {
+/// Count focused fields. The answer is `Msg::TabFocus` for this `seq`.
+fn tab_count(app: &TrackerApp) -> Task<Message> {
+    let seq = app.pill.tab_seq;
     iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::count())
-        .map(|count| Message::Pill(Msg::TabFocus(count)))
+        .map(move |count| Message::Pill(Msg::TabFocus { count, seq }))
 }
 
-/// A focused field loses the caret and the pill does not take that Tab.
-/// With nothing focused, the pill takes the Tab and no field is blurred.
+/// One owner for this Tab. A focused field is left. An open Games row
+/// that is not being edited takes the ring (Delete game, or the next
+/// button on its strip). Otherwise the pill takes the Tab. A stale `seq`
+/// is a count a press already cancelled.
 fn on_tab_focus(
     app: &mut TrackerApp,
     count: iced::advanced::widget::operation::focusable::Count,
+    seq: u8,
 ) -> Task<Message> {
+    if seq != app.pill.tab_seq {
+        return Task::none();
+    }
+    app.pill.tab_wait = false;
     if count.focused.is_some() {
         return unfocus_fields();
+    }
+    if row_takes_tab(app) {
+        let _ = crate::games_table::update(app, crate::games_table::Msg::Tab);
+        return Task::none();
     }
     app.pill.focused = true;
     Task::none()
 }
 
-/// Take the caret out of every field. Only the Tab that leaves a focused
-/// field uses this, so a Settings field or a search box keeps Enter until
-/// that Tab.
-fn unfocus_fields() -> Task<Message> {
+/// The open Games row wants this Tab for its own ring. A text field and
+/// an open search box are not that ring: the focus count handles a caret,
+/// and the search box keeps Tab for itself.
+fn row_takes_tab(app: &TrackerApp) -> bool {
+    if app.editing || app.games_tab.picker.is_some() || !crate::games_panel::listens(app) {
+        return false;
+    }
+    app.expanded.is_some()
+        || matches!(
+            app.games_tab.focus,
+            crate::games_rows::Focus::DeleteButton
+                | crate::games_rows::Focus::Cancel
+                | crate::games_rows::Focus::ConfirmDelete
+        )
+}
+
+/// Take the caret out of every field. Shared with the leave confirm.
+pub(crate) fn unfocus_fields() -> Task<Message> {
     iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
 }
 

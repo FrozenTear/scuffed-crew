@@ -675,9 +675,10 @@ fn key(app: &mut TrackerApp, key: Key) {
     // These tests have no widget tree. Tab asks for the focus count, and
     // nothing is focused, so the pill takes it.
     if key == Key::Tab && task.units() > 0 && !app.pill.focused {
-        let _ = app.update(Message::Pill(crate::status_pill::Msg::TabFocus(
-            iced::advanced::widget::operation::focusable::Count::default(),
-        )));
+        let _ = app.update(Message::Pill(crate::status_pill::Msg::TabFocus {
+            count: iced::advanced::widget::operation::focusable::Count::default(),
+            seq: app.pill.tab_seq,
+        }));
     }
 }
 
@@ -702,6 +703,21 @@ fn tab_goes_pill_then_discard_then_the_primary() {
     key(&mut app, Key::Tab);
     key(&mut app, Key::Space);
     assert!(drafts(&app).is_empty());
+}
+
+#[test]
+fn a_press_drops_the_settings_bar_ring() {
+    let (_dir, mut app) = live_app();
+    type_text(&mut app, SettingsField::Cooldown, "45");
+    pretend_running(&mut app);
+    key(&mut app, Key::Tab);
+    key(&mut app, Key::Tab);
+    assert_eq!(app.page_state.bar.focus, Some(BarButton::Discard));
+    let _ = app.update(Message::Pill(crate::status_pill::Msg::Press));
+    assert_eq!(app.page_state.bar.focus, None);
+    key(&mut app, Key::Enter);
+    assert_eq!(app.settings.cooldown_secs, "45");
+    assert!(!drafts(&app).is_empty());
 }
 
 #[test]

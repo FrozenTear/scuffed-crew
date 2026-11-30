@@ -345,14 +345,8 @@ pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
-    let (label, time) = bar_status(status, last_game.as_deref(), fit.status);
-    let tip = pill_tip(app, status, fit.status, last_game.as_deref());
-    let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
-
     let mut right = Row::new().spacing(CHIP_GAP).align_y(Alignment::Center);
-    right = right.push(status_slot(
-        app, status, fit.status, label, time, chevron, tip,
-    ));
+    right = right.push(status_element(app, width));
     if count > 0 {
         right = right.push(needs_look_chip(count, fit.compact_chip));
     }
@@ -460,11 +454,9 @@ fn status_slot<'a>(
         .into()
 }
 
-/// Whether the status slot is wrapped in its tooltip. The rest of the bar
-/// is not looked at.
-#[cfg(test)]
-pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
-    use iced::advanced::widget::Tree;
+/// The status slot [`top_bar`] pushes, built once so the tooltip test
+/// sees the same element.
+fn status_element(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let count = needs_look_count(&app.games, app.live_game_session.as_deref());
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
@@ -472,7 +464,15 @@ pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
     let (label, time) = bar_status(status, last_game.as_deref(), fit.status);
     let tip = pill_tip(app, status, fit.status, last_game.as_deref());
     let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
-    let slot = status_slot(app, status, fit.status, label, time, chevron, tip);
+    status_slot(app, status, fit.status, label, time, chevron, tip)
+}
+
+/// Whether the status slot is wrapped in its tooltip. The rest of the bar
+/// is not looked at.
+#[cfg(test)]
+pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
+    use iced::advanced::widget::Tree;
+    let slot = status_element(app, width);
     let sample: Element<'_, Message> = iced::widget::tooltip(
         iced::widget::text(""),
         iced::widget::text(""),

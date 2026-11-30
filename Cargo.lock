@@ -11041,6 +11041,7 @@ dependencies = [
  "gtk",
  "iced",
  "iced_layershell",
+ "iced_runtime",
  "image",
  "libc",
  "libloading 0.7.4",

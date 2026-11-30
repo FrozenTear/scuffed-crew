@@ -38,6 +38,8 @@ pub enum Msg {
     Escape,
     /// Enter no widget took: close the open row unless the edit form is up.
     Enter,
+    /// Enter while the caret is still in an edit field. Does not save.
+    EditSubmit,
     /// Open a game's saved scoreboard picture.
     OpenScoreboard(String),
     /// A row clicked: open it, or close it when it is the open one.
@@ -78,6 +80,7 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
         return iced::Task::none();
     }
     match msg {
+        Msg::EditSubmit => {}
         Msg::SetGrouping(g) => app.games_tab.view.grouping = g,
         // The click acts on the sort the header shows: under 1100 px a Hero
         // or E/D/A sort reads as TIME, so a TIME click flips that.

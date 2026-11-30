@@ -51,9 +51,10 @@ fn key(app: &mut TrackerApp, k: Key) {
     // These tests have no widget tree. Tab asks for the focus count, and
     // nothing is focused, so the pill takes it.
     if k == Key::Tab && task.units() > 0 && !app.pill.focused {
-        let _ = app.update(Message::Pill(Msg::TabFocus(
-            iced::advanced::widget::operation::focusable::Count::default(),
-        )));
+        let _ = app.update(Message::Pill(Msg::TabFocus {
+            count: iced::advanced::widget::operation::focusable::Count::default(),
+            seq: app.pill.tab_seq,
+        }));
     }
 }
 
@@ -310,7 +311,7 @@ fn tab_enter_enter_in_a_games_edit_field_keeps_the_correction() {
         assert!(
             messages.iter().any(|m| matches!(
                 m,
-                crate::app::Message::Games(crate::games_table::Msg::Enter)
+                crate::app::Message::Games(crate::games_table::Msg::EditSubmit)
             )),
             "{name}: Enter carries no text, {messages:?}"
         );
@@ -325,7 +326,10 @@ fn tab_enter_enter_in_a_games_edit_field_keeps_the_correction() {
         assert!(!captured, "{name}: the field does not take Tab");
         let count = focus_count(&mut form, &mut tree, Layout::new(&node), &renderer);
         assert!(count.focused.is_some(), "{name}");
-        let task = app.update(Message::Pill(Msg::TabFocus(count)));
+        let task = app.update(Message::Pill(Msg::TabFocus {
+            count,
+            seq: app.pill.tab_seq,
+        }));
         // M3: the leave path must return the unfocus task, not Task::none().
         assert!(
             task.units() > 0,
@@ -396,14 +400,20 @@ fn tab_follows_real_focus_on_every_screen() {
         focused: None,
         total: 0,
     };
-    let task = app.update(Message::Pill(Msg::TabFocus(none)));
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count: none,
+        seq: app.pill.tab_seq,
+    }));
     assert_eq!(task.units(), 0, "M4: landing does not unfocus");
     assert!(app.pill.focused);
 
     app.pill.focused = false;
     app.editing = true;
     app.screen = crate::model::Screen::Settings;
-    let task = app.update(Message::Pill(Msg::TabFocus(none)));
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count: none,
+        seq: app.pill.tab_seq,
+    }));
     assert_eq!(
         task.units(),
         0,
@@ -440,7 +450,10 @@ fn tab_follows_real_focus_on_every_screen() {
     );
     let count = focus_count(&mut form, &mut tree, layout, &renderer);
     assert!(count.focused.is_some());
-    let task = app.update(Message::Pill(Msg::TabFocus(count)));
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count,
+        seq: app.pill.tab_seq,
+    }));
     assert!(task.units() > 0, "M3");
     assert!(!app.pill.focused);
     form.as_widget_mut()
@@ -459,7 +472,10 @@ fn tab_follows_real_focus_on_every_screen() {
         count.focused.is_some(),
         "M11/M19: the field has the caret again"
     );
-    let task = app.update(Message::Pill(Msg::TabFocus(count)));
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count,
+        seq: app.pill.tab_seq,
+    }));
     assert!(task.units() > 0);
     assert!(!app.pill.focused, "a refocused field takes the next Tab");
 }
@@ -475,7 +491,7 @@ fn a_mouse_press_clears_pill_focus() {
     let (_dir, mut app) = games();
     app.daemon.pid = Some(4242);
     app.expanded = Some(crate::fixtures_games::NORMAL.into());
-    key(&mut app, Key::Tab);
+    app.pill.focused = true;
     assert!(app.pill.focused && owns_keys(&app));
     send(&mut app, Msg::Toggle);
     assert_eq!(app.pill.menu, Some(0));
@@ -713,7 +729,10 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
     );
     let count = focus_count(&mut field, &mut tree, Layout::new(&node), &renderer);
     assert!(count.focused.is_some());
-    let task = app.update(Message::Pill(Msg::TabFocus(count)));
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count,
+        seq: app.pill.tab_seq,
+    }));
     assert!(
         task.units() > 0,
         "M3: a Settings field is left, not landed on"
@@ -747,7 +766,19 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
             &mut shell,
             &viewport,
         );
-        assert!(!shell.is_event_captured());
+        assert!(
+            !shell.is_event_captured(),
+            "the caret is gone, so Enter is not a commit"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|m| !format!("{m:?}").contains("Commit")),
+            "{messages:?}"
+        );
+        for message in messages {
+            let _ = app.update(message);
+        }
         key(&mut app, Key::Enter);
     }
     assert_eq!(app.pill.in_flight, None);
@@ -763,7 +794,7 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
     let picker = Picker {
         sid: NORMAL.into(),
         field: Field::Map,
-        query: "il".into(),
+        query: "Ilios".into(),
         picked: None,
         active: 0,
         top: 0,
@@ -783,20 +814,42 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
     );
     let count = focus_count(&mut search, &mut tree, Layout::new(&node), &renderer);
     assert!(count.focused.is_some());
-    let task = app.update(Message::Pill(Msg::TabFocus(count)));
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count,
+        seq: app.pill.tab_seq,
+    }));
     assert!(task.units() > 0);
     assert!(!app.pill.focused);
     search
         .as_widget_mut()
         .operate(&mut tree, Layout::new(&node), &renderer, &mut UnfocusAll);
-    key(&mut app, Key::Enter);
-    key(&mut app, Key::Enter);
+    app.expanded = Some(NORMAL.into());
+    app.editing = false;
+    app.games_tab.picker = Some(picker);
+    for _ in 0..2 {
+        if owns_keys(&app) {
+            key(&mut app, Key::Enter);
+        } else {
+            let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
+        }
+    }
     assert_eq!(
         app.pill.in_flight, None,
         "the picker search does not restart"
     );
     assert_eq!(app.pill.menu, None);
-    assert_eq!(picker.query, "il");
+    assert_eq!(
+        app.games_tab
+            .picker
+            .as_ref()
+            .and_then(|p| p.picked.as_deref()),
+        Some("Ilios"),
+        "the first Enter picked the highlighted name"
+    );
+    assert!(
+        app.games.iter().any(|g| g.session_id == NORMAL),
+        "the game was not deleted"
+    );
 }
 
 /// `run` drops pill focus itself. `choose` clearing it first does not
@@ -1303,3 +1356,6 @@ fn classic_settings_stop_asks_first_mid_game() {
     assert_eq!(app.pill.confirm.map(|c| c.verb), Some(DaemonVerb::Stop));
     assert_eq!(app.pill.in_flight, None);
 }
+
+#[path = "status_pill_key_tests.rs"]
+mod key_tests;

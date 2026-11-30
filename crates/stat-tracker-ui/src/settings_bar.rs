@@ -640,7 +640,7 @@ fn ask(app: &mut TrackerApp, after: Leave) -> Task<Message> {
         after,
         focus: LeaveButton::Cancel,
     });
-    iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+    crate::status_pill::unfocus_fields()
 }
 
 /// What a pill verb does with typed text open (spec 1.5, D7).
