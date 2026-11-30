@@ -7,12 +7,13 @@
 //! from 10 decided games; fewer show the record and "Too few games".
 //! Rank now and Peak wait for the rank reader.
 
+use iced::widget::text::Wrapping;
 use iced::widget::{Column, Row, button, column, container, row, text, toggler};
 use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
 
 use crate::aggregate::Record;
 use crate::app::{Message, TrackerApp};
-use crate::model::{Game, Outcome, game_card_in_progress};
+use crate::model::{Game, Outcome, SeasonSel, game_card_in_progress};
 use crate::session_bits::sparkline;
 use crate::theme::{
     self, BORDER, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL,
@@ -23,6 +24,10 @@ use crate::widgets;
 use crate::small_sample::{decided, rate};
 /// The "Last 20" window.
 pub const LAST_N: usize = 20;
+
+/// Chip cap so a long season name stays inside the 300 px side panel:
+/// 18 px of padding on each side, then the Last line and the rate.
+const VERSUS_CHIP_MAX: f32 = crate::overview_page::SIDE_W - 36.0 - 120.0;
 
 /// The panel for `settled`: the filtered games less one still being played
 /// ([`crate::overview_page::settled`]).
@@ -111,11 +116,10 @@ pub fn last_n<'a>(shown: &[&'a Game]) -> Vec<&'a Game> {
 }
 
 /// "▲ +6 vs all time" (or "▼ -3 vs Season 5") when both rates show.
-/// `scope` is the card's scope ([`crate::overview_heroes::scope`]).
-pub fn versus(last: &Record, season: &Record, scope: &str) -> Option<String> {
+/// `against` is already the scope word ([`scope_word`]).
+pub fn versus(last: &Record, season: &Record, against: &str) -> Option<String> {
     let (a, b) = (rate(last)?, rate(season)?);
     let d = a - b;
-    let against = scope_word(scope);
     Some(match d.signum() {
         1 => format!("▲ +{d} vs {against}"),
         -1 => format!("▼ {d} vs {against}"),
@@ -123,13 +127,25 @@ pub fn versus(last: &Record, season: &Record, scope: &str) -> Option<String> {
     })
 }
 
-/// "all time", or the season name as written ("Season 5").
-fn scope_word(scope: &str) -> &str {
-    if scope.eq_ignore_ascii_case("all time") {
-        "all time"
-    } else {
-        scope
+/// "all time" for [`SeasonSel::AllTime`], or the season name as written.
+fn scope_word(sel: &SeasonSel, label: &str) -> String {
+    match sel {
+        SeasonSel::AllTime => "all time".to_string(),
+        SeasonSel::Season(_) => label.to_string(),
     }
+}
+
+/// The card label and the chip's scope word, from one [`crate::overview_heroes::scope`] call.
+fn card_scope(app: &TrackerApp) -> (String, String) {
+    let label = crate::overview_heroes::scope(app);
+    let against = scope_word(&app.season, &label);
+    (label, against)
+}
+
+/// Settled games the empty Needs a look line counts. The live game is still
+/// in `app.games`, and it is not something to check yet.
+fn needs_look_checked(app: &TrackerApp) -> usize {
+    crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len()
 }
 
 /// "▲ +6 vs all time" with the arrow in the icon font
@@ -151,7 +167,8 @@ fn versus_text(vs: &str) -> Element<'static, Message> {
             text(rest)
                 .size(SIZE_LABEL)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT_2),
+                .color(TEXT_2)
+                .wrapping(Wrapping::WordOrGlyph),
         ]
         .align_y(Alignment::Center)
         .into()
@@ -160,6 +177,7 @@ fn versus_text(vs: &str) -> Element<'static, Message> {
             .size(SIZE_LABEL)
             .font(FONT_SEMIBOLD)
             .color(TEXT_2)
+            .wrapping(Wrapping::WordOrGlyph)
             .into()
     }
 }
@@ -195,9 +213,8 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
         recent.clear();
     }
     let last = record_of(recent.iter().copied());
-    let mut col = Column::new()
-        .spacing(8)
-        .push(widgets::label_text(&crate::overview_heroes::scope(app)));
+    let (scope, against) = card_scope(app);
+    let mut col = Column::new().spacing(8).push(widgets::label_text(&scope));
     let (big, big_color) = season_headline(&season);
     col = col.push(
         row![
@@ -229,9 +246,10 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
                     .font(FONT_BOLD)
                     .color(TEXT),
             );
-        if let Some(vs) = versus(&last, &season, &crate::overview_heroes::scope(app)) {
+        if let Some(vs) = versus(&last, &season, &against) {
             line = line.push(
                 container(versus_text(&vs))
+                    .max_width(VERSUS_CHIP_MAX)
                     .padding(Padding::from([2, 8]))
                     .style(|_: &Theme| container::Style {
                         background: Some(Background::Color(BORDER)),
@@ -319,7 +337,7 @@ fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
         .push(widgets::label_text("Needs a look · all seasons"));
     if count == 0 {
         col = col.push(
-            text(needs_look_clear_line(app.games.len()))
+            text(needs_look_clear_line(needs_look_checked(app)))
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -469,7 +487,7 @@ mod tests {
     #[test]
     fn last_vs_season_needs_both_rates() {
         assert_eq!(
-            versus(&rec(11, 9, 0, 20), &rec(52, 55, 0, 110), "All time").as_deref(),
+            versus(&rec(11, 9, 0, 20), &rec(52, 55, 0, 110), "all time").as_deref(),
             Some("▲ +6 vs all time")
         );
         assert_eq!(
@@ -477,12 +495,69 @@ mod tests {
             Some("▼ -6 vs Season 5")
         );
         assert_eq!(
-            versus(&rec(11, 9, 0, 20), &rec(11, 9, 0, 20), "All time").as_deref(),
+            versus(&rec(11, 9, 0, 20), &rec(11, 9, 0, 20), "all time").as_deref(),
             Some("same as all time")
         );
         assert_eq!(
             versus(&rec(3, 2, 0, 5), &rec(52, 55, 0, 110), "Season 5"),
             None
+        );
+    }
+
+    #[test]
+    fn the_season_card_uses_the_picked_season() {
+        use chrono::TimeZone;
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.seasons.seasons = vec![scuffed_types::Season {
+            id: "s5".into(),
+            name: "Season 5".into(),
+            starts_at: chrono::Utc.with_ymd_and_hms(2026, 10, 6, 0, 0, 0).unwrap(),
+            ends_at: chrono::Utc.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap(),
+            is_current: true,
+        }];
+        app.season = crate::model::SeasonSel::Season("s5".into());
+        let (label, against) = card_scope(&app);
+        assert_eq!(label, "Season 5");
+        assert_eq!(against, "Season 5");
+        let _ = season_card(&app, &[]);
+        app.seasons.seasons[0].name = "All time".into();
+        assert_eq!(card_scope(&app).1, "All time");
+        app.season = crate::model::SeasonSel::AllTime;
+        let (label, against) = card_scope(&app);
+        assert_eq!(label, "All time");
+        assert_eq!(against, "all time");
+    }
+
+    #[test]
+    fn one_live_game_is_nothing_to_check_yet() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        let mut live = crate::snapshot::games_from_snapshot(&crate::fixtures::snapshot(
+            crate::cli::FixtureKind::Sample,
+        ))
+        .remove(0);
+        live.session_id = "live".into();
+        live.outcome = Outcome::Unknown;
+        live.map_name = "King's Row".into();
+        live.hero = "Ana".into();
+        app.games = vec![live];
+        app.live_game_session = Some("live".into());
+        assert_eq!(app.games.len(), 1);
+        assert_eq!(needs_look_checked(&app), 0);
+        assert_eq!(
+            crate::nav::needs_look_count(&app.games, app.live_game_session.as_deref()),
+            0
+        );
+        assert_eq!(
+            needs_look_clear_line(needs_look_checked(&app)),
+            "Nothing to check yet."
+        );
+        let _ = needs_look_card(&app);
+        app.live_game_session = None;
+        app.games[0].outcome = Outcome::Win;
+        assert_eq!(needs_look_checked(&app), 1);
+        assert_eq!(
+            needs_look_clear_line(needs_look_checked(&app)),
+            "Nothing needs a look. Every game has a result, a map and a hero."
         );
     }
 

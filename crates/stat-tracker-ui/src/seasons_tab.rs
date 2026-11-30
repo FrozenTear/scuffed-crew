@@ -294,29 +294,32 @@ pub fn current_sub(c: &Current) -> String {
     }
 }
 
-/// "▲ +6 vs season", "▼ -4 vs season" or "same as season".
-/// On this tab the form is compared with the season.
-pub fn delta_text(delta: i64) -> (Option<char>, String) {
+/// "+6 vs Season 5" or "same as Season 5", the Overview chip's shape
+/// ([`crate::overview_side::versus`]). This form is the current season,
+/// so `against` is that season's name.
+pub fn delta_text(delta: i64, against: &str) -> (Option<char>, String) {
     match delta {
-        d if d > 0 => (Some('▲'), format!("+{d} vs season")),
-        d if d < 0 => (Some('▼'), format!("{d} vs season")),
-        _ => (None, "same as season".into()),
+        d if d > 0 => (Some('▲'), format!("+{d} vs {against}")),
+        d if d < 0 => (Some('▼'), format!("{d} vs {against}")),
+        _ => (None, format!("same as {against}")),
     }
 }
 
 /// The Season dates card's words.
 pub fn dates_note(seasons: &[Season], fetched_at: Option<DateTime<Utc>>) -> String {
-    if seasons.is_empty() {
-        return "No seasons yet, so every number is all time. Season dates come from the website."
-            .into();
-    }
-    match fetched_at {
+    let refresh = match fetched_at {
         Some(at) => format!(
-            "Season dates come from the website. Last refreshed {}.",
+            "Last refreshed {}.",
             at.with_timezone(&Local).format("%b %-d, %H:%M")
         ),
-        None => "Season dates come from the website. Not refreshed yet.".into(),
-    }
+        None => "Not refreshed yet.".into(),
+    };
+    let lead = if seasons.is_empty() {
+        "No seasons yet, so every number is all time. Season dates come from the website."
+    } else {
+        "Season dates come from the website."
+    };
+    format!("{lead} {refresh}")
 }
 
 /// Column widths: the Maps breakpoints, a 7-column table.
@@ -417,8 +420,10 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
         table = table.push(season_table(&m, c));
     }
     let need_total: usize = m.needs.iter().map(|n| n.count).sum();
+    let settled =
+        crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len();
     let rail_cards = [
-        needs_card(&m.needs, need_total),
+        needs_card(&m.needs, need_total, settled),
         tab_bits::card(
             column![
                 tab_bits::label("Season dates"),
@@ -500,7 +505,7 @@ fn current_card(cur: &Current, narrow: bool, filtered: bool) -> Element<'static,
     } else {
         let mut tiles: Vec<Element<'static, Message>> = vec![rate_tile(&cur.line)];
         if let Some(f) = &cur.form {
-            tiles.push(form_tile(f));
+            tiles.push(form_tile(f, &cur.line.name));
         }
         tiles.push(not_counted_tile(&cur.line));
         if narrow {
@@ -617,14 +622,14 @@ fn rate_tile(l: &SeasonLine) -> Element<'static, Message> {
 }
 
 /// Last 20: rate, the strip of marks and the change against the season.
-fn form_tile(f: &Form) -> Element<'static, Message> {
+fn form_tile(f: &Form, against: &str) -> Element<'static, Message> {
     let mut col = column![
         tab_bits::label(&format!("Last {}", f.marks.len())),
         big(format!("{}%", f.pct)),
         crate::session_bits::outcome_sparkline(f.marks.iter().copied()),
     ];
     if let Some(d) = f.delta {
-        let (arrow, words) = delta_text(d);
+        let (arrow, words) = delta_text(d, against);
         let arrow_color = if d > 0 { OK } else { DANGER };
         let mut chip = Row::new().spacing(4).align_y(Alignment::Center);
         if let Some(a) = arrow {
@@ -808,11 +813,11 @@ fn now_chip() -> Element<'static, Message> {
     .into()
 }
 
-fn needs_card(needs: &[NeedLine], total: usize) -> Element<'static, Message> {
+fn needs_card(needs: &[NeedLine], total: usize, settled: usize) -> Element<'static, Message> {
     let mut col = column![tab_bits::label("Needs a look · by season")].spacing(4);
     if total == 0 {
         col = col.push(
-            text("Nothing needs a look.")
+            text(crate::overview_side::needs_look_clear_line(settled))
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -985,9 +990,18 @@ mod tests {
         assert_eq!(f.marks.first(), Some(&Outcome::Win), "oldest first");
         assert_eq!(form(&refs[..20], None), None, "20 decided is all of it");
         assert!(form(&refs[..21], None).is_some(), "21 decided");
-        assert_eq!(delta_text(6), (Some('▲'), "+6 vs season".to_string()));
-        assert_eq!(delta_text(-4), (Some('▼'), "-4 vs season".to_string()));
-        assert_eq!(delta_text(0), (None, "same as season".to_string()));
+        assert_eq!(
+            delta_text(6, "Season 5"),
+            (Some('▲'), "+6 vs Season 5".to_string())
+        );
+        assert_eq!(
+            delta_text(-4, "Season 5"),
+            (Some('▼'), "-4 vs Season 5".to_string())
+        );
+        assert_eq!(
+            delta_text(0, "Season 5"),
+            (None, "same as Season 5".to_string())
+        );
     }
 
     #[test]
@@ -1115,17 +1129,25 @@ mod tests {
 
     #[test]
     fn dates_card_copy() {
+        let when = at(10, 20);
+        let stamp = when.with_timezone(&Local).format("%b %-d, %H:%M");
         assert_eq!(
             dates_note(&[], None),
-            "No seasons yet, so every number is all time. Season dates come from the website."
+            "No seasons yet, so every number is all time. Season dates come from the website. Not refreshed yet."
         );
         assert_eq!(
             dates_note(&seasons(), None),
             "Season dates come from the website. Not refreshed yet."
         );
-        assert!(
-            dates_note(&seasons(), Some(at(10, 20)))
-                .starts_with("Season dates come from the website. Last refreshed Oct 20, ")
+        assert_eq!(
+            dates_note(&seasons(), Some(when)),
+            format!("Season dates come from the website. Last refreshed {stamp}.")
+        );
+        assert_eq!(
+            dates_note(&[], Some(when)),
+            format!(
+                "No seasons yet, so every number is all time. Season dates come from the website. Last refreshed {stamp}."
+            )
         );
     }
 
