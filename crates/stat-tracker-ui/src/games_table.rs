@@ -488,16 +488,17 @@ fn controls(app: &TrackerApp, state: TabState) -> Element<'static, Message> {
 }
 
 fn session_header(head: games_rows::SessionHead, ticks: Vec<Tick>) -> Element<'static, Message> {
-    row![
-        text(head.title).size(15).font(FONT_EXTRABOLD).color(TEXT),
-        form_strip(&ticks),
-        space().width(Fill),
-        text(head.summary).size(SIZE_META).color(TEXT_2),
-    ]
-    .spacing(12)
-    .height(32)
-    .align_y(Alignment::Center)
-    .into()
+    // A one-tick strip is a stray dot, the same rule as Overview.
+    let mut line = row![text(head.title).size(15).font(FONT_EXTRABOLD).color(TEXT)];
+    if ticks.len() >= 2 {
+        line = line.push(form_strip(&ticks));
+    }
+    line.push(space().width(Fill))
+        .push(text(head.summary).size(SIZE_META).color(TEXT_2))
+        .spacing(12)
+        .height(32)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// 4 px ticks: 10 px up for a win, 10 px down for a loss, 4 px on the

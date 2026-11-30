@@ -849,7 +849,7 @@ fn badge_pill(label: &'static str) -> Element<'static, Message> {
     let (bg, fg, border) = if label == "Installed" {
         (theme::SURFACE, theme::TEXT_2, theme::BORDER)
     } else {
-        (theme::ACCENT, theme::TEXT, theme::ACCENT)
+        (theme::ACCENT, theme::ON_ACCENT, theme::ACCENT)
     };
     container(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(fg))
         .padding(Padding::from([3, 10]))

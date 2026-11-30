@@ -29,8 +29,8 @@ use crate::form_widgets::{
 use crate::layout::{SCROLLBAR_WIDTH, SETTINGS_SINGLE_MAX, SettingsLayout, settings_layout};
 use crate::settings_model::parse_process_names;
 use crate::theme::{
-    self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, GRID_GAP, ON_ACCENT, PAD_INNER, SIZE_BODY,
-    SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
+    self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, GRID_GAP, PAD_INNER, SIZE_BODY, SIZE_LABEL,
+    SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 use crate::update;
 use crate::widgets;
@@ -74,6 +74,7 @@ pub enum SettingsField {
     SyncToken,
     OverlayHotkey,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsToggle {
     AutoDetect,
@@ -86,6 +87,7 @@ pub enum SettingsToggle {
     ClassicOcr,
     PrereleaseUpdates,
 }
+
 /// Scoreboard number reader the Settings control can select.
 ///
 /// Today the control is one checkbox. Off is [`Self::OcrV1`] (nothing extra
@@ -102,6 +104,7 @@ pub enum ScoreboardReader {
     /// Extra test reader. Id is the shadow matcher's `RECOGNIZER_ID`.
     Extra,
 }
+
 impl ScoreboardReader {
     pub const OCR_V1: &'static str = "ocr-v1";
 
@@ -220,6 +223,7 @@ pub struct OcrSwitchView {
     /// this under the page title on every tab.
     pub input_notice: Option<String>,
 }
+
 /// A click on the classic OCR switch. Turning it on always works. Turning
 /// it off needs a tracker version that reads everything without Tesseract
 /// (`needing_ocr` empty) and every reader pack: `Err` is the reason shown
@@ -238,6 +242,7 @@ pub(crate) fn classic_ocr_toggle(
         None => Ok(false),
     }
 }
+
 /// Why a save that turns classic OCR off must not be written. Checked only
 /// for that change, against the packs as they were last looked at (`None`
 /// before the first look: the tracker itself refuses at start then).
@@ -1308,14 +1313,9 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
 
     if !demo {
         let label = capture_shared::capture_button_label(app.backend.is_some(), app.capturing);
-        let mut btn = button(
-            text(label)
-                .size(SIZE_META)
-                .font(FONT_SEMIBOLD)
-                .color(ON_ACCENT),
-        )
-        .padding(Padding::from([8, 16]))
-        .style(theme::chip(true));
+        let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD))
+            .padding(Padding::from([8, 16]))
+            .style(theme::chip(true));
         if capture_shared::can_capture(app) {
             btn = btn.on_press(Message::CaptureNow);
         }

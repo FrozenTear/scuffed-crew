@@ -36,6 +36,7 @@ pub const BOOTSTRAP_URL: &str = "https://raw.githubusercontent.com/FrozenTear/sc
 pub fn bootstrap_raw_url(git_ref: &str) -> String {
     format!("https://raw.githubusercontent.com/{REPO}/{git_ref}/{BOOTSTRAP_REPO_PATH}")
 }
+
 /// Tools `bootstrap.sh` needs. python3 reads the GitHub release JSON and
 /// does the safe tar extract; sha256sum checks the download (a missing one
 /// refuses the install).
@@ -50,6 +51,7 @@ pub struct UpdateInfo {
     /// Empty bodies mean the bundled changelog is the fallback.
     pub release_bodies: Vec<ReleaseBody>,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseBody {
     pub version: String,
@@ -1610,11 +1612,9 @@ pub fn banner<'a>(
 
     let mut actions = row![].spacing(8);
     if let Some((label, on_press)) = model.primary {
-        let filled = on_press.is_some();
-        let ink = if filled { theme::ON_ACCENT } else { TEXT };
-        let mut update_btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(ink))
-            .padding(Padding::from([8, 16]))
-            .style(theme::chip(filled));
+        #[rustfmt::skip]
+        let mut update_btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(if on_press.is_some() { theme::ON_ACCENT } else { TEXT }))
+            .padding(Padding::from([8, 16])).style(theme::chip(on_press.is_some()));
         if let Some(message) = on_press {
             update_btn = update_btn.on_press(message);
         }

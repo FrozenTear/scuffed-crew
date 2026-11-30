@@ -106,8 +106,10 @@ where
     let date = day.format("%b %-d");
     let start_clock = a.format("%H:%M").to_string();
     let end_clock = b.format("%H:%M").to_string();
-    // "02:40 to 02:40" is one moment. Name it once.
-    let title = if start_clock == end_clock {
+    // One printed clock, for the title and the span. A whole day and the
+    // autumn fold (02:30 CEST and 02:30 CET) print the same minute.
+    let one_moment = start_clock == end_clock;
+    let title = if one_moment {
         format!("{part} · {date}, {start_clock}")
     } else {
         format!("{part} · {date}, {start_clock} to {end_clock}")
@@ -135,9 +137,8 @@ where
     if undecided > 0 {
         parts.push(format!("{undecided} undecided"));
     }
-    let minutes = (last - first).num_minutes();
-    if minutes > 0 {
-        parts.push(duration_label(minutes));
+    if !one_moment {
+        parts.push(duration_label((last - first).num_minutes()));
     }
     if shown < games.len() {
         parts.push(format!("{shown} shown"));
@@ -315,5 +316,76 @@ mod tests {
         assert_eq!(head.title, "Sunday night · Oct 18, 02:40");
         assert_eq!(head.summary, "1 game · 0-0 · 1 undecided");
         assert!(!head.summary.contains("0 min"), "{}", head.summary);
+    }
+
+    /// The title and the span share one test: the printed clocks. A day
+    /// later, and the Oslo autumn fold, both print one minute twice.
+    #[test]
+    fn a_repeated_clock_drops_the_range_and_the_span_together() {
+        let day = [timed(
+            Outcome::Win,
+            "2026-10-19T02:40:00Z",
+            "2026-10-20T02:40:00Z",
+        )];
+        let refs: Vec<&Game> = day.iter().collect();
+        let head = session_head_in(&refs, 1, None, &utc());
+        assert_eq!(head.title, "Sunday night · Oct 18, 02:40");
+        assert_eq!(head.summary, "1 game · 1-0");
+        assert!(!head.summary.contains("min"), "{}", head.summary);
+
+        // 25 Oct 2026, 02:30 CEST then 02:30 CET (the clock falls back).
+        let fold = [timed(
+            Outcome::Win,
+            "2026-10-25T00:30:00Z",
+            "2026-10-25T01:30:00Z",
+        )];
+        let refs: Vec<&Game> = fold.iter().collect();
+        let head = session_head_in(&refs, 1, None, &OsloFold);
+        assert_eq!(head.title, "Saturday night · Oct 24, 02:30");
+        assert_eq!(head.summary, "1 game · 1-0");
+        assert!(!head.title.contains(" to "), "{}", head.title);
+        assert!(!head.summary.contains("min"), "{}", head.summary);
+    }
+}
+
+/// Offset that is +2 until 01:00 UTC on 25 Oct 2026, then +1. That is the
+/// Oslo autumn fold: 02:30 happens twice.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct OsloFold;
+
+#[cfg(test)]
+impl chrono::TimeZone for OsloFold {
+    type Offset = chrono::FixedOffset;
+
+    fn from_offset(_offset: &Self::Offset) -> Self {
+        OsloFold
+    }
+
+    fn offset_from_local_date(
+        &self,
+        _local: &chrono::NaiveDate,
+    ) -> chrono::MappedLocalTime<Self::Offset> {
+        chrono::MappedLocalTime::Single(chrono::FixedOffset::east_opt(3600).unwrap())
+    }
+
+    fn offset_from_local_datetime(
+        &self,
+        _local: &chrono::NaiveDateTime,
+    ) -> chrono::MappedLocalTime<Self::Offset> {
+        chrono::MappedLocalTime::Single(chrono::FixedOffset::east_opt(3600).unwrap())
+    }
+
+    fn offset_from_utc_date(&self, _utc: &chrono::NaiveDate) -> Self::Offset {
+        chrono::FixedOffset::east_opt(3600).unwrap()
+    }
+
+    fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
+        let fold = chrono::NaiveDate::from_ymd_opt(2026, 10, 25)
+            .unwrap()
+            .and_hms_opt(1, 0, 0)
+            .unwrap();
+        let secs = if *utc < fold { 2 * 3600 } else { 3600 };
+        chrono::FixedOffset::east_opt(secs).unwrap()
     }
 }

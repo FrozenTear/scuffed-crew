@@ -497,19 +497,51 @@ pub fn text_input_style(
     _theme: &Theme,
     status: iced::widget::text_input::Status,
 ) -> iced::widget::text_input::Style {
-    let focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
+    use iced::widget::text_input::Status;
+    // Focus is 2 px. A 1 px accent edge on the strong resting edge is
+    // 1.37:1, so hue alone does not show the focus. The border is drawn
+    // inside the field, so the extra pixel does not move the text.
+    // A disabled field keeps the quiet [`BORDER`], or a locked, demo or
+    // sending field would look ready to type.
+    let (color, width) = match status {
+        Status::Focused { .. } => (ACCENT, 2.0),
+        Status::Disabled => (BORDER, 1.0),
+        Status::Active | Status::Hovered => (BORDER_STRONG, 1.0),
+    };
     iced::widget::text_input::Style {
         background: Background::Color(BG),
         border: Border {
-            color: if focused { ACCENT } else { BORDER_STRONG },
-            width: 1.0,
+            color,
+            width,
             radius: inner_radius(),
         },
         icon: TEXT_3,
         placeholder: TEXT_3,
         value: TEXT,
-        selection: ACCENT,
+        // Selected text sits on this wash over the field, not on solid accent.
+        selection: Color { a: 0.4, ..ACCENT },
     }
+}
+
+/// WCAG contrast of two opaque colours. Test-only so the UI checks share
+/// one formula ([`crate::bans_picks_setting`] uses it too).
+#[cfg(test)]
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn lum(c: Color) -> f32 {
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let (hi, lo) = {
+        let (la, lb) = (lum(a), lum(b));
+        if la > lb { (la, lb) } else { (lb, la) }
+    };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 #[cfg(test)]
@@ -583,24 +615,6 @@ mod tests {
         assert!(on.border_radius.is_none(), "switch track stays round");
     }
 
-    fn contrast(a: Color, b: Color) -> f32 {
-        fn lin(c: f32) -> f32 {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        fn lum(c: Color) -> f32 {
-            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-        }
-        let (hi, lo) = {
-            let (la, lb) = (lum(a), lum(b));
-            if la > lb { (la, lb) } else { (lb, la) }
-        };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     fn near(ratio: f32, expected: f32) {
         assert!(
             (ratio - expected).abs() < 0.02,
@@ -633,6 +647,8 @@ mod tests {
         let primary = crate::settings_page::primary_btn(true)(&iced_theme(), active);
         assert_eq!(primary.text_color, ON_ACCENT);
         assert!(contrast(primary.text_color, ACCENT) >= 4.5);
+        let disabled = crate::settings_page::primary_btn(false)(&iced_theme(), active);
+        assert_eq!(disabled.text_color, Color { a: 0.45, ..TEXT });
         let hover = crate::settings_page::primary_btn(true)(&iced_theme(), button::Status::Hovered);
         let Some(Background::Color(fill)) = hover.background else {
             panic!("primary hover has a fill");
@@ -673,9 +689,20 @@ mod tests {
         assert_eq!(resting.color, BORDER_STRONG);
         assert!((resting.width - 1.0).abs() < f32::EPSILON);
         assert_eq!(edge(Status::Hovered).color, BORDER_STRONG);
-        assert_eq!(edge(Status::Disabled).color, BORDER_STRONG);
-        assert_eq!(edge(Status::Focused { is_hovered: false }).color, ACCENT);
+        assert!((edge(Status::Hovered).width - 1.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Disabled).color, BORDER);
+        assert!((edge(Status::Disabled).width - 1.0).abs() < f32::EPSILON);
+        let focused = edge(Status::Focused { is_hovered: false });
+        assert_eq!(focused.color, ACCENT);
+        assert!((focused.width - 2.0).abs() < f32::EPSILON);
         assert_eq!(edge(Status::Focused { is_hovered: true }).color, ACCENT);
-        assert!((edge(Status::Focused { is_hovered: false }).width - 1.0).abs() < f32::EPSILON);
+        let selection = text_input_style(&theme, Status::Active).selection;
+        assert!((selection.a - 0.4).abs() < f32::EPSILON);
+        let wash = composite(selection, BG);
+        assert!(
+            contrast(TEXT, wash) >= 4.5,
+            "selected text on the field is {:.3}:1",
+            contrast(TEXT, wash)
+        );
     }
 }

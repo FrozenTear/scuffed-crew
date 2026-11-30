@@ -756,9 +756,10 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     let go = if confirm.verb == DaemonVerb::Stop {
         go.style(with_ring(theme::danger_btn(true), confirm.on_action))
     } else {
-        go.style(with_ring(
+        go.style(ringed(
             crate::settings_page::primary_btn(true),
             confirm.on_action,
+            TEXT,
         ))
     };
     let card = container(
@@ -804,10 +805,20 @@ pub(crate) fn with_ring<S>(style: S, ring: bool) -> impl Fn(&Theme, button::Stat
 where
     S: Fn(&Theme, button::Status) -> button::Style,
 {
+    ringed(style, ring, ACCENT)
+}
+
+/// [`with_ring`], with the ring colour chosen by the caller. An accent
+/// fill uses [`TEXT`], the same ring as [`crate::settings_bar::button_style`],
+/// because an ACCENT ring on an ACCENT fill does not show.
+fn ringed<S>(style: S, ring: bool, ink: Color) -> impl Fn(&Theme, button::Status) -> button::Style
+where
+    S: Fn(&Theme, button::Status) -> button::Style,
+{
     move |theme_, status| {
         let mut out = style(theme_, status);
         if ring {
-            out.border.color = ACCENT;
+            out.border.color = ink;
             out.border.width = 2.0;
         }
         out

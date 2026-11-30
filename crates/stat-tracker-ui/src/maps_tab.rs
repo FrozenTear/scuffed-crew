@@ -226,16 +226,6 @@ pub fn subtitle(scope: &str, maps: usize, games: usize) -> String {
     )
 }
 
-/// Window width below which the sort segment sits under the subtitle.
-/// At 720 the subtitle runs into the segment.
-const SORT_STACK_BELOW: f32 = 800.0;
-
-/// `width` is the page content width ([`crate::overview_page::window_for`]
-/// reads it back to a window). Stack under a window of [`SORT_STACK_BELOW`].
-fn sort_segment_stacks(width: f32) -> bool {
-    width.is_finite() && crate::overview_page::window_for(width) < SORT_STACK_BELOW
-}
-
 /// "2 more maps under 3 games · Hanaoka, Throne of Anubis".
 pub fn fold_line(folded: &[MapRow]) -> String {
     let names: Vec<&str> = folded.iter().map(|r| r.name.as_str()).collect();
@@ -345,14 +335,14 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let has_games = has_games(app);
     if let Some((title, line)) = empty_copy(has_games, games.len(), no_map) {
         if has_games {
-            page = page.push(sort_line(&scope, 0, games.len(), ui, width));
+            page = page.push(sort_line(&scope, 0, games.len(), ui));
         }
         return page.push(empty_card(title, line)).into();
     }
 
     let undecided: usize = rows.iter().map(|r| r.record.undecided()).sum();
     let rated = rows.iter().filter(|r| r.pct.is_some()).count();
-    page = page.push(sort_line(&scope, rows.len(), games.len(), ui, width));
+    page = page.push(sort_line(&scope, rows.len(), games.len(), ui));
     if matches!(app.season, SeasonSel::Season(_)) {
         page = page.push(
             text(format!("Showing {scope} · Needs a look counts all seasons"))
@@ -397,13 +387,7 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
 }
 
 /// The section label and the Games, Win rate, Recent segment.
-fn sort_line(
-    scope: &str,
-    maps: usize,
-    games: usize,
-    ui: MapsUi,
-    width: f32,
-) -> Element<'static, Message> {
+fn sort_line(scope: &str, maps: usize, games: usize, ui: MapsUi) -> Element<'static, Message> {
     let mut seg = Row::new().spacing(0).align_y(Alignment::Center);
     for (key, label) in [
         (SortKey::Games, "Games"),
@@ -434,14 +418,14 @@ fn sort_line(
             },
             ..container::Style::default()
         });
-    let label = tab_bits::label(&subtitle(scope, maps, games));
-    if sort_segment_stacks(width) {
-        column![label, seg].spacing(8).into()
-    } else {
-        row![label, space().width(Fill), seg]
-            .align_y(Alignment::Center)
-            .into()
-    }
+    // Wrap, rather than a fixed width: a long season name runs into the
+    // segment before 800 px. The segment drops under the heading only
+    // when the pair does not fit.
+    row![tab_bits::label(&subtitle(scope, maps, games)), seg]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .wrap()
+        .into()
 }
 
 fn segment_style(on: bool, status: button::Status) -> button::Style {
@@ -1101,11 +1085,5 @@ mod tests {
         assert!(tab_bits::has_rail(1318.0) && !tab_bits::has_rail(976.0));
         // A 1100 px window (24 px gutters) has the rail, 1099 px does not.
         assert!(tab_bits::has_rail(1052.0) && !tab_bits::has_rail(1051.0));
-        // 720 px window (content 672) stacks the sort segment; 800 does not.
-        assert!(sort_segment_stacks(672.0));
-        assert!(sort_segment_stacks(751.0));
-        assert!(!sort_segment_stacks(752.0));
-        assert!(!sort_segment_stacks(976.0));
-        assert!(!sort_segment_stacks(f32::NAN));
     }
 }

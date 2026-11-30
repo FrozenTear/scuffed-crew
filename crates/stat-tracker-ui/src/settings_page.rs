@@ -113,7 +113,11 @@ pub(crate) fn primary_btn(enabled: bool) -> impl Fn(&Theme, button::Status) -> b
         };
         button::Style {
             background: Some(Background::Color(faded(fill, enabled))),
-            text_color: faded(theme::ON_ACCENT, enabled),
+            text_color: if enabled {
+                theme::ON_ACCENT
+            } else {
+                faded(TEXT, false)
+            },
             border: Border {
                 color: faded(ACCENT, enabled),
                 width: 1.0,

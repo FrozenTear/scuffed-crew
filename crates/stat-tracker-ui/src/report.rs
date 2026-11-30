@@ -1104,7 +1104,7 @@ fn crash_card(last_seen: Option<DateTime<Utc>>) -> Element<'static, Message> {
             btn("No", TEXT)
                 .style(theme::ghost_btn())
                 .on_press(msg(ReportMessage::CrashNo)),
-            btn("Yes", theme::ON_ACCENT)
+            btn("Yes", ON_ACCENT)
                 .style(theme::chip(true))
                 .on_press(msg(ReportMessage::CrashYes)),
         ]
@@ -1134,7 +1134,7 @@ fn dialog_card(d: &ReportDialog) -> Element<'_, Message> {
         let selected = d.is_picked(PickedKind::Log(category));
         let mut chip = btn(
             category_label(category),
-            if selected { theme::ON_ACCENT } else { TEXT_2 },
+            if selected { ON_ACCENT } else { TEXT_2 },
         )
         .style(theme::chip(selected));
         if !d.busy() && !d.sent() {
@@ -1254,7 +1254,7 @@ fn game_picker(d: &ReportDialog) -> Element<'_, Message> {
         let mut chip = btn(
             &choice.label,
             if selected {
-                theme::ON_ACCENT
+                ON_ACCENT
             } else if enabled {
                 TEXT_2
             } else {
@@ -1575,7 +1575,7 @@ fn action_btn<'a>(
         return btn(label, TEXT_3).style(theme::chip(false));
     }
     let (style, ink) = if primary {
-        (theme::chip(true), theme::ON_ACCENT)
+        (theme::chip(true), ON_ACCENT)
     } else {
         (theme::chip(false), TEXT)
     };
