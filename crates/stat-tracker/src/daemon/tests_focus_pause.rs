@@ -173,6 +173,7 @@ async fn the_poll_step_skips_only_on_another_window() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -188,6 +189,7 @@ async fn the_poll_step_skips_only_on_another_window() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -202,6 +204,7 @@ async fn the_poll_step_skips_only_on_another_window() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -214,6 +217,7 @@ async fn the_poll_step_skips_only_on_another_window() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused
         )
@@ -228,6 +232,7 @@ async fn the_poll_step_skips_only_on_another_window() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -253,7 +258,17 @@ async fn feed(
     pregame: bool,
 ) -> bool {
     let mut unfocused = false;
-    let skip = poll_skip_with(guard, paused, st, now, pregame, logged, &mut unfocused).await;
+    let skip = poll_skip_with(
+        guard,
+        paused,
+        st,
+        now,
+        pregame,
+        true,
+        logged,
+        &mut unfocused,
+    )
+    .await;
     if !skip {
         run.tick(ms, seen, frame);
     }
@@ -410,6 +425,10 @@ async fn a_non_overwatch_frame_during_the_pregame_is_never_kept() {
         keeps_checked(want, &near_miss),
         "a focused tick may still keep a near miss for the debug file"
     );
+    // A frame classed as Other is dropped, near miss included. A kept
+    // ban-results frame can still be written as rejected_roster.png or
+    // rejected_loading.png when the debug switch is on: that file is the
+    // same Overwatch pre-game frame.
     assert!(!keeps_unfocused_pregame(want, &near_miss));
     assert!(keeps_unfocused_pregame(
         PregameWant::default(),
@@ -425,7 +444,7 @@ async fn outside_the_pregame_the_gate_still_pauses() {
     let mut logged = false;
     let source = FakeSource::new(window("zen"));
     let guard = FocusGuard::new(true, Some(source.clone()), None);
-    let mut run = Run::new();
+    let run = Run::new();
     let mut unfocused = false;
     assert!(
         poll_skip_with(
@@ -434,6 +453,7 @@ async fn outside_the_pregame_the_gate_still_pauses() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -441,10 +461,7 @@ async fn outside_the_pregame_the_gate_still_pauses() {
     );
     assert!(paused);
     assert!(!unfocused);
-    // The paused tick never reaches the tracker, so no hero-select frame.
-    if !paused {
-        run.tick(0, SELECT, 1);
-    }
+    // The paused tick never reaches the tracker.
     assert!(run.names().is_empty(), "{:?}", run.names());
     // Back on Overwatch, reads go on, in or out of the pre-game.
     source.set(window("overwatch.exe"));
@@ -455,6 +472,7 @@ async fn outside_the_pregame_the_gate_still_pauses() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -503,6 +521,7 @@ async fn window_none_is_no_focused_window_and_still_pauses() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -519,6 +538,7 @@ async fn window_none_is_no_focused_window_and_still_pauses() {
             &mut st,
             now,
             false,
+            true,
             &mut logged,
             &mut unfocused,
         )
@@ -526,4 +546,143 @@ async fn window_none_is_no_focused_window_and_still_pauses() {
         "a failed focus read does not pause"
     );
     assert!(!paused);
+}
+
+#[tokio::test]
+async fn a_screenshot_route_still_pauses_during_the_pregame() {
+    let now = test_now();
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let mut unfocused = false;
+    let source = FakeSource::new(window("zen"));
+    let guard = FocusGuard::new(true, Some(source), None);
+    assert!(
+        poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            true,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await,
+        "Older screenshot pauses, so the portal does not write the other window"
+    );
+    assert!(paused);
+    assert!(!unfocused);
+    assert_eq!(
+        pregame_poll_decision(GateDecision::Pause, true, true),
+        (GateDecision::Read, true),
+        "the screencast route is the one that reads"
+    );
+}
+
+#[tokio::test]
+async fn window_none_during_a_screencast_pregame_is_a_read() {
+    let now = test_now();
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let mut unfocused = false;
+    let source = FakeSource::new(FocusRead::NoWindow);
+    let guard = FocusGuard::new(true, Some(source.clone()), None);
+    assert!(
+        !poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            true,
+            true,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await,
+        "window=none during a screencast pre-game is still read and then classified"
+    );
+    assert!(unfocused);
+    source.set(FocusRead::Unreadable("niri socket: broken".into()));
+    assert!(
+        !poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            false,
+            false,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await,
+        "window=unknown fails open: a failed read keeps recording"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_pregame_read_line_is_logged_once_per_stretch() {
+    let now = test_now();
+    let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let mut paused = false;
+    let mut logged = false;
+    let mut unfocused = false;
+    let source = FakeSource::new(window("zen"));
+    let guard = FocusGuard::new(true, Some(source.clone()), None);
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let writer = std::sync::Arc::clone(&buf);
+    let sub = tracing_subscriber::fmt()
+        .with_writer(move || {
+            struct W(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+            impl std::io::Write for W {
+                fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(data);
+                    Ok(data.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            W(std::sync::Arc::clone(&writer))
+        })
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let guard_log = tracing::subscriber::set_default(sub);
+    tracing::callsite::rebuild_interest_cache();
+    for _ in 0..3 {
+        assert!(
+            !poll_skip_with(
+                Some(&guard),
+                &mut paused,
+                &mut st,
+                now,
+                true,
+                true,
+                &mut logged,
+                &mut unfocused,
+            )
+            .await
+        );
+    }
+    drop(guard_log);
+    let lines = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    let hits = lines
+        .matches("pre-game read while another window is focused")
+        .count();
+    assert_eq!(hits, 1, "{lines}");
+    source.set(window("overwatch.exe"));
+    let _ = poll_skip_with(
+        Some(&guard),
+        &mut paused,
+        &mut st,
+        now,
+        true,
+        true,
+        &mut logged,
+        &mut unfocused,
+    )
+    .await;
+    assert!(!logged, "focus returning arms the next stretch");
 }

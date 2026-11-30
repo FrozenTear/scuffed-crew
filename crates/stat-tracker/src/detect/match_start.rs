@@ -22,6 +22,7 @@
 //! version 1 pack, which has no `selecting_map` mask). The pixel gates, the
 //! stability deferral and the order are the same for both readers.
 
+use super::phase_quiet::confirm_hero_select;
 use image::{DynamicImage, RgbImage};
 
 use super::GamePhase;
@@ -103,6 +104,7 @@ pub fn detect_phase_polled(
         rgb,
         stability,
         source,
+        false,
         crate::shadow::read_phrase,
         // A screen without a mask keeps the OCR check, while OCR is on.
         // With OCR off there is no check to fall back to: that screen is
@@ -122,12 +124,13 @@ pub fn detect_phase_polled(
 /// (tests). `words` is called only under [`PhaseSource::Words`], for a
 /// gate-passing screen; `None` from it (no mask) leaves that screen to the
 /// OCR. `ocr` runs at most once per tick, and only when a gate-passing
-/// screen needs it.
-fn detect_phase_polled_with(
+/// screen needs it. `quiet` leaves the miss lines without the OCR text.
+pub fn detect_phase_polled_with(
     img: &DynamicImage,
     rgb: &RgbImage,
     stability: &mut FrameStability,
     source: PhaseSource,
+    quiet: bool,
     words: impl Fn(Phrase, &RgbImage) -> Option<PhraseRead>,
     ocr: impl FnOnce(&DynamicImage) -> Option<String>,
 ) -> GamePhase {
@@ -168,7 +171,9 @@ fn detect_phase_polled_with(
             return None;
         }
         let read = words(phrase, rgb)?;
-        tracing::debug!(phrase = phrase.id(), ?read, "phase title (words-v1)");
+        if !quiet {
+            tracing::debug!(phrase = phrase.id(), ?read, "phase title (words-v1)");
+        }
         Some(read.is_signal())
     };
     // The crop's OCR text, recognized on first use only.
@@ -202,8 +207,15 @@ fn detect_phase_polled_with(
             }
             (Some(false), _) | (_, Some(false)) => {}
             (None, None) => {
-                if let Some(phase) = upper().and_then(|t| confirm_map_vote(&t, navy)) {
-                    return phase;
+                if let Some(text) = upper() {
+                    let phase = if quiet {
+                        super::phase_quiet::quiet_map_vote(&text, navy)
+                    } else {
+                        confirm_map_vote(&text, navy)
+                    };
+                    if let Some(phase) = phase {
+                        return phase;
+                    }
                 }
             }
         }
@@ -216,7 +228,13 @@ fn detect_phase_polled_with(
                 }
                 sure
             }
-            None => upper().is_some_and(|t| confirm_hero_ban(&t, red_ratio, dark_ratio)),
+            None => upper().is_some_and(|t| {
+                if quiet {
+                    super::phase_quiet::quiet_hero_ban(&t, red_ratio, dark_ratio)
+                } else {
+                    confirm_hero_ban(&t, red_ratio, dark_ratio)
+                }
+            }),
         };
         if confirmed {
             return GamePhase::HeroBan;
@@ -233,7 +251,13 @@ fn detect_phase_polled_with(
                 }
                 sure
             }
-            None => upper().is_some_and(|t| confirm_hero_select(&t, select_dark, select_variance)),
+            None => upper().is_some_and(|t| {
+                if quiet {
+                    super::phase_quiet::quiet_hero_select(&t, select_dark, select_variance)
+                } else {
+                    confirm_hero_select(&t, select_dark, select_variance)
+                }
+            }),
         };
         if confirmed {
             return GamePhase::HeroSelect;
@@ -421,7 +445,7 @@ fn confirm_hero_ban(upper: &str, red_ratio: f32, dark_ratio: f32) -> bool {
     }
 }
 
-fn hero_ban_phrase(upper: &str) -> bool {
+pub(crate) fn hero_ban_phrase(upper: &str) -> bool {
     upper.contains("BAN HERO") || upper.contains("TEAM BAN SCORE") || upper.contains("VOTE TO BAN")
 }
 
@@ -566,28 +590,6 @@ fn detect_hero_select(img: &DynamicImage, rgb: &RgbImage) -> bool {
         Ok(text) => confirm_hero_select(&text.to_uppercase(), dark_ratio, variance),
         Err(_) => false,
     }
-}
-
-/// Phrase check for the hero-select screen's OCR text. Scoreboard frames pass
-/// both pixel gates and their top rows land in the crop, so bare "HERO" would
-/// match player names/titles ("Unrelenting Hero"); require phrases instead.
-/// The pre-patch "CHOOSE YOUR HERO" title is gone from the game, so a bare
-/// "CHOOSE" (chat, a player name) is no longer a hero select.
-fn confirm_hero_select(upper: &str, dark_ratio: f32, variance: f64) -> bool {
-    let is_hero_select = upper.contains("ASSEMBLE")
-        || upper.contains("PREFERRED HERO")
-        || (upper.contains("SELECT") && upper.contains("HERO"));
-    if is_hero_select {
-        tracing::info!(variance, "hero select screen detected");
-    } else {
-        tracing::debug!(
-            dark_ratio,
-            variance,
-            text = %upper.chars().take(80).collect::<String>(),
-            "hero-select pixel gates passed but OCR did not confirm"
-        );
-    }
-    is_hero_select
 }
 
 const MAP_NAMES: &[&str] = &[
@@ -895,9 +897,9 @@ mod tests {
     ) -> GamePhase {
         let img = DynamicImage::ImageRgb8(rgb.clone());
         let mut stab = FrameStability::default();
-        let first = detect_phase_polled_with(&img, rgb, &mut stab, source, &words, &ocr);
+        let first = detect_phase_polled_with(&img, rgb, &mut stab, source, false, &words, &ocr);
         assert_eq!(first, GamePhase::Unknown, "first sighting defers");
-        detect_phase_polled_with(&img, rgb, &mut stab, source, &words, &ocr)
+        detect_phase_polled_with(&img, rgb, &mut stab, source, false, &words, &ocr)
     }
 
     fn no_ocr(_: &DynamicImage) -> Option<String> {
@@ -1070,6 +1072,7 @@ mod tests {
                         &frame,
                         &mut stab,
                         PhaseSource::Words,
+                        false,
                         read_any,
                         no_ocr
                     ),
@@ -1384,7 +1387,15 @@ mod tests {
             panic!("the phrase was read before the screen held still")
         };
         assert_eq!(
-            detect_phase_polled_with(&img, &rgb, &mut stab, PhaseSource::Words, never, no_ocr),
+            detect_phase_polled_with(
+                &img,
+                &rgb,
+                &mut stab,
+                PhaseSource::Words,
+                false,
+                never,
+                no_ocr
+            ),
             GamePhase::Unknown
         );
     }

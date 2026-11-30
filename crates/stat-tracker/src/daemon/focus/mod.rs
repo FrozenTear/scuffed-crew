@@ -8,10 +8,14 @@
 //! pauses. `window=none` in the log is that second case (no focused window,
 //! or a focused window with no id), not a failed read (`window=unknown`).
 //!
-//! While the poll's pre-game flag is on (the same `pregame=true` the focus
-//! lines already log), the poll does not pause. The frame is classified on
-//! that tick, and only an Overwatch pre-game screen is kept. Tab reads
-//! still pause. Outside the pre-game the poll pauses as before.
+//! While the poll's pre-game flag is on, on the screencast route only, the
+//! poll does not pause. The frame is classified on that tick, and only an
+//! Overwatch pre-game screen is kept. A screenshot route still pauses, so
+//! the portal never writes another window to disk. Tab reads still pause.
+//! Outside the pre-game the poll pauses as before. `window=none` is a good
+//! read (no focused window, or a focused window with no id) and pauses
+//! outside that screencast pre-game. `window=unknown` is a failed read and
+//! fails open.
 //!
 //! Sources, in order: niri IPC when `NIRI_SOCKET` is set ([`niri`]); a
 //! KWin script on KDE Plasma Wayland ([`kwin`]); X11 or XWayland when
@@ -388,7 +392,7 @@ pub(crate) fn note_pregame(on: bool) {
     IN_PREGAME.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn in_pregame() -> bool {
+pub(crate) fn in_pregame() -> bool {
     IN_PREGAME.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -515,6 +519,7 @@ pub(crate) async fn poll_skip(
     st: &mut SessionState,
     now: Instant,
     pregame: bool,
+    screencast: bool,
     unfocused_logged: &mut bool,
     unfocused_pregame: &mut bool,
 ) -> bool {
@@ -524,6 +529,7 @@ pub(crate) async fn poll_skip(
         st,
         now,
         pregame,
+        screencast,
         unfocused_logged,
         unfocused_pregame,
     )
@@ -531,27 +537,36 @@ pub(crate) async fn poll_skip(
 }
 
 /// What the poll does with one focus decision while `pregame` is on.
-/// A pause becomes a read, and the second value says this is that read.
-pub(crate) fn pregame_poll_decision(decision: GateDecision, pregame: bool) -> (GateDecision, bool) {
-    if pregame && decision == GateDecision::Pause {
+/// A pause becomes a read only on the screencast route. A screenshot route
+/// (the portal writes the desktop to a file before the tracker reads it)
+/// keeps pausing, so another window is never written to disk.
+pub(crate) fn pregame_poll_decision(
+    decision: GateDecision,
+    pregame: bool,
+    screencast: bool,
+) -> (GateDecision, bool) {
+    if pregame && screencast && decision == GateDecision::Pause {
         (GateDecision::Read, true)
     } else {
         (decision, false)
     }
 }
 
-/// [`poll_skip`] on a given gate.
+/// [`poll_skip`] on a given gate. `screencast` is the long-lived screen
+/// stream. A screenshot route passes false and pauses as before.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn poll_skip_with(
     guard: Option<&FocusGuard>,
     paused: &mut bool,
     st: &mut SessionState,
     now: Instant,
     pregame: bool,
+    screencast: bool,
     unfocused_logged: &mut bool,
     unfocused_pregame: &mut bool,
 ) -> bool {
     let decision = check_with(guard, now).await;
-    let (decision, reading_unfocused) = pregame_poll_decision(decision, pregame);
+    let (decision, reading_unfocused) = pregame_poll_decision(decision, pregame, screencast);
     *unfocused_pregame = reading_unfocused;
     if reading_unfocused {
         if !*unfocused_logged {
@@ -565,16 +580,13 @@ pub(crate) async fn poll_skip_with(
                 "focus gate: pre-game read while another window is focused"
             );
             *unfocused_logged = true;
-            // Same edge as a pause: a frame from the other window is not
-            // consecutive with the last Overwatch frame. Later ticks of
-            // this stretch keep the history the classifier adopts.
-            if !*paused {
-                st.ocr_stability.reset();
-            }
         }
     } else {
         *unfocused_logged = false;
     }
+    // Phase history stays. A dropped tick must leave the previous thumbnail
+    // so the next pre-game screen can confirm. `poll_pause` clears it only
+    // when this tick really pauses.
     poll_pause(paused, decision, st)
 }
 
