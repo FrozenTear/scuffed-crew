@@ -792,7 +792,7 @@ fn now_chip() -> Element<'static, Message> {
         text("Now")
             .size(SIZE_LABEL)
             .font(FONT_EXTRABOLD)
-            .color(ACCENT),
+            .color(TEXT),
     )
     .padding(Padding::from([1, 8]))
     .style(|_: &Theme| container::Style {
