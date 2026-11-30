@@ -12,7 +12,8 @@
 //! The upload row is not shown ([`crate::settings_model::HIDDEN_KEYS`]);
 //! its key still loads and saves as before. The rows whose key nothing
 //! reads yet ([`crate::settings_model::NOT_READ_KEYS`]) show
-//! [`NOT_READ_NOTE`] and no After restart tag.
+//! [`NOT_READ_NOTE`] and no After restart tag. Share stat pictures is
+//! also disabled: this build stores the key and never reads it.
 
 use iced::Element;
 use iced::widget::Row;
@@ -249,10 +250,11 @@ pub(crate) fn rank_row(app: &TrackerApp, demo: bool) -> Option<Element<'_, Messa
 }
 
 /// The Sharing switch under Website account, starting off. Empty while it
-/// is hidden.
+/// is hidden. The switch stays disabled: nothing in this build reads the
+/// key, and [`NOT_READ_NOTE`] says so.
 pub(crate) fn sharing_rows<'a>(
     app: &'a TrackerApp,
-    demo: bool,
+    _demo: bool,
     pictures_help: &'static str,
 ) -> Vec<Element<'a, Message>> {
     let c = &app.saved_config;
@@ -265,7 +267,9 @@ pub(crate) fn sharing_rows<'a>(
                 read_tags(app, "share_stat_pictures"),
             ),
             vec![hint(pictures_help), hint(NOT_READ_NOTE)],
-            edit_switch(c.share_stat_pictures, demo, ConfigEdit::ShareStatPictures),
+            // Nothing reads this key yet (`Config::share_stat_pictures`),
+            // so the switch cannot be flipped. The note says why.
+            edit_switch(c.share_stat_pictures, true, ConfigEdit::ShareStatPictures),
         ));
     }
     rows
@@ -493,6 +497,99 @@ mod tests {
         assert_eq!(read_tags(&app, "share_stat_pictures"), &[] as &[Tag]);
         assert_eq!(read_tags(&app, "player_names"), &[Tag::AfterRestart]);
         assert!(NOT_READ_NOTE.starts_with("Not read by this build yet"));
+    }
+
+    /// Share stat pictures stays on screen with its note, and a click does
+    /// not write the key. Report pictures, the same kind of unread key,
+    /// still flips, so this check is not an empty click scan.
+    #[test]
+    fn share_stat_pictures_stays_visible_and_does_not_flip() {
+        let (_dir, app) = live_app();
+        let mut share = sharing_rows(&app, false, "b");
+        assert_eq!(share.len(), 1);
+        let (share_texts, share_msgs) = probe(share.pop().unwrap());
+        assert!(
+            share_texts.iter().any(|t| t == NOT_READ_NOTE),
+            "{share_texts:?}"
+        );
+        assert!(
+            share_msgs.is_empty(),
+            "a click must not edit the key: {share_msgs:?}"
+        );
+        let (report_texts, report_msgs) = probe(report_pictures_row(&app, false, "c").unwrap());
+        assert!(report_texts.iter().any(|t| t == "Report pictures"));
+        assert!(
+            report_msgs.iter().any(|m| matches!(
+                m,
+                Message::SettingsPage(Msg::Edit(ConfigEdit::ShareReportPictures(_)))
+            )),
+            "the scan must reach a live switch: {report_msgs:?}"
+        );
+    }
+
+    /// Texts in `view`, and the messages a left click on each small control
+    /// publishes. The report-pictures switch is the live control this is
+    /// checked against.
+    fn probe(mut view: Element<'_, Message>) -> (Vec<String>, Vec<Message>) {
+        use iced::advanced::widget::{Id, Operation, Tree};
+        use iced::advanced::{Layout, Shell, clipboard};
+        use iced::{Event, Point, Rectangle, mouse};
+
+        struct Texts(Vec<String>);
+        impl Operation<()> for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn text(&mut self, _id: Option<&Id>, _bounds: iced::Rectangle, text: &str) {
+                self.0.push(text.to_string());
+            }
+        }
+
+        let renderer = crate::chrome::headless();
+        let mut tree = Tree::new(&view);
+        let limits =
+            iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 4000.0));
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let layout = Layout::new(&node);
+        let mut texts = Texts(Vec::new());
+        view.as_widget_mut()
+            .operate(&mut tree, layout, &renderer, &mut texts);
+
+        let mut spots = Vec::new();
+        collect_spots(layout, &mut spots);
+        assert!(!spots.is_empty(), "the row laid out no control to click");
+        let mut messages = Vec::new();
+        let viewport = Rectangle::new(Point::ORIGIN, iced::Size::new(1280.0, 4000.0));
+        for spot in spots {
+            let point = Point::new(spot.x + spot.width / 2.0, spot.y + spot.height / 2.0);
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                let mut shell = Shell::new(&mut messages);
+                view.as_widget_mut().update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(point),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &viewport,
+                );
+            }
+        }
+        (texts.0, messages)
+    }
+
+    fn collect_spots(layout: iced::advanced::Layout<'_>, out: &mut Vec<iced::Rectangle>) {
+        let bounds = layout.bounds();
+        if (8.0..80.0).contains(&bounds.width) && (8.0..48.0).contains(&bounds.height) {
+            out.push(bounds);
+        }
+        for child in layout.children() {
+            collect_spots(child, out);
+        }
     }
 
     #[test]

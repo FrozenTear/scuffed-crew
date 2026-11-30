@@ -310,9 +310,6 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     } else {
         "No login service installed. Start launches the tracker directly."
     })];
-    if let Some(pid) = d.pid {
-        state_help.push(hint(format!("Process {pid}")));
-    }
     if busy {
         state_help.push(hint("Working…"));
     }
@@ -535,9 +532,13 @@ pub(crate) fn bans_picks_row(app: &TrackerApp, demo: bool) -> Element<'_, Messag
         .into()
 }
 
-/// Troubleshooting: debug images and screens around each game, then Report
-/// a problem, About and Uninstall. Demo draws them without actions. The
-/// extra number reader moved to READERS ([`shadow_reader_row`]).
+/// Under the process id in Troubleshooting, while a tracker is running.
+const TRACKER_PROCESS_HELP: &str = "The id of the tracker that is running.";
+
+/// Troubleshooting: debug images and screens around each game, the running
+/// tracker's process id, then Report a problem, About and Uninstall. Demo
+/// draws them without actions. The extra number reader moved to READERS
+/// ([`shadow_reader_row`]).
 pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     // STAT_TRACKER_DEBUG_OCR turns them on whatever the file says, so the
     // row shows On and locks, as OCR workers does.
@@ -604,7 +605,20 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
             .push(uninstall),
     ]
     .spacing(8);
-    divided(vec![debug, pregame, actions.into()])
+    let mut rows = vec![debug, pregame];
+    if let Some(pid) = app.daemon.pid {
+        rows.push(setting_row(
+            row_title("Tracker process"),
+            vec![hint(TRACKER_PROCESS_HELP)],
+            text(pid.to_string())
+                .size(SIZE_BODY)
+                .font(FONT_SEMIBOLD)
+                .color(TEXT)
+                .into(),
+        ));
+    }
+    rows.push(actions.into());
+    divided(rows)
 }
 
 /// The extra number reader (`shadow_recognizer`), under READERS in Capture
@@ -654,6 +668,7 @@ mod tests {
             SHORTCUT_LABEL,
             SHORTCUT_HELP,
             SHORTCUT_FIELD_HELP,
+            TRACKER_PROCESS_HELP,
         ] {
             assert!(!line.contains("S11"), "{line}");
         }
@@ -661,6 +676,59 @@ mod tests {
             crate::account_card::WHAT_LEAVES_LINK.ends_with(" ›"),
             "spec p6"
         );
+    }
+
+    /// The process id used to sit under Tracker ready ("Process 3"). It
+    /// belongs with the other diagnostic rows, and only while a tracker runs.
+    #[test]
+    fn the_process_id_sits_in_troubleshooting() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.fixture = None;
+        app.daemon.pid = None;
+        assert!(
+            !widget_texts(troubleshooting(&app, false))
+                .iter()
+                .any(|t| t == "Tracker process")
+        );
+        app.daemon.pid = Some(4242);
+        let service = widget_texts(tracker_service(&app, false));
+        assert!(
+            !service.iter().any(|t| t.contains("Process") || t == "4242"),
+            "{service:?}"
+        );
+        let trouble = widget_texts(troubleshooting(&app, false));
+        assert!(
+            trouble.iter().any(|t| t == "Tracker process"),
+            "{trouble:?}"
+        );
+        assert!(trouble.iter().any(|t| t == "4242"), "{trouble:?}");
+        assert!(trouble.iter().any(|t| t == TRACKER_PROCESS_HELP));
+    }
+
+    fn widget_texts(mut view: Element<'_, Message>) -> Vec<String> {
+        use iced::advanced::widget::{Id, Operation, Tree};
+        struct Texts(Vec<String>);
+        impl Operation<()> for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn text(&mut self, _id: Option<&Id>, _bounds: iced::Rectangle, text: &str) {
+                self.0.push(text.to_string());
+            }
+        }
+        let renderer = crate::chrome::headless();
+        let mut tree = Tree::new(&view);
+        let limits =
+            iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 4000.0));
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut texts = Texts(Vec::new());
+        view.as_widget_mut().operate(
+            &mut tree,
+            iced::advanced::Layout::new(&node),
+            &renderer,
+            &mut texts,
+        );
+        texts.0
     }
 
     /// Under SCUFFED_TOKEN the Website connection fields are locked, so
