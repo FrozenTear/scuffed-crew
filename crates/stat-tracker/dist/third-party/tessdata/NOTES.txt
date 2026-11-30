@@ -1,0 +1,12 @@
+eng.traineddata
+  tessdata_fast at commit 87416418657359cb625c412a48b6e1d6d41c29bd, unmodified.
+  License: Apache-2.0. The tessdata_fast tree has no NOTICE file at that commit.
+  Text: ../native/tesseract-5.5.3-LICENSE is the Apache-2.0 text (the same
+  license). The model is downloaded at package time, not produced by our
+  Tesseract build.
+
+koverwatch.traineddata
+  Our fine-tune of tessdata_best eng at commit e12c65a. A modified Apache-2.0
+  work. License text: the Apache-2.0 text above. The training font is not
+  Apache-2.0. See ../fonts/koverwatch-NOTICE.txt. License of that font:
+  unconfirmed. The alpha ships this model with no retrain.

@@ -11,8 +11,9 @@ name: Stat Tracker Release
 # - Daemon builds on ubuntu-22.04 → glibc floor 2.35 (covers Ubuntu 22.04+,
 #   Debian 12+, Fedora, Arch, openSUSE, RHEL 9+, Linux Mint 21).
 # - The daemon links a pinned Tesseract 5.5.3 built on this runner (OpenMP
-#   on, no -march=native, no libcurl, no libarchive, SONAME
-#   libtesseract.so.5). Leptonica stays Ubuntu 22.04's 1.82. The koverwatch
+#   off, no -march=native, no libcurl, no libarchive, no TIFF, SONAME
+#   libtesseract.so.5). Leptonica is our PNG-and-zlib build of 1.82.0, so
+#   the OCR closure does not ship libtiff or JBIG-KIT. The koverwatch
 #   model is still trained with the distro Tesseract 4.1.1 tools.
 # - tesseract/leptonica sonames are fragmented across distros (Ubuntu ships
 #   liblept.so.5, Arch libleptonica.so.6), so the OCR library closure is
@@ -57,6 +58,10 @@ concurrency:
 
 env:
   STAGE: scuffed-stat-tracker-linux-x86_64
+  # Pinned cargo-about binary (x86_64-unknown-linux-musl). fetch-cargo-about.sh
+  # checks this sha256 before generating rust/THIRD-PARTY-LICENSES.
+  CARGO_ABOUT_VERSION: "0.9.3"
+  CARGO_ABOUT_SHA256: "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"
 
 jobs:
   build-daemon:
@@ -91,6 +96,7 @@ jobs:
             libwayland-dev libxkbcommon-dev \
             libegl-dev libgbm-dev \
             tesseract-ocr tesseract-ocr-eng libleptonica-dev libtiff-dev \
+            libpng-dev zlib1g-dev \
             build-essential cmake \
             libevdev-dev libudev-dev \
             fontconfig unzip \
@@ -103,7 +109,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.TESSERACT_PREFIX }}
-          key: tesseract-5.5.3-lept182-ubuntu2204-openmp-soname5-${{ hashFiles('crates/stat-tracker/dist/build-tesseract.sh') }}
+          key: tesseract-5.5.3-lept182-png-noopenmp-soname5-${{ hashFiles('crates/stat-tracker/dist/build-tesseract.sh', 'crates/stat-tracker/dist/build-leptonica.sh') }}
 
       - name: Build pinned Tesseract 5.5.3
         run: |
@@ -155,9 +161,15 @@ jobs:
           # That variable is not written to GITHUB_ENV. Shared script also
           # bundles/stamps for the GUI job (libxdo). OpenSSL is denied.
           # Never land libcrypto/libssl on a RUNPATH.
+          : > out/ocr-sources.tsv
           LD_LIBRARY_PATH="${TESSERACT_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+            BUNDLE_SOURCE_LIST="${PWD}/out/ocr-sources.tsv" \
             bash crates/stat-tracker/dist/bundle-native-libs.sh \
             out/bin/scuffed-stat-tracker out/lib/scuffed-stat-tracker/ocr
+          bash crates/stat-tracker/dist/check-no-gpl-libs.sh \
+            out/lib/scuffed-stat-tracker/ocr --require ocr
+          bash crates/stat-tracker/dist/record-bundled-manifest.sh \
+            out/ocr-sources.tsv out/native-manifest-ocr.tsv
           if find out/lib \( -name 'libcrypto.so*' -o -name 'libssl.so*' -o -name 'libcurl.so*' -o -name 'libarchive.so*' \) | grep -q .; then
             echo "refusing to ship OpenSSL, libcurl, or libarchive in the daemon bundle" >&2
             find out/lib \( -name 'libcrypto.so*' -o -name 'libssl.so*' -o -name 'libcurl.so*' -o -name 'libarchive.so*' \)
@@ -226,6 +238,10 @@ jobs:
           echo "${out}" | grep -qx "scuffed-stat-tracker ${SST_RELEASE_VERSION}" \
             || { echo "version mismatch: got '${out}', want scuffed-stat-tracker ${SST_RELEASE_VERSION}" >&2; exit 1; }
           echo "daemon runs with bundled OCR libs only"
+          if ldd ./out/bin/scuffed-stat-tracker | grep -E 'libjbig|libgomp'; then
+            echo "daemon still loads libjbig or libgomp" >&2
+            exit 1
+          fi
           ldd ./out/bin/scuffed-stat-tracker | grep -iE 'tesseract|lept' || true
           tess_line="$(ldd ./out/bin/scuffed-stat-tracker | awk '/libtesseract\.so/ {print}')"
           echo "libtesseract: ${tess_line}"
@@ -334,9 +350,15 @@ jobs:
           xdo="$(ldd out/bin/stat-tracker-gui | awk '/libxdo/ {print $3}')"
           [ -n "${xdo}" ] || { echo "libxdo not found in GUI deps" >&2; exit 1; }
           cp -n "${xdo}" out/lib/scuffed-stat-tracker/gui/
-          bash crates/stat-tracker/dist/bundle-native-libs.sh \
+          printf '%s\t%s\n' "$(basename "${xdo}")" "${xdo}" > out/gui-sources.tsv
+          BUNDLE_SOURCE_LIST="${PWD}/out/gui-sources.tsv" \
+            bash crates/stat-tracker/dist/bundle-native-libs.sh \
             "out/lib/scuffed-stat-tracker/gui/$(basename "${xdo}")" \
             out/lib/scuffed-stat-tracker/gui '^libX|^libxcb'
+          bash crates/stat-tracker/dist/check-no-gpl-libs.sh \
+            out/lib/scuffed-stat-tracker/gui --require gui
+          bash crates/stat-tracker/dist/record-bundled-manifest.sh \
+            out/gui-sources.tsv out/native-manifest-gui.tsv
           if find out/lib -name 'libcrypto.so*' -o -name 'libssl.so*' | grep -q .; then
             echo "refusing to ship OpenSSL in the GUI bundle" >&2
             find out/lib -name 'libcrypto.so*' -o -name 'libssl.so*'
@@ -384,6 +406,12 @@ jobs:
           ./out/bin/stat-tracker-gui --build-id | grep -Eqx '[0-9a-f]{64}' \
             || { echo "stat-tracker-gui --build-id did not print a build id" >&2; exit 1; }
 
+      - name: Rust third-party notices (cargo-about 0.9.3)
+        run: |
+          set -euo pipefail
+          bash crates/stat-tracker/dist/generate-rust-notices.sh \
+            out/third-party-rust/THIRD-PARTY-LICENSES
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gui
@@ -430,7 +458,7 @@ jobs:
           set -euo pipefail
           for t in test-packaging test-uninstall-paths test-desktop-entry \
                    test-systemd-unit test-release-notes test-stage-assets \
-                   test-tag-version; do
+                   test-tag-version test-licenses; do
             echo "::group::${t}.sh"
             echo "running ${t}.sh"
             rc=0
@@ -463,6 +491,39 @@ jobs:
             find "${STAGE}/lib" \( -name 'libcrypto.so*' -o -name 'libssl.so*' \)
             exit 1
           fi
+          if find "${STAGE}/lib" \( -name 'libjbig*' -o -name 'libgomp*' \) | grep -q .; then
+            echo "refusing to ship libjbig or libgomp in the release tarball" >&2
+            find "${STAGE}/lib" \( -name 'libjbig*' -o -name 'libgomp*' \)
+            exit 1
+          fi
+          [[ -d "${STAGE}/lib/scuffed-stat-tracker/ocr" ]] || {
+            echo "tarball is missing the OCR library directory" >&2
+            exit 1
+          }
+          [[ -d "${STAGE}/lib/scuffed-stat-tracker/gui" ]] || {
+            echo "tarball is missing the GUI library directory" >&2
+            exit 1
+          }
+          bash crates/stat-tracker/dist/check-no-gpl-libs.sh \
+            "${STAGE}/lib/scuffed-stat-tracker/ocr" --require ocr
+          bash crates/stat-tracker/dist/check-no-gpl-libs.sh \
+            "${STAGE}/lib/scuffed-stat-tracker/gui" --require gui
+          [[ -s daemon/native-manifest-ocr.tsv && -s gui/native-manifest-gui.tsv ]] || {
+            echo "bundle manifest is missing" >&2
+            exit 1
+          }
+          [[ -s gui/third-party-rust/THIRD-PARTY-LICENSES ]] || {
+            echo "cargo-about notices are missing from the GUI artifact" >&2
+            exit 1
+          }
+          {
+            head -n 1 daemon/native-manifest-ocr.tsv
+            tail -n +2 daemon/native-manifest-ocr.tsv
+            tail -n +2 gui/native-manifest-gui.tsv
+          } > native-manifest.tsv
+          SST_RUST_NOTICES_FILE="${PWD}/gui/third-party-rust/THIRD-PARTY-LICENSES" \
+            SST_NATIVE_MANIFEST="${PWD}/native-manifest.tsv" \
+            bash crates/stat-tracker/dist/stage-licenses.sh "${STAGE}"
           # Digit templates are include_bytes! in the daemon. install.sh does
           # not install assets/shadow-digits, so they stay out of the tarball.
           bash crates/stat-tracker/dist/stage-release-assets.sh "${STAGE}/assets"

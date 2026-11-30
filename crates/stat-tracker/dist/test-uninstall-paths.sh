@@ -50,7 +50,9 @@ chmod +x "$FAKE_CTL"
 
 stage_pkg() {
     local pkg="$1"
-    mkdir -p "$pkg/bin" "$pkg/assets" "$pkg/lib/scuffed-stat-tracker/ocr"
+    mkdir -p "$pkg/bin" "$pkg/assets" "$pkg/lib/scuffed-stat-tracker/ocr" \
+        "$pkg/share/licenses/scuffed-stat-tracker"
+    printf 'license-fixture\n' > "$pkg/share/licenses/scuffed-stat-tracker/NOTICE.txt"
     printf '%s\n' '#!/bin/sh' 'echo scuffed-stat-tracker 0.0.0-test' > "$pkg/bin/scuffed-stat-tracker"
     printf '%s\n' '#!/bin/sh' 'echo stat-tracker-gui' > "$pkg/bin/stat-tracker-gui"
     chmod +x "$pkg/bin/scuffed-stat-tracker" "$pkg/bin/stat-tracker-gui"
@@ -89,7 +91,7 @@ assert_manifest_matches_list() {
                 covered=1
                 break
             fi
-            if [[ "$cat" == "libdir" && "$line" == "$path"/* ]]; then
+            if [[ "$cat" == "libdir" || "$cat" == "licenses" ]] && [[ "$line" == "$path"/* ]]; then
                 covered=1
                 break
             fi
@@ -142,6 +144,7 @@ assert_removed_install() {
     [[ ! -e "$prefix/bin/stat-tracker-gui" ]] || fail "GUI binary survived"
     [[ ! -e "$prefix/bin/scuffed-stat-tracker-uninstall" ]] || fail "uninstaller survived"
     [[ ! -e "$prefix/lib/scuffed-stat-tracker" ]] || fail "library directory survived"
+    [[ ! -e "$prefix/share/licenses/scuffed-stat-tracker/NOTICE.txt" ]] || fail "license file survived"
     [[ ! -e "$home/.local/share/applications/scuffed-stat-tracker.desktop" ]] || fail "desktop entry survived"
     [[ ! -e "$home/.config/systemd/user/scuffed-stat-tracker.service" ]] || fail "systemd unit survived"
     [[ ! -e "$home/.config/systemd/user/scuffed-stat-tracker-session.service" ]] || fail "session unit survived"

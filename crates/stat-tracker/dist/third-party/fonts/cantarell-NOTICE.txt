@@ -1,0 +1,15 @@
+Cantarell Regular, version 0.05 (2011). Embedded in the GUI by sctk-adwaita
+0.10.1 (include_bytes of Cantarell-Regular.ttf). The crate's own package
+license is MIT. This file is the font.
+
+Name-table copyright lines:
+Copyright (c) 2009-2011, Understanding Limited (dave@understandinglimited.com),
+Copyright (c) 2010-2011, Jakub Steiner (jimmac@gmail.com).
+
+The name table says this font software is licensed under the SIL Open Font
+License, Version 1.1. Designer name in the font: Dave Crossland. Reserved
+font name: Cantarell.
+
+The OFL-1.1 text is OFL-1.1.txt in this directory. It is the SIL license
+body only. It is not a claim that any other font in this directory is under
+that license.

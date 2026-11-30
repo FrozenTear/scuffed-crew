@@ -1,0 +1,95 @@
+# cargo-about 0.9.3 config for the stat tracker release tarball.
+# Crate-specific tables stay last.
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "0BSD",
+    "MIT-0",
+    "BUSL-1.1",
+    "OpenSSL",
+]
+targets = ["x86_64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+workarounds = ["ring", "rustls", "chrono", "gtk", "prost", "unicode-ident"]
+
+# object_store metadata says MIT/Apache-2.0. The crate ships Apache-2.0
+# and a NOTICE. Elect Apache-2.0 so the tool does not drop the NOTICE by
+# picking MIT. The NOTICE file is copied beside the generated listing.
+[object_store.clarify]
+license = "Apache-2.0"
+
+[[object_store.clarify.files]]
+path = "LICENSE.txt"
+checksum = "240b8a39fdfd2bd3b3539c02e34466334884fc84b056b57f06e9da35323ecd97"
+
+# Apache-2.0 OR GPL-2.0-only. Elect Apache-2.0.
+[self_cell.clarify]
+license = "Apache-2.0"
+
+[[self_cell.clarify.files]]
+path = "LICENSE-APACHE"
+checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+
+# license-file only, no SPDX id. Same LICENSE bytes in all six 3.2.3 crates.
+[surrealdb.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb.clarify.files]]
+path = "LICENSE"
+checksum = "98a94ac615f88370865016487b436fa404560910bd329794ed7502277a94b805"
+
+[surrealdb-core.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb-core.clarify.files]]
+path = "LICENSE"
+checksum = "98a94ac615f88370865016487b436fa404560910bd329794ed7502277a94b805"
+
+[surrealdb-types.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb-types.clarify.files]]
+path = "LICENSE"
+checksum = "98a94ac615f88370865016487b436fa404560910bd329794ed7502277a94b805"
+
+[surrealdb-strand.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb-strand.clarify.files]]
+path = "LICENSE"
+checksum = "98a94ac615f88370865016487b436fa404560910bd329794ed7502277a94b805"
+
+[surrealdb-collections.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb-collections.clarify.files]]
+path = "LICENSE"
+checksum = "98a94ac615f88370865016487b436fa404560910bd329794ed7502277a94b805"
+
+[surrealdb-types-derive.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb-types-derive.clarify.files]]
+path = "LICENSE"
+checksum = "98a94ac615f88370865016487b436fa404560910bd329794ed7502277a94b805"
+
+[surrealdb-protocol.clarify]
+license = "BUSL-1.1"
+
+[[surrealdb-protocol.clarify.files]]
+path = "LICENSE"
+checksum = "ace8dd034851d648d4104b7d20ab7bbf3d9666aa4e665e9fc5b865f4433aca13"

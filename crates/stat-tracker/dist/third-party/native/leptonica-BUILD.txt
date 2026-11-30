@@ -1,0 +1,14 @@
+Leptonica 1.82.0, built in CI from the upstream release tarball.
+sha256 155302ee914668c27b6fe3ca9ff2da63b245f6d62f3061c8f27563774b8ae2d6
+(same bytes from leptonica.org and from the GitHub release).
+License: BSD-2-Clause. Text: leptonica-1.82.0-license.txt (upstream
+leptonica-license.txt).
+
+Configure:
+  --disable-static --disable-programs
+  --with-zlib --with-libpng
+  --without-jpeg --without-giflib --without-libtiff
+  --without-libwebp --without-libwebpmux --without-libopenjpeg
+
+SONAME liblept.so.5. This build's NEEDED list is libpng16, libz, libm and
+libc. It does not link libtiff or JBIG-KIT (libjbig).

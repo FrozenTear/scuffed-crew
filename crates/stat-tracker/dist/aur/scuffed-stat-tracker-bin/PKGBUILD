@@ -1,0 +1,88 @@
+# Maintainer: Soot
+# In-repo template for the AUR package. This draft does not push it to the AUR.
+# pkgrel 2 is the license field and the license files. sha256sums are still
+# the published 0.6.1 tarball, which has no share/licenses directory. Replace
+# the checksums when a release that contains that directory exists.
+# Packaged by Scuffed QA. Installs the prebuilt release tarball as is (no compile).
+
+pkgname=scuffed-stat-tracker-bin
+_tag=stat-tracker-v0.6.1
+pkgver=0.6.1
+pkgrel=2
+pkgdesc="Overwatch personal stats tracker for Scuffed Crew (capture daemon and desktop app)"
+arch=('x86_64')
+url="https://github.com/FrozenTear/scuffed-crew"
+license=('(MIT OR Apache-2.0) AND BUSL-1.1 AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND MPL-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND Unicode-3.0 AND Unicode-DFS-2016 AND CDLA-Permissive-2.0 AND OFL-1.1 AND libpng-2.0 AND BSL-1.0 AND CC0-1.0 AND Unlicense AND 0BSD AND MIT-0 AND OpenSSL')
+depends=('glibc' 'libgcc' 'libstdc++' 'zlib' 'bash' 'openssl-3' 'mesa' 'wayland' 'gtk3' 'glib2' 'gdk-pixbuf2'
+         'libx11' 'libxtst' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'xdg-desktop-portal')
+optdepends=(
+  'wl-clipboard: Copy buttons on Wayland'
+  'xclip: Copy buttons on X11'
+  'libayatana-appindicator: tray icon'
+  'xdg-desktop-portal-kde: screen capture on KDE Wayland'
+  'xdg-desktop-portal-gnome: screen capture on niri and GNOME'
+)
+provides=('scuffed-stat-tracker')
+conflicts=('scuffed-stat-tracker')
+options=('!strip' '!debug')
+install=scuffed-stat-tracker.install
+source=("scuffed-stat-tracker-seed-tessdata"
+        "LICENSE-MIT::https://raw.githubusercontent.com/FrozenTear/scuffed-crew/${_tag}/LICENSE-MIT"
+        "LICENSE-APACHE::https://raw.githubusercontent.com/FrozenTear/scuffed-crew/${_tag}/LICENSE-APACHE")
+source_x86_64=("scuffed-stat-tracker-${pkgver}.tar.gz::${url}/releases/download/${_tag}/scuffed-stat-tracker-linux-${CARCH}.tar.gz")
+sha256sums=('976824c0c583ba2066d72eb1d5215961e7066cfc61dd7e09b700a6b446c49c15'
+            'f06096d72781572a2e19344e81d3a235f99b495480d2f2f8b3be703bb286dfef'
+            'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30')
+sha256sums_x86_64=('685267eb665b6f580f08695dc777b9f834856882312feec3ce6734de401b9ada')
+
+package() {
+  cd "${srcdir}/scuffed-stat-tracker-linux-${CARCH}"
+
+  # Binaries. Their RUNPATH is $ORIGIN/../lib/scuffed-stat-tracker/{ocr,gui},
+  # so the bundled libs must sit at /usr/lib/scuffed-stat-tracker.
+  install -Dm755 bin/scuffed-stat-tracker "${pkgdir}/usr/bin/scuffed-stat-tracker"
+  install -Dm755 bin/stat-tracker-gui     "${pkgdir}/usr/bin/stat-tracker-gui"
+
+  # Bundled Tesseract and its libs (ocr/), plus libxdo for the app (gui/).
+  local f
+  for f in lib/scuffed-stat-tracker/ocr/* lib/scuffed-stat-tracker/gui/*; do
+    install -Dm755 "$f" "${pkgdir}/usr/${f}"
+  done
+
+  # Helpers the units and the app read.
+  install -Dm755 import-session-env.sh "${pkgdir}/usr/lib/scuffed-stat-tracker/import-session-env.sh"
+  install -Dm644 install-paths.sh      "${pkgdir}/usr/lib/scuffed-stat-tracker/install-paths.sh"
+  install -Dm755 "${srcdir}/scuffed-stat-tracker-seed-tessdata" \
+    "${pkgdir}/usr/lib/scuffed-stat-tracker/seed-tessdata"
+
+  # OCR models. The tracker only uses koverwatch from
+  # ~/.local/share/scuffed-stat-tracker/tessdata, so the service copies
+  # them there on start (seed-tessdata) when they are missing or old.
+  install -Dm644 tessdata/eng.traineddata        "${pkgdir}/usr/share/scuffed-stat-tracker/tessdata/eng.traineddata"
+  install -Dm644 tessdata/koverwatch.traineddata "${pkgdir}/usr/share/scuffed-stat-tracker/tessdata/koverwatch.traineddata"
+
+  # systemd user units with absolute /usr paths. Not enabled by the package.
+  sed -e 's|^ExecStart=.*|ExecStart=/usr/bin/scuffed-stat-tracker|' \
+      -e '/^\[Service\]/a ExecStartPre=+/usr/lib/scuffed-stat-tracker/seed-tessdata' \
+      assets/scuffed-stat-tracker.service > scuffed-stat-tracker.service
+  sed -e 's|^ExecStart=.*|ExecStart=/usr/lib/scuffed-stat-tracker/import-session-env.sh|' \
+      assets/scuffed-stat-tracker-session.service > scuffed-stat-tracker-session.service
+  install -Dm644 scuffed-stat-tracker.service         "${pkgdir}/usr/lib/systemd/user/scuffed-stat-tracker.service"
+  install -Dm644 scuffed-stat-tracker-session.service "${pkgdir}/usr/lib/systemd/user/scuffed-stat-tracker-session.service"
+
+  # Menu entry with absolute paths.
+  sed -e 's|^Exec=.*|Exec=/usr/bin/stat-tracker-gui|' \
+      -e 's|^TryExec=.*|TryExec=/usr/bin/stat-tracker-gui|' \
+      assets/scuffed-stat-tracker.desktop > scuffed-stat-tracker.desktop
+  install -Dm644 scuffed-stat-tracker.desktop "${pkgdir}/usr/share/applications/scuffed-stat-tracker.desktop"
+
+  install -Dm644 VERSION "${pkgdir}/usr/share/scuffed-stat-tracker/VERSION"
+  # Third-party license texts from the tarball, plus our MIT and Apache texts.
+  if [[ ! -d share/licenses/scuffed-stat-tracker ]]; then
+    echo "tarball has no share/licenses/scuffed-stat-tracker" >&2
+    exit 1
+  fi
+  mkdir -p "${pkgdir}/usr/share/licenses/${pkgname}"
+  cp -a share/licenses/scuffed-stat-tracker/. "${pkgdir}/usr/share/licenses/${pkgname}/"
+  install -Dm644 "${srcdir}/LICENSE-MIT" "${srcdir}/LICENSE-APACHE" -t "${pkgdir}/usr/share/licenses/${pkgname}/"
+}
