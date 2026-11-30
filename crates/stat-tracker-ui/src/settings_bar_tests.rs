@@ -845,34 +845,6 @@ fn every_bar_button_shows_its_focus_ring() {
 
 // ---- After restart on every row with a waiting change (R4 of the #921 QA) ----
 
-/// The texts of `view`, laid out at 1280 px.
-fn texts_of(view: Element<'_, Message>) -> Vec<String> {
-    use iced::advanced::widget::{Id, Operation, Tree};
-    struct Texts(Vec<String>);
-    impl Operation<()> for Texts {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
-            operate(self);
-        }
-        fn text(&mut self, _id: Option<&Id>, _bounds: iced::Rectangle, text: &str) {
-            self.0.push(text.to_string());
-        }
-    }
-    let renderer = crate::chrome::headless();
-    let mut view = view;
-    let mut tree = Tree::new(&view);
-    let limits =
-        iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 4000.0));
-    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
-    let mut texts = Texts(Vec::new());
-    view.as_widget_mut().operate(
-        &mut tree,
-        iced::advanced::Layout::new(&node),
-        &renderer,
-        &mut texts,
-    );
-    texts.0
-}
-
 /// The title just before each After restart tag in `texts`.
 fn tagged_rows(texts: &[String]) -> Vec<String> {
     texts
@@ -886,14 +858,14 @@ fn tagged_rows(texts: &[String]) -> Vec<String> {
 fn watch_timings_and_debug_images_rows_tag_while_their_change_waits() {
     let (_dir, mut app) = live_app();
     let service = |app: &TrackerApp| {
-        tagged_rows(&texts_of(crate::settings_cards::tracker_service(
-            app, false,
-        )))
+        tagged_rows(&crate::chrome::texts_of(
+            crate::settings_cards::tracker_service(app, false),
+        ))
     };
     let trouble = |app: &TrackerApp| {
-        tagged_rows(&texts_of(crate::settings_cards::troubleshooting(
-            app, false,
-        )))
+        tagged_rows(&crate::chrome::texts_of(
+            crate::settings_cards::troubleshooting(app, false),
+        ))
     };
     assert!(service(&app).is_empty(), "{:?}", service(&app));
     assert!(trouble(&app).is_empty(), "{:?}", trouble(&app));
