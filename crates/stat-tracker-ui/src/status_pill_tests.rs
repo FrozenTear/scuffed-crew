@@ -615,6 +615,19 @@ fn the_settings_bar_restart_asks_first_mid_game() {
 }
 
 #[test]
+fn classic_settings_hides_the_process_id() {
+    let (_dir, mut app) = live();
+    app.daemon.pid = Some(4242);
+    let texts = crate::chrome::texts_of(crate::settings::service_body(&app, false));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("process") || t.contains("4242")),
+        "{texts:?}"
+    );
+}
+
+#[test]
 fn classic_settings_start_does_not_ask_mid_game() {
     let (_dir, mut app) = mid_game_live();
     click_label(

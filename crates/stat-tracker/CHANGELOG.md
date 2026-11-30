@@ -17,6 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
+- Settings no longer shows the tracker process id next to the tracker status, in the default layout or the classic sidebar. In the default layout it is under Troubleshooting, only while the tracker is running, and the line says it is only needed if someone helping you asks for it. The classic sidebar has no Troubleshooting section, so the id is no longer shown there. Share stat pictures and Report pictures stay visible but cannot be turned on, because this build does not read them yet. If one is already on, its switch still turns it off (#986).
 - Needs a look on Overview and Seasons counts each game once, under one reason, so the parts add up to the total and both tabs show the same number of games missing only a map (#985).
 - The Now badge in the Seasons table is easier to read (#984).
 - Release builds ship one checked reading model. The file's checksum is pinned in the repo, and a release whose download does not match that checksum does not publish (#946).

@@ -1140,7 +1140,8 @@ fn daemon_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     settings_card("Tracker service", body.into())
 }
 
-/// Status, pid and the start, stop and login buttons.
+/// Status and the start, stop and login buttons. The process id is on
+/// the 0.6 Troubleshooting row, not here.
 pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let d = &app.daemon;
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
@@ -1178,22 +1179,10 @@ pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message>
     }
 
     let mut body = column![
-        row![
-            text(d.status_label())
-                .size(SIZE_BODY)
-                .font(FONT_SEMIBOLD)
-                .color(if d.running() { theme::OK } else { TEXT_2 }),
-            space().width(Fill),
-            text(if let Some(pid) = d.pid {
-                format!("process {pid}")
-            } else {
-                String::new()
-            })
-            .size(SIZE_META)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-        ]
-        .align_y(Alignment::Center),
+        text(d.status_label())
+            .size(SIZE_BODY)
+            .font(FONT_SEMIBOLD)
+            .color(if d.running() { theme::OK } else { TEXT_2 }),
         text(if d.service_installed {
             if d.autostart {
                 "Starts with this computer"
