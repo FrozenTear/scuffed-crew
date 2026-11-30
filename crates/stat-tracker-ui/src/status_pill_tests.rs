@@ -335,8 +335,13 @@ fn tab_enter_enter_in_a_games_edit_field_keeps_the_correction() {
             task.units() > 0,
             "{name}: leaving a focused field returns the unfocus task"
         );
-        form.as_widget_mut()
-            .operate(&mut tree, Layout::new(&node), &renderer, &mut UnfocusAll);
+        run_focus_task(task, &mut form, &mut tree, Layout::new(&node), &renderer);
+        assert!(
+            focus_count(&mut form, &mut tree, Layout::new(&node), &renderer)
+                .focused
+                .is_none(),
+            "{name}: F19: the caret leaves, it does not move to the next field"
+        );
         assert!(
             !app.pill.focused,
             "{name}: that Tab does not land on the pill"
@@ -456,8 +461,13 @@ fn tab_follows_real_focus_on_every_screen() {
     }));
     assert!(task.units() > 0, "M3");
     assert!(!app.pill.focused);
-    form.as_widget_mut()
-        .operate(&mut tree, layout, &renderer, &mut UnfocusAll);
+    run_focus_task(task, &mut form, &mut tree, layout, &renderer);
+    assert!(
+        focus_count(&mut form, &mut tree, layout, &renderer)
+            .focused
+            .is_none(),
+        "F19: the caret leaves"
+    );
     // Focus the field again, the way a click in it does, with no Press.
     form.as_widget_mut().operate(
         &mut tree,
@@ -727,6 +737,39 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
             id: iced::widget::Id::new("settings-session-window"),
         },
     );
+    let viewport = Rectangle::new(Point::ORIGIN, size);
+    let mut typed = Vec::new();
+    let mut shell = Shell::new(&mut typed);
+    let event = Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: IcedKey::Character("1".into()),
+        modified_key: IcedKey::Character("1".into()),
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: Some("1".into()),
+        repeat: false,
+    });
+    field.as_widget_mut().update(
+        &mut tree,
+        &event,
+        Layout::new(&node),
+        Cursor::Unavailable,
+        &renderer,
+        &mut clipboard::Null,
+        &mut shell,
+        &viewport,
+    );
+    assert!(shell.is_event_captured(), "the field took the typed 1");
+    assert!(!typed.is_empty(), "typing produced a message");
+    for message in typed {
+        let _ = app.update(message);
+    }
+    assert_eq!(
+        app.settings.session_window_secs, "901",
+        "the typed digit is in the draft"
+    );
     let count = focus_count(&mut field, &mut tree, Layout::new(&node), &renderer);
     assert!(count.focused.is_some());
     let task = app.update(Message::Pill(Msg::TabFocus {
@@ -738,10 +781,13 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
         "M3: a Settings field is left, not landed on"
     );
     assert!(!app.pill.focused);
-    field
-        .as_widget_mut()
-        .operate(&mut tree, Layout::new(&node), &renderer, &mut UnfocusAll);
-    let viewport = Rectangle::new(Point::ORIGIN, size);
+    run_focus_task(task, &mut field, &mut tree, Layout::new(&node), &renderer);
+    assert!(
+        focus_count(&mut field, &mut tree, Layout::new(&node), &renderer)
+            .focused
+            .is_none(),
+        "F19: the Settings caret leaves"
+    );
     for _ in 0..2 {
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
@@ -783,7 +829,10 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
     }
     assert_eq!(app.pill.in_flight, None);
     assert_eq!(app.pill.menu, None);
-    assert_eq!(app.settings.session_window_secs, "90");
+    assert_eq!(
+        app.settings.session_window_secs, "901",
+        "Enter after the caret left did not commit or drop the typed digit"
+    );
 
     let game = app
         .games
@@ -820,9 +869,13 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
     }));
     assert!(task.units() > 0);
     assert!(!app.pill.focused);
-    search
-        .as_widget_mut()
-        .operate(&mut tree, Layout::new(&node), &renderer, &mut UnfocusAll);
+    run_focus_task(task, &mut search, &mut tree, Layout::new(&node), &renderer);
+    assert!(
+        focus_count(&mut search, &mut tree, Layout::new(&node), &renderer)
+            .focused
+            .is_none(),
+        "F19: the search caret leaves"
+    );
     app.expanded = Some(NORMAL.into());
     app.editing = false;
     app.games_tab.picker = Some(picker);
@@ -879,20 +932,37 @@ fn an_empty_menu_mark_keeps_the_tooltip() {
     );
 }
 
-struct UnfocusAll;
-
-impl iced::advanced::widget::Operation for UnfocusAll {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
-        operate(self);
-    }
-
-    fn focusable(
-        &mut self,
-        _id: Option<&iced::widget::Id>,
-        _bounds: iced::Rectangle,
-        state: &mut dyn iced::advanced::widget::operation::Focusable,
-    ) {
-        state.unfocus();
+/// Run a focus task the way the window loop does: operate, then follow a
+/// chained operation. `UnfocusAll` is not a stand-in for this.
+fn run_focus_task<'a>(
+    task: iced::Task<Message>,
+    element: &mut iced::Element<'a, Message>,
+    tree: &mut iced::advanced::widget::Tree,
+    layout: iced::advanced::Layout<'_>,
+    renderer: &iced::Renderer,
+) {
+    use iced::advanced::widget::operation::Outcome;
+    use iced::futures::StreamExt;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        panic!("the focus task was empty");
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let action = runtime.block_on(stream.next()).expect("no action");
+    let mut operation = match action {
+        iced_runtime::Action::Widget(operation) => operation,
+        _ => panic!("the focus task did not ask the tree"),
+    };
+    for _ in 0..4 {
+        element
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation.as_mut());
+        match operation.finish() {
+            Outcome::Chain(next) => operation = next,
+            _ => break,
+        }
     }
 }
 

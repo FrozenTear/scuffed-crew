@@ -12,7 +12,6 @@ use crate::app::Message;
 fn tab_enter_enter_on_an_open_row_does_not_restart_or_delete() {
     use crate::fixtures_games::NORMAL;
     use crate::games_rows::Focus;
-    use iced::advanced::widget::operation::focusable::Count;
 
     let (_dir, mut app) = games();
     app.daemon.pid = Some(4242);
@@ -20,17 +19,8 @@ fn tab_enter_enter_on_an_open_row_does_not_restart_or_delete() {
     assert!(crate::games_panel::listens(&app));
     assert!(!app.editing);
     let task = app.update(Message::Pill(Msg::Key(Key::Tab)));
-    assert!(task.units() > 0, "N1: Tab asks for the focus count");
+    assert_eq!(task.units(), 0, "the row takes Tab before the focus count");
     assert!(!app.pill.focused);
-    let seq = app.pill.tab_seq;
-    let task = app.update(Message::Pill(Msg::TabFocus {
-        count: Count {
-            focused: None,
-            total: 0,
-        },
-        seq,
-    }));
-    assert_eq!(task.units(), 0);
     assert_eq!(app.games_tab.focus, Focus::DeleteButton);
     assert!(!app.pill.focused && !owns_keys(&app));
     let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
@@ -126,31 +116,245 @@ fn tab_asks_for_a_count_and_other_keys_do_not() {
     assert!(app.pill.focused, "N13");
 }
 
-/// A second Tab before the count returns does not land as well. A press
-/// cancels the count already in flight.
+/// Two Tabs in one batch, before the count returns, land and then leave.
+/// A press cancels the count already in flight, and the next Tab starts
+/// a new one (F10).
 #[test]
-fn a_second_tab_while_the_count_is_pending_is_dropped() {
+fn two_tabs_in_one_batch_land_and_then_leave() {
     use iced::advanced::widget::operation::focusable::Count;
     let (_dir, mut app) = live();
+    app.daemon.pid = Some(4242);
     let first = app.update(Message::Pill(Msg::Key(Key::Tab)));
     assert!(first.units() > 0 && app.pill.tab_wait);
     let second = app.update(Message::Pill(Msg::Key(Key::Tab)));
     assert_eq!(second.units(), 0);
+    assert_eq!(app.pill.tab_more, 1);
     let seq = app.pill.tab_seq;
-    let _ = app.update(Message::Pill(Msg::TabFocus {
+    let task = app.update(Message::Pill(Msg::TabFocus {
         count: Count::default(),
         seq,
     }));
-    assert!(app.pill.focused);
+    assert_eq!(task.units(), 0);
+    assert!(!app.pill.focused, "two Tabs land and then leave");
     assert!(!app.pill.tab_wait);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
+    assert_eq!(app.pill.in_flight, None);
+    assert_eq!(app.pill.menu, None);
 
     let (_dir, mut app) = live();
     let _ = app.update(Message::Pill(Msg::Key(Key::Tab)));
     let seq = app.pill.tab_seq;
     send(&mut app, Msg::Press);
+    assert!(!app.pill.tab_wait, "F10: a press clears the pending count");
     let _ = app.update(Message::Pill(Msg::TabFocus {
         count: Count::default(),
         seq,
     }));
     assert!(!app.pill.focused, "a press cancels the pending count");
+    let next = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(next.units() > 0, "F10: the next Tab starts a new count");
+    assert!(app.pill.tab_wait);
+}
+
+/// Tab and Enter in one batch, before any focus count returns. The row
+/// has already moved its ring, so Enter does not restart the tracker and
+/// does not delete the game.
+#[test]
+fn tab_and_enter_in_one_batch_follow_the_row() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_rows::Focus;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    let tab = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert_eq!(tab.units(), 0);
+    assert_eq!(app.games_tab.focus, Focus::DeleteButton);
+    row_enter(&mut app);
+    assert_eq!(app.games_tab.focus, Focus::Cancel);
+    assert_eq!(app.confirm_delete.as_deref(), Some(NORMAL));
+    assert_eq!(app.pill.in_flight, None);
+    assert!(!app.pill.focused);
+    assert!(app.games.iter().any(|g| g.session_id == NORMAL));
+    assert!(crate::commands::queued(&app.data_dir).is_empty());
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    app.games_tab.focus = Focus::DeleteButton;
+    let tab = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert_eq!(tab.units(), 0);
+    assert_eq!(app.games_tab.focus, Focus::None);
+    row_enter(&mut app);
+    assert_eq!(app.expanded, None);
+    assert_eq!(app.confirm_delete, None);
+    assert_eq!(app.pill.in_flight, None);
+    assert!(!app.pill.focused);
+    assert!(app.games.iter().any(|g| g.session_id == NORMAL));
+    assert!(crate::commands::queued(&app.data_dir).is_empty());
+}
+
+/// Set map is open and the search box has no caret. One Tab does not
+/// land on the status button, so Enter picks the highlighted name (F3).
+#[test]
+fn tab_with_the_picker_open_and_no_caret_picks_instead_of_restarting() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_picker::{Field, Picker};
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    app.games_tab.picker = Some(Picker {
+        sid: NORMAL.into(),
+        field: Field::Map,
+        query: "Ilios".into(),
+        picked: None,
+        active: 0,
+        top: 0,
+    });
+    let task = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(
+        task.units() > 0,
+        "F3: the search box might have the caret, so Tab counts"
+    );
+    assert!(!app.pill.focused);
+    let seq = app.pill.tab_seq;
+    let task = app.update(Message::Pill(Msg::TabFocus {
+        count: Count {
+            focused: None,
+            total: 1,
+        },
+        seq,
+    }));
+    assert_eq!(task.units(), 0);
+    assert!(
+        !app.pill.focused,
+        "no caret and the picker is open, so the status button does not take Tab"
+    );
+    row_enter(&mut app);
+    row_enter(&mut app);
+    assert_eq!(
+        app.games_tab
+            .picker
+            .as_ref()
+            .and_then(|p| p.picked.as_deref()),
+        Some("Ilios")
+    );
+    assert_eq!(app.pill.in_flight, None);
+    assert_eq!(app.pill.menu, None);
+    assert!(app.games.iter().any(|g| g.session_id == NORMAL));
+}
+
+/// Edit is open, a value is typed, and no field has the caret. The first
+/// Tab lands. Without the editing check the row would swallow it (F2).
+#[test]
+fn tab_with_edit_open_and_no_caret_lands() {
+    use crate::fixtures_games::NORMAL;
+    use crate::model::EditField;
+    use iced::advanced::widget::operation::focusable::Count;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    let _ = app.update(Message::ToggleEdit);
+    let _ = app.update(Message::EditField(EditField::Elims, "72".into()));
+    assert!(app.editing);
+    let task = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert!(
+        task.units() > 0,
+        "F2: Edit open still asks for the focus count"
+    );
+    assert!(!app.pill.focused);
+    let seq = app.pill.tab_seq;
+    let _ = app.update(Message::Pill(Msg::TabFocus {
+        count: Count {
+            focused: None,
+            total: 4,
+        },
+        seq,
+    }));
+    assert!(
+        app.pill.focused,
+        "F2: no caret, so the status button takes Tab"
+    );
+    assert!(app.editing);
+    assert_eq!(app.edit.elims, "72");
+    row_enter(&mut app);
+    row_enter(&mut app);
+    assert_eq!(app.pill.in_flight, Some(crate::daemon::DaemonVerb::Restart));
+    assert!(app.editing);
+    assert_eq!(app.edit.elims, "72");
+}
+
+/// The Tab task's own answer is what lands. A count stamped with the
+/// wrong seq does nothing (F18).
+#[test]
+fn the_tab_tasks_own_answer_lands() {
+    let (_dir, mut app) = live();
+    let task = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    let message = message_from_tab_task(task);
+    let task = app.update(message);
+    assert!(app.pill.focused, "F18: the count's own seq lands");
+    assert_eq!(task.units(), 0);
+    assert!(!app.pill.tab_wait);
+}
+
+/// After a keyboard delete the ring sits on the next row. Tab does not
+/// land on the status button, and Enter opens that row.
+#[test]
+fn tab_after_a_keyboard_delete_opens_the_ringed_row() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_rows::Focus;
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    let _ = app.update(Message::Games(crate::games_table::Msg::Delete(
+        NORMAL.into(),
+    )));
+    let Focus::Row(sid) = app.games_tab.focus.clone() else {
+        panic!("delete left no row ring: {:?}", app.games_tab.focus);
+    };
+    assert!(app.expanded.is_none());
+    let task = app.update(Message::Pill(Msg::Key(Key::Tab)));
+    assert_eq!(task.units(), 0, "the row ring keeps Tab");
+    assert!(!app.pill.focused);
+    assert_eq!(app.games_tab.focus, Focus::Row(sid.clone()));
+    row_enter(&mut app);
+    assert_eq!(app.expanded.as_deref(), Some(sid.as_str()));
+    assert_eq!(app.pill.menu, None);
+    assert_eq!(app.pill.in_flight, None);
+}
+
+/// Enter the way the listeners see it. The status button's listener runs
+/// first. The Games listener runs only while it is subscribed.
+fn row_enter(app: &mut crate::app::TrackerApp) {
+    let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
+    if !owns_keys(app) && crate::games_panel::listens(app) {
+        let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
+    }
+}
+
+/// Finish the Tab task with no tree. The count is empty and the seq is
+/// the one the task captured.
+fn message_from_tab_task(task: iced::Task<Message>) -> Message {
+    use iced::futures::StreamExt;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        panic!("F18: Tab returned no task");
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let action = runtime.block_on(stream.next()).expect("F18: no action");
+    let operation = match action {
+        iced_runtime::Action::Widget(operation) => operation,
+        _ => panic!("F18: Tab did not ask the tree"),
+    };
+    let _ = operation.finish();
+    match runtime.block_on(stream.next()) {
+        Some(iced_runtime::Action::Output(message)) => message,
+        _ => panic!("F18: the count did not answer"),
+    }
 }

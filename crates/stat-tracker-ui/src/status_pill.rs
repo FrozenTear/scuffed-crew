@@ -13,15 +13,20 @@
 //! so the page keeps its scroll when either opens or closes.
 //!
 //! iced 0.14 buttons take no keyboard focus, so the pill keeps its own.
-//! Text fields do not take Tab. When one is focused, Tab only leaves that
-//! field. The next Tab lands on the pill when nothing else wants it, and
-//! Tab again leaves it. An open Games row that is not being edited wants
-//! that Tab for its own ring, so the pill does not take it. On the pill,
+//! Text fields do not take Tab. When one has the caret, the first Tab only
+//! leaves that field. The next Tab lands on the pill when nothing else
+//! wants it, and Tab again leaves it. An open Games row that is not being
+//! edited takes every Tab for its ring, Delete game then no ring and back,
+//! so that cycle never reaches the pill. With the edit form open and no
+//! caret, the first Tab does reach the pill. An open map or hero search
+//! keeps Tab as well: a caret is left, and with no caret the pill does
+//! not take it, so Enter still picks the highlighted name. A row ring
+//! left after a delete keeps Enter, which opens that row. On the pill,
 //! Space or Enter opens the menu (on the unreadable pill they open
 //! Settings, as a click does) and Down opens the menu in every state. In
 //! the menu, Up and Down move, Enter or Space chooses, Escape closes. A
-//! mouse or touch press, or choosing an item, drops the pill's focus and
-//! the Settings bar's ring so a Games row's keys work again.
+//! mouse or touch press drops the pill's focus and the Settings bar's
+//! ring. Choosing a menu item drops the pill's focus.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -52,9 +57,11 @@ pub struct PillState {
     pub failure: Option<Failure>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
-    /// A Tab is waiting for the focus count. A second Tab in that window
-    /// is dropped, so two counts cannot both land.
+    /// A Tab is waiting for the focus count.
     pub tab_wait: bool,
+    /// Tabs that arrived while `tab_wait` was set. Applied when the count
+    /// lands, so two Tabs in one batch land and then leave.
+    pub tab_more: u8,
     /// Bumped by a press so a count already in flight cannot land late.
     pub tab_seq: u8,
     /// The menu is open, with this item marked for the keyboard.
@@ -107,9 +114,11 @@ pub enum Msg {
     /// Settings bar's ring, and any Tab count still in flight.
     Press,
     /// The focus count for one Tab. `seq` drops a count a press already
-    /// cancelled. A focused field is left. An open Games row that is not
-    /// being edited takes the Tab for its own ring. Otherwise the pill
-    /// takes it.
+    /// cancelled. A focused field is left. With nothing focused, the pill
+    /// takes the Tab, unless a map or hero search is open or the Games
+    /// row wants the Tab. An open row takes its Tab when the key arrives,
+    /// before this count returns. Extra Tabs from the same batch run
+    /// after the count lands.
     TabFocus {
         count: iced::advanced::widget::operation::focusable::Count,
         seq: u8,
@@ -301,6 +310,7 @@ pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
         Msg::Press => {
             app.pill.focused = false;
             app.pill.tab_wait = false;
+            app.pill.tab_more = 0;
             app.pill.tab_seq = app.pill.tab_seq.wrapping_add(1);
             app.page_state.bar.focus = None;
             Task::none()
@@ -388,11 +398,19 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
         if key != Key::Tab {
             return Task::none();
         }
-        // One count at a time. A second Tab before it returns must not land too.
+        // The row does not need the count. Deciding here means a key in
+        // the same batch sees the ring move before it runs.
+        if row_takes_tab(app) {
+            return crate::games_table::update(app, crate::games_table::Msg::Tab);
+        }
+        // One count at a time. Further Tabs in this batch are applied
+        // when it lands, so two Tabs land and then leave.
         if app.pill.tab_wait {
+            app.pill.tab_more = app.pill.tab_more.saturating_add(1);
             return Task::none();
         }
         app.pill.tab_wait = true;
+        app.pill.tab_more = 0;
         return tab_count(app);
     }
     match key {
@@ -467,10 +485,11 @@ fn tab_count(app: &TrackerApp) -> Task<Message> {
         .map(move |count| Message::Pill(Msg::TabFocus { count, seq }))
 }
 
-/// One owner for this Tab. A focused field is left. An open Games row
-/// that is not being edited takes the ring (Delete game, or the next
-/// button on its strip). Otherwise the pill takes the Tab. A stale `seq`
-/// is a count a press already cancelled.
+/// One owner for this Tab. A focused field is left. An open search with
+/// no caret keeps the Tab, so Enter still picks a name. The Games row
+/// took its Tab when the key arrived, if it wanted it. Otherwise the pill takes
+/// the Tab, then any Tabs that were waiting. A stale `seq` is a count a
+/// press already cancelled.
 fn on_tab_focus(
     app: &mut TrackerApp,
     count: iced::advanced::widget::operation::focusable::Count,
@@ -480,31 +499,39 @@ fn on_tab_focus(
         return Task::none();
     }
     app.pill.tab_wait = false;
+    let more = std::mem::take(&mut app.pill.tab_more);
     if count.focused.is_some() {
         return unfocus_fields();
     }
-    if row_takes_tab(app) {
-        let _ = crate::games_table::update(app, crate::games_table::Msg::Tab);
+    if app.games_tab.picker.is_some() || row_takes_tab(app) {
         return Task::none();
     }
     app.pill.focused = true;
+    apply_extra_tabs(app, more);
     Task::none()
 }
 
-/// The open Games row wants this Tab for its own ring. A text field and
-/// an open search box are not that ring: the focus count handles a caret,
-/// and the search box keeps Tab for itself.
-fn row_takes_tab(app: &TrackerApp) -> bool {
-    if app.editing || app.games_tab.picker.is_some() || !crate::games_panel::listens(app) {
-        return false;
+/// Tabs that shared a batch with the one this count answered. The first
+/// already landed. Each later one does what a Tab on the pill does.
+fn apply_extra_tabs(app: &mut TrackerApp, more: u8) {
+    for _ in 0..more {
+        if app.pill.focused {
+            app.pill.focused = false;
+            crate::settings_bar::focus_first(app);
+        } else if let Some(task) = crate::settings_bar::focus_key(app, Key::Tab) {
+            drop(task);
+        } else {
+            app.pill.focused = true;
+        }
     }
-    app.expanded.is_some()
-        || matches!(
-            app.games_tab.focus,
-            crate::games_rows::Focus::DeleteButton
-                | crate::games_rows::Focus::Cancel
-                | crate::games_rows::Focus::ConfirmDelete
-        )
+}
+
+/// The Games row wants this Tab for its own ring, right now. Edit fields
+/// and the map or hero search are focusable, so those wait for the count.
+/// [`crate::games_panel::listens`] is the open row or the ring left after
+/// a delete, and only under the top tabs.
+fn row_takes_tab(app: &TrackerApp) -> bool {
+    !app.editing && app.games_tab.picker.is_none() && crate::games_panel::listens(app)
 }
 
 /// Take the caret out of every field. Shared with the leave confirm.

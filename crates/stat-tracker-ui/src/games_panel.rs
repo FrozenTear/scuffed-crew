@@ -898,9 +898,10 @@ pub(crate) fn key_cap(label: &'static str) -> Element<'static, Message> {
         .into()
 }
 
-/// Whether Esc, Enter, Tab, Space and Delete go to the Games tab: only under the
-/// top tabs, while a row is open or has the focus after a delete (the
-/// classic card has its own keys).
+/// Whether Esc, Enter, Space and Delete go to the Games tab: only under
+/// the top tabs, while a row is open or has the focus after a delete (the
+/// classic card has its own keys). Tab is not one of these keys. The
+/// status button handles it and forwards it when the row wants the ring.
 pub fn listens(app: &TrackerApp) -> bool {
     let row_focus = matches!(app.games_tab.focus, games_rows::Focus::Row(_));
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs

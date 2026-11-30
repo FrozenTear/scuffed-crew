@@ -404,7 +404,13 @@ pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
     let mut right = Row::new().spacing(CHIP_GAP).align_y(Alignment::Center);
-    right = right.push(status_element(app, width));
+    right = right.push(status_element(
+        app,
+        width,
+        status,
+        fit,
+        last_game.as_deref(),
+    ));
     if count > 0 {
         right = right.push(needs_look_chip(count, fit.compact_chip));
     }
@@ -512,15 +518,18 @@ fn status_slot<'a>(
         .into()
 }
 
-/// The status slot [`top_bar`] pushes, built once so the tooltip test
-/// sees the same element.
-fn status_element(app: &TrackerApp, width: f32) -> Element<'_, Message> {
-    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
-    let status = tracker_status::header_status_for(app);
-    let last_game = tracker_status::last_game_when(&app.games, app.clock);
-    let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
-    let (label, time) = bar_status(status, last_game.as_deref(), fit.status);
-    let tip = pill_tip(app, status, fit.status, last_game.as_deref());
+/// The status slot [`top_bar`] pushes. `status`, `fit` and `last_game`
+/// are the values the bar already computed, so the games list is walked
+/// once per frame.
+fn status_element<'a>(
+    app: &'a TrackerApp,
+    width: f32,
+    status: HeaderStatus,
+    fit: crate::nav_fit::BarLayout,
+    last_game: Option<&str>,
+) -> Element<'a, Message> {
+    let (label, time) = bar_status(status, last_game, fit.status);
+    let tip = pill_tip(app, status, fit.status, last_game);
     let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
     status_slot(app, status, fit.status, label, time, chevron, tip)
 }
@@ -530,7 +539,11 @@ fn status_element(app: &TrackerApp, width: f32) -> Element<'_, Message> {
 #[cfg(test)]
 pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
     use iced::advanced::widget::Tree;
-    let slot = status_element(app, width);
+    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
+    let status = tracker_status::header_status_for(app);
+    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
+    let slot = status_element(app, width, status, fit, last_game.as_deref());
     let sample: Element<'_, Message> = iced::widget::tooltip(
         iced::widget::text(""),
         iced::widget::text(""),

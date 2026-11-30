@@ -50,7 +50,10 @@ pub enum Msg {
     CancelDelete,
     /// The strip's Delete game.
     Delete(String),
-    /// Tab no widget took: Cancel and Delete game in the strip.
+    /// Tab from the status button, decided before its focus count returns.
+    /// On an open row it moves the ring onto Delete game and back off.
+    /// In the delete strip it moves between Cancel and Delete game. An
+    /// open search keeps the ring where it is.
     Tab,
     /// Space no widget took: press the focused button.
     Space,
