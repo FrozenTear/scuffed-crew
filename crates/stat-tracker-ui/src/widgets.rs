@@ -516,7 +516,10 @@ pub fn season_panel(
     .into()
 }
 
-pub fn maps_panel(maps: &[MapAgg]) -> Element<'static, Message> {
+pub fn maps_panel(maps: &[MapAgg], show_empty: bool) -> Element<'static, Message> {
+    if maps.is_empty() && !show_empty {
+        return column![].into();
+    }
     let mut col = column![label_text("Maps")].spacing(10);
     if maps.is_empty() {
         col = col.push(

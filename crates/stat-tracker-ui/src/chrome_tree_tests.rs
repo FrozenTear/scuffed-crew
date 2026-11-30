@@ -1286,8 +1286,16 @@ fn an_unreadable_game_list_shows_the_warning_on_every_page() {
             .any(|text| text == crate::snapshot_notice::GAMES_LIST_WARNING),
         "a readable list must not warn"
     );
+    assert!(
+        quiet.iter().any(|text| text == "Nothing to check yet."),
+        "a readable empty list still says there is nothing to check: {quiet:?}"
+    );
 
     app.snapshot_error = Some("could not parse live_snapshot.json: eof at line 1 column 12".into());
+    app.seasons.seasons = serde_json::from_str(
+        crate::fixtures::seasons_json(crate::cli::FixtureKind::Sample).unwrap(),
+    )
+    .unwrap();
     app.refresh_health();
     for style in [NavStyle::TopTabs, NavStyle::ClassicSidebar] {
         app.nav_style = style;
@@ -1300,11 +1308,25 @@ fn an_unreadable_game_list_shows_the_warning_on_every_page() {
                     .any(|text| text == crate::snapshot_notice::GAMES_LIST_WARNING),
                 "{style:?} {screen:?} did not show the warning"
             );
+            let banned = [
+                "No games yet",
+                "Nothing needs a look",
+                "Nothing to check yet.",
+                "No games this season yet",
+                "No heroes in this window",
+                "No maps in this window",
+                "Tracker ready",
+            ];
+            let hit: Vec<_> = texts
+                .iter()
+                .filter(|text| {
+                    banned.iter().any(|bad| text.contains(bad)) || text.as_str() == "No games"
+                })
+                .cloned()
+                .collect();
             assert!(
-                texts.iter().all(|text| {
-                    !text.contains("No games yet") && !text.contains("Nothing needs a look")
-                }),
-                "{style:?} {screen:?} still looks empty and healthy: {texts:?}"
+                hit.is_empty(),
+                "{style:?} {screen:?} still looks empty and healthy: {hit:?}"
             );
         }
     }

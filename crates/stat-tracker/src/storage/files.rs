@@ -61,13 +61,12 @@ pub fn read_snapshot(data_dir: &Path) -> Result<Snapshot, SnapshotReadError> {
         }
         Err(error) => {
             return Err(SnapshotReadError::Unreadable(format!(
-                "could not read {}: {error}",
-                path.display()
+                "could not read live_snapshot.json: {error}"
             )));
         }
     };
     serde_json::from_slice(&content).map_err(|error| {
-        SnapshotReadError::Unreadable(format!("could not parse {}: {error}", path.display()))
+        SnapshotReadError::Unreadable(format!("could not parse live_snapshot.json: {error}"))
     })
 }
 
@@ -221,10 +220,9 @@ mod tests {
         match read_snapshot(dir.path()).unwrap_err() {
             SnapshotReadError::Unreadable(message) => {
                 assert!(
-                    message.contains("could not parse"),
+                    message.contains("could not parse live_snapshot.json"),
                     "parse error dropped: {message}"
                 );
-                assert!(!message.is_empty());
             }
             other => panic!("truncated file looked like {other}"),
         }

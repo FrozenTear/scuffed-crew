@@ -615,53 +615,52 @@ fn an_unreadable_list_is_not_ready_and_a_missing_file_still_waits() {
         super::health_with_ocr_notice(super::HEALTH_CANT_READ.into(), Some(notice)),
         format!("{}\n{notice}", super::HEALTH_CANT_READ)
     );
+    let paused = super::health_status_for(
+        present.path(),
+        &[],
+        Some(("http://example.com", "tok")),
+        true,
+    );
+    assert!(
+        paused.starts_with("Sync paused:") && paused.ends_with(super::HEALTH_CANT_READ),
+        "{paused}"
+    );
 }
 
 #[test]
 fn a_truncated_file_warns_once_a_missing_file_stays_empty_and_a_valid_file_reads() {
+    let (_valid_dir, valid_app) = crate::fixtures::test_app();
+    assert!(valid_app.snapshot_error.is_none());
+    assert!(crate::snapshot_notice::view(&valid_app).is_none());
+    assert_eq!(valid_app.health_status, super::HEALTH_READY);
+
+    let (missing_dir, mut missing_app) = crate::fixtures::test_app();
+    std::fs::remove_file(missing_dir.path().join("live_snapshot.json")).unwrap();
+    missing_app.reload_games();
+    assert!(
+        missing_app.snapshot_error.is_none(),
+        "a missing file is a first run"
+    );
+    assert!(missing_app.games.is_empty());
+    assert!(crate::snapshot_notice::view(&missing_app).is_none());
+    assert_eq!(missing_app.health_status, super::HEALTH_WAITING);
+
     let warns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(WarnMessages(warns.clone()));
     tracing::subscriber::with_default(subscriber, || {
-        let missing = tempfile::tempdir().unwrap();
-        let missing_app = super::TrackerApp::new(live_cli(missing.path())).0;
-        assert!(
-            missing_app.snapshot_error.is_none(),
-            "first run is not an error"
-        );
-        assert!(missing_app.games.is_empty());
-        assert!(crate::snapshot_notice::view(&missing_app).is_none());
-        assert_ne!(missing_app.health_status, super::HEALTH_CANT_READ);
-
-        let valid = tempfile::tempdir().unwrap();
-        let mut valid_cli = crate::fixtures::test_cli(valid.path());
-        valid_cli.fixture = Some(crate::cli::FixtureKind::Sample);
-        let valid_app = super::TrackerApp::new(valid_cli).0;
-        assert!(valid_app.snapshot_error.is_none());
-        assert!(!valid_app.games.is_empty(), "a valid file shows its games");
-        assert!(crate::snapshot_notice::view(&valid_app).is_none());
-        assert_eq!(valid_app.health_status, super::HEALTH_READY);
-
-        let broken = tempfile::tempdir().unwrap();
-        std::fs::write(broken.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
-        let mut broken_app = super::TrackerApp::new(live_cli(broken.path())).0;
-        let error = broken_app.snapshot_error.clone().expect("parse error kept");
+        let (dir, mut app) = crate::fixtures::test_app();
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        app.reload_games();
+        app.reload_games();
+        let error = app.snapshot_error.clone().expect("parse error kept");
         assert!(error.contains("could not parse"), "{error}");
-        assert!(broken_app.games.is_empty());
-        assert!(crate::snapshot_notice::view(&broken_app).is_some());
-        for screen in crate::model::Screen::all() {
-            broken_app.screen = screen;
-            assert!(
-                crate::snapshot_notice::view(&broken_app).is_some(),
-                "{screen:?}"
-            );
-        }
-        if broken_app.saved_config.sync.is_none() {
-            assert_eq!(broken_app.health_status, super::HEALTH_CANT_READ);
-        } else {
-            assert_ne!(broken_app.health_status, super::HEALTH_READY);
-        }
-        broken_app.reload_games();
-        broken_app.reload_games();
+        assert!(app.games.is_empty());
+        assert!(crate::snapshot_notice::view(&app).is_some());
+        assert_eq!(app.health_status, super::HEALTH_CANT_READ);
+        assert_eq!(
+            crate::tracker_status::header_status_for(&app),
+            crate::tracker_status::HeaderStatus::CantReadGames
+        );
     });
     let logged = warns.lock().unwrap();
     let reads = logged
@@ -669,18 +668,6 @@ fn a_truncated_file_warns_once_a_missing_file_stays_empty_and_a_valid_file_reads
         .filter(|line| line.contains("could not read the game list"))
         .count();
     assert_eq!(reads, 1, "polls must not repeat the warning: {logged:?}");
-}
-
-fn live_cli(dir: &std::path::Path) -> crate::cli::Cli {
-    crate::cli::Cli {
-        data_dir: dir.to_path_buf(),
-        fixture: None,
-        seasons_url: None,
-        companion: false,
-        help: false,
-        version: false,
-        replace: false,
-    }
 }
 
 struct WarnMessages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);

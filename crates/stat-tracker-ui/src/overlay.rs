@@ -312,6 +312,8 @@ pub struct OverlayModel {
     pub live: bool,
     /// One-line footer when a companion shortcut is on. `None` when disabled.
     pub hotkey_hint: Option<String>,
+    /// `live_snapshot.json` is present and did not parse.
+    pub list_unreadable: bool,
 }
 
 impl OverlayModel {
@@ -373,6 +375,7 @@ pub fn build_model(
         },
         live,
         hotkey_hint: None,
+        list_unreadable: false,
     }
 }
 
@@ -548,9 +551,12 @@ pub enum OverlayViewMessage {
 
 pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
     let mut body = column![header_row(model)].spacing(GRID_GAP).width(Fill);
-    body = body.push(last_game_card(model.last_game.as_ref()));
+    body = body.push(last_game_card(
+        model.last_game.as_ref(),
+        model.list_unreadable,
+    ));
     body = body.push(tonight_strip(&model.tonight_outcomes));
-    body = body.push(heroes_block(&model.top_heroes));
+    body = body.push(heroes_block(&model.top_heroes, model.list_unreadable));
     body = body.push(footer_row(model));
 
     container(body)
@@ -590,10 +596,18 @@ fn status_dot<'a>(live: bool) -> Element<'a, OverlayViewMessage> {
         .into()
 }
 
-fn last_game_card(game: Option<&OverlayLastGame>) -> Element<'_, OverlayViewMessage> {
+fn last_game_card(
+    game: Option<&OverlayLastGame>,
+    list_unreadable: bool,
+) -> Element<'_, OverlayViewMessage> {
     let Some(game) = game else {
+        let copy = if list_unreadable {
+            crate::snapshot_notice::GAMES_LIST_WARNING
+        } else {
+            "No games yet tonight. Press Tab in-game to capture the scoreboard."
+        };
         return container(
-            text("No games yet tonight. Press Tab in-game to capture the scoreboard.")
+            text(copy)
                 .size(SIZE_BODY)
                 .font(FONT_MEDIUM)
                 .color(TEXT_3)
@@ -703,7 +717,13 @@ fn tonight_strip(outcomes: &[Outcome]) -> Element<'static, OverlayViewMessage> {
     row.into()
 }
 
-fn heroes_block(heroes: &[OverlayHero]) -> Element<'static, OverlayViewMessage> {
+fn heroes_block(
+    heroes: &[OverlayHero],
+    list_unreadable: bool,
+) -> Element<'static, OverlayViewMessage> {
+    if heroes.is_empty() && list_unreadable {
+        return column![].into();
+    }
     let mut col = column![label("Top heroes tonight")].spacing(8).width(Fill);
     if heroes.is_empty() {
         col = col.push(
@@ -847,6 +867,7 @@ pub(crate) struct OverlayApp {
     snapshot_mtime: Option<SystemTime>,
     clock: DateTime<Utc>,
     surface_height: u32,
+    list_warn_logged: Option<String>,
 }
 
 impl OverlayApp {
@@ -854,8 +875,11 @@ impl OverlayApp {
         if let Some(kind) = cli.fixture {
             let _ = snapshot::install_fixture(&cli.data_dir, kind);
         }
-        let snap = snapshot::load_snapshot(&cli.data_dir);
-        let games = games_from_snapshot(&snap);
+        let mtime = snapshot::snapshot_mtime(&cli.data_dir);
+        let loaded = snapshot::load_with_status(&cli.data_dir);
+        let mut list_warn_logged = None;
+        snapshot::log_unreadable_once(&mut list_warn_logged, loaded.unreadable.as_deref());
+        let games = games_from_snapshot(&loaded.snapshot);
         let seasons = seasons::load_cache(&cli.data_dir);
         let persisted = seasons::load_ui_state(&cli.data_dir);
         let season = seasons::resolve_selection(persisted, &seasons.seasons);
@@ -875,14 +899,16 @@ impl OverlayApp {
             ),
         );
         model.hotkey_hint = seasons::load_overlay_hotkey(&cli.data_dir).footer_hint();
+        model.list_unreadable = loaded.unreadable.is_some();
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
             fixture: cli.fixture,
             model,
-            snapshot_mtime: snapshot::snapshot_mtime(&cli.data_dir),
+            snapshot_mtime: mtime,
             clock,
             surface_height,
+            list_warn_logged,
         }
     }
 
@@ -905,8 +931,9 @@ impl OverlayApp {
         let mtime = snapshot::snapshot_mtime(&self.data_dir);
         if mtime != self.snapshot_mtime {
             self.snapshot_mtime = mtime;
-            let snap = snapshot::load_snapshot(&self.data_dir);
-            let games = games_from_snapshot(&snap);
+            let loaded = snapshot::load_with_status(&self.data_dir);
+            snapshot::log_unreadable_once(&mut self.list_warn_logged, loaded.unreadable.as_deref());
+            let games = games_from_snapshot(&loaded.snapshot);
             let seasons = seasons::load_cache(&self.data_dir);
             let persisted = seasons::load_ui_state(&self.data_dir);
             let season = seasons::resolve_selection(persisted, &seasons.seasons);
@@ -920,6 +947,7 @@ impl OverlayApp {
                 config.sync.is_some(),
                 detect_game_running(&self.data_dir, &config.game_process_names, false),
             );
+            self.model.list_unreadable = loaded.unreadable.is_some();
         }
         self.model.hotkey_hint = hint;
     }

@@ -63,6 +63,31 @@ pub fn load_snapshot(data_dir: &Path) -> Snapshot {
     load_with_status(data_dir).snapshot
 }
 
+/// Read the game list for a window start. The mtime is taken before the
+/// read on a live dir, so a write that lands during the read is seen again
+/// on the next poll instead of being stored as the new mtime of the old
+/// bytes. A fixture writes its file first, then the mtime is taken.
+pub fn open_games(
+    data_dir: &Path,
+    fixture: Option<crate::cli::FixtureKind>,
+) -> (Option<SystemTime>, LoadedSnapshot) {
+    if let Some(kind) = fixture {
+        let loaded = match install_fixture(data_dir, kind) {
+            Ok(snapshot) => LoadedSnapshot {
+                snapshot,
+                unreadable: None,
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "fixture install failed");
+                load_with_status(data_dir)
+            }
+        };
+        return (snapshot_mtime(data_dir), loaded);
+    }
+    let mtime = snapshot_mtime(data_dir);
+    (mtime, load_with_status(data_dir))
+}
+
 fn apply_queued(data_dir: &Path, snap: &mut Snapshot) {
     let cmds = queued_commands(data_dir);
     let queued: Vec<String> = cmds
@@ -82,16 +107,17 @@ fn apply_queued(data_dir: &Path, snap: &mut Snapshot) {
     crate::unsure_reads::apply(data_dir, snap);
 }
 
-/// Log `error` at WARN once until the list reads again. A later poll of the
-/// same message does not log. `logged` is the message already written.
-pub fn log_unreadable_once(logged: &mut bool, error: Option<&str>) {
+/// Log `error` at WARN until the list reads again. `logged` is the message
+/// already written. The same message on a later poll does not log. A
+/// different error does.
+pub fn log_unreadable_once(logged: &mut Option<String>, error: Option<&str>) {
     match error {
-        Some(message) if !*logged => {
+        Some(message) if logged.as_deref() != Some(message) => {
             tracing::warn!(error = %message, "could not read the game list");
-            *logged = true;
+            *logged = Some(message.to_string());
         }
         Some(_) => {}
-        None => *logged = false,
+        None => *logged = None,
     }
 }
 
@@ -155,25 +181,10 @@ mod tests {
     use crate::cli::FixtureKind;
     use tracing_subscriber::layer::SubscriberExt;
 
-    fn truncated_list(dir: &std::path::Path) {
-        let mut body = String::from("{\"matches\":[");
-        for i in 0..120 {
-            if i > 0 {
-                body.push(',');
-            }
-            body.push_str(&format!(
-                r#"{{"session_id":"s{i}","note":"{}"}}"#,
-                "x".repeat(30)
-            ));
-        }
-        body.push_str("]}");
-        std::fs::write(dir.join("live_snapshot.json"), &body.as_bytes()[..4000]).unwrap();
-    }
-
     #[test]
     fn a_truncated_file_is_an_error_not_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
-        truncated_list(dir.path());
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
         let loaded = load_with_status(dir.path());
         let message = loaded.unreadable.expect("parse error kept");
         assert!(message.contains("could not parse"), "{message}");
@@ -204,15 +215,20 @@ mod tests {
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let subscriber = tracing_subscriber::registry().with(WarnCount(count.clone()));
         tracing::subscriber::with_default(subscriber, || {
-            let mut logged = false;
-            log_unreadable_once(&mut logged, Some("could not parse live_snapshot.json: eof"));
-            log_unreadable_once(&mut logged, Some("could not parse live_snapshot.json: eof"));
-            assert!(logged);
+            let mut logged = None;
+            let same = "could not parse live_snapshot.json: eof";
+            log_unreadable_once(&mut logged, Some(same));
+            log_unreadable_once(&mut logged, Some(same));
+            assert_eq!(logged.as_deref(), Some(same));
+            log_unreadable_once(
+                &mut logged,
+                Some("could not read live_snapshot.json: denied"),
+            );
             log_unreadable_once(&mut logged, None);
-            assert!(!logged);
-            log_unreadable_once(&mut logged, Some("could not parse live_snapshot.json: eof"));
+            assert!(logged.is_none());
+            log_unreadable_once(&mut logged, Some(same));
         });
-        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     struct WarnCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);

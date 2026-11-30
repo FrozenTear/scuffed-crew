@@ -410,8 +410,8 @@ pub struct TrackerApp {
     /// Parse error for `live_snapshot.json` when the file is present.
     /// `None` when it is missing or valid.
     pub(crate) snapshot_error: Option<String>,
-    /// The current [`Self::snapshot_error`] was already logged.
-    snapshot_warn_logged: bool,
+    /// The game-list error already logged, so a repeat poll stays quiet.
+    snapshot_warn_logged: Option<String>,
     seasons_url: Option<String>,
     last_seasons_attempt: Option<DateTime<Utc>>,
     /// Last update check started (GUI-7). `None` in fixture mode.
@@ -448,20 +448,7 @@ pub struct TrackerApp {
 
 impl TrackerApp {
     pub fn new(cli: Cli) -> (Self, Task<Message>) {
-        let loaded = if let Some(kind) = cli.fixture {
-            match snapshot::install_fixture(&cli.data_dir, kind) {
-                Ok(snapshot) => snapshot::LoadedSnapshot {
-                    snapshot,
-                    unreadable: None,
-                },
-                Err(e) => {
-                    tracing::warn!(error = %e, "fixture install failed");
-                    snapshot::load_with_status(&cli.data_dir)
-                }
-            }
-        } else {
-            snapshot::load_with_status(&cli.data_dir)
-        };
+        let (snapshot_mtime, loaded) = snapshot::open_games(&cli.data_dir, cli.fixture);
         let games = games_from_snapshot(&loaded.snapshot);
         let mut seasons = seasons::load_cache(&cli.data_dir);
         if seasons.seasons.is_empty()
@@ -488,7 +475,6 @@ impl TrackerApp {
                 (Task::none(), None)
             };
 
-        let snapshot_mtime = snapshot::snapshot_mtime(&cli.data_dir);
         let live_status = crate::tracker_status::classic_live_status(&games);
         let config_existed = Config::config_path()
             .map(|path| path.exists())
@@ -656,7 +642,7 @@ impl TrackerApp {
             vacuum_busy: false,
             snapshot_mtime,
             snapshot_error: loaded.unreadable.clone(),
-            snapshot_warn_logged: false,
+            snapshot_warn_logged: None,
             seasons_url,
             last_seasons_attempt,
             last_update_check: None,

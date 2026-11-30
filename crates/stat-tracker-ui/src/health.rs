@@ -21,32 +21,39 @@ pub(crate) fn health_with_ocr_notice(base: String, notice: Option<&str>) -> Stri
 }
 
 /// `games_unreadable` is set when the game list file did not parse. That
-/// replaces Ready. A missing file stays "Waiting for a capture".
+/// replaces Ready. A missing file stays "Waiting for a capture". A sync
+/// pause stays, with "Can't read games" on the next line.
 pub(crate) fn health_status_for(
     data_dir: &std::path::Path,
     games: &[Game],
     sync: Option<(&str, &str)>,
     games_unreadable: bool,
 ) -> String {
+    let mut base = None;
     if let Some((url, token)) = sync {
         let url = url.trim();
         if !url.is_empty()
             && let Err(e) = stat_tracker::config::validate_sync_server_url(url)
         {
-            return format!("Sync paused: {}", e.message());
-        }
-        if !url.is_empty()
+            base = Some(format!("Sync paused: {}", e.message()));
+        } else if !url.is_empty()
             && let Some(status) = stat_tracker::sync::auth_pause_status(data_dir, url, token)
         {
-            return status.to_string();
+            base = Some(status.to_string());
         }
     }
-    if games_unreadable {
-        return HEALTH_CANT_READ.into();
-    }
-    if data_dir.join("live_snapshot.json").exists() || !games.is_empty() {
-        HEALTH_READY.into()
+    let base = base.unwrap_or_else(|| {
+        if games_unreadable {
+            HEALTH_CANT_READ.into()
+        } else if data_dir.join("live_snapshot.json").exists() || !games.is_empty() {
+            HEALTH_READY.into()
+        } else {
+            HEALTH_WAITING.into()
+        }
+    });
+    if games_unreadable && base != HEALTH_CANT_READ {
+        format!("{base}\n{HEALTH_CANT_READ}")
     } else {
-        HEALTH_WAITING.into()
+        base
     }
 }
