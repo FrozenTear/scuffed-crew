@@ -446,7 +446,7 @@ mod tests {
         assert!((page.bounds().width - crate::settings_model::PAGE_MAX).abs() < 0.5);
     }
 
-    /// Robert's call: on a narrow window (1024, so 976 inside the 24 px
+    /// FrozenTear's call: on a narrow window (1024, so 976 inside the 24 px
     /// gutters) the one column is centred, with equal space each side.
     /// Narrower than the cap it fills, so the gutter is the least margin.
     #[test]

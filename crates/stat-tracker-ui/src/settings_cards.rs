@@ -6,8 +6,9 @@
 //! rows Capture and reading holds under READERS with the other reader
 //! switches. Rows are divided by hairlines with the control on the right;
 //! switches are On/Off. Switches, chips and dropdowns apply at once
-//! ([`crate::settings_update`]). Typed text waits for the pinned bar
-//! ([`crate::settings_bar`]).
+//! ([`crate::settings_update`]). Typed fields also save on Enter, on
+//! Apply, and from the shortcut box. Text that is still unsaved shows
+//! on the Settings bar ([`crate::settings_bar`]).
 
 use iced::widget::{Row, button, checkbox, column, container, image, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Padding, Theme};

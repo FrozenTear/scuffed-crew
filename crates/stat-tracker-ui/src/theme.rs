@@ -1,9 +1,12 @@
-//! Rev 2 colour tokens, plus some 0.6 sizes. The rev 2 writeup is
-//! `docs/notes/stat-tracker-gui-redesign-2026-09-02.md` on the unmerged
-//! branch `docs/tracker-gui-redesign` (PR #55). The 0.6 spec (variant A,
-//! top tabs) is not in this tree either. This file holds the colours,
-//! radii and the pads below. Other 0.6 sizes live in `nav_fit.rs`,
-//! `settings_page.rs` and `settings_model.rs`.
+//! Rev 2 tokens (colours, radii and pads), plus later 0.6 sizes. The
+//! rev 2 writeup is `docs/notes/stat-tracker-gui-redesign-2026-09-02.md`
+//! on the unmerged branch `docs/tracker-gui-redesign` (PR #55). The 0.6
+//! spec (variant A, top tabs) is not in this tree either. This file
+//! holds the colours, radii and the pads below. Other 0.6 sizes live
+//! elsewhere too, including `settings_bar.rs` (the bar pad and
+//! `ONE_LINE_MIN`), `nav_fit.rs`, `nav.rs`, `layout.rs`,
+//! `settings_page.rs`, `settings_model.rs`, `settings_rows.rs`,
+//! `status_pill.rs`, `overview_page.rs` and `widgets.rs`.
 //!
 //! Urbanist is the labelled *tracker product face* (OFL; bundled TTFs).
 //! `RADIUS_CARD` 16 is a product exception. `PAD_INNER` 12 replaces the
