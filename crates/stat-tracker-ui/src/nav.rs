@@ -252,7 +252,7 @@ pub fn tabs(current: Screen, needs_look: usize) -> Vec<Tab> {
 /// is [`Game::needs_look`], with the open session (`live`) not counted for
 /// its missing result.
 pub fn counts_as_needs_look(game: &Game, live: Option<&str>) -> bool {
-    game.needs_look(game_card_in_progress(&game.session_id, game.outcome, live))
+    look_reason(game, live).is_some()
 }
 
 /// Games that need a look across all seasons and roles (the chip's count).
@@ -266,10 +266,10 @@ pub fn needs_look_count(games: &[Game], live: Option<&str>) -> usize {
 /// Why one game needs a look. A game has one reason, so Seasons and
 /// Overview add up to [`needs_look_count`]. A closed game with no result
 /// is no outcome, even when the map or hero is also missing. An unknown
-/// hero comes next, even when the map is also missing. No map is what is
-/// left. On a closed game that means it has an outcome and a hero, and
-/// the map is missing. An open game is not filed under no outcome; a
-/// missing map on it is no map.
+/// hero comes next, even when the map is also missing. Only the map is
+/// what is left. That game has a known hero, and it is not filed under
+/// no outcome. An open game with a missing map stays in this bucket:
+/// its result is not in yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LookReason {
     NoOutcome,
@@ -278,39 +278,43 @@ pub enum LookReason {
 }
 
 impl LookReason {
-    /// The Seasons card's short label.
+    /// The Seasons card's short label: "only the map".
     pub fn seasons_why(self) -> &'static str {
         match self {
             Self::NoOutcome => "no outcome",
             Self::UnknownHero => "unknown hero",
-            Self::NoMap => "no map, has an outcome",
+            Self::NoMap => "only the map",
         }
     }
 
-    /// Overview's phrase, after the count: "3 without an outcome".
+    /// Overview's phrase, after the count: "12 missing only a map".
+    /// The hero phrase says "more" so it does not claim the Heroes
+    /// chip's full unknown-hero count.
     pub fn overview_phrase(self) -> &'static str {
         match self {
             Self::NoOutcome => "without an outcome",
-            Self::UnknownHero => "with an unknown hero",
-            Self::NoMap => "with no map, has an outcome",
+            Self::UnknownHero => "more with an unknown hero",
+            Self::NoMap => "missing only a map",
         }
     }
 }
 
 /// The one reason `game` needs a look, or `None` when it does not.
 /// Seasons and Overview both use this, so their no-map counts agree.
+/// Reads the open session and the review fields once.
 pub fn look_reason(game: &Game, live: Option<&str>) -> Option<LookReason> {
     let playing = game_card_in_progress(&game.session_id, game.outcome, live);
-    if !counts_as_needs_look(game, live) {
-        return None;
-    }
     if game.outcome == Outcome::Unknown && !playing {
         return Some(LookReason::NoOutcome);
     }
-    if game.review_fields().contains(&"hero") {
+    let fields = game.review_fields();
+    if fields.contains(&"hero") {
         return Some(LookReason::UnknownHero);
     }
-    Some(LookReason::NoMap)
+    if !fields.is_empty() {
+        return Some(LookReason::NoMap);
+    }
+    None
 }
 
 /// Copy for the header chip.
@@ -901,8 +905,10 @@ mod tests {
     }
 
     /// Seasons and Overview must name the same no-map count. A closed game
-    /// missing both an outcome and a map is "no outcome" only, so it is not
-    /// in that count. The open game is left out.
+    /// missing both an outcome and a map is "no outcome" only. An open game
+    /// with a known hero and no map is in the no-map bucket: its result is
+    /// not in yet. A finished game missing both a hero and a map is an
+    /// unknown hero.
     #[test]
     fn seasons_and_overview_agree_on_the_no_map_count() {
         let mut no_map = game("Ana", "");
@@ -918,34 +924,47 @@ mod tests {
         no_outcome.outcome = Outcome::Unknown;
         let mut ready = game("Mercy", "Ilios");
         ready.session_id = "ready".into();
-        let mut live = game("Lucio", "Nepal");
-        live.session_id = "live".into();
-        live.outcome = Outcome::Unknown;
+        let mut open_map = game("Ana", "");
+        open_map.session_id = "open-map".into();
+        open_map.outcome = Outcome::Unknown;
+        assert_eq!(
+            look_reason(&open_map, Some("open-map")),
+            Some(LookReason::NoMap),
+            "an open game with no map stays in the no-map bucket"
+        );
 
-        let games = vec![no_map, both, hero_and_map, no_outcome, ready, live.clone()];
-        let open = Some(live.session_id.as_str());
+        let games = vec![no_map, both, hero_and_map, no_outcome, ready, open_map];
+        let open = Some("open-map");
         let lines = crate::seasons_tab::needs_lines(&games, &[], open);
         let seasons_no_map: usize = lines
             .iter()
-            .filter(|n| n.why.contains("no map"))
+            .filter(|n| n.why == LookReason::NoMap.seasons_why())
             .map(|n| n.count)
             .sum();
         let (_dir, mut app) = app();
         app.games = games.clone();
-        app.live_game_session = Some(live.session_id.clone());
+        app.live_game_session = Some("open-map".into());
         let sentence = crate::overview_side::needs_look_parts(&app);
 
-        assert_eq!(seasons_no_map, 1, "lines: {lines:?}");
-        assert!(
-            sentence.contains("1 with no map, has an outcome"),
-            "{sentence}"
+        assert_eq!(seasons_no_map, 2, "lines: {lines:?}");
+        assert_eq!(
+            sentence,
+            "2 without an outcome, 1 more with an unknown hero, 2 missing only a map"
         );
-        assert!(
-            !sentence.contains("3 with"),
-            "a game with two problems must count once: {sentence}"
-        );
-        let sum: usize = lines.iter().map(|n| n.count).sum();
-        assert_eq!(sum, needs_look_count(&games, open));
+        let overview_sum: usize = sentence
+            .split(", ")
+            .map(|part| {
+                part.split_whitespace()
+                    .next()
+                    .expect("a count")
+                    .parse::<usize>()
+                    .expect("the count is a number")
+            })
+            .sum();
+        let total = needs_look_count(&games, open);
+        assert_eq!(overview_sum, total);
+        let seasons_sum: usize = lines.iter().map(|n| n.count).sum();
+        assert_eq!(seasons_sum, total);
     }
 
     #[test]

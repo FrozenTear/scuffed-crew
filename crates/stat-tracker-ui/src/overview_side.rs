@@ -246,7 +246,7 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
 }
 
 /// What the count is made of: "150 without an outcome (3 of them in
-/// Season 5), 9 with an unknown hero, 12 with no map, has an outcome".
+/// Season 5), 9 more with an unknown hero, 12 missing only a map".
 /// Each game is one reason ([`crate::nav::look_reason`]), the same split
 /// Seasons uses, so the parts add up to the card's count.
 pub fn needs_look_parts(app: &TrackerApp) -> String {

@@ -176,9 +176,10 @@ pub fn form(games: &[&Game], season_pct: Option<u32>) -> Option<Form> {
 }
 
 /// Needs a look split by why, adding up to the top bar's count. Each game
-/// is one reason ([`crate::nav::look_reason`], the same one Overview uses):
-/// no outcome under its season, otherwise an unknown hero or no map (a
-/// game that has an outcome) under "Any season".
+/// is one reason ([`crate::nav::look_reason`], the same one Overview uses).
+/// A closed game with no result is no outcome under its season, even when
+/// the map or hero is also missing. An unknown hero comes next, even when
+/// the map is also missing. Only the map is what is left, under "Any season".
 pub fn needs_lines(games: &[Game], seasons: &[Season], live: Option<&str>) -> Vec<NeedLine> {
     use crate::nav::{LookReason, look_reason};
     let mut by_season: Vec<(String, DateTime<Utc>, usize)> = Vec::new();
@@ -1016,7 +1017,7 @@ mod tests {
                 ("Season 4".to_string(), "no outcome", 1),
                 ("No season".to_string(), "no outcome", 1),
                 ("Any season".to_string(), "unknown hero", 1),
-                ("Any season".to_string(), "no map, has an outcome", 1),
+                ("Any season".to_string(), "only the map", 1),
             ]
         );
         let sum: usize = lines.iter().map(|n| n.count).sum();
