@@ -557,16 +557,28 @@ pub async fn systemd_enabled() -> bool {
 }
 
 pub async fn systemd_enable() -> Result<(), String> {
-    let _ = systemd_action("reset-failed").await;
-    systemd_action_full(&["enable", "--now"]).await
+    set_login_autostart(true, "systemctl").await
 }
 
 pub async fn systemd_disable() -> Result<(), String> {
-    systemd_action_full(&["disable", "--now"]).await
+    set_login_autostart(false, "systemctl").await
 }
 
-async fn systemd_action_full(args: &[&str]) -> Result<(), String> {
-    let out = tokio::process::Command::new("systemctl")
+/// Turn the login symlink on or off. `reset-failed` stays before enable so a
+/// start-limit-hit unit can still come up at the next login. The enable and
+/// disable lines themselves stay plain: `--now` would start or stop the
+/// running tracker with no mid-game confirm.
+async fn set_login_autostart(enable: bool, systemctl: &str) -> Result<(), String> {
+    if enable {
+        let _ = systemctl_user(systemctl, &["reset-failed"]).await;
+        systemctl_user(systemctl, &["enable"]).await
+    } else {
+        systemctl_user(systemctl, &["disable"]).await
+    }
+}
+
+async fn systemctl_user(systemctl: &str, args: &[&str]) -> Result<(), String> {
+    let out = tokio::process::Command::new(systemctl)
         .arg("--user")
         .args(args)
         .arg(SYSTEMD_UNIT)
@@ -650,11 +662,15 @@ async fn stop_running(data_dir: &Path, installed: bool) -> Result<(), String> {
 }
 
 pub async fn toggle_autostart(currently_enabled: bool) -> Result<String, String> {
+    toggle_autostart_with(currently_enabled, "systemctl").await
+}
+
+async fn toggle_autostart_with(currently_enabled: bool, systemctl: &str) -> Result<String, String> {
     if currently_enabled {
-        systemd_disable().await?;
+        set_login_autostart(false, systemctl).await?;
         Ok("Start on login is off".into())
     } else {
-        systemd_enable().await?;
+        set_login_autostart(true, systemctl).await?;
         Ok("Tracker will start when you log in".into())
     }
 }
@@ -865,6 +881,79 @@ Result=start-limit-hit
         assert!(
             !StopError::Failed("Could not stop the tracker: Permission denied".into())
                 .allows_restart()
+        );
+    }
+
+    /// Records every `systemctl --user` line the autostart switch runs.
+    fn systemctl_log_stub(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let bin = dir.join("systemctl");
+        let log = dir.join("systemctl.log");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
+        (bin, log)
+    }
+
+    fn systemctl_log(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    fn assert_plain_autostart(log: &str) {
+        for line in log.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            assert!(
+                !words
+                    .iter()
+                    .any(|word| *word == "--now" || *word == "start" || *word == "stop"),
+                "autostart must not start or stop the tracker: {line}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn toggling_off_never_issues_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log_path) = systemctl_log_stub(dir.path());
+        let message = toggle_autostart_with(true, bin.to_str().unwrap())
+            .await
+            .expect("disable");
+        assert_eq!(message, "Start on login is off");
+        let log = systemctl_log(&log_path);
+        assert_plain_autostart(&log);
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            vec!["--user disable scuffed-stat-tracker.service"]
+        );
+    }
+
+    #[tokio::test]
+    async fn toggling_on_never_issues_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log_path) = systemctl_log_stub(dir.path());
+        let message = toggle_autostart_with(false, bin.to_str().unwrap())
+            .await
+            .expect("enable");
+        assert_eq!(message, "Tracker will start when you log in");
+        let log = systemctl_log(&log_path);
+        assert_plain_autostart(&log);
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            vec![
+                "--user reset-failed scuffed-stat-tracker.service",
+                "--user enable scuffed-stat-tracker.service",
+            ]
         );
     }
 }
