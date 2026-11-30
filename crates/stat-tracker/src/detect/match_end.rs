@@ -514,7 +514,7 @@ pub fn detect_outcome_signal_polled(
     detect_outcome_signal_inner(img, rgb, Some(stability), p4, titles, words)
 }
 
-fn detect_outcome_signal_inner(
+pub(crate) fn detect_outcome_signal_inner(
     img: &DynamicImage,
     rgb: &RgbImage,
     mut stability: Option<&mut FrameStability>,

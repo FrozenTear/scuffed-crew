@@ -78,6 +78,11 @@ struct CaptureRequest {
     session_id: String,
     create_session: bool,
     game_outcome: detect::MatchOutcome,
+    /// Read behind [`Self::game_outcome`], when this run stored one.
+    outcome_source: Option<String>,
+    /// The open result was restored or set by the member and has no stored
+    /// read. A capture that keeps that same result does not mark it unread.
+    keep_unsourced: bool,
     session_map: Option<String>,
     /// Where [`Self::session_map`] was read. The board case of a different-map
     /// Tab trusts the top bar and the accolade only.
@@ -198,6 +203,9 @@ struct ActiveGame {
     /// that stores a row makes it moot.
     best_guess: Option<storage::PersonalMatch>,
     outcome: detect::MatchOutcome,
+    /// Named read behind [`Self::outcome`]. Absent when the result was
+    /// restored from a skeleton that did not store one; that result is kept.
+    outcome_source: Option<String>,
     /// The map actually being played, once a read names it. Never set from
     /// the map vote. [`Self::map_source`] says which read stored it. A
     /// full-board text fallback is recorded and is not a map for a poll
@@ -315,6 +323,10 @@ struct ActiveGame {
 struct PersistedGame {
     session_id: String,
     outcome: detect::MatchOutcome,
+    /// Missing on skeletons written before the result named its read.
+    /// Recovery keeps that result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome_source: Option<String>,
     #[serde(default)]
     map: Option<String>,
     /// Missing on skeletons written before 0.4.19. Recovery treats a map
@@ -406,6 +418,10 @@ struct StagedCapture {
     map_source: Option<boundary::MapSource>,
     outcome: detect::MatchOutcome,
     outcome_label: String,
+    /// Read behind [`Self::outcome_label`]. `Some("unread")` withholds a
+    /// win or loss that had no read. `None` on a result kept from an older
+    /// skeleton.
+    outcome_source: Option<String>,
     gate: capture_gate::GateOutcome,
     carried: Option<Counters>,
     carried_hero: Option<String>,
@@ -424,6 +440,8 @@ struct FrameAnalysis {
     /// Result read off this frame only. A split stores this and never the
     /// inherited session outcome.
     frame_outcome: detect::MatchOutcome,
+    /// Outcome screen that produced [`Self::frame_outcome`], when one did.
+    frame_outcome_source: Option<detect::match_end::OutcomeSource>,
     /// Full-image OCR (hero/map name lookup); the per-cell rows carry stats.
     /// OCR site T7, run under `reader = "ocr-v1"` only: always the empty
     /// text under the new reader ([`full_board_text`]).
@@ -557,6 +575,8 @@ struct CaptureReport {
     /// itself (a result word or the end title) when the game's outcome was still
     /// Unknown, in which case the caller back-fills it onto the session.
     outcome: detect::MatchOutcome,
+    /// Read behind [`Self::outcome`] on the row that was stored.
+    outcome_source: Option<String>,
     /// Map stored on the snapshot, if one was read, the caller adopts the
     /// first discovery onto the active game so the whole session shares it.
     map: Option<String>,

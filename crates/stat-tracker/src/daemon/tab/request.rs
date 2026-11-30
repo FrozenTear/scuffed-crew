@@ -27,6 +27,8 @@ pub(crate) fn build_capture_request(
         session_id: g.session_id.clone(),
         create_session: !g.session_created,
         game_outcome: g.outcome,
+        outcome_source: g.outcome_source.clone(),
+        keep_unsourced: g.outcome_locked && g.outcome_source.is_none() && g.outcome.is_decided(),
         session_map: g.map.clone(),
         session_map_source: g.map_source,
         map_candidates: g.map_candidates.clone(),
@@ -306,6 +308,7 @@ pub(crate) async fn unlatch_false_outcome(
     }
     let cleared = g.outcome;
     g.outcome = detect::MatchOutcome::Unknown;
+    g.outcome_source = None;
     g.outcome_recorded_at = None;
     g.result_mark = None;
     // The game did not end then.
@@ -323,7 +326,11 @@ pub(crate) async fn unlatch_false_outcome(
     );
     if g.session_created
         && let Err(e) = store
-            .set_session_outcome(&g.session_id, &detect::MatchOutcome::Unknown.to_string())
+            .set_session_outcome(
+                &g.session_id,
+                &detect::MatchOutcome::Unknown.to_string(),
+                None,
+            )
             .await
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to clear the session outcome");

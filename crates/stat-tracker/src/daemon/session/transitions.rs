@@ -278,6 +278,8 @@ pub(crate) fn begin_retire(
         let outcome = boundary::outcome_sealed_on_close(g.outcome, seal);
         if let Some(outcome) = outcome {
             g.record_outcome(outcome);
+            // The seal is the end-screen word the boundary already required.
+            g.set_outcome_source(Some("outcome_screen"));
             g.note_sealed_end(outcome);
             tracing::info!(
                 target: "scuffed_stat_tracker",
@@ -306,7 +308,11 @@ pub(crate) async fn commit_retired_game(
     let sealed = g.session_created && g.finished() && !had_outcome;
     if sealed
         && let Err(e) = store
-            .set_session_outcome(&g.session_id, &g.outcome.to_string())
+            .set_session_outcome(
+                &g.session_id,
+                &g.outcome.to_string(),
+                g.outcome_source.as_deref(),
+            )
             .await
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to seal session outcome");

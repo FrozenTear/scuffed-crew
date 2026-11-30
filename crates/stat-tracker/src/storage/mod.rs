@@ -86,6 +86,11 @@ pub struct MatchSession {
     pub last_capture_at: SurrealDatetime,
     pub capture_count: u32,
     pub final_outcome: String,
+    /// Read behind [`Self::final_outcome`]. `None` on sessions stored before
+    /// the field existed; those still load with the outcome they have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[surreal(default)]
+    pub outcome_source: Option<String>,
 }
 
 #[derive(Clone)]
@@ -199,6 +204,8 @@ impl LocalStore {
             DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
             DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
             DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
             DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
             DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
             DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;

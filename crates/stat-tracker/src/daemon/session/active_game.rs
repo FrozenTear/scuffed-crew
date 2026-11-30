@@ -25,6 +25,7 @@ impl ActiveGame {
             session_id,
             outcome_recorded_at: (outcome != detect::MatchOutcome::Unknown).then_some(now),
             outcome,
+            outcome_source: None,
             map: None,
             map_source: None,
             map_candidates,
@@ -130,6 +131,14 @@ impl ActiveGame {
         self.outcome_recorded_at = Some(now);
         self.last_activity = now;
         self.outcome_locked = false;
+        // A new result has no read until the caller names one.
+        self.outcome_source = None;
+    }
+
+    /// Name the read behind the outcome just recorded. Empty and `unread`
+    /// are not reads.
+    pub(crate) fn set_outcome_source(&mut self, source: Option<&str>) {
+        self.outcome_source = stat_tracker::model::named_outcome_source(source);
     }
 
     /// A result the member set in the app (SetOutcome, EditMatch). A Tab
@@ -139,6 +148,9 @@ impl ActiveGame {
     pub(crate) fn record_member_outcome(&mut self, outcome: detect::MatchOutcome) {
         self.record_outcome(outcome);
         self.outcome_locked = outcome.is_decided();
+        if outcome.is_decided() {
+            self.outcome_source = Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL.to_string());
+        }
     }
 
     /// A pre-game screen (map vote, hero select or ban) opened this game at
@@ -313,6 +325,7 @@ pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&Acti
     let persisted = PersistedGame {
         session_id: g.session_id.clone(),
         outcome: g.outcome,
+        outcome_source: g.outcome_source.clone(),
         map: g.map.clone(),
         map_source: g.map_source,
         map_candidates: g.map_candidates.clone(),
@@ -470,6 +483,7 @@ pub(crate) fn active_game_from_persisted(
         best_guess: p.best_guess,
         session_id: p.session_id,
         outcome: p.outcome,
+        outcome_source: p.outcome_source.clone(),
         map: p.map.clone(),
         map_source: p
             .map_source
@@ -914,6 +928,9 @@ pub(crate) async fn archive_stale_hold(
         &hero,
         &archive.map,
         &archive.outcome,
+        detect::MatchOutcome::parse_lenient(&archive.outcome)
+            .is_decided()
+            .then_some("legacy"),
         archive.counters,
         archive.at,
     )
@@ -1001,6 +1018,10 @@ pub(crate) async fn write_imported_hold(
     let hero = held_board_hero(store, &game.session_id, game.deferred_hero.clone()).await;
     let map_name = game.map.clone().unwrap_or_default();
     let outcome = game.outcome.to_string();
+    let source = game
+        .outcome_source
+        .clone()
+        .or_else(|| game.outcome.is_decided().then(|| "legacy".to_string()));
     let played_at = game.deferred_at.unwrap_or_else(Utc::now);
     store_held_board(
         store,
@@ -1009,6 +1030,7 @@ pub(crate) async fn write_imported_hold(
         &hero,
         &map_name,
         &outcome,
+        source.as_deref(),
         counters,
         played_at,
     )

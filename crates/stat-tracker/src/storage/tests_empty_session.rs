@@ -97,7 +97,9 @@ async fn the_other_session_writers_refuse_an_empty_session_id() {
     let results = [
         (
             "set_session_outcome",
-            store.set_session_outcome("", "defeat").await,
+            store
+                .set_session_outcome("", "defeat", Some(crate::model::OUTCOME_SOURCE_MANUAL))
+                .await,
         ),
         ("set_session_map", store.set_session_map("", "Nepal").await),
         (

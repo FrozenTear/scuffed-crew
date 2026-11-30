@@ -588,3 +588,35 @@ pub(crate) fn apply_new_reader(
         "saved scoreboard reader"
     );
 }
+
+/// Source of a sure words-pack result that was stored as `stored_result`.
+pub(crate) fn source_from_result_evidence(
+    evidence: &shadow::result::ResultEvidence,
+    stored_result: &str,
+) -> Option<String> {
+    let decision = evidence.decide();
+    let word = decision.outcome.filter(|_| !decision.suspect)?;
+    if word.as_str() != stored_result {
+        return None;
+    }
+    decision
+        .sources
+        .first()
+        .and_then(|source| stat_tracker::model::canonical_outcome_source(source))
+}
+
+/// Write `row`'s automatic outcome only with a named source. A restored or
+/// member result with no stored read (`keep_unsourced`, same label) stays.
+pub(crate) fn settle_stored_outcome(
+    row: &mut storage::PersonalMatch,
+    keep_unsourced: bool,
+    kept_label: &str,
+) {
+    let keep = keep_unsourced && row.outcome_source.is_none() && row.outcome == kept_label;
+    if keep && stat_tracker::model::MatchOutcome::parse_lenient(&row.outcome).is_decided() {
+        return;
+    }
+    let stored = stat_tracker::model::stored_outcome(&row.outcome, row.outcome_source.as_deref());
+    row.outcome = stored.outcome;
+    row.outcome_source = stored.source;
+}

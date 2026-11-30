@@ -485,6 +485,7 @@ async fn held_board_is_inserted_on_the_new_session() {
             last_capture_at: SurrealDatetime::from(played_at),
             capture_count: 0,
             final_outcome: "unknown".into(),
+            outcome_source: None,
         })
         .await
         .unwrap();
@@ -495,6 +496,7 @@ async fn held_board_is_inserted_on_the_new_session() {
         "Wrecking Ball",
         "Junkertown",
         "unknown",
+        None,
         held,
         played_at,
     )
@@ -551,7 +553,16 @@ async fn apply_poll_decision_stamps_grace_at_confirm_and_writes_the_store() {
             now: Instant::now(),
         })
     };
-    apply_poll_decision(&mut st, &store, dir.path(), decision, Instant::now(), false).await;
+    apply_poll_decision(
+        &mut st,
+        &store,
+        dir.path(),
+        decision,
+        Instant::now(),
+        false,
+        Some(detect::match_end::OutcomeSource::EndTitle),
+    )
+    .await;
     let g = st.active_game.expect("the confirm stays on this session");
     assert_eq!(g.outcome, detect::MatchOutcome::Defeat);
     let stamped = g.outcome_recorded_at.expect("grace is stamped");
@@ -693,6 +704,7 @@ fn stale_persisted_game_is_not_recovered() {
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        outcome_source: None,
     };
     std::fs::write(
         active_game_path(dir.path()),

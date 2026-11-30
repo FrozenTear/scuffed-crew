@@ -266,6 +266,7 @@ async fn restart_holds_a_stale_unfinished_game_and_keeps_a_fresh_one() {
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        outcome_source: None,
     };
     std::fs::write(
         active_game_path(dir.path()),
@@ -431,6 +432,7 @@ async fn restart_syncs_a_stale_finished_skeleton_without_losing_rows() {
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        outcome_source: None,
     };
     std::fs::write(
         active_game_path(dir.path()),
@@ -811,6 +813,7 @@ async fn a_stale_restart_keeps_a_held_board_as_an_unknown_session() {
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        outcome_source: None,
     };
     std::fs::write(
         active_game_path(dir.path()),

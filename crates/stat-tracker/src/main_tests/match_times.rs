@@ -42,6 +42,7 @@ fn confirmed(outcome: detect::MatchOutcome) -> ResolvedWordTick {
         signal: Some(outcome),
         signal_confirmed: true,
         accolade_map: None,
+        source: Some(detect::match_end::OutcomeSource::EndTitle),
     }
 }
 
@@ -397,6 +398,7 @@ async fn a_ban_on_a_live_game_starts_the_next_one() {
         signal: None,
         signal_confirmed: false,
         accolade_map: None,
+        source: None,
     };
     let screen = Some(boundary::StartScreen::HeroBan);
     apply_poll_tick(
@@ -450,7 +452,16 @@ async fn a_game_the_end_screen_opens_has_its_end_and_a_reset_split_has_none() {
         };
         let at = t0 + 20 * MIN;
         let decision = boundary::PollDecision::Open(open);
-        apply_poll_decision(&mut st, &store, dir.path(), decision, at, true).await;
+        apply_poll_decision(
+            &mut st,
+            &store,
+            dir.path(),
+            decision,
+            at,
+            true,
+            Some(detect::match_end::OutcomeSource::EndTitle),
+        )
+        .await;
         let g = st.active_game.as_ref().unwrap();
         assert_eq!(g.match_times.started_at, None, "{reason:?}");
         if outcome.is_decided() {

@@ -18,6 +18,7 @@ pub(crate) async fn apply_poll_decision(
     decision: boundary::PollDecision,
     now: Instant,
     use_new_reader: bool,
+    source: Option<detect::match_end::OutcomeSource>,
 ) {
     if let boundary::PollDecision::IgnoreContradictory { kept, ignored } = &decision {
         tracing::info!(
@@ -87,6 +88,9 @@ pub(crate) async fn apply_poll_decision(
         );
         retire_active_game(st, store, data_dir, closed.seal, closed.reason.log()).await;
         let mut g = ActiveGame::open_at(new_id, state.outcome, candidates, now);
+        if g.outcome.is_decided() {
+            g.set_outcome_source(source.map(detect::match_end::OutcomeSource::id));
+        }
         g.apply_boundary_state(&state);
         // A pre-game screen opened the next game: its real start.
         if pregame {
@@ -122,18 +126,24 @@ pub(crate) async fn apply_poll_decision(
     g.apply_boundary_state(&state);
     if let Some(outcome) = commit.recorded_outcome {
         g.touch_at(now);
+        g.set_outcome_source(source.map(detect::match_end::OutcomeSource::id));
         // The progressed boards since the mark are read from `before`: the
         // confirm replaces the mark and resets the count.
         g.note_match_end(outcome, now, before.progressed_boards);
         tracing::info!(
             target: "scuffed_stat_tracker",
             ?outcome,
+            source = g.outcome_source.as_deref(),
             session_id = %g.session_id,
             "auto-detect: outcome confirmed from post-match screens"
         );
         if g.session_created {
             if let Err(e) = store
-                .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                .set_session_outcome(
+                    &g.session_id,
+                    &g.outcome.to_string(),
+                    g.outcome_source.as_deref(),
+                )
                 .await
             {
                 tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to back-fill session outcome");
@@ -229,6 +239,8 @@ pub(crate) struct ResolvedWordTick {
     pub(crate) signal: Option<detect::MatchOutcome>,
     pub(crate) signal_confirmed: bool,
     pub(crate) accolade_map: Option<String>,
+    /// Screen that produced [`Self::signal`], when there was one.
+    pub(crate) source: Option<detect::match_end::OutcomeSource>,
 }
 
 pub(crate) fn resolve_word_tick(
@@ -260,12 +272,14 @@ pub(crate) fn resolve_word_tick(
                 signal: Some(outcome),
                 signal_confirmed: agreed,
                 accolade_map,
+                source: Some(source),
             }
         }
         None => ResolvedWordTick {
             signal: None,
             signal_confirmed: false,
             accolade_map: this_map,
+            source: None,
         },
     }
 }
@@ -372,7 +386,16 @@ pub(crate) async fn apply_poll_tick(
     });
     let opened = matches!(decision, Some(boundary::PollDecision::Open(_)));
     if let Some(decision) = decision {
-        apply_poll_decision(st, store, data_dir, decision, now, use_new_reader).await;
+        apply_poll_decision(
+            st,
+            store,
+            data_dir,
+            decision,
+            now,
+            use_new_reader,
+            tick.source,
+        )
+        .await;
         if !opened {
             note_locked_game_end(st, store, data_dir, tick, now).await;
         }

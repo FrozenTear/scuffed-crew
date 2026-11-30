@@ -231,6 +231,7 @@ pub(crate) fn stage_capture(
         map_source,
         outcome,
         outcome_label: outcome.to_string(),
+        outcome_source: None,
         gate,
         carried,
         carried_hero: req.carried_deferred_hero.clone(),
@@ -612,6 +613,7 @@ pub(crate) async fn apply_capture_report(
                 && !g.finished()
             {
                 g.record_outcome_at(report.outcome, now);
+                g.set_outcome_source(report.outcome_source.as_deref());
                 // The frame was taken at the press: the end, unless a fresh
                 // mark of this result came first.
                 g.note_match_end(report.outcome, pressed, g.progressed_boards);
@@ -627,7 +629,11 @@ pub(crate) async fn apply_capture_report(
                 );
                 if g.session_created {
                     if let Err(e) = store
-                        .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                        .set_session_outcome(
+                            &g.session_id,
+                            &g.outcome.to_string(),
+                            g.outcome_source.as_deref(),
+                        )
                         .await
                     {
                         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to back-fill session outcome");
@@ -781,6 +787,7 @@ pub(crate) async fn apply_capture_report(
                 }
                 if !g.finished() && !matches!(report.outcome, detect::MatchOutcome::Unknown) {
                     g.record_outcome_at(report.outcome, now);
+                    g.set_outcome_source(report.outcome_source.as_deref());
                     g.note_match_end(report.outcome, pressed, g.progressed_boards);
                     g.note_result(report.outcome, true);
                     g.pending_boundary = false;
@@ -792,7 +799,11 @@ pub(crate) async fn apply_capture_report(
                     );
                     if g.session_created {
                         if let Err(e) = store
-                            .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                            .set_session_outcome(
+                                &g.session_id,
+                                &g.outcome.to_string(),
+                                g.outcome_source.as_deref(),
+                            )
                             .await
                         {
                             tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to back-fill session outcome");
@@ -817,7 +828,11 @@ pub(crate) async fn apply_capture_report(
                         "capture finished after the result was decided: re-sealing the session"
                     );
                     if let Err(e) = store
-                        .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                        .set_session_outcome(
+                            &g.session_id,
+                            &g.outcome.to_string(),
+                            g.outcome_source.as_deref(),
+                        )
                         .await
                     {
                         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to re-seal session outcome");

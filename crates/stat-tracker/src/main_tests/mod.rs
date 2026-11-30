@@ -5,6 +5,7 @@
 //! reach them (`use crate::{main_tests::*, *};`); area files use `use super::*;`.
 
 use super::*;
+pub(crate) use accolade_map::adopt_accolade_map_over;
 pub(crate) use restart_skeletons::{
     begin_from_persisted, first_tab_after_restart_starts_new_game, persisted_with_hold,
     restart_skeleton,
@@ -78,6 +79,7 @@ pub(crate) fn game(
         outcome_locked: false,
         last_board_pressed_at: None,
         match_times: Default::default(),
+        outcome_source: None,
     }
 }
 
@@ -128,43 +130,6 @@ pub(crate) async fn adopt_accolade_map(
     use_new_reader: bool,
 ) -> ActiveGame {
     adopt_accolade_map_over(store, dir, session_id, use_new_reader, None).await
-}
-
-/// One confirmed result-word tick that read `Ilios` off the accolade screen, on a session whose map
-/// is `fallback` (a text fallback) or not known.
-pub(crate) async fn adopt_accolade_map_over(
-    store: &storage::LocalStore,
-    dir: &std::path::Path,
-    session_id: &str,
-    use_new_reader: bool,
-    fallback: Option<&str>,
-) -> ActiveGame {
-    let now = Instant::now();
-    let mut g = game(detect::MatchOutcome::Unknown, None, now);
-    g.session_id = session_id.into();
-    g.session_created = true;
-    g.map = fallback.map(str::to_string);
-    g.map_source = fallback.map(|_| boundary::MapSource::TextFallback);
-    let mut st = session(Some(g), now);
-    let decision = {
-        let g = st.active_game.as_ref().unwrap();
-        let tick = ResolvedWordTick {
-            signal: Some(detect::MatchOutcome::Victory),
-            signal_confirmed: true,
-            accolade_map: Some("Ilios".into()),
-        };
-        boundary::decide_poll(&poll_input_from_game(
-            g,
-            tick.signal,
-            tick.signal_confirmed,
-            tick.accolade_map.as_deref(),
-            None,
-            false,
-            now,
-        ))
-    };
-    apply_poll_decision(&mut st, store, dir, decision, now, use_new_reader).await;
-    st.active_game.expect("the accolade stays on this session")
 }
 
 /// A game with two boards, a member's map pick (`King's Row`) stamped
@@ -327,6 +292,7 @@ pub(crate) fn test_match(session_id: &str, outcome: &str) -> storage::PersonalMa
         rank_update: None,
         match_times: None,
         team_size: None,
+        outcome_source: None,
     }
 }
 
@@ -487,6 +453,7 @@ pub(crate) fn o8_analysis(career: Option<&str>, pack: Option<&str>) -> FrameAnal
         team_size: 5,
         frame,
         shadow_input: None,
+        frame_outcome_source: None,
     }
 }
 
@@ -1135,6 +1102,7 @@ impl Night {
                 signal: None,
                 signal_confirmed: false,
                 accolade_map: None,
+                source: None,
             },
             Some(screen),
         )
@@ -1202,6 +1170,7 @@ impl Night {
                 signal: None,
                 signal_confirmed: false,
                 accolade_map: None,
+                source: None,
             },
             None,
         )
@@ -1220,6 +1189,7 @@ impl Night {
             signal: Some(outcome),
             signal_confirmed: true,
             accolade_map: None,
+            source: None,
         };
         self.apply_resolved_tick(tick, None).await;
     }
@@ -1401,6 +1371,7 @@ impl Night {
                 map_replaces_text_fallback: false,
                 rejoin_carry: None,
                 finished_game_tab: None,
+                outcome_source: None,
             };
             apply_capture_report(
                 &mut self.st,
@@ -1461,6 +1432,7 @@ impl Night {
             map_replaces_text_fallback: staged.replaced_text_fallback,
             rejoin_carry: rejoin.carry,
             finished_game_tab: None,
+            outcome_source: None,
         };
         apply_capture_report(
             &mut self.st,
@@ -1489,6 +1461,7 @@ impl Night {
             hero,
             map,
             outcome,
+            Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
             counters,
             at,
         )
@@ -1655,6 +1628,7 @@ pub(crate) fn rejected_report(session_id: &str) -> CaptureReport {
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
+        outcome_source: None,
     }
 }
 
@@ -1791,6 +1765,7 @@ pub(crate) fn staged_row(
         split: false,
         recorded_map: Some(map.to_string()),
         replaced_text_fallback: false,
+        outcome_source: None,
     };
     (staged, parsed)
 }
@@ -2142,6 +2117,7 @@ pub(crate) fn o10_unflagged_drops(rows: &[storage::PersonalMatch]) -> Vec<String
     found
 }
 
+mod accolade_map;
 mod cell_trust;
 mod commit_and_command_tick;
 mod hero_authority;

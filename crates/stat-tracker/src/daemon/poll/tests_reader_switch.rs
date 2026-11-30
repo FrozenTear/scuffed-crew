@@ -478,10 +478,9 @@ fn the_poll_tick_chooses_the_accolade_map_with_the_reader_switch() {
     assert!(body.contains("start_screen, now, new_game_debounce, use_new_reader, ) .await;"));
     // In src/daemon/poll/outcome.rs since 0.6 S9: found by name, wherever it lives.
     let tick_body = norm(fn_source("apply_poll_tick"));
-    assert!(
-        tick_body
-            .contains("apply_poll_decision(st, store, data_dir, decision, now, use_new_reader)")
-    );
+    assert!(tick_body.contains(
+        "apply_poll_decision(st, store, data_dir, decision, now, use_new_reader, tick.source)"
+    ));
 }
 
 /// `reader = "new"`: the accolade map never renames a game whose map a

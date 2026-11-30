@@ -3,6 +3,7 @@ pub mod loading_screen;
 pub mod match_end;
 pub mod match_start;
 pub mod names;
+pub mod outcome_read;
 pub mod own_row;
 pub mod roster_screen;
 #[cfg(test)]

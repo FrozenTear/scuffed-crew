@@ -20,6 +20,7 @@ pub(crate) async fn store_held_board(
     hero: &str,
     map_name: &str,
     outcome: &str,
+    outcome_source: Option<&str>,
     counters: Counters,
     played_at: chrono::DateTime<Utc>,
 ) -> anyhow::Result<()> {
@@ -76,6 +77,7 @@ pub(crate) async fn store_held_board(
         rank_update: None,
         match_times: None,
         team_size: None,
+        outcome_source: outcome_source.map(str::to_string),
     };
     storage::append_match_log(data_dir, &row);
     store
@@ -83,7 +85,10 @@ pub(crate) async fn store_held_board(
         .await
         .map_err(anyhow::Error::from_boxed)
         .context("deferred board insert failed")?;
-    if let Err(e) = store.append_capture(session_id, played_at, outcome).await {
+    if let Err(e) = store
+        .append_capture(session_id, played_at, outcome, outcome_source)
+        .await
+    {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to append the deferred board to the session");
     }
     if let Err(e) = store.refresh_session_hero_timeline(session_id).await {
@@ -129,6 +134,7 @@ pub(crate) fn skipped_capture_report(
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
+        outcome_source: None,
     }
 }
 
@@ -164,6 +170,7 @@ pub(crate) async fn write_staged_rows(
             last_capture_at: SurrealDatetime::from(played_at),
             capture_count: 0,
             final_outcome: staged.outcome_label.clone(),
+            outcome_source: staged.outcome_source.clone(),
         };
         store
             .create_session(&session)
@@ -182,6 +189,7 @@ pub(crate) async fn write_staged_rows(
             last_capture_at: now,
             capture_count: 1,
             final_outcome: staged.outcome_label.clone(),
+            outcome_source: staged.outcome_source.clone(),
         };
         // A failed create must abort the capture: pressing on would write
         // a snapshot the caller then marks "session created", and every
@@ -194,7 +202,12 @@ pub(crate) async fn write_staged_rows(
             .context("session create failed")?;
         tracing::info!(target: "scuffed_stat_tracker", session_id = %staged.target_session, "started new match session");
     } else if let Err(e) = store
-        .append_capture(&staged.target_session, now, &staged.outcome_label)
+        .append_capture(
+            &staged.target_session,
+            now,
+            &staged.outcome_label,
+            staged.outcome_source.as_deref(),
+        )
         .await
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to append capture to session");
@@ -227,6 +240,7 @@ pub(crate) async fn write_carried_after_current(
         &carried_hero,
         &staged.map_name,
         &staged.outcome_label,
+        staged.outcome_source.as_deref(),
         counters,
         staged.carried_at,
     )
@@ -331,6 +345,7 @@ pub(crate) fn blank_rejected_report(
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
+        outcome_source: None,
     }
 }
 
@@ -380,6 +395,12 @@ pub(crate) async fn store_best_guess_on_close(
     row.session_id = g.session_id.clone();
     if g.finished() {
         row.outcome = g.outcome.to_string();
+        row.outcome_source = g.outcome_source.clone();
+        settle_stored_outcome(
+            &mut row,
+            g.outcome_locked && g.outcome_source.is_none(),
+            &g.outcome.to_string(),
+        );
     }
     storage::append_match_log(data_dir, &row);
     match store.insert_match(row.clone()).await {

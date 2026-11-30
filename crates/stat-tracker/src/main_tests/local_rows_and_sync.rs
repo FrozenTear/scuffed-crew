@@ -279,7 +279,14 @@ async fn local_write_during_inflight_upload_stays_unsynced_until_next_sync() {
     });
 
     entered.notified().await;
-    store.set_session_outcome("s1", "defeat").await.unwrap();
+    store
+        .set_session_outcome(
+            "s1",
+            "defeat",
+            Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        )
+        .await
+        .unwrap();
     release.notify_one();
     sync.await.unwrap();
 

@@ -851,7 +851,11 @@ async fn a_result_set_by_the_member_during_the_probe_is_kept() {
         .unwrap()
         .record_member_outcome(detect::MatchOutcome::Victory);
     ctx.store
-        .set_session_outcome("live", "victory")
+        .set_session_outcome(
+            "live",
+            "victory",
+            Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        )
         .await
         .unwrap();
     *INJECTED_CAPTURE.lock().unwrap() = Some(r9_frame(r9_counters(10, 9, 4600), "Busan"));
@@ -1061,7 +1065,11 @@ async fn a_result_the_member_set_is_never_cleared_by_a_tab() {
     g.outcome_recorded_at = Some(t0 + Duration::from_secs(80));
     assert!(g.outcome_locked);
     ctx.store
-        .set_session_outcome("live", "victory")
+        .set_session_outcome(
+            "live",
+            "victory",
+            Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        )
         .await
         .unwrap();
     // A rising board inside the edit's grace window, then past it.

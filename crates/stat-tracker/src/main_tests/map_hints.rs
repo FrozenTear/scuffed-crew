@@ -928,6 +928,7 @@ async fn a_rejected_frame_adopts_the_outcome_and_clears_the_arm() {
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
+        outcome_source: None,
     };
     apply_capture_report(
         &mut night.st,

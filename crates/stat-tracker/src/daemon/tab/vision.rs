@@ -160,10 +160,17 @@ pub(crate) fn analyze_frame(
     // And the accolade and rank-screen words, when this frame is one of
     // those screens (O11). A Tab frame's read is not result evidence.
     let words = detect::match_end::ResultWords::for_reader(use_new_reader);
-    let frame_outcome = if allow_banner_recovery {
-        detect::match_end::detect_outcome_with(&img, p4, &titles, &words)
+    let (frame_outcome, frame_outcome_source) = if allow_banner_recovery {
+        match detect::outcome_read::detect_outcome_with_source(&img, p4, &titles, &words) {
+            Some((outcome, source)) => (outcome, Some(source)),
+            None => (detect::MatchOutcome::Unknown, None),
+        }
     } else {
-        detect::match_end::detect_outcome_text_with(&img, p4, &titles)
+        let outcome = detect::match_end::detect_outcome_text_with(&img, p4, &titles);
+        let source = outcome
+            .is_decided()
+            .then_some(detect::match_end::OutcomeSource::EndTitle);
+        (outcome, source)
     };
     // The open session's outcome wins on a capture that stays in that session.
     // A gap split keeps this frame's own outcome. A reset split stores Unknown.
@@ -419,6 +426,7 @@ pub(crate) fn analyze_frame(
 
     FrameAnalysisOutcome::Analyzed(Box::new(FrameAnalysis {
         frame_outcome,
+        frame_outcome_source,
         ocr,
         rows,
         board,
