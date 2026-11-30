@@ -5,8 +5,11 @@
 //! Troubleshooting), and the Read bans and picks and Extra number reader
 //! rows Capture and reading holds under READERS with the other reader
 //! switches. Rows are divided by hairlines with the control on the right;
-//! switches are On/Off. Every control applies at once
-//! ([`crate::settings_update`]).
+//! switches are On/Off. Switches, chips and dropdowns apply at once
+//! ([`crate::settings_update`]). Typed fields also save on Enter, on
+//! Apply, and from the shortcut box. Text that is still unsaved is
+//! counted on the Settings bar, which shows that count and its buttons
+//! ([`crate::settings_bar`]).
 
 use iced::widget::{Row, button, checkbox, column, container, image, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Padding, Theme};
@@ -64,7 +67,7 @@ fn toggle<'a>(enabled: bool, f: impl Fn(bool) -> Message + 'a) -> Toggle<'a> {
     enabled.then(|| Box::new(f) as Box<dyn Fn(bool) -> Message + 'a>)
 }
 
-/// The status strip's check, the Website account's too.
+/// The check on a signed-in Website account.
 pub(crate) fn check_icon(size: f32) -> Element<'static, Message> {
     image(crate::icons::handle(crate::icons::Icon::Check))
         .width(size)
