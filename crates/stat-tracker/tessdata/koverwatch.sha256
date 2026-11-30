@@ -1,0 +1,7 @@
+# Pinned koverwatch model, version v1.
+# Bytes taken from the stat-tracker-v0.6.1 release tarball
+# (tessdata/koverwatch.traineddata), published 2026-11-27.
+# No stat-tracker-v0.7 release exists yet. The release job fetches
+# koverwatch-v1.traineddata and refuses any other bytes.
+sha256 c278df14566ecfbb15b115e0e2c8b3795cfac6d34c356c7db6bfde667bd01220
+size 15400601
