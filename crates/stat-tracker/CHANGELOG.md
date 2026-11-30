@@ -30,7 +30,9 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 The same changes are written out below.
 
+- Needs a look on Overview and Seasons counts each game once, under one reason, so the parts add up to the total and both tabs show the same number of games missing only a map (#985).
 - The Now badge in the Seasons table is easier to read (#984).
+- Release builds ship one checked reading model. The file's checksum is pinned in the repo, and a release whose download does not match that checksum does not publish (#946).
 - The desktop app keeps your place on a page when a toast, the restart bar or a dialog shows up or goes away, instead of jumping back to the top, in both the default top tabs layout and the classic sidebar. In the classic sidebar the toast and the restart bar now float over the bottom of the page, as in the top tabs, instead of pushing the page down. The page keeps a fixed reserved space at the bottom, enough for a few-line toast and the restart bar, so the last control can scroll clear of them. A longer toast (a systemd or copy-command error) scrolls inside the toast, with a gutter so the scrollbar does not cover the text, and dismissing it does not move the page (#806).
 - While a dialog is open, the keyboard stays in it: it starts with the focus, Tab and Shift+Tab move only between its own fields, the page under it no longer takes typing or Enter, and Esc closes it (now What leaves your PC too) and puts you back in the field you were in, including when you opened the dialog with a click on a page button, not a field you had already left by clicking elsewhere on the page (#806).
 - What leaves your PC, the first-run setup guide, Report a problem, Uninstall, and What's new no longer draw a scrollbar over the end of their lines. The text now stops a little short of the bar, as on the Settings page, including at the 720x480 minimum window, and a long path, link or message with no spaces wraps instead of running under the bar. What leaves your PC keeps its Close button in view and closes on Esc or a click outside the card (#879).
@@ -49,12 +51,32 @@ The same changes are written out below.
 - With Read my rank after Comp games on, the Games tab names each Competitive game's queue on its map line, in the list and on the open game, and in the Rank tooltip: 5V5 ROLE QUEUE, 6V6 ROLE QUEUE, 5V5 OPEN QUEUE or 6V6 OPEN QUEUE, the same queue the upload sends. When the upload could not tell the queue, it says Open queue, size unknown or Role queue, size unknown when the queue title named one but no team size could be used, 6V6 queue unknown (5V5 queue unknown) when there was no title but the scoreboard showed the team size, and Queue unknown otherwise. Games that are not Competitive, and every game with the reader off, show no queue. The open game's queue warning no longer shows when the queue is known anyway. The rank screen is read at 2560x1440 only. The queue title is read at other 16:9 sizes too, so a 1080p game can show a queue and still have no rank. The classic sidebar layout does not show the queue (#654).
 - In the Games tab, the Rank column shows the rank the tracker read after a Competitive game: the tier and division on the first line, and the progress and the change for that game on the second. A change of zero is shown as ±0%, with a sign, the same as a gain or a loss. A game with no rank read still shows a dash, and Crew still shows a dash because Crew is not recorded yet. The column does not sort. A map name, or a mode or queue chip, that does not fit the Map cell is shortened to at least two letters and an ellipsis, and the cell tooltip names the full map, mode and queue. Neither the name nor a chip is left as a bare ellipsis. The classic sidebar does not use this column (#890).
 
-This build does not include the 1920x1080 ban reading from 0.6.1. That change is in the stat-tracker-v0.6.1 release on main, and it is not merged into this branch. Bans and picks here are still read at 2560x1440 only.
-
 ### Install
 
 ```sh
 curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.6.1
+
+0.6.1 brings bans to 1920x1080. With Read bans and picks on, the tracker now reads the bans and your ban votes in 1080p games too, so a 1080p game no longer ends up with no bans at all.
+
+### Highlights
+
+- Picks (the hero select) are still read at 2560x1440 only. A 1080p game gets its bans and ban votes but no picks, and Tracker health says why.
+- Like at 2560x1440, only the values are sent with your game uploads, never a picture.
+- A 1080p game recorded on 0.6.0 or older is not read again and keeps its empty bans. Your next 1080p game is the first to get them.
+
+With Read bans and picks on, the bans and your ban votes are now read at 1920x1080 too, not only at 2560x1440. Before, a 1080p game got no bans at all. The tracker scales the ban screens up to 2560x1440 and reads them the same way. Picks (the hero select) are still read at 2560x1440 only, so a 1080p game stores its bans and votes with empty picks, and Tracker health says why. Like at 2560x1440, only the values are sent with the game, never a picture. Measured on 90 frames from 1080p videos, not yet on live 1080p captures (#931).
+
+Also new against the 0.6.0 tag: the app menu entry, the service description and `scuffed-stat-tracker --help` say Overwatch instead of OW2 or Overwatch 2 (#884).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.6.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.6.1 bash
 ```
 
 Or extract the tarball and run `./install.sh`.
