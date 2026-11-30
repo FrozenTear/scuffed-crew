@@ -25,8 +25,11 @@ install paths and the `.desktop` entry stay the same).
   Where it cannot tell, capture goes on and the status says `unreadable`.
   On the screencast route, a poll during the pre-game keeps reading and
   keeps only a frame classed as an Overwatch pre-game screen. A screenshot
-  route, including Older screenshot, still pauses, so it does not write
-  another window to disk. Tab reads still pause.
+  route, including Older screenshot, still pauses. While another window is
+  known to have focus, a screencast grab that would fall back to a screenshot
+  (a declined share, a stall, the start backoff, forced-stream GNOME, or a
+  wayshot failure on niri or wlroots) is skipped, so no other window is
+  written to disk. Tab reads still pause.
   - niri: the IPC socket (`NIRI_SOCKET`), which also lists XWayland windows.
   - KDE Plasma Wayland: a small KWin script, loaded over D-Bus
     (`org.kde.KWin /Scripting`), reports the active window to the tracker.

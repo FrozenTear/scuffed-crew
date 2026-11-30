@@ -1,0 +1,138 @@
+//! A tabbed-out pre-game poll skips every screenshot fallback. Each path
+//! below is one that `capture` takes when the stream has no frame.
+
+use std::sync::atomic::Ordering;
+
+use super::policy::{
+    PREGAME_BLOCKS, ShotMethod, Stall, first_shot_method, scope_pregame_no_shot,
+    screenshot_fallback_is_safe,
+};
+use super::{screenshot, screenshot_if_safe, screenshot_with, stall_fallback};
+
+const N: u32 = 20;
+
+fn shot_src() -> &'static str {
+    include_str!("mod.rs")
+}
+
+fn fn_body(name: &str) -> &'static str {
+    let src = shot_src();
+    let marker = format!("fn {name}(");
+    let start = src
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let rest = &src[start..];
+    let end = rest[marker.len()..]
+        .find("\nfn ")
+        .or_else(|| rest[marker.len()..].find("\nasync fn "))
+        .map(|at| at + marker.len())
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn bumped(before: u64, why: &str) {
+    assert!(
+        PREGAME_BLOCKS.load(Ordering::Relaxed) > before,
+        "{why}: the grab was not refused"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_share_does_not_write_a_screenshot_during_pregame_bypass() {
+    let body = fn_body("capture");
+    assert!(
+        body.contains("screenshot(output_name, notice)"),
+        "a declined share falls back through screenshot()"
+    );
+    let why = super::policy::SAFE_DECLINE_NOTICE;
+    for _ in 0..N {
+        let before = PREGAME_BLOCKS.load(Ordering::Relaxed);
+        let err = match scope_pregame_no_shot(true, screenshot(None, why)).await {
+            Err(err) => err,
+            Ok(_) => panic!("declined share must not screenshot"),
+        };
+        assert_eq!(err.to_string(), why);
+        bumped(before, why);
+    }
+}
+
+#[tokio::test]
+async fn a_stall_does_not_write_a_screenshot_during_pregame_bypass() {
+    let body = fn_body("capture");
+    assert!(body.contains("stall_fallback(output_name, stall)"));
+    let why = Stall::Dead.reason();
+    for _ in 0..N {
+        let before = PREGAME_BLOCKS.load(Ordering::Relaxed);
+        let err = match scope_pregame_no_shot(true, stall_fallback(None, Stall::Dead)).await {
+            Err(err) => err,
+            Ok(_) => panic!("a stall must not screenshot"),
+        };
+        assert_eq!(err.to_string(), why);
+        bumped(before, why);
+    }
+}
+
+#[tokio::test]
+async fn a_backoff_does_not_write_a_screenshot_during_pregame_bypass() {
+    let body = fn_body("capture");
+    assert!(body.contains("screenshot_if_safe(output_name, \"screencast backoff\")"));
+    let why = "screencast backoff";
+    for _ in 0..N {
+        let before = PREGAME_BLOCKS.load(Ordering::Relaxed);
+        let err = match scope_pregame_no_shot(true, screenshot_if_safe(None, why)).await {
+            Err(err) => err,
+            Ok(_) => panic!("backoff must not screenshot"),
+        };
+        assert_eq!(err.to_string(), why);
+        bumped(before, why);
+    }
+}
+
+#[tokio::test]
+async fn a_forced_stream_gnome_fallback_does_not_write_a_screenshot_during_pregame_bypass() {
+    assert!(screenshot_fallback_is_safe("GNOME", true));
+    assert!(
+        !screenshot_fallback_is_safe("GNOME", false),
+        "automatic GNOME does not take this fallback"
+    );
+    let body = fn_body("capture");
+    assert!(body.contains("screenshot_if_safe(output_name, \"screencast stream is not running\")"));
+    let why = "screencast stream is not running";
+    for _ in 0..N {
+        let before = PREGAME_BLOCKS.load(Ordering::Relaxed);
+        let err = match scope_pregame_no_shot(true, screenshot_if_safe(None, why)).await {
+            Err(err) => err,
+            Ok(_) => panic!("forced GNOME must not screenshot"),
+        };
+        assert_eq!(err.to_string(), why);
+        bumped(before, why);
+    }
+}
+
+#[tokio::test]
+async fn a_wayshot_failure_on_niri_does_not_fall_through_to_the_portal_during_pregame_bypass() {
+    assert_eq!(first_shot_method("niri", true), ShotMethod::Wayshot);
+    assert_eq!(first_shot_method("wlroots", true), ShotMethod::Wayshot);
+    assert_eq!(first_shot_method("sway", true), ShotMethod::Wayshot);
+    let body = fn_body("screenshot_with");
+    let gate = body
+        .find("pregame_blocks_screenshot")
+        .expect("screenshot_with checks the pre-game rule");
+    let wayshot = body
+        .find("wayshot::capture_with_output")
+        .expect("wayshot is the first method");
+    let portal = body
+        .find("portal::capture")
+        .expect("the portal is the second");
+    assert!(gate < wayshot && wayshot < portal);
+    let why = "wayshot screenshot failed";
+    for _ in 0..N {
+        let before = PREGAME_BLOCKS.load(Ordering::Relaxed);
+        let err = match scope_pregame_no_shot(true, screenshot_with(None, why)).await {
+            Err(err) => err,
+            Ok(_) => panic!("wayshot must not fall through to the portal"),
+        };
+        assert_eq!(err.to_string(), why);
+        bumped(before, why);
+    }
+}

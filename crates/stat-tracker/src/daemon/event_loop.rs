@@ -286,7 +286,11 @@ pub(crate) async fn run_loop(
                         // Focus gate: ignored like a closed game, nothing
                         // in the session changes. Unreadable reads on.
                         if daemon::focus::tab_skip(Instant::now()).await {
-                            tracing::info!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
+                            if daemon::focus::tab_ignored_is_info() {
+                                tracing::info!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
+                            } else {
+                                tracing::debug!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
+                            }
                             continue;
                         }
 
@@ -464,7 +468,7 @@ pub(crate) async fn run_loop(
                 daemon::focus::note_pregame(pregame_now);
                 let mut unfocused_pregame = false;
                 // Only the screencast reads during the pre-game. A screenshot
-                // route (the portal writes the desktop to a file first) pauses.
+                // route pauses. A screencast miss skips the screenshot fallback.
                 let screencast = capture::stream_route_active();
                 if daemon::focus::poll_skip(
                     &mut focus_paused,
@@ -501,17 +505,14 @@ pub(crate) async fn run_loop(
                     continue;
                 }
 
-                // A Tab press preempts the poll's grab and analysis: the poll
-                // is dropped (the next tick polls again) and the press is
-                // kept for the keyboard arm, never lost. A release does not
-                // preempt (`next_press` records it), so the outcome-only
-                // poll in the ~3 s end-reel window survives letting go of Tab.
-                // On a screenshot route the end-reel outcome-only poll waits
-                // up to OUTCOME_POLL_LOCK_WAIT for a Tab grab's shot lock;
-                // an ordinary poll that finds it held is skipped at once.
+                // A Tab press preempts this grab. While the pre-game bypass is
+                // active the grab skips every screenshot fallback.
                 let mut bridge = None;
                 let grabbed = match stop_for_shutdown_or_key(
-                    capture::poll_grab(backend, capture_output, outcome_only),
+                    capture::scope_pregame_no_shot(
+                        unfocused_pregame,
+                        capture::poll_grab(backend, capture_output, outcome_only),
+                    ),
                     stat_tracker::replace::shutdown_notified(),
                     with_bridge_hold(
                         stat_tracker::tab_retry::next_press(&mut kbd, &mut tabs),

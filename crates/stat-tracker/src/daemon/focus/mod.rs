@@ -10,8 +10,9 @@
 //!
 //! While the poll's pre-game flag is on, on the screencast route only, the
 //! poll does not pause. The frame is classified on that tick, and only an
-//! Overwatch pre-game screen is kept. A screenshot route still pauses, so
-//! the portal never writes another window to disk. Tab reads still pause.
+//! Overwatch pre-game screen is kept. A screenshot route still pauses. A
+//! screencast grab that would fall back to a screenshot is skipped, so no
+//! other window is written to disk. Tab reads still pause.
 //! Outside the pre-game the poll pauses as before. `window=none` is a good
 //! read (no focused window, or a focused window with no id) and pauses
 //! outside that screencast pre-game. `window=unknown` is a failed read and
@@ -325,7 +326,13 @@ impl FocusGuard {
         let mut gate = self.gate.lock().unwrap_or_else(|err| err.into_inner());
         let before = gate.status();
         let applied = gate.apply(&read, now);
-        log_read(before, &applied, &read);
+        log_read(
+            before,
+            &applied,
+            &read,
+            in_pregame(),
+            crate::capture::stream_route_active(),
+        );
         // Under the gate's lock, so status writes land in read order.
         if before != applied.status
             && let Some(dir) = &self.data_dir
@@ -406,7 +413,13 @@ pub(crate) fn window_of(read: &FocusRead) -> String {
     }
 }
 
-fn log_read(before: FocusGateStatus, applied: &Applied, read: &FocusRead) {
+pub(crate) fn log_read(
+    before: FocusGateStatus,
+    applied: &Applied,
+    read: &FocusRead,
+    pregame: bool,
+    screencast: bool,
+) {
     if applied.warn
         && let FocusRead::Unreadable(why) = read
     {
@@ -419,14 +432,13 @@ fn log_read(before: FocusGateStatus, applied: &Applied, read: &FocusRead) {
     if before == applied.status {
         return;
     }
-    let pregame = in_pregame();
     match applied.status {
         FocusGateStatus::Focused => {
             tracing::info!(target: "scuffed_stat_tracker", pregame, "focus gate: Overwatch is focused, reads go on");
         }
-        // During the pre-game the poll logs its own line and keeps reading.
-        // Tab still pauses, and says so on its own line.
-        FocusGateStatus::NotFocused if !pregame => {
+        // A screencast pre-game poll logs its own line and keeps reading.
+        // A screenshot route still pauses, and this line names the window.
+        FocusGateStatus::NotFocused if !(pregame && screencast) => {
             tracing::info!(
                 target: "scuffed_stat_tracker",
                 window = %window_of(read),
@@ -509,11 +521,11 @@ pub(crate) async fn check_with(guard: Option<&FocusGuard>, now: Instant) -> Gate
 }
 
 /// The poll arm's focus step: check, then [`poll_pause`]. True when this
-/// tick reads nothing (another window is focused, and the pre-game is not
-/// on). `pregame` is the saver's flag for this tick. `unfocused_logged`
-/// is the poll's edge for the pre-game read line, so it is logged once per
-/// stretch. `unfocused_pregame` is set when this tick reads while another
-/// window is focused during the pre-game.
+/// tick reads nothing. A screencast poll during the pre-game still reads.
+/// A screenshot route pauses during the pre-game too, and logs the window.
+/// `unfocused_logged` is the poll's edge for the pre-game read line, so it
+/// is logged once per stretch. `unfocused_pregame` is set when this tick
+/// reads while another window is focused during the pre-game.
 pub(crate) async fn poll_skip(
     paused: &mut bool,
     st: &mut SessionState,
@@ -538,8 +550,8 @@ pub(crate) async fn poll_skip(
 
 /// What the poll does with one focus decision while `pregame` is on.
 /// A pause becomes a read only on the screencast route. A screenshot route
-/// (the portal writes the desktop to a file before the tracker reads it)
-/// keeps pausing, so another window is never written to disk.
+/// keeps pausing. The screencast read still skips a screenshot fallback, so
+/// another window is never written to disk.
 pub(crate) fn pregame_poll_decision(
     decision: GateDecision,
     pregame: bool,
@@ -590,10 +602,24 @@ pub(crate) async fn poll_skip_with(
     poll_pause(paused, decision, st)
 }
 
+static TAB_STRETCH_LOGGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The Tab arm's and each Tab attempt's focus step: true when the press or
-/// attempt is skipped (another window is focused).
+/// attempt is skipped (another window is focused). A read that says
+/// Overwatch is focused starts a new stretch for [`tab_ignored_is_info`].
 pub(crate) async fn tab_skip(now: Instant) -> bool {
-    check(now).await == GateDecision::Pause
+    let pause = check(now).await == GateDecision::Pause;
+    if !pause {
+        TAB_STRETCH_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    pause
+}
+
+/// Whether a skipped Tab is an info line: every press during the pre-game,
+/// and the first press of a stretch outside it. Later presses are debug.
+pub(crate) fn tab_ignored_is_info() -> bool {
+    in_pregame() || !TAB_STRETCH_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The poll arm's pause, given the focus `decision` for this tick. True

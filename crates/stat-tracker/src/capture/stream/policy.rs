@@ -584,6 +584,39 @@ impl ShotMethod {
     }
 }
 
+tokio::task_local! {
+    static PREGAME_NO_SHOT: ();
+}
+
+/// How many times the pre-game rule refused a screenshot. Tests read it.
+#[cfg(test)]
+pub(super) static PREGAME_BLOCKS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// True while [`scope_pregame_no_shot`] is running a grab that must not
+/// fall back to a screenshot. No other window's pixels are written.
+pub(super) fn pregame_blocks_screenshot() -> bool {
+    let on = PREGAME_NO_SHOT.try_with(|_| ()).is_ok();
+    #[cfg(test)]
+    if on {
+        PREGAME_BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    on
+}
+
+/// Run `fut` with screenshot fallbacks refused when `on` is set. A
+/// tabbed-out pre-game poll sets `on`, so wayshot and the portal never run.
+pub(crate) async fn scope_pregame_no_shot<F>(on: bool, fut: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    if on {
+        PREGAME_NO_SHOT.scope((), fut).await
+    } else {
+        fut.await
+    }
+}
+
 /// The method a fallback screenshot tries first. Where the compositor has
 /// screencopy and a Wayland socket is set, that is wayshot, and the portal
 /// is used only when wayshot fails. Everywhere else it is the portal.

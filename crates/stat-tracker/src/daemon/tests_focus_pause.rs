@@ -621,68 +621,161 @@ async fn window_none_during_a_screencast_pregame_is_a_read() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn the_pregame_read_line_is_logged_once_per_stretch() {
+#[test]
+fn the_pregame_read_line_is_logged_once_per_stretch() {
+    std::thread::scope(|scope| {
+        for _ in 0..20 {
+            scope.spawn(|| {
+                let logged = super::tests_report_kit::Logged::at(tracing::Level::INFO);
+                logged.during(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(async {
+                        let now = test_now();
+                        let mut st =
+                            session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+                        let mut paused = false;
+                        let mut logged_edge = false;
+                        let mut unfocused = false;
+                        let source = FakeSource::new(window("zen"));
+                        let guard = FocusGuard::new(true, Some(source.clone()), None);
+                        for _ in 0..3 {
+                            assert!(
+                                !poll_skip_with(
+                                    Some(&guard),
+                                    &mut paused,
+                                    &mut st,
+                                    now,
+                                    true,
+                                    true,
+                                    &mut logged_edge,
+                                    &mut unfocused,
+                                )
+                                .await
+                            );
+                        }
+                        let lines = logged.all().join("\n");
+                        let hits = lines
+                            .matches("pre-game read while another window is focused")
+                            .count();
+                        assert_eq!(hits, 1, "{lines}");
+                        source.set(window("overwatch.exe"));
+                        let _ = poll_skip_with(
+                            Some(&guard),
+                            &mut paused,
+                            &mut st,
+                            now,
+                            true,
+                            true,
+                            &mut logged_edge,
+                            &mut unfocused,
+                        )
+                        .await;
+                        assert!(!logged_edge, "focus returning arms the next stretch");
+                    });
+                });
+            });
+        }
+    });
+}
+
+#[tokio::test]
+async fn a_tabbed_out_stretch_keeps_the_phase_thumbnail() {
     let now = test_now();
     let mut st = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    let crop = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        32,
+        32,
+        image::Rgb([20, 30, 40]),
+    ));
+    assert!(!st.ocr_stability.check("phase_top", &crop));
+    assert!(st.ocr_stability.check("phase_top", &crop));
+    let source = FakeSource::new(window("zen"));
+    let guard = FocusGuard::new(true, Some(source), None);
     let mut paused = false;
     let mut logged = false;
     let mut unfocused = false;
-    let source = FakeSource::new(window("zen"));
-    let guard = FocusGuard::new(true, Some(source.clone()), None);
-    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let writer = std::sync::Arc::clone(&buf);
-    let sub = tracing_subscriber::fmt()
-        .with_writer(move || {
-            struct W(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-            impl std::io::Write for W {
-                fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                    self.0.lock().unwrap().extend_from_slice(data);
-                    Ok(data.len())
-                }
-                fn flush(&mut self) -> std::io::Result<()> {
-                    Ok(())
-                }
-            }
-            W(std::sync::Arc::clone(&writer))
-        })
-        .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
-        .finish();
-    let guard_log = tracing::subscriber::set_default(sub);
-    tracing::callsite::rebuild_interest_cache();
-    for _ in 0..3 {
-        assert!(
-            !poll_skip_with(
-                Some(&guard),
-                &mut paused,
-                &mut st,
-                now,
-                true,
-                true,
-                &mut logged,
-                &mut unfocused,
-            )
-            .await
-        );
+    for _ in 0..4 {
+        let skip = poll_skip_with(
+            Some(&guard),
+            &mut paused,
+            &mut st,
+            now,
+            true,
+            true,
+            &mut logged,
+            &mut unfocused,
+        )
+        .await;
+        assert!(!skip, "a screencast pre-game poll still reads");
+        assert!(unfocused);
     }
-    drop(guard_log);
-    let lines = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
-    let hits = lines
-        .matches("pre-game read while another window is focused")
-        .count();
-    assert_eq!(hits, 1, "{lines}");
-    source.set(window("overwatch.exe"));
-    let _ = poll_skip_with(
-        Some(&guard),
-        &mut paused,
-        &mut st,
-        now,
-        true,
-        true,
-        &mut logged,
-        &mut unfocused,
-    )
-    .await;
-    assert!(!logged, "focus returning arms the next stretch");
+    assert!(
+        st.ocr_stability.check("phase_top", &crop),
+        "the phase thumbnail was cleared"
+    );
+}
+
+#[tokio::test]
+async fn a_tab_in_another_window_is_info_once_per_stretch_unless_pregame() {
+    note_pregame(false);
+    let now = test_now();
+    assert!(!tab_skip(now).await, "no installed gate reads on");
+    assert!(
+        tab_ignored_is_info(),
+        "the first press of a stretch is info"
+    );
+    assert!(
+        !tab_ignored_is_info(),
+        "a later press in that stretch is debug"
+    );
+    note_pregame(true);
+    assert!(tab_ignored_is_info(), "pre-game presses stay info");
+    assert!(tab_ignored_is_info());
+    note_pregame(false);
+    assert!(!tab_skip(now).await);
+    assert!(
+        tab_ignored_is_info(),
+        "focus returning starts a new stretch"
+    );
+}
+
+#[test]
+fn a_screenshot_route_still_logs_the_other_window_during_pregame() {
+    let now = test_now();
+    let mut gate = FocusGate::new(true);
+    let _ = gate.apply(&window("overwatch.exe"), now);
+    let applied = gate.apply(&window("zen"), now);
+    let logged = super::tests_report_kit::Logged::at(tracing::Level::INFO);
+    logged.during(|| {
+        log_read(
+            FocusGateStatus::Focused,
+            &applied,
+            &window("zen"),
+            true,
+            false,
+        );
+    });
+    let text = logged.all().join("\n");
+    assert!(
+        text.contains("reads pause") && text.contains("zen"),
+        "a pausing route names the window: {text}"
+    );
+    let quiet = super::tests_report_kit::Logged::at(tracing::Level::INFO);
+    quiet.during(|| {
+        log_read(
+            FocusGateStatus::Focused,
+            &applied,
+            &window("zen"),
+            true,
+            true,
+        );
+    });
+    let text = quiet.all().join("\n");
+    assert!(
+        !text.contains("reads pause"),
+        "a screencast pre-game poll logs its own line, got {text}"
+    );
 }

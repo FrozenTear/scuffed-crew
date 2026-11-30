@@ -252,7 +252,9 @@ pub struct Config {
     /// Tab reads pause while a good read says another window is focused,
     /// except a screencast poll during the pre-game, which keeps reading and
     /// drops any frame that is not an Overwatch pre-game screen. A screenshot
-    /// route still pauses, so it does not write another window to a file. On
+    /// route still pauses. While another window is known to have focus, a
+    /// screencast grab that would fall back to a screenshot is skipped, so
+    /// no other window is written to a file. On
     /// ("Auto" in Settings, Only capture while Overwatch is in front, also
     /// when missing) and not written while on;
     /// `false` turns the gate off, the focused window is never read and

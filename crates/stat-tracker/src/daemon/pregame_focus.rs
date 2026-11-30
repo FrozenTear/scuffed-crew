@@ -70,6 +70,39 @@ pub(crate) fn unfocused_poll(
         let rgb = stat_tracker::frame::rgb_view(&img);
         read_unfocused(&img, rgb.as_ref(), stability, want, use_new_reader)
     };
+    finish_unfocused(img, read)
+}
+
+/// [`unfocused_poll`] with the phase detector the caller supplies. The
+/// event loop uses [`read_unfocused`]. A test passes a detector whose OCR
+/// is fixed. The stability handed back is what the next tick keeps.
+#[cfg(test)]
+pub(crate) fn unfocused_poll_with(
+    img: image::DynamicImage,
+    stability: FrameStability,
+    want: Option<(PregameWant, Arc<BanTitleExamples>)>,
+    detect: impl FnOnce(&image::DynamicImage, &image::RgbImage, &mut FrameStability) -> GamePhase,
+) -> UnfocusedPoll {
+    let read = {
+        let rgb = stat_tracker::frame::rgb_view(&img);
+        let mut stability = stability;
+        stability.forget_first_seen();
+        let phase = detect(&img, rgb.as_ref(), &mut stability);
+        let seen = want.map(|(want, examples)| {
+            let classified = classify_checked(want, &phase, rgb.as_ref(), &examples);
+            let keep = keeps_unfocused_pregame(want, &classified);
+            (classified, keep)
+        });
+        UnfocusedRead {
+            phase,
+            seen,
+            stability,
+        }
+    };
+    finish_unfocused(img, read)
+}
+
+fn finish_unfocused(img: image::DynamicImage, read: UnfocusedRead) -> UnfocusedPoll {
     let pregame = read
         .seen
         .map(|(classified, keep)| (classified, keep.then(|| Arc::new(img))));

@@ -3,20 +3,15 @@
 //! The cursor mode is Hidden. Metadata is never requested: that is the
 //! KWin crash when a screenshot and a voice-app share run together. The
 //! restore token is stored in the data dir so the prompt is once per
-//! machine, not once per boot. A backend that rejects the token is asked
-//! again without it. If the portal is down, or its cursor-mode property
-//! cannot be read, the open is logged as unavailable and the token is kept.
-//! If the session cannot start, or a grab sees no frame within
+//! machine, not once per boot. A rejected token is asked again without it.
+//! If the portal is down, the open is logged as unavailable and the token
+//! is kept. If the session cannot start, or a grab sees no frame within
 //! [`SCREENCAST_FRAME_WAIT`], a screenshot is used only where that is safe
-//! (niri, wlroots, forced GNOME). KDE skips it and logs. A stream that is
-//! dead, waiting for a reopen, or quiet for [`QUIET_STALL`] while Overwatch
-//! runs follows the same rule for Tab and poll grabs. A failed start is
-//! not retried for [`START_BACKOFF`]. Cancelling or closing the permission
-//! dialog is a decline: asking stops until the next Overwatch launch, KDE
-//! takes no captures, and the restore token stays. A permission dialog that
-//! times out is that same No only when no restore token was sent. A timeout
-//! after a token was sent waits out the backoff and is not a No. Shutdown
-//! aborts the dialog.
+//! (niri, wlroots, forced GNOME), including a dead, reopening, or quiet
+//! stream ([`QUIET_STALL`]). A tabbed-out pre-game poll skips that fallback,
+//! wayshot included, and writes no file. KDE skips it and logs. A failed
+//! start waits [`START_BACKOFF`]. A decline or a token-less timeout stops
+//! asking until the next Overwatch launch. Shutdown aborts the dialog.
 //!
 //! [`QUIET_STALL`]: policy::QUIET_STALL
 
@@ -48,6 +43,7 @@ use super::portal;
 use super::types::CaptureKind;
 
 use fit::{fit_stream, save_compare};
+pub(crate) use policy::scope_pregame_no_shot;
 use policy::{
     FRESH_MISS_LIMIT, NEVER_STREAMING_WAIT, Observe, OpenErrorAction, OpenPermit,
     PERMISSION_DIALOG_TIMEOUT, REOPEN_NO_TOKEN, ReopenStep, ReopenWatch, SCREENCAST_FRAME_WAIT,
@@ -872,8 +868,7 @@ fn note_fallback(state: &mut CastState, message: &str) {
     }
 }
 
-/// A grab that arrived while the permission dialog is still up. KDE must
-/// not open the screenshot portal beside a share that is about to start.
+/// A grab while the permission dialog is still up. KDE does not screenshot beside it.
 async fn while_opening(
     output_name: Option<&str>,
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
@@ -895,8 +890,7 @@ fn planned_shot_method() -> ShotMethod {
     first_shot_method(&desktop, super::wayshot::is_available())
 }
 
-/// Logged before the screenshot, so it names the method tried first. A
-/// wayshot failure that falls through to the portal logs that separately.
+/// The line logged before a fallback screenshot, naming the method tried first.
 fn fallback_line(why: &str) -> String {
     fallback_line_for(why, fallback_is_safe().then(planned_shot_method))
 }
@@ -911,11 +905,13 @@ async fn screenshot(
 }
 
 /// wayshot first where the compositor has screencopy, then the portal.
-/// Returns which one produced the image.
 async fn screenshot_with(
     output_name: Option<&str>,
     why: &str,
 ) -> Result<(DynamicImage, ShotMethod), Box<dyn std::error::Error + Send + Sync>> {
+    if policy::pregame_blocks_screenshot() {
+        return Err(why.into());
+    }
     if planned_shot_method() == ShotMethod::Wayshot {
         match super::wayshot::capture_with_output(output_name).await {
             Ok(image) => {
@@ -928,8 +924,6 @@ async fn screenshot_with(
         }
     }
     tracing::debug!(why, "screencast skipped; using Older screenshot");
-    // `portal::capture` runs the request on its own task, so a dropped grab
-    // does not leave the portal's file behind.
     portal::capture(output_name)
         .await
         .map(|image| (image, ShotMethod::Portal))
@@ -941,6 +935,9 @@ async fn screenshot_if_safe(
     output_name: Option<&str>,
     why: &str,
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
+    if policy::pregame_blocks_screenshot() {
+        return Err(why.into());
+    }
     if fallback_is_safe() {
         screenshot(output_name, why).await
     } else {
@@ -965,6 +962,9 @@ fn log_screenshot_skipped(why: &str) {
         tracing::debug!(why, "screencast screenshot skipped");
     }
 }
+
+#[cfg(test)]
+mod tests_pregame_shot;
 
 #[cfg(test)]
 mod tests {

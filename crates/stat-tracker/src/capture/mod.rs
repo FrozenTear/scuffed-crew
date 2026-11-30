@@ -52,6 +52,16 @@ pub fn poll_grab<'a>(
     )
 }
 
+/// While `on`, a screencast grab skips every screenshot fallback, wayshot
+/// included, and returns an error instead of writing a file. The poll sets
+/// `on` only for a pre-game read while another window is known focused.
+pub fn scope_pregame_no_shot<F>(on: bool, fut: F) -> impl std::future::Future<Output = F::Output>
+where
+    F: std::future::Future,
+{
+    stream::scope_pregame_no_shot(on, fut)
+}
+
 /// The first Tab's wait while a share is still opening.
 ///
 /// `elapsed` is how long `press` has been held. `now` is read when a grab

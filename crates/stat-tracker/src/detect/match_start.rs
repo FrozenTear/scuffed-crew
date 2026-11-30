@@ -8,21 +8,11 @@
 //! | [`GamePhase::HeroBan`] | red ≥ 0.003 and dark ≥ 0.30 in the top sixth | `BAN HERO`, `TEAM BAN SCORE` or `VOTE TO BAN` | words-v1 `ban_heroes` |
 //! | [`GamePhase::HeroSelect`] | dark ≥ 0.50 in the top eighth and grid variance ≥ 2000 | `ASSEMBLE`, `PREFERRED HERO`, or `SELECT` and `HERO` | words-v1 `select_a_preferred_hero` |
 //!
-//! The order is vote, ban, select; the first confirmed detector wins. Under
-//! `reader = "new"` ([`PhaseSource::Words`]) a detector with a loaded mask
-//! is confirmed by its masks alone ([`crate::shadow::result::phrase`]): a
-//! sure read of one of them is the phase, a suspect or absent read is not,
-//! and no OCR runs. The map vote then names no maps.
-//!
-//! The unit is the detector, not the title. A detector with none of its
-//! masks loaded keeps the OCR check, with all of its OCR phrases. A
-//! detector with a mask loaded reads only the titles it has masks for: the
-//! other titles in its OCR column are then not read at all (with words-v1:
-//! `TEAM BAN SCORE`, `VOTE TO BAN`, `ASSEMBLE`; and `SELECTING MAP` on a
-//! version 1 pack, which has no `selecting_map` mask). The pixel gates, the
-//! stability deferral and the order are the same for both readers.
+//! The order is vote, ban, select; the first confirmed detector wins.
+//! `reader = "new"` confirms a loaded mask and runs no OCR. A detector with
+//! no mask keeps its OCR phrases. Pixel gates and the stability deferral
+//! are the same for both readers.
 
-use super::phase_quiet::confirm_hero_select;
 use image::{DynamicImage, RgbImage};
 
 use super::GamePhase;
@@ -208,11 +198,7 @@ pub fn detect_phase_polled_with(
             (Some(false), _) | (_, Some(false)) => {}
             (None, None) => {
                 if let Some(text) = upper() {
-                    let phase = if quiet {
-                        super::phase_quiet::quiet_map_vote(&text, navy)
-                    } else {
-                        confirm_map_vote(&text, navy)
-                    };
+                    let phase = confirm_map_vote(&text, navy, quiet);
                     if let Some(phase) = phase {
                         return phase;
                     }
@@ -228,13 +214,7 @@ pub fn detect_phase_polled_with(
                 }
                 sure
             }
-            None => upper().is_some_and(|t| {
-                if quiet {
-                    super::phase_quiet::quiet_hero_ban(&t, red_ratio, dark_ratio)
-                } else {
-                    confirm_hero_ban(&t, red_ratio, dark_ratio)
-                }
-            }),
+            None => upper().is_some_and(|t| confirm_hero_ban(&t, red_ratio, dark_ratio, quiet)),
         };
         if confirmed {
             return GamePhase::HeroBan;
@@ -251,13 +231,8 @@ pub fn detect_phase_polled_with(
                 }
                 sure
             }
-            None => upper().is_some_and(|t| {
-                if quiet {
-                    super::phase_quiet::quiet_hero_select(&t, select_dark, select_variance)
-                } else {
-                    confirm_hero_select(&t, select_dark, select_variance)
-                }
-            }),
+            None => upper()
+                .is_some_and(|t| confirm_hero_select(&t, select_dark, select_variance, quiet)),
         };
         if confirmed {
             return GamePhase::HeroSelect;
@@ -343,24 +318,35 @@ fn detect_map_vote(img: &DynamicImage, rgb: &RgbImage) -> Option<GamePhase> {
     // out around 0.17h, so crop h/4 to include it whole.
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     match crate::ocr::recognize_sparse_region(&top_region) {
-        Ok(text) => confirm_map_vote(&text.to_uppercase(), navy_ratio),
+        Ok(text) => confirm_map_vote(&text.to_uppercase(), navy_ratio, false),
         Err(_) => None,
     }
 }
 
-/// Phrase check for the vote screen's OCR text. Requires BOTH words — the
-/// top-center crop can also catch chat/scoreboard text where one alone may
-/// appear.
-fn confirm_map_vote(upper: &str, navy_ratio: f32) -> Option<GamePhase> {
+/// A phase miss. `quiet` drops the OCR text and keeps the same message.
+macro_rules! phase_miss {
+    ($quiet:expr, $text:expr, $msg:literal, $($field:tt)*) => {
+        if $quiet {
+            tracing::debug!($($field)* $msg);
+        } else {
+            let text = $text.chars().take(80).collect::<String>();
+            tracing::debug!($($field)* text = %text, $msg);
+        }
+    };
+}
+
+/// Vote-screen phrase: both `VOTE` and `MAP`. One word can be chat.
+fn confirm_map_vote(upper: &str, navy_ratio: f32, quiet: bool) -> Option<GamePhase> {
     if upper.contains("VOTE") && upper.contains("MAP") {
         let maps = extract_map_names(upper);
         tracing::info!(navy_ratio, maps = ?maps, "map vote screen detected");
         Some(GamePhase::MapVote { maps })
     } else {
-        tracing::debug!(
-            navy_ratio,
-            text = %upper.chars().take(80).collect::<String>(),
-            "map-vote pixel gate passed but OCR did not confirm"
+        phase_miss!(
+            quiet,
+            upper,
+            "map-vote pixel gate passed but OCR did not confirm",
+            navy_ratio = navy_ratio,
         );
         None
     }
@@ -423,23 +409,23 @@ fn detect_hero_ban(img: &DynamicImage, rgb: &RgbImage) -> bool {
     // "BAN HEROES n" bottoms out around 0.20h.
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     match crate::ocr::recognize_sparse_region(&top_region) {
-        Ok(text) => confirm_hero_ban(&text.to_uppercase(), red_ratio, dark_ratio),
+        Ok(text) => confirm_hero_ban(&text.to_uppercase(), red_ratio, dark_ratio, false),
         Err(_) => false,
     }
 }
 
-/// Phrase check for the hero-ban screen's OCR text. Requires a phrase, not
-/// bare "BAN" — the crop can catch scoreboard player names and chat.
-fn confirm_hero_ban(upper: &str, red_ratio: f32, dark_ratio: f32) -> bool {
+/// Hero-ban phrase, not bare `BAN`. The crop can catch names and chat.
+fn confirm_hero_ban(upper: &str, red_ratio: f32, dark_ratio: f32, quiet: bool) -> bool {
     if hero_ban_phrase(upper) {
         tracing::info!(red_ratio, "hero ban screen detected");
         true
     } else {
-        tracing::debug!(
-            red_ratio,
-            dark_ratio,
-            text = %upper.chars().take(80).collect::<String>(),
-            "hero-ban pixel gate passed but OCR did not confirm"
+        phase_miss!(
+            quiet,
+            upper,
+            "hero-ban pixel gate passed but OCR did not confirm",
+            red_ratio = red_ratio,
+            dark_ratio = dark_ratio,
         );
         false
     }
@@ -449,18 +435,26 @@ pub(crate) fn hero_ban_phrase(upper: &str) -> bool {
     upper.contains("BAN HERO") || upper.contains("TEAM BAN SCORE") || upper.contains("VOTE TO BAN")
 }
 
-/// Cheap Ban Heroes layout — not an outcome / end-reel wake.
-///
-/// Future: OCR should register the voted hero bans (parse the grid +
-/// `YOUR VOTES` slots). This hook only answers "is this the ban UI?"
-/// so callers can keep it off [`crate::detect::match_end::detect_end_reel`]
-/// and off `end_reel_wake_until`. Not wired into `poll_slow_mode`.
-///
-/// Layout only (no Tesseract): dark chrome header + red accent and/or the
-/// full-width `VOTE TO BAN HEROES` bar. Phrase OCR stays on
-/// [`detect_hero_ban`] / [`detect_phase`] for the match-start path.
+fn confirm_hero_select(upper: &str, dark_ratio: f32, variance: f64, quiet: bool) -> bool {
+    let is_hero_select = upper.contains("ASSEMBLE")
+        || upper.contains("PREFERRED HERO")
+        || (upper.contains("SELECT") && upper.contains("HERO"));
+    if is_hero_select {
+        tracing::info!(variance, "hero select screen detected");
+    } else {
+        phase_miss!(
+            quiet,
+            upper,
+            "hero-select pixel gates passed but OCR did not confirm",
+            dark_ratio = dark_ratio,
+            variance = variance,
+        );
+    }
+    is_hero_select
+}
+
+/// Ban Heroes layout, not an end-reel wake. No Tesseract.
 pub fn detect_ban_screen(_img: &DynamicImage, rgb: &RgbImage) -> bool {
-    // `_img` reserved for future ban-grid OCR (register voted heroes).
     ban_screen_layout(rgb)
 }
 
@@ -468,10 +462,7 @@ pub fn detect_ban_screen(_img: &DynamicImage, rgb: &RgbImage) -> bool {
 pub(crate) fn ban_screen_layout(rgb: &RgbImage) -> bool {
     let (red, dark) = ban_ratios(rgb);
     let banner = center_red_banner_ratio(rgb);
-    // Strong full-width vote bar is enough (FrozenTear batch: Ban Heroes looks
-    // letterboxed). Header red+dark is the existing hero-ban pixel gate;
-    // require a weaker banner so a red-title-only header does not veto
-    // unrelated screens.
+    // A full-width vote bar is enough. A red title alone is not.
     banner >= 0.10 || (red >= 0.003 && dark >= 0.30 && banner >= 0.04)
 }
 
@@ -587,7 +578,7 @@ fn detect_hero_select(img: &DynamicImage, rgb: &RgbImage) -> bool {
     // h/8 dark-header band — so crop h/4.
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     match crate::ocr::recognize_sparse_region(&top_region) {
-        Ok(text) => confirm_hero_select(&text.to_uppercase(), dark_ratio, variance),
+        Ok(text) => confirm_hero_select(&text.to_uppercase(), dark_ratio, variance, false),
         Err(_) => false,
     }
 }
@@ -1402,10 +1393,20 @@ mod tests {
 
     #[test]
     fn hero_select_ocr_no_longer_takes_a_bare_choose() {
-        assert!(!confirm_hero_select("CHOOSE YOUR HERO", 0.9, 5000.0));
-        assert!(!confirm_hero_select("CHOOSE", 0.9, 5000.0));
-        assert!(confirm_hero_select("ASSEMBLE YOUR TEAM", 0.9, 5000.0));
-        assert!(confirm_hero_select("SELECT A PREFERRED HERO", 0.9, 5000.0));
+        assert!(!confirm_hero_select("CHOOSE YOUR HERO", 0.9, 5000.0, false));
+        assert!(!confirm_hero_select("CHOOSE", 0.9, 5000.0, false));
+        assert!(confirm_hero_select(
+            "ASSEMBLE YOUR TEAM",
+            0.9,
+            5000.0,
+            false
+        ));
+        assert!(confirm_hero_select(
+            "SELECT A PREFERRED HERO",
+            0.9,
+            5000.0,
+            false
+        ));
     }
 
     #[test]
