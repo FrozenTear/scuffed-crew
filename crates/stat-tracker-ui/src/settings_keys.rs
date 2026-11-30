@@ -12,7 +12,9 @@
 //! The upload row is not shown ([`crate::settings_model::HIDDEN_KEYS`]);
 //! its key still loads and saves as before. The rows whose key nothing
 //! reads yet ([`crate::settings_model::NOT_READ_KEYS`]) show
-//! [`NOT_READ_NOTE`] and no After restart tag.
+//! [`NOT_READ_NOTE`] and no After restart tag. Share stat pictures and
+//! Report pictures can only turn a saved On off: this build stores
+//! those keys and never reads them.
 
 use iced::Element;
 use iced::widget::Row;
@@ -249,7 +251,8 @@ pub(crate) fn rank_row(app: &TrackerApp, demo: bool) -> Option<Element<'_, Messa
 }
 
 /// The Sharing switch under Website account, starting off. Empty while it
-/// is hidden.
+/// is hidden. Nothing reads the key yet, so the switch can only turn a
+/// saved On off, and [`NOT_READ_NOTE`] says so.
 pub(crate) fn sharing_rows<'a>(
     app: &'a TrackerApp,
     demo: bool,
@@ -265,28 +268,32 @@ pub(crate) fn sharing_rows<'a>(
                 read_tags(app, "share_stat_pictures"),
             ),
             vec![hint(pictures_help), hint(NOT_READ_NOTE)],
-            edit_switch(c.share_stat_pictures, demo, ConfigEdit::ShareStatPictures),
+            // Live only while On, so a saved true can be turned off.
+            // Off stays off: nothing in this build reads the key.
+            edit_switch(
+                c.share_stat_pictures,
+                demo || !c.share_stat_pictures,
+                ConfigEdit::ShareStatPictures,
+            ),
         ));
     }
     rows
 }
 
-/// Report pictures under READING (spec p7), or `None` while hidden. Only
-/// this app will read it, so it has no After restart tag.
+/// Report pictures under READING (spec p7), or `None` while hidden.
+/// Nothing reads it yet, so the switch can only turn a saved On off, and
+/// the note says so. It has no After restart tag.
 pub(crate) fn report_pictures_row<'a>(
     app: &'a TrackerApp,
     demo: bool,
     help: &'static str,
 ) -> Option<Element<'a, Message>> {
+    let on = app.saved_config.share_report_pictures;
     row_shown("share_report_pictures").then(|| {
         setting_row(
             title_line("Report pictures", false, &[Tag::New]),
             vec![hint(help), hint(NOT_READ_NOTE)],
-            edit_switch(
-                app.saved_config.share_report_pictures,
-                demo,
-                ConfigEdit::ShareReportPictures,
-            ),
+            edit_switch(on, demo || !on, ConfigEdit::ShareReportPictures),
         )
     })
 }
@@ -493,6 +500,109 @@ mod tests {
         assert_eq!(read_tags(&app, "share_stat_pictures"), &[] as &[Tag]);
         assert_eq!(read_tags(&app, "player_names"), &[Tag::AfterRestart]);
         assert!(NOT_READ_NOTE.starts_with("Not read by this build yet"));
+    }
+
+    /// Off ignores a click. A saved On still turns off. A purpose-built
+    /// switch, not Report pictures, proves the click scan can see a live
+    /// control.
+    #[test]
+    fn share_stat_pictures_turns_off_only_when_saved_on() {
+        let (_dir, mut app) = live_app();
+        app.saved_config.share_stat_pictures = false;
+        assert_eq!(sharing_rows(&app, false, "b").len(), 1);
+        let off_texts = crate::chrome::texts_of(sharing_rows(&app, false, "b").pop().unwrap());
+        assert!(
+            off_texts.iter().any(|t| t == NOT_READ_NOTE),
+            "{off_texts:?}"
+        );
+        assert!(
+            switch_clicks(sharing_rows(&app, false, "b").pop().unwrap()).is_empty(),
+            "a saved Off must publish nothing"
+        );
+        app.saved_config.share_stat_pictures = true;
+        let on_msgs = switch_clicks(sharing_rows(&app, false, "b").pop().unwrap());
+        assert!(
+            on_msgs.iter().any(|m| matches!(
+                m,
+                Message::SettingsPage(Msg::Edit(ConfigEdit::ShareStatPictures(false)))
+            )),
+            "a saved On must turn off: {on_msgs:?}"
+        );
+        let live = switch(false, Some(Box::new(|_| Message::Tick)));
+        let live_msgs = switch_clicks(live);
+        assert!(
+            live_msgs.iter().any(|m| matches!(m, Message::Tick)),
+            "the scan must reach a live switch: {live_msgs:?}"
+        );
+    }
+
+    /// Report pictures follows the same rule as Share stat pictures.
+    #[test]
+    fn report_pictures_turns_off_only_when_saved_on() {
+        let (_dir, mut app) = live_app();
+        app.saved_config.share_report_pictures = false;
+        assert!(
+            switch_clicks(report_pictures_row(&app, false, "c").unwrap()).is_empty(),
+            "a saved Off must publish nothing"
+        );
+        app.saved_config.share_report_pictures = true;
+        let on_msgs = switch_clicks(report_pictures_row(&app, false, "c").unwrap());
+        assert!(
+            on_msgs.iter().any(|m| matches!(
+                m,
+                Message::SettingsPage(Msg::Edit(ConfigEdit::ShareReportPictures(false)))
+            )),
+            "a saved On must turn off: {on_msgs:?}"
+        );
+    }
+
+    /// Messages a left click on each small control in `view` publishes.
+    fn switch_clicks(mut view: Element<'_, Message>) -> Vec<Message> {
+        use iced::advanced::widget::Tree;
+        use iced::advanced::{Layout, Shell, clipboard};
+        use iced::{Event, Point, Rectangle, mouse};
+
+        let renderer = crate::chrome::headless();
+        let mut tree = Tree::new(&view);
+        let limits =
+            iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 4000.0));
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let layout = Layout::new(&node);
+        let mut spots = Vec::new();
+        collect_spots(layout, &mut spots);
+        assert!(!spots.is_empty(), "the row laid out no control to click");
+        let mut messages = Vec::new();
+        let viewport = Rectangle::new(Point::ORIGIN, iced::Size::new(1280.0, 4000.0));
+        for spot in spots {
+            let point = Point::new(spot.x + spot.width / 2.0, spot.y + spot.height / 2.0);
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                let mut shell = Shell::new(&mut messages);
+                view.as_widget_mut().update(
+                    &mut tree,
+                    &Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(point),
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &viewport,
+                );
+            }
+        }
+        messages
+    }
+
+    fn collect_spots(layout: iced::advanced::Layout<'_>, out: &mut Vec<iced::Rectangle>) {
+        let bounds = layout.bounds();
+        if (8.0..80.0).contains(&bounds.width) && (8.0..48.0).contains(&bounds.height) {
+            out.push(bounds);
+        }
+        for child in layout.children() {
+            collect_spots(child, out);
+        }
     }
 
     #[test]
