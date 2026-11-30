@@ -888,7 +888,7 @@ fn fallback_line(why: &str) -> String {
     fallback_line_for(
         why,
         policy::fallback_shot(
-            policy::pregame_blocks_screenshot(),
+            policy::pregame_no_shot(),
             fallback_is_safe(),
             planned_shot_method(),
         ),

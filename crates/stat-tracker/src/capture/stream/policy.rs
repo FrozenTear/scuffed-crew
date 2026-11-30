@@ -593,10 +593,17 @@ tokio::task_local! {
 pub(super) static PREGAME_BLOCKS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+/// Whether the pre-game bypass is on. A log line uses this. It does not
+/// count as a refused grab.
+pub(super) fn pregame_no_shot() -> bool {
+    PREGAME_NO_SHOT.try_with(|_| ()).is_ok()
+}
+
 /// True while [`scope_pregame_no_shot`] is running a grab that must not
-/// fall back to a screenshot. No fallback screenshot is written.
+/// fall back to a screenshot. No fallback screenshot is written. Counting
+/// a refusal is for the grab, not for a log lookup.
 pub(super) fn pregame_blocks_screenshot() -> bool {
-    let on = PREGAME_NO_SHOT.try_with(|_| ()).is_ok();
+    let on = pregame_no_shot();
     #[cfg(test)]
     if on {
         PREGAME_BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

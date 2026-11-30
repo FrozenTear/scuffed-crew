@@ -15,6 +15,30 @@ fn shot_src() -> &'static str {
     include_str!("mod.rs")
 }
 
+/// `name`'s own body, from `fn name(` through its closing brace.
+fn own_body(name: &str) -> &'static str {
+    let src = shot_src();
+    let marker = format!("fn {name}(");
+    let start = src
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let bytes = &src.as_bytes()[start..];
+    let mut depth = 0i32;
+    for (i, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &src[start..start + i + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unclosed {name}");
+}
+
 fn fn_body(name: &str) -> &'static str {
     let src = shot_src();
     let marker = format!("fn {name}(");
@@ -137,12 +161,28 @@ async fn a_wayshot_failure_on_niri_does_not_fall_through_to_the_portal_during_pr
     }
 }
 
-#[test]
-fn a_blocked_fallback_does_not_name_the_method() {
-    let body = fn_body("fallback_line");
+#[tokio::test]
+async fn a_blocked_fallback_does_not_name_the_method() {
+    let body = own_body("fallback_line");
     assert!(
-        body.contains("pregame_blocks_screenshot"),
-        "the log must see the pre-game block"
+        !body.contains("fn screenshot"),
+        "the slice must stop at the end of fallback_line"
+    );
+    let flat: String = body.split_whitespace().collect();
+    assert!(
+        flat.contains("policy::fallback_shot(policy::pregame_no_shot(),"),
+        "fallback_line must ask whether the pre-game bypass is on"
+    );
+    assert!(
+        !flat.contains("pregame_blocks_screenshot"),
+        "a log lookup must not count as a refused grab"
+    );
+    let line =
+        scope_pregame_no_shot(true, async { super::fallback_line("screencast backoff") }).await;
+    assert_eq!(line, "screencast backoff; screenshot skipped");
+    assert!(
+        !line.contains("falling back"),
+        "a refused fallback named a method: {line}"
     );
     assert_eq!(
         fallback_line_for(

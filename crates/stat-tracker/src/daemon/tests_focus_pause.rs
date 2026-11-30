@@ -740,9 +740,10 @@ fn a_tab_in_another_window_is_info_once_per_stretch_unless_pregame() {
         "focus returning starts a new stretch"
     );
     let skip = crate::main_tests::source_text::fn_source("tab_skip");
+    let flat: String = skip.split_whitespace().collect();
     assert!(
-        skip.contains("TAB_STRETCH_LOGGED.store(false"),
-        "a Tab check that reads clears the stretch"
+        flat.contains("if!pause{TAB_STRETCH_LOGGED.store(false"),
+        "the stretch clears only when the Tab check reads"
     );
     let info = crate::main_tests::source_text::fn_source("tab_ignored_is_info");
     assert!(info.contains("in_pregame()"));
