@@ -583,9 +583,8 @@ async fn set_login_autostart(enable: bool, systemctl: &str) -> Result<(), String
     }
 }
 
-/// Spawn attempts when exec fails with ETXTBSY ("Text file busy"), the
-/// same guard as the #422 probe. A script written for a test can still be
-/// open in another thread's fork.
+/// How long a spawn that fails with ETXTBSY (Text file busy) is retried,
+/// 10 ms apart, as spawn_retrying_busy does.
 const SYSTEMCTL_BUSY_DEADLINE: Duration = Duration::from_secs(5);
 const SYSTEMCTL_BUSY_PAUSE: Duration = Duration::from_millis(10);
 
@@ -1014,6 +1013,25 @@ Result=start-limit-hit
             .await
             .expect_err("missing binary");
         assert_eq!(err, "systemctl: No such file or directory (os error 2)");
+    }
+
+    /// Only ETXTBSY is retried. A missing binary is not that error, so it
+    /// returns at once. Widening the guard to every spawn error would wait
+    /// out the 5 s deadline, and this bound would fail.
+    #[tokio::test]
+    async fn a_missing_systemctl_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-systemctl");
+        let started = std::time::Instant::now();
+        let err = toggle_autostart_with(true, missing.to_str().unwrap())
+            .await
+            .expect_err("missing binary");
+        let elapsed = started.elapsed();
+        assert_eq!(err, "systemctl: No such file or directory (os error 2)");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a missing binary must return well under the 5 s busy deadline, took {elapsed:?}"
+        );
     }
 
     /// `reset-failed` can fail. Enable still runs, and the switch reports
