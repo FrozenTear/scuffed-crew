@@ -1,10 +1,13 @@
-//! Rev 2 dark tokens, plus the 0.6 spec additions (variant A, top tabs).
-//! The rev 2 writeup is `docs/notes/stat-tracker-gui-redesign-2026-09-02.md`
-//! on the unmerged branch `docs/tracker-gui-redesign` (PR #55). Neither
-//! that writeup nor the 0.6 spec is in this tree. This file is the source.
+//! Rev 2 colour tokens, plus some 0.6 sizes. The rev 2 writeup is
+//! `docs/notes/stat-tracker-gui-redesign-2026-09-02.md` on the unmerged
+//! branch `docs/tracker-gui-redesign` (PR #55). The 0.6 spec (variant A,
+//! top tabs) is not in this tree either. This file holds the colours,
+//! radii and the pads below. Other 0.6 sizes live in `nav_fit.rs`,
+//! `settings_page.rs` and `settings_model.rs`.
 //!
 //! Urbanist is the labelled *tracker product face* (OFL; bundled TTFs).
-//! `radius-card` 16 is a product exception. Inner pad 12, page pad 24/32.
+//! `RADIUS_CARD` 16 is a product exception. `PAD_INNER` 12 replaces the
+//! writeup's inner padding 16. Page pad is 24/32.
 
 use iced::border::Radius;
 use iced::font::{Family, Stretch, Style, Weight};

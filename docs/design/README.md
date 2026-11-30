@@ -48,19 +48,21 @@ What this means:
 
 The spec text is left as copied. This section is the override.
 
-## Known conflicts: do not build these literally
+## Known conflicts
 
-The specs were written against `wip/0.6`. Some passages conflict with code merged since, or with each other. The full list (R3 to R26) and the evidence are in the #895 review: https://github.com/FrozenTear/scuffed-crew/pull/895#issuecomment-7216135399. The ones that matter most for #776:
+The specs were written against `wip/0.6`. Some passages conflict with code merged since, or with each other. The full list (R3 to R26) and the evidence are in the #895 review: https://github.com/FrozenTear/scuffed-crew/pull/895#issuecomment-7216135399.
+
+#921 built the three #776 items below. #881 records decisions D1 to D10, accepted on 27 Nov 2026. D1 to D5 settle these three: the bar is its own slot under the page and the fixed inset stays (D1), the toast sits above the bar (D2), Tab goes to the status pill, then Discard, then the primary button (D3), the two counts stay separate (D4), and a stopped tracker with changes waiting shows Start tracker (D5). The spec text is left as copied.
 
 - **2.7 bottom padding against #894 / #806.** `spec.md` line 223 wants the page to gain bottom padding while the bar is visible. #894 (the fix for #806) made the bottom inset fixed and keeps the prompt layer always in the tree, because a layer that comes and goes resets the page scroll. A bar built as 2.7 reads brings #806 back. The bar also does not fit in today's inset alongside a toast and the restart prompt.
 - **2.8 Tab order.** `spec.md` line 230 says Tab from the last Settings control moves to Discard, then the primary button. iced 0.14 buttons and togglers take no keyboard focus, and Tab with no field focused already goes to the status pill. The bar needs its own focus handling and an order against the pill; the spec gives none.
 - **The count against the stopped-tracker rule.** `spec.md` line 136 counts the two kinds separately (copy at lines 147 to 151 shows N and M), but line 153 defines "the count" as their sum. A draft group counts as 1 but becomes one per key in `changes_waiting` once saved. With the tracker stopped and saved changes waiting, line 143 and line 203 keep the bar, line 181 hides it, and line 87 keeps the count.
 
-#921 resolved these three #776 items. Decisions D1 to D5, accepted on #881 on 27 Nov 2026: the bar is its own slot under the page and the fixed inset stays (D1), the toast sits above the bar (D2), Tab goes to the status pill, then Discard, then the primary button (D3), the two counts stay separate (D4), and a stopped tracker with changes waiting shows Start tracker (D5).
+## Still do not build this literally
+
+This still applies to #777:
 
 - **Stale line references.** Several `file:line` references in `spec.md` (`nav.rs`, `app.rs`) and all ten `settings_cards.rs` references in `switch-spec.md` no longer land on `wip/0.7`. `switch-spec.md` line 9 says to build against its file:line list; look the symbols up by name instead. The review lists the current lines.
-
-The stale line-references item still applies to #777.
 
 ## Referenced but not in the repo
 

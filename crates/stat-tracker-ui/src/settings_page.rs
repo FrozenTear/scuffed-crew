@@ -85,7 +85,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     }
 
     // Capped so the controls stay near their labels. Two columns sit on
-    // the gutter; one column is centred in the space it leaves (Robert's
+    // the gutter; one column is centred in the space it leaves (FrozenTear's
     // call for narrow windows), so the gutter stays the least margin.
     let page = container(page.max_width(page_width(content_width))).width(Fill);
     if two_columns {

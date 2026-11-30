@@ -5,8 +5,9 @@
 //! Troubleshooting), and the Read bans and picks and Extra number reader
 //! rows Capture and reading holds under READERS with the other reader
 //! switches. Rows are divided by hairlines with the control on the right;
-//! switches are On/Off. Every control applies at once
-//! ([`crate::settings_update`]).
+//! switches are On/Off. Switches, chips and dropdowns apply at once
+//! ([`crate::settings_update`]). Typed text waits for the pinned bar
+//! ([`crate::settings_bar`]).
 
 use iced::widget::{Row, button, checkbox, column, container, image, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Padding, Theme};
