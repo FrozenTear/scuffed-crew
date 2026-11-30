@@ -533,7 +533,7 @@ pub(crate) fn bans_picks_row(app: &TrackerApp, demo: bool) -> Element<'_, Messag
 }
 
 /// Under the process id in Troubleshooting, while a tracker is running.
-const TRACKER_PROCESS_HELP: &str = "The id of the tracker that is running.";
+const TRACKER_PROCESS_HELP: &str = "Only needed if someone helping you asks for it.";
 
 /// Troubleshooting: debug images and screens around each game, the running
 /// tracker's process id, then Report a problem, About and Uninstall. Demo
@@ -611,9 +611,9 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
             row_title("Tracker process"),
             vec![hint(TRACKER_PROCESS_HELP)],
             text(pid.to_string())
-                .size(SIZE_BODY)
-                .font(FONT_SEMIBOLD)
-                .color(TEXT)
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_3)
                 .into(),
         ));
     }
@@ -686,49 +686,23 @@ mod tests {
         app.fixture = None;
         app.daemon.pid = None;
         assert!(
-            !widget_texts(troubleshooting(&app, false))
+            !crate::chrome::texts_of(troubleshooting(&app, false))
                 .iter()
                 .any(|t| t == "Tracker process")
         );
         app.daemon.pid = Some(4242);
-        let service = widget_texts(tracker_service(&app, false));
+        let service = crate::chrome::texts_of(tracker_service(&app, false));
         assert!(
             !service.iter().any(|t| t.contains("Process") || t == "4242"),
             "{service:?}"
         );
-        let trouble = widget_texts(troubleshooting(&app, false));
+        let trouble = crate::chrome::texts_of(troubleshooting(&app, false));
         assert!(
             trouble.iter().any(|t| t == "Tracker process"),
             "{trouble:?}"
         );
         assert!(trouble.iter().any(|t| t == "4242"), "{trouble:?}");
         assert!(trouble.iter().any(|t| t == TRACKER_PROCESS_HELP));
-    }
-
-    fn widget_texts(mut view: Element<'_, Message>) -> Vec<String> {
-        use iced::advanced::widget::{Id, Operation, Tree};
-        struct Texts(Vec<String>);
-        impl Operation<()> for Texts {
-            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
-                operate(self);
-            }
-            fn text(&mut self, _id: Option<&Id>, _bounds: iced::Rectangle, text: &str) {
-                self.0.push(text.to_string());
-            }
-        }
-        let renderer = crate::chrome::headless();
-        let mut tree = Tree::new(&view);
-        let limits =
-            iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 4000.0));
-        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
-        let mut texts = Texts(Vec::new());
-        view.as_widget_mut().operate(
-            &mut tree,
-            iced::advanced::Layout::new(&node),
-            &renderer,
-            &mut texts,
-        );
-        texts.0
     }
 
     /// Under SCUFFED_TOKEN the Website connection fields are locked, so
