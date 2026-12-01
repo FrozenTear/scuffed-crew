@@ -5,6 +5,7 @@ pub mod match_start;
 pub mod names;
 pub mod outcome_read;
 pub mod own_row;
+pub mod phase_quiet;
 pub mod roster_screen;
 #[cfg(test)]
 pub(crate) mod tests_loading_stand_ins;
