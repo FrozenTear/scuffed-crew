@@ -85,6 +85,8 @@ fn every_field_set() -> Config {
         data_dir: PathBuf::from("/pin/data"),
         capture_output: Some("DP-1".to_string()),
         capture_route: CaptureRoute::Kwin,
+        capture_mode: CaptureMode::Window,
+        window_fullscreen_fallback: true,
         debug_portal_frames: true,
         screencast_max_fps: Some(2),
         screencast_pause_between_grabs: Some(false),
@@ -141,6 +143,8 @@ const EVERY_FIELD_TEXT: &str = "\
 data_dir = \"/pin/data\"
 capture_output = \"DP-1\"
 capture_route = \"kwin\"
+capture_mode = \"window\"
+window_fullscreen_fallback = true
 debug_portal_frames = true
 screencast_max_fps = 2
 screencast_pause_between_grabs = false
@@ -257,6 +261,8 @@ fn pin_key_order() {
             "data_dir",
             "capture_output",
             "capture_route",
+            "capture_mode",
+            "window_fullscreen_fallback",
             "debug_portal_frames",
             "screencast_max_fps",
             "screencast_pause_between_grabs",
@@ -317,6 +323,8 @@ fn pin_minimal_file_field_values() {
     assert_eq!(c.data_dir, PathBuf::from("/pin/data"));
     assert_eq!(c.capture_output, None);
     assert_eq!(c.capture_route.as_str(), "auto");
+    assert_eq!(c.capture_mode, CaptureMode::Screen);
+    assert!(!c.window_fullscreen_fallback);
     assert!(!c.debug_portal_frames);
     assert_eq!(c.screencast_max_fps, None);
     assert_eq!(c.screencast_pause_between_grabs, None);

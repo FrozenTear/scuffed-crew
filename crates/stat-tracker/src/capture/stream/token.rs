@@ -5,18 +5,48 @@ use std::path::{Path, PathBuf};
 
 pub(super) const TOKEN_FILE: &str = "screencast-restore-token";
 
-/// True when a restore token is on disk. The bytes are not logged.
+/// Window-mode restore token. A rejected window token deletes only this file.
+pub(super) const WINDOW_TOKEN_FILE: &str = super::window::WINDOW_TOKEN_FILE;
+
+pub(super) fn token_file(mode: crate::config::CaptureMode) -> &'static str {
+    if mode.is_window() {
+        WINDOW_TOKEN_FILE
+    } else {
+        TOKEN_FILE
+    }
+}
+
+/// True when the monitor restore token is on disk. The bytes are not logged.
 pub fn restore_token_saved(data_dir: &Path) -> bool {
     read_token(data_dir).is_some()
 }
 
-pub(super) fn token_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(TOKEN_FILE)
+pub(crate) fn restore_token_saved_for(data_dir: &Path, mode: crate::config::CaptureMode) -> bool {
+    read_named(data_dir, token_file(mode)).is_some()
 }
 
-/// The temp file [`write_token`] renames over [`token_path`].
+/// Either mode's token. Capture now uses this for its "quit the game" line.
+pub fn any_restore_token_saved(data_dir: &Path) -> bool {
+    restore_token_saved(data_dir) || read_named(data_dir, WINDOW_TOKEN_FILE).is_some()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn token_path(data_dir: &Path) -> PathBuf {
+    named_path(data_dir, TOKEN_FILE)
+}
+
+fn named_path(data_dir: &Path, file: &str) -> PathBuf {
+    data_dir.join(file)
+}
+
+/// The temp file [`write_token`] renames over the token file.
+fn named_tmp_path(data_dir: &Path, file: &str) -> PathBuf {
+    data_dir.join(format!("{file}.tmp"))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn token_tmp_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(format!("{TOKEN_FILE}.tmp"))
+    named_tmp_path(data_dir, TOKEN_FILE)
 }
 
 /// Delete the saved restore token and its temp file, so the next share asks
@@ -25,9 +55,9 @@ fn token_tmp_path(data_dir: &Path) -> PathBuf {
 ///
 /// Only call this while the daemon is stopped: a running share would write
 /// a new token when the portal hands one out.
-pub fn remove_restore_token(data_dir: &Path) -> std::io::Result<()> {
+fn remove_named(data_dir: &Path, file: &str) -> std::io::Result<()> {
     let mut first_err = None;
-    for path in [token_path(data_dir), token_tmp_path(data_dir)] {
+    for path in [named_path(data_dir, file), named_tmp_path(data_dir, file)] {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -39,8 +69,26 @@ pub fn remove_restore_token(data_dir: &Path) -> std::io::Result<()> {
     first_err.map_or(Ok(()), Err)
 }
 
-pub(super) fn read_token(data_dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(token_path(data_dir)).ok()?;
+pub fn remove_restore_token(data_dir: &Path) -> std::io::Result<()> {
+    let mut first_err = None;
+    for file in [TOKEN_FILE, WINDOW_TOKEN_FILE] {
+        if let Err(err) = remove_named(data_dir, file) {
+            first_err.get_or_insert(err);
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+/// Delete one mode's token. The other mode's file stays.
+pub(super) fn remove_mode_token(
+    data_dir: &Path,
+    mode: crate::config::CaptureMode,
+) -> std::io::Result<()> {
+    remove_named(data_dir, token_file(mode))
+}
+
+fn read_named(data_dir: &Path, file: &str) -> Option<String> {
+    let text = std::fs::read_to_string(named_path(data_dir, file)).ok()?;
     let token = text.trim();
     if token.is_empty() {
         None
@@ -49,12 +97,29 @@ pub(super) fn read_token(data_dir: &Path) -> Option<String> {
     }
 }
 
+pub(super) fn read_token(data_dir: &Path) -> Option<String> {
+    read_named(data_dir, TOKEN_FILE)
+}
+
+pub(super) fn read_token_for(data_dir: &Path, mode: crate::config::CaptureMode) -> Option<String> {
+    read_named(data_dir, token_file(mode))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn write_token(data_dir: &Path, token: &str) {
+    write_named(data_dir, TOKEN_FILE, token);
+}
+
+pub(super) fn write_token_for(data_dir: &Path, mode: crate::config::CaptureMode, token: &str) {
+    write_named(data_dir, token_file(mode), token);
+}
+
+fn write_named(data_dir: &Path, file: &str, token: &str) {
     if token.is_empty() {
         return;
     }
-    let path = token_path(data_dir);
-    let tmp = token_tmp_path(data_dir);
+    let path = named_path(data_dir, file);
+    let tmp = named_tmp_path(data_dir, file);
     let _ = std::fs::remove_file(&tmp);
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -64,15 +129,15 @@ pub(super) fn write_token(data_dir: &Path, token: &str) {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let Ok(mut file) = options.open(&tmp) else {
+    let Ok(mut out) = options.open(&tmp) else {
         return;
     };
-    if file.write_all(token.as_bytes()).is_err() {
+    if out.write_all(token.as_bytes()).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return;
     }
-    let _ = file.sync_all();
-    drop(file);
+    let _ = out.sync_all();
+    drop(out);
     if std::fs::rename(&tmp, &path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -94,6 +159,27 @@ mod tests {
         assert!(!token_tmp_path(dir.path()).exists());
         // Nothing left to remove is fine.
         remove_restore_token(dir.path()).expect("second remove");
+    }
+
+    #[test]
+    fn a_rejected_window_token_leaves_the_monitor_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_token(dir.path(), "monitor");
+        write_token_for(dir.path(), crate::config::CaptureMode::Window, "window");
+        remove_mode_token(dir.path(), crate::config::CaptureMode::Window).expect("window");
+        assert_eq!(read_token(dir.path()).as_deref(), Some("monitor"));
+        assert!(read_token_for(dir.path(), crate::config::CaptureMode::Window).is_none());
+        assert!(token_path(dir.path()).exists());
+        assert!(!named_path(dir.path(), WINDOW_TOKEN_FILE).exists());
+    }
+
+    #[test]
+    fn forgetting_permission_deletes_both_mode_tokens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_token(dir.path(), "monitor");
+        write_token_for(dir.path(), crate::config::CaptureMode::Window, "window");
+        remove_restore_token(dir.path()).expect("both");
+        assert!(!any_restore_token_saved(dir.path()));
     }
 
     #[test]

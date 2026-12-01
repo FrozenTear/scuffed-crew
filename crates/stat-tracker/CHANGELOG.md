@@ -30,6 +30,7 @@ A 0.6.1 install is offered this build only when Get alpha updates is on in Setti
 
 Every change in this build:
 
+- Settings can capture the Overwatch window instead of a whole monitor. In window mode, reading does not pause when another window has focus (#791).
 - Settings no longer shows the tracker process id next to the tracker status, in the default top tabs layout or the classic sidebar. In the default top tabs layout it is under Troubleshooting, only while the tracker is running, and the line says it is only needed if someone helping you asks for it. The classic sidebar has no Troubleshooting section, so the id is no longer shown there. In the default top tabs layout, Share stat pictures and Report pictures stay visible but cannot be turned on, because this build does not read them yet. If one is already on, its switch still turns it off (#986).
 - In the default top tabs layout, on Overview and Seasons, the change over your last games names what it is compared with (all time or the season's name), Needs a look says "Nothing to check yet." until a game has finished, and the season dates note says the dates come from the website. The setup guide's Skip button now says Skip setup (#981).
 - In the default top tabs layout, Needs a look on Overview and Seasons counts each game once, under one reason, so the parts add up to the total and both tabs show the same number of games missing only a map (#985).
