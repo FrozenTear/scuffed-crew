@@ -141,6 +141,31 @@ impl ActiveGame {
         self.outcome_source = stat_tracker::model::named_outcome_source(source);
     }
 
+    /// A decided result with no read takes a later read of the same result
+    /// as its name. A named read, `manual` included, stays. Returns whether
+    /// the read was taken.
+    pub(crate) fn name_unsourced_result(
+        &mut self,
+        outcome: detect::MatchOutcome,
+        source: Option<&str>,
+    ) -> bool {
+        if !self.outcome.is_decided() || self.outcome != outcome || self.outcome_source.is_some() {
+            return false;
+        }
+        let Some(source) = stat_tracker::model::named_outcome_source(source) else {
+            return false;
+        };
+        self.outcome_source = Some(source);
+        true
+    }
+
+    /// A restored pre-PR skeleton: a decided result with no read that this
+    /// run did not record. Its stored win or loss is kept. A result recorded
+    /// in this run with no read is not this: it is stored unread.
+    pub(crate) fn keeps_unsourced_result(&self) -> bool {
+        self.outcome_locked && self.outcome_source.is_none() && self.outcome.is_decided()
+    }
+
     /// A result the member set in the app (SetOutcome, EditMatch). A Tab
     /// never clears it (R9-2). It is not a read of the game's end, so the
     /// end stays as it was: none stays none, and an end the tracker read is
@@ -288,6 +313,37 @@ pub(crate) async fn store_match_times(store: &storage::LocalStore, g: &ActiveGam
             false
         }
     }
+}
+
+/// Write a result that just took a later read
+/// ([`ActiveGame::name_unsourced_result`]) onto its session and rows. The
+/// caller persists the game.
+pub(crate) async fn store_named_result(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    g: &ActiveGame,
+) {
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        outcome = %g.outcome,
+        source = g.outcome_source.as_deref(),
+        session_id = %g.session_id,
+        "a later agreeing read named a result that had no read"
+    );
+    if !g.session_created {
+        return;
+    }
+    if let Err(e) = store
+        .set_session_outcome(
+            &g.session_id,
+            &g.outcome.to_string(),
+            g.outcome_source.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to name the session result");
+    }
+    refresh_snapshot_game_finished(store, data_dir).await;
 }
 
 /// After a stored capture: the open game's times on its rows, when the
@@ -1025,7 +1081,8 @@ pub(crate) async fn write_imported_hold(
     let outcome = game.outcome.to_string();
     let source = game.outcome_source.clone();
     let played_at = game.deferred_at.unwrap_or_else(Utc::now);
-    store_held_board_kept(
+    // Only a restored pre-PR skeleton keeps a win or loss with no read.
+    store_held_board_in(
         store,
         data_dir,
         &game.session_id,
@@ -1033,6 +1090,7 @@ pub(crate) async fn write_imported_hold(
         &map_name,
         &outcome,
         source.as_deref(),
+        game.keeps_unsourced_result(),
         counters,
         played_at,
     )

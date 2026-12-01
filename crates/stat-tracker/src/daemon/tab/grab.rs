@@ -1053,8 +1053,11 @@ pub(crate) async fn handle_capture(
             // for training: untracked modes never upload.
             commit_tab_map_label_crop(map_label_crop, prepared, &parsed);
             if prepared == PreparedRow::Drop {
+                // The frame's read goes with its result, as on the other
+                // rejected frames.
                 return Ok(CaptureReport {
                     finished_game_tab,
+                    outcome_source,
                     ..blank_rejected_report(outcome, session_id, hero_auth, &req)
                 });
             }

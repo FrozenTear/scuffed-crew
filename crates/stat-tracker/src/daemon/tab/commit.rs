@@ -68,7 +68,7 @@ pub(crate) async fn store_held_board_kept(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn store_held_board_in(
+pub(crate) async fn store_held_board_in(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
     session_id: &str,
@@ -460,11 +460,7 @@ pub(crate) async fn store_best_guess_on_close(
     if g.finished() {
         row.outcome = g.outcome.to_string();
         row.outcome_source = g.outcome_source.clone();
-        settle_stored_outcome(
-            &mut row,
-            g.outcome_locked && g.outcome_source.is_none(),
-            &g.outcome.to_string(),
-        );
+        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
     }
     storage::append_match_log(data_dir, &row);
     match store.insert_match(row.clone()).await {

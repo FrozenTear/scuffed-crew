@@ -310,3 +310,218 @@ async fn create_session_gates_a_missing_read_and_a_skeleton_keeps_its_result() {
     assert_eq!(rows[0].outcome_source, None);
     assert_eq!(rows[0].display_outcome(), "victory");
 }
+
+async fn open_session(store: &storage::LocalStore, sid: &str) {
+    store.insert_match(unfinished_row(sid)).await.unwrap();
+    store
+        .create_session(&storage::MatchSession {
+            session_id: sid.into(),
+            hero: "Ana".into(),
+            map_name: "Busan".into(),
+            role: "Support".into(),
+            started_at: SurrealDatetime::from(Utc::now()),
+            last_capture_at: SurrealDatetime::from(Utc::now()),
+            capture_count: 1,
+            final_outcome: "unknown".into(),
+            outcome_source: None,
+        })
+        .await
+        .unwrap();
+}
+
+async fn session_result(store: &storage::LocalStore, sid: &str) -> (String, Option<String>) {
+    let sessions = store.get_all_sessions().await.unwrap();
+    let session = sessions.iter().find(|s| s.session_id == sid).unwrap();
+    (
+        session.final_outcome.clone(),
+        session.outcome_source.clone(),
+    )
+}
+
+/// A restored win with no read takes a later confirming poll's read, and a
+/// confirmed read of another result is not taken (#1056).
+#[tokio::test]
+async fn a_confirming_poll_names_a_restored_result_with_no_read() {
+    let mut night = Night::new().await;
+    night.begin_on("Busan", "Ana");
+    night
+        .tab_once(
+            night_counters(4, 1, 0, 800, 200, 0),
+            "Ana",
+            Some(0),
+            Some("Busan"),
+            NIGHT_CLEAN,
+        )
+        .await;
+    let sid = night.id();
+    // A pre-PR skeleton: a win with no read, restored after a crash.
+    let g = night.st.active_game.as_mut().unwrap();
+    g.outcome = detect::MatchOutcome::Victory;
+    g.outcome_source = None;
+    night.crash_and_restart().await;
+    assert!(night.game().keeps_unsourced_result());
+    night.word(detect::MatchOutcome::Defeat, None).await;
+    assert_eq!(
+        night.game().outcome_source,
+        None,
+        "another result is not taken"
+    );
+    night.word(detect::MatchOutcome::Victory, None).await;
+    let word = Some(stat_tracker::model::OUTCOME_SOURCE_RESULT_WORD.to_string());
+    assert_eq!(night.game().outcome, detect::MatchOutcome::Victory);
+    assert_eq!(night.game().outcome_source, word);
+    assert_eq!(
+        session_result(&night.store, &sid).await,
+        ("victory".to_string(), word.clone())
+    );
+    let rows = night.store.get_session_snapshots(&sid).await.unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.outcome == "victory"));
+    assert!(rows.iter().all(|row| row.outcome_source == word));
+}
+
+/// A restored win with no read takes the read of a later Tab frame that
+/// agrees, through the capture and its report (#1056).
+#[tokio::test]
+async fn a_tab_frame_names_a_restored_result_with_no_read() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = o8_ctx(dir.path(), false).await;
+    let now = test_now();
+    open_session(&ctx.store, "skel").await;
+    let mut active = game(detect::MatchOutcome::Victory, Some(5), now);
+    active.session_id = "skel".into();
+    active.map = Some("Busan".into());
+    persist_active_game(dir.path(), Some(&active));
+    let active = recover_active_game(dir.path()).expect("a decided game resumes");
+    assert!(active.keeps_unsourced_result());
+    let mut analysis = o8_analysis(Some("ana"), None);
+    analysis.frame_outcome = detect::MatchOutcome::Victory;
+    analysis.frame_outcome_source = Some(detect::match_end::OutcomeSource::EndTitle);
+    *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture {
+        analysis,
+        board: None,
+    });
+    let req = build_capture_request(&active, false, now);
+    let report = handle_capture(&ctx, req).await.unwrap();
+    assert!(report.recorded);
+    let mut st = session(Some(active), now);
+    apply_capture_report(&mut st, &ctx.store, dir.path(), "skel", Ok(report), now).await;
+    let end_title = Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string());
+    assert_eq!(st.active_game.as_ref().unwrap().outcome_source, end_title);
+    assert_eq!(
+        session_result(&ctx.store, "skel").await,
+        ("victory".to_string(), end_title.clone())
+    );
+    let rows = ctx.store.get_session_snapshots("skel").await.unwrap();
+    assert!(rows.iter().all(|row| row.outcome == "victory"));
+    assert!(rows.iter().all(|row| row.outcome_source == end_title));
+}
+
+/// A dropped Tab row (an untracked map with no open map) reports its
+/// frame's result with that frame's read, so the game it lands on names
+/// it (#1057).
+#[tokio::test]
+async fn a_dropped_tab_row_carries_its_named_read() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = o8_ctx(dir.path(), false).await;
+    let now = test_now();
+    let mut active = game(detect::MatchOutcome::Unknown, None, now);
+    active.session_id = "drop".into();
+    active.session_created = false;
+    let mut analysis = o8_analysis(Some("ana"), None);
+    analysis.ocr = Ok(ocr::OcrResult {
+        raw_text: "Ana\nPractice Range".into(),
+        confidence: 80,
+    });
+    analysis.map_from_panel = None;
+    analysis.map_panel_raw = None;
+    analysis.frame_outcome = detect::MatchOutcome::Victory;
+    analysis.frame_outcome_source = Some(detect::match_end::OutcomeSource::EndTitle);
+    *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture {
+        analysis,
+        board: None,
+    });
+    let req = build_capture_request(&active, true, now);
+    let report = handle_capture(&ctx, req).await.unwrap();
+    assert!(!report.recorded, "the untracked board is dropped");
+    assert!(
+        ctx.store
+            .get_session_snapshots("drop")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(report.outcome, detect::MatchOutcome::Victory);
+    let end_title = Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string());
+    assert_eq!(report.outcome_source, end_title);
+    let mut st = session(Some(active), now);
+    apply_capture_report(&mut st, &ctx.store, dir.path(), "drop", Ok(report), now).await;
+    let g = st.active_game.as_ref().unwrap();
+    assert_eq!(g.outcome, detect::MatchOutcome::Victory);
+    assert_eq!(g.outcome_source, end_title);
+}
+
+/// A rejected frame's win with no read is not adopted: the game goes on
+/// with no result and its session is marked unread (#1057).
+#[tokio::test]
+async fn a_rejected_frame_with_no_read_is_not_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let now = test_now();
+    open_session(&store, "bare-rej").await;
+    let mut g = game(detect::MatchOutcome::Unknown, None, now);
+    g.session_id = "bare-rej".into();
+    let mut st = session(Some(g), now);
+    st.tab_press = Some(now);
+    let mut report = rejected_report("bare-rej");
+    report.outcome = detect::MatchOutcome::Victory;
+    report.outcome_source = None;
+    apply_capture_report(&mut st, &store, dir.path(), "bare-rej", Ok(report), now).await;
+    let g = st.active_game.as_ref().expect("the game stays open");
+    assert_eq!(g.outcome, detect::MatchOutcome::Unknown);
+    assert_eq!(g.outcome_source, None);
+    assert!(!g.keeps_unsourced_result());
+    assert_eq!(
+        session_result(&store, "bare-rej").await,
+        (
+            "unknown".to_string(),
+            Some(stat_tracker::model::OUTCOME_SOURCE_UNREAD.to_string())
+        )
+    );
+    let rows = store.get_session_snapshots("bare-rej").await.unwrap();
+    assert_eq!(rows.len(), 1, "the game is not dropped");
+    assert_eq!(rows[0].outcome, "unknown");
+}
+
+/// At shutdown an imported hold of a win with no read is stored unread.
+/// Only a restored pre-PR skeleton keeps its win (#1057).
+#[tokio::test]
+async fn a_shutdown_hold_keeps_a_win_with_no_read_only_for_a_restored_skeleton() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let now = test_now();
+    for (sid, restored, outcome, source) in [
+        (
+            "this-run",
+            false,
+            "unknown",
+            Some(stat_tracker::model::OUTCOME_SOURCE_UNREAD.to_string()),
+        ),
+        ("skeleton", true, "victory", None),
+    ] {
+        let mut g = game(detect::MatchOutcome::Victory, Some(5), now);
+        g.session_id = sid.into();
+        g.map = Some("Busan".into());
+        g.outcome_locked = restored;
+        g.deferred = Some(night_counters(3, 1, 0, 400, 100, 0));
+        g.deferred_hero = Some("Ana".into());
+        g.deferred_imported = true;
+        write_imported_hold(&g, &store, dir.path()).await.unwrap();
+        let rows = store.get_session_snapshots(sid).await.unwrap();
+        assert_eq!(rows.len(), 1, "{sid}: the game is not dropped");
+        assert_eq!(rows[0].outcome, outcome, "{sid}");
+        assert_eq!(rows[0].outcome_source, source, "{sid}");
+    }
+}

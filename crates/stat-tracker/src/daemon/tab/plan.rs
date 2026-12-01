@@ -612,6 +612,26 @@ pub(crate) async fn apply_capture_report(
                 && let Some(g) = st.active_game.as_mut().filter(|g| g.session_id == sid)
                 && !g.finished()
             {
+                if stat_tracker::model::named_outcome_source(report.outcome_source.as_deref())
+                    .is_none()
+                {
+                    // A win or loss with no read is not adopted: the game
+                    // goes on, and its stored result is unread (#1009).
+                    tracing::warn!(
+                        target: "scuffed_stat_tracker",
+                        outcome = ?report.outcome,
+                        session_id = %g.session_id,
+                        "rejected capture frame result has no named read: not adopted, stored unread"
+                    );
+                    if g.session_created
+                        && let Err(e) = store
+                            .set_session_outcome(&g.session_id, &report.outcome.to_string(), None)
+                            .await
+                    {
+                        tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to mark the session result unread");
+                    }
+                    return false;
+                }
                 g.record_outcome_at(report.outcome, now);
                 g.set_outcome_source(report.outcome_source.as_deref());
                 // The frame was taken at the press: the end, unless a fresh
@@ -641,6 +661,11 @@ pub(crate) async fn apply_capture_report(
                     store_match_times(store, g).await;
                     refresh_snapshot_game_finished(store, data_dir).await;
                 }
+                persist_active_game(data_dir, Some(g));
+            } else if let Some(g) = st.active_game.as_mut().filter(|g| g.session_id == sid)
+                && g.name_unsourced_result(report.outcome, report.outcome_source.as_deref())
+            {
+                store_named_result(store, data_dir, g).await;
                 persist_active_game(data_dir, Some(g));
             }
             false
@@ -828,13 +853,9 @@ pub(crate) async fn apply_capture_report(
                         session_id = %g.session_id,
                         "capture finished after the result was decided: re-sealing the session"
                     );
-                    // A later frame that agrees can name a result that had
-                    // no read. A restored skeleton with no read keeps the
-                    // result it already stored.
-                    if g.outcome_source.is_none() && report.outcome == g.outcome {
-                        g.set_outcome_source(report.outcome_source.as_deref());
-                    }
-                    if g.outcome_source.is_none() && g.outcome_locked {
+                    // A restored skeleton with no read keeps the result it
+                    // already stored.
+                    if g.keeps_unsourced_result() {
                         tracing::info!(
                             target: "scuffed_stat_tracker",
                             session_id = %g.session_id,
@@ -851,6 +872,11 @@ pub(crate) async fn apply_capture_report(
                         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to re-seal session outcome");
                     }
                     refresh_snapshot_game_finished(store, data_dir).await;
+                } else if g.name_unsourced_result(report.outcome, report.outcome_source.as_deref())
+                {
+                    // A later frame of the same result names a result that
+                    // had no read (a restored skeleton).
+                    store_named_result(store, data_dir, g).await;
                 }
                 persist_active_game(data_dir, Some(g));
             }

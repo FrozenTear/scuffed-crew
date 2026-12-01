@@ -28,7 +28,7 @@ pub(crate) fn build_capture_request(
         create_session: !g.session_created,
         game_outcome: g.outcome,
         outcome_source: g.outcome_source.clone(),
-        keep_unsourced: g.outcome_locked && g.outcome_source.is_none() && g.outcome.is_decided(),
+        keep_unsourced: g.keeps_unsourced_result(),
         session_map: g.map.clone(),
         session_map_source: g.map_source,
         map_candidates: g.map_candidates.clone(),

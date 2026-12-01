@@ -47,10 +47,6 @@ pub(crate) async fn apply_poll_decision(
         boundary::PollDecision::Open(open) => (open.candidates.clone(), None),
         _ => (Vec::new(), None),
     };
-    let confirmed = match &decision {
-        boundary::PollDecision::Update(update) => update.record_outcome,
-        _ => None,
-    };
     let commit = boundary::commit_poll(&mut state, decision, now);
     if let Some(closed) = commit.closed {
         let new_id = format!("{:016x}", rand_id());
@@ -128,14 +124,7 @@ pub(crate) async fn apply_poll_decision(
         return;
     };
     g.apply_boundary_state(&state);
-    // A decided result with no read can take the confirming read's name.
-    // A member correction already has source `manual`, so it is not this.
-    let repair = commit.recorded_outcome.is_none()
-        && confirmed == Some(g.outcome)
-        && g.outcome.is_decided()
-        && g.outcome_source.is_none();
-    if commit.recorded_outcome.is_some() || repair {
-        let outcome = commit.recorded_outcome.unwrap_or(g.outcome);
+    if let Some(outcome) = commit.recorded_outcome {
         g.touch_at(now);
         g.set_outcome_source(source.map(detect::match_end::OutcomeSource::id));
         // The progressed boards since the mark are read from `before`: the
@@ -409,6 +398,7 @@ pub(crate) async fn apply_poll_tick(
         .await;
         if !opened {
             note_locked_game_end(st, store, data_dir, tick, now).await;
+            name_result_from_tick(st, store, data_dir, tick).await;
         }
     } else if tick.signal_confirmed
         && let Some(outcome) = tick.signal
@@ -461,6 +451,31 @@ async fn note_locked_game_end(
     if store_match_times(store, g).await {
         refresh_snapshot(store, data_dir).await;
     }
+    persist_active_game(data_dir, Some(g));
+}
+
+/// A decided result with no read (a restored pre-PR skeleton) takes a
+/// confirmed read of the same result as its name. A decided game is
+/// `PostMatch`, where [`boundary::decide_poll`] ignores a confirmed word, so
+/// this reads the tick, not the decision. A read of another result is not
+/// taken, and a named read, `manual` included, stays.
+async fn name_result_from_tick(
+    st: &mut SessionState,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    tick: &ResolvedWordTick,
+) {
+    let Some(g) = st.active_game.as_mut() else {
+        return;
+    };
+    let Some(outcome) = tick.signal.filter(|_| tick.signal_confirmed) else {
+        return;
+    };
+    let source = tick.source.map(detect::match_end::OutcomeSource::id);
+    if !g.name_unsourced_result(outcome, source) {
+        return;
+    }
+    store_named_result(store, data_dir, g).await;
     persist_active_game(data_dir, Some(g));
 }
 

@@ -932,7 +932,8 @@ async fn a_rejected_frame_adopts_the_outcome_and_clears_the_arm() {
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
-        outcome_source: None,
+        // A result on a rejected frame carries that frame's read.
+        outcome_source: Some(stat_tracker::model::OUTCOME_SOURCE_RESULT_CROP.to_string()),
     };
     apply_capture_report(
         &mut night.st,
