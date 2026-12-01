@@ -12,11 +12,22 @@
 //! ([`crate::chrome::with_layers`]), always present, empty when closed,
 //! so the page keeps its scroll when either opens or closes.
 //!
-//! iced 0.14 buttons take no keyboard focus, so the pill keeps its own:
-//! Tab (when no field took it) lands on the pill and Tab again leaves it.
-//! On the pill, Space or Enter opens the menu (on the unreadable pill they
-//! open Settings, as a click does) and Down opens the menu in every state.
-//! In the menu, Up and Down move, Enter or Space chooses, Escape closes.
+//! iced 0.14 buttons take no keyboard focus, so the pill keeps its own.
+//! Text fields do not take Tab. When one has the caret, the first Tab only
+//! leaves that field. The next Tab lands on the pill when nothing else
+//! wants it, and Tab again leaves it. An open Games row that is not being
+//! edited takes every Tab for its ring, Delete game then no ring and back,
+//! so that cycle never reaches the pill. With the edit form open and no
+//! caret, the first Tab does reach the pill. An open map or hero search
+//! keeps Tab as well: a caret is left, and with no caret the pill does
+//! not take it, so Enter still picks the highlighted name. Tab from the
+//! row ring a delete leaves drops that ring. Enter opens that row only
+//! while the ring is still there. On the pill,
+//! Space or Enter opens the menu (on the unreadable pill they open
+//! Settings, as a click does) and Down opens the menu in every state. In
+//! the menu, Up and Down move, Enter or Space chooses, Escape closes. A
+//! mouse or touch press drops the pill's focus and the Settings bar's
+//! ring. Choosing a menu item drops the pill's focus.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -47,6 +58,18 @@ pub struct PillState {
     pub failure: Option<Failure>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
+    /// A Tab is waiting for the focus count.
+    pub tab_wait: bool,
+    /// Keys that arrived while a count was in flight, in order. They run
+    /// when the count is answered. With nothing focused, two Tabs land
+    /// and then leave. With a caret, the later Tabs run after the leave,
+    /// so the next one lands.
+    pub(crate) tab_after: Vec<TabAfter>,
+    /// Esc or Enter that a widget took while the count was in flight, so
+    /// a count that then finds no caret must not land.
+    pub(crate) tab_field_took: bool,
+    /// Bumped by a press so a count already in flight cannot land late.
+    pub tab_seq: u8,
     /// The menu is open, with this item marked for the keyboard.
     pub menu: Option<usize>,
     /// The mid-game confirm is open.
@@ -93,6 +116,31 @@ pub enum Msg {
     Keep,
     /// Stop tracker or Restart tracker in the confirm.
     Go,
+    /// A mouse or touch press. Drops the pill's keyboard focus, the
+    /// Settings bar's ring, and any Tab count still in flight.
+    Press,
+    /// The focus count for one Tab. `seq` drops a count a press already
+    /// cancelled. A focused field is left, and keys that were waiting
+    /// then run, so a second Tab lands. With nothing focused, the pill
+    /// takes the Tab unless a search is open or the row wants it by
+    /// then, and waiting keys run after that. An open row does not use
+    /// this count: its Tab is handled when the key arrives, and no
+    /// count is started.
+    TabFocus {
+        count: iced::advanced::widget::operation::focusable::Count,
+        seq: u8,
+    },
+    Key(Key),
+    /// Esc or Enter that a widget took. While a count is in flight, the
+    /// count must not land if it then finds no caret. Esc also cancels
+    /// an open map or hero search. Other captured keys send nothing.
+    FieldTook(Key),
+}
+
+/// A key that arrived while a Tab was waiting for its focus count.
+#[derive(Debug, Clone)]
+pub(crate) enum TabAfter {
+    Tab,
     Key(Key),
 }
 
@@ -105,6 +153,8 @@ pub enum Key {
     Up,
     Down,
     Escape,
+    /// Delete on an open Games row. The status button itself does not use it.
+    Delete,
 }
 
 /// The words of an item.
@@ -207,6 +257,7 @@ pub(crate) fn request(app: &mut TrackerApp, verb: DaemonVerb) -> Task<Message> {
 /// else runs. The confirm's Go, and a verb that does not ask first,
 /// come here.
 pub(crate) fn run(app: &mut TrackerApp, verb: DaemonVerb) -> Task<Message> {
+    app.pill.focused = false;
     if app.fixture.is_some() || app.daemon_busy {
         return Task::none();
     }
@@ -276,7 +327,30 @@ pub(crate) fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             Some(confirm) => run(app, confirm.verb),
             None => Task::none(),
         },
+        Msg::Press => {
+            app.pill.focused = false;
+            app.pill.tab_wait = false;
+            app.pill.tab_after.clear();
+            app.pill.tab_field_took = false;
+            app.pill.tab_seq = app.pill.tab_seq.wrapping_add(1);
+            app.page_state.bar.focus = None;
+            Task::none()
+        }
+        Msg::TabFocus { count, seq } => on_tab_focus(app, count, seq),
         Msg::Key(key) => on_key(app, key),
+        Msg::FieldTook(key) => {
+            if app.pill.tab_wait {
+                app.pill.tab_field_took = true;
+            }
+            // The search box takes Esc. That still cancels the search.
+            if key == Key::Escape && app.games_tab.picker.is_some() {
+                return crate::games_table::update(
+                    app,
+                    crate::games_table::Msg::Picker(crate::games_picker::Msg::Cancel),
+                );
+            }
+            Task::none()
+        }
     }
 }
 
@@ -288,6 +362,7 @@ fn open_menu(app: &mut TrackerApp) {
 /// started meanwhile) does nothing.
 fn choose(app: &mut TrackerApp, item: Item) -> Task<Message> {
     app.pill.menu = None;
+    app.pill.focused = false;
     if !items(app).contains(&item) {
         return Task::none();
     }
@@ -331,7 +406,7 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
             }
             Key::Enter | Key::Space if confirm.on_action => update(app, Msg::Go),
             Key::Enter | Key::Space | Key::Escape => update(app, Msg::Keep),
-            Key::Up | Key::Down => Task::none(),
+            Key::Up | Key::Down | Key::Delete => Task::none(),
         };
     }
     if let Some(at) = app.pill.menu {
@@ -347,6 +422,7 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
             Key::Down => app.pill.menu = Some((at + 1) % len),
             Key::Enter | Key::Space => return choose(app, list[at]),
             Key::Escape | Key::Tab => app.pill.menu = None,
+            Key::Delete => {}
         }
         return Task::none();
     }
@@ -354,9 +430,28 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
         return task;
     }
     if !app.pill.focused {
-        // Tab from the page lands on the pill, the bar's one focus stop.
-        app.pill.focused = key == Key::Tab;
-        return Task::none();
+        if key != Key::Tab {
+            // One copy. A key beside a count still in flight runs when
+            // the count is answered. Otherwise the row gets it now.
+            if app.pill.tab_wait {
+                app.pill.tab_after.push(TabAfter::Key(key));
+                return Task::none();
+            }
+            return forward_row_key(app, key);
+        }
+        // The row does not need the count. No count is started. A key
+        // in the same batch sees the ring move before it runs.
+        if row_takes_tab(app) {
+            return crate::games_table::update(app, crate::games_table::Msg::Tab);
+        }
+        if app.pill.tab_wait {
+            app.pill.tab_after.push(TabAfter::Tab);
+            return Task::none();
+        }
+        app.pill.tab_wait = true;
+        app.pill.tab_after.clear();
+        app.pill.tab_field_took = false;
+        return tab_count(app);
     }
     match key {
         // Then the pinned Settings bar's buttons, when it shows (#776).
@@ -372,7 +467,7 @@ fn on_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
             return app.update(Message::Nav(crate::nav::Msg::ShowFocusSetting));
         }
         Key::Enter | Key::Space => open_menu(app),
-        Key::Up => {}
+        Key::Up | Key::Delete => {}
     }
     Task::none()
 }
@@ -396,12 +491,27 @@ pub(crate) fn listen(app: &TrackerApp, subs: &mut Vec<iced::Subscription<Message
     owns_keys(app)
 }
 
-/// A key press no field took, as a pill key.
+/// A key, or a mouse or touch press. Esc or Enter that a widget took is
+/// noted. Any other key a widget took sends nothing.
 fn keys(
     event: iced::Event,
     status: iced::event::Status,
     _window: iced::window::Id,
 ) -> Option<Message> {
+    from_event(event, status)
+}
+
+/// [`keys`] for one event. A mouse or touch press drops the pill's focus
+/// even when a widget took the press. Esc or Enter that a widget took is
+/// [`Msg::FieldTook`]. Any other key a widget took is none.
+fn from_event(event: iced::Event, status: iced::event::Status) -> Option<Message> {
+    if matches!(
+        event,
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+    ) {
+        return Some(Message::Pill(Msg::Press));
+    }
     let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event
     else {
         return None;
@@ -409,14 +519,121 @@ fn keys(
     key_message(&key, modifiers, status)
 }
 
-/// [`keys`] for one key press: none when a field already took it.
+/// Count focused fields. The answer is `Msg::TabFocus` for this `seq`.
+fn tab_count(app: &TrackerApp) -> Task<Message> {
+    let seq = app.pill.tab_seq;
+    iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::count())
+        .map(move |count| Message::Pill(Msg::TabFocus { count, seq }))
+}
+
+/// One owner for this Tab. A focused field is left, and keys that were
+/// waiting run after that leave. An open search with no caret keeps the
+/// Tab. If the row wants the Tab by the time the count returns, the pill
+/// does not take it. Otherwise the pill takes it, then the waiting keys.
+/// A stale `seq` is a count a press already cancelled.
+fn on_tab_focus(
+    app: &mut TrackerApp,
+    count: iced::advanced::widget::operation::focusable::Count,
+    seq: u8,
+) -> Task<Message> {
+    if seq != app.pill.tab_seq {
+        return Task::none();
+    }
+    app.pill.tab_wait = false;
+    let field_took = std::mem::take(&mut app.pill.tab_field_took);
+    if count.focused.is_some() {
+        return Task::batch([unfocus_fields(), replay_waiting(app)]);
+    }
+    if field_took || app.games_tab.picker.is_some() || row_takes_tab(app) {
+        return replay_waiting(app);
+    }
+    // A mid-game confirm already has the keys. The replayed Tab moves
+    // it. Landing here would take that Tab as well.
+    if app.pill.confirm.is_some() {
+        return replay_waiting(app);
+    }
+    app.pill.focused = true;
+    replay_waiting(app)
+}
+
+/// Keys that shared a batch with this Tab. A waiting Tab does not ask
+/// for another count: the caret is already gone, or was never there.
+fn replay_waiting(app: &mut TrackerApp) -> Task<Message> {
+    let waiting = std::mem::take(&mut app.pill.tab_after);
+    let mut tasks = Vec::new();
+    for step in waiting {
+        tasks.push(match step {
+            TabAfter::Tab => settled_tab(app),
+            TabAfter::Key(key) => on_key(app, key),
+        });
+    }
+    Task::batch(tasks)
+}
+
+/// One Tab once the caret is settled. A focused pill, an open menu or
+/// the Settings bar handles it and returns that task. Otherwise the
+/// row, the open search, or the pill takes it.
+fn settled_tab(app: &mut TrackerApp) -> Task<Message> {
+    if app.pill.focused
+        || app.pill.menu.is_some()
+        || app.pill.confirm.is_some()
+        || crate::settings_bar::owns_keys(app)
+    {
+        return on_key(app, Key::Tab);
+    }
+    if row_takes_tab(app) {
+        return crate::games_table::update(app, crate::games_table::Msg::Tab);
+    }
+    if app.games_tab.picker.is_some() {
+        return Task::none();
+    }
+    app.pill.focused = true;
+    Task::none()
+}
+
+/// Esc, Enter, Space, Delete and the arrows for an open Games row. The
+/// status button is the only listener, so each key is forwarded once.
+fn forward_row_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
+    if !crate::games_panel::listens(app) {
+        return Task::none();
+    }
+    let msg = match key {
+        Key::Escape => crate::games_table::Msg::Escape,
+        Key::Enter => crate::games_table::Msg::Enter,
+        Key::Space => crate::games_table::Msg::Space,
+        Key::Delete => crate::games_table::Msg::DeleteKey,
+        Key::Up => crate::games_table::Msg::Picker(crate::games_picker::Msg::Move(-1)),
+        Key::Down => crate::games_table::Msg::Picker(crate::games_picker::Msg::Move(1)),
+        Key::Tab => return Task::none(),
+    };
+    crate::games_table::update(app, msg)
+}
+
+/// The Games row wants this Tab for its own ring, right now. Edit fields
+/// and the map or hero search are focusable, so those wait for the count.
+/// [`crate::games_panel::listens`] is an open row, or the ring a delete
+/// left, and only under the top tabs. Tab on that ring drops it.
+fn row_takes_tab(app: &TrackerApp) -> bool {
+    !app.editing && app.games_tab.picker.is_none() && crate::games_panel::listens(app)
+}
+
+/// Take the caret out of every field. Shared with the leave confirm.
+pub(crate) fn unfocus_fields() -> Task<Message> {
+    iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+}
+
+/// [`keys`] for one key press. Esc or Enter that a widget took is noted.
+/// Any other key a widget took is none.
 fn key_message(
     key: &iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
     status: iced::event::Status,
 ) -> Option<Message> {
     if status == iced::event::Status::Captured {
-        return None;
+        return pill_key(key, modifiers).and_then(|key| match key {
+            Key::Escape | Key::Enter => Some(Message::Pill(Msg::FieldTook(key))),
+            _ => None,
+        });
     }
     pill_key(key, modifiers).map(|key| Message::Pill(Msg::Key(key)))
 }
@@ -436,6 +653,7 @@ pub fn pill_key(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers)
         K::Named(Named::ArrowUp) => Some(Key::Up),
         K::Named(Named::ArrowDown) => Some(Key::Down),
         K::Named(Named::Escape) => Some(Key::Escape),
+        K::Named(Named::Delete) => Some(Key::Delete),
         K::Character(c) if c.as_str() == " " => Some(Key::Space),
         _ => None,
     }
@@ -598,14 +816,19 @@ pub const MENU_TOP_TWO_LINES: f32 = 44.0;
 /// The menu's width (spec 1.3: at most 280 px).
 pub const MENU_WIDTH: f32 = 260.0;
 
+/// The menu is open and has items, so [`menu_layer`] draws it.
+pub(crate) fn menu_is_drawn(app: &TrackerApp) -> bool {
+    app.pill.menu.is_some() && !items(app).is_empty()
+}
+
 /// The menu layer: a click-catcher over the window (a click outside closes
 /// the menu) and the menu right-aligned under the pill. `None` while the
-/// menu is closed.
+/// menu is closed or has nothing to show.
 pub(crate) fn menu_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
-    let at = app.pill.menu?;
-    if items(app).is_empty() {
+    if !menu_is_drawn(app) {
         return None;
     }
+    let at = app.pill.menu?;
     Some(
         responsive(move |size| {
             let catcher =

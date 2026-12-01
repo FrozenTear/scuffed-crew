@@ -774,11 +774,6 @@ impl TrackerApp {
                 subs.push(iced::event::listen_with(
                     crate::settings_update::chip_escape,
                 ));
-            } else if !pill_owns
-                && self.screen == Screen::Games
-                && crate::games_panel::listens(self)
-            {
-                subs.push(iced::event::listen_with(crate::games_panel::close_keys));
             }
         }
         crate::nav::with_clear_on_pointer(self, subs)
