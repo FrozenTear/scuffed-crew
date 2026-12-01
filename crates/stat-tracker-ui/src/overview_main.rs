@@ -68,6 +68,9 @@ pub fn since_line(group: &SessionGroup) -> String {
 
 pub fn view<'a>(app: &'a TrackerApp, session: Option<&SessionGroup>) -> Element<'a, Message> {
     let Some(group) = session else {
+        if app.games_list_unreadable() {
+            return column![].width(Fill).into();
+        }
         return widgets::empty_surface(empty_text(app.games.is_empty()));
     };
     let live = app.live_game_session.as_deref();

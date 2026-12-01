@@ -1295,6 +1295,91 @@ fn the_pill_menu_and_confirm_keep_the_pane_and_its_scroll() {
     assert!(kept > 0.0, "closing the confirm reset the scroll");
 }
 
+#[test]
+fn an_unreadable_game_list_shows_the_warning_on_every_page() {
+    let (_dir, mut app) = crate::fixtures::test_app();
+    app.toast = None;
+    app.notes_dialog = None;
+    let renderer = headless();
+    let quiet = page_text(&mut app, &renderer);
+    assert!(
+        !quiet
+            .iter()
+            .any(|text| text == crate::snapshot_notice::GAMES_LIST_WARNING),
+        "a readable list must not warn"
+    );
+    assert!(
+        quiet.iter().any(|text| text == "Nothing to check yet."),
+        "a readable empty list still says there is nothing to check: {quiet:?}"
+    );
+
+    app.snapshot_error = Some("could not parse live_snapshot.json: eof at line 1 column 12".into());
+    app.seasons.seasons = serde_json::from_str(
+        crate::fixtures::seasons_json(crate::cli::FixtureKind::Sample).unwrap(),
+    )
+    .unwrap();
+    app.refresh_health();
+    for style in [NavStyle::TopTabs, NavStyle::ClassicSidebar] {
+        app.nav_style = style;
+        for screen in Screen::all() {
+            app.screen = screen;
+            let texts = page_text(&mut app, &renderer);
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == crate::snapshot_notice::GAMES_LIST_WARNING),
+                "{style:?} {screen:?} did not show the warning"
+            );
+            let banned = [
+                "No games yet",
+                "Nothing needs a look",
+                "Nothing to check yet.",
+                "No games this season yet",
+                "No heroes in this window",
+                "No maps in this window",
+                "Tracker ready",
+            ];
+            let hit: Vec<_> = texts
+                .iter()
+                .filter(|text| {
+                    banned.iter().any(|bad| text.contains(bad)) || text.as_str() == "No games"
+                })
+                .cloned()
+                .collect();
+            assert!(
+                hit.is_empty(),
+                "{style:?} {screen:?} still looks empty and healthy: {hit:?}"
+            );
+        }
+    }
+}
+
+fn page_text(app: &mut TrackerApp, renderer: &iced::Renderer) -> Vec<String> {
+    let mut view = window(app);
+    let mut tree = Tree::new(&view);
+    let node = view.as_widget_mut().layout(
+        &mut tree,
+        renderer,
+        &Limits::new(Size::ZERO, Size::new(1280.0, 800.0)),
+    );
+    let mut texts = PageText(Vec::new());
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), renderer, &mut texts);
+    texts.0
+}
+
+struct PageText(Vec<String>);
+
+impl Operation<()> for PageText {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+        self.0.push(text.to_string());
+    }
+}
+
 /// The pinned Settings bar's tree tests (#776), with these helpers.
 #[path = "chrome_bar_tests.rs"]
 mod bar_tests;

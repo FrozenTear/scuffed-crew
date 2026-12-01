@@ -402,42 +402,52 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
             .into();
     }
     if let Some(cur) = &m.current {
-        page = page.push(current_card(cur, c.narrow, m.filtered));
+        page = page.push(current_card(
+            cur,
+            c.narrow,
+            m.filtered,
+            app.games_list_unreadable(),
+        ));
     }
 
-    let mut table = column![tab_bits::label("All seasons")].spacing(8);
-    if m.all_time.record.games == 0 {
-        table = table.push(
-            text(none_copy(
-                m.filtered,
-                "Older seasons show here once you have games in them.",
-            ))
-            .size(SIZE_META)
-            .font(FONT_MEDIUM)
-            .color(TEXT_2),
-        );
-    } else {
-        table = table.push(season_table(&m, c));
+    let mut table = column![].spacing(8);
+    // No "All seasons" heading over an empty list we could not read.
+    if !(app.games_list_unreadable() && m.all_time.record.games == 0) {
+        table = table.push(tab_bits::label("All seasons"));
+        if m.all_time.record.games == 0 {
+            table = table.push(
+                text(none_copy(
+                    m.filtered,
+                    "Older seasons show here once you have games in them.",
+                ))
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+            );
+        } else {
+            table = table.push(season_table(&m, c));
+        }
     }
     let need_total: usize = m.needs.iter().map(|n| n.count).sum();
     let settled =
         crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len();
-    let rail_cards = [
-        needs_card(&m.needs, need_total, settled),
-        tab_bits::card(
-            column![
-                tab_bits::label("Season dates"),
-                text(dates_note(&app.seasons.seasons, app.seasons.fetched_at))
-                    .size(SIZE_META)
-                    .font(FONT_MEDIUM)
-                    .color(TEXT_2),
-            ]
-            .spacing(6)
-            .into(),
-            false,
-            16.0,
-        ),
-    ];
+    let mut rail_cards = Vec::new();
+    if !app.games_list_unreadable() {
+        rail_cards.push(needs_card(&m.needs, need_total, settled));
+    }
+    rail_cards.push(tab_bits::card(
+        column![
+            tab_bits::label("Season dates"),
+            text(dates_note(&app.seasons.seasons, app.seasons.fetched_at))
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+        ]
+        .spacing(6)
+        .into(),
+        false,
+        16.0,
+    ));
     let body: Element<'_, Message> = match c.rail {
         Some(rail_w) => {
             let mut rail = Column::new().spacing(16).width(rail_w);
@@ -460,7 +470,12 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     page.push(body).into()
 }
 
-fn current_card(cur: &Current, narrow: bool, filtered: bool) -> Element<'static, Message> {
+fn current_card(
+    cur: &Current,
+    narrow: bool,
+    filtered: bool,
+    list_unreadable: bool,
+) -> Element<'static, Message> {
     let head = column![
         tab_bits::label("Current season"),
         text(cur.line.name.clone())
@@ -475,7 +490,9 @@ fn current_card(cur: &Current, narrow: bool, filtered: bool) -> Element<'static,
     ]
     .spacing(4);
 
-    let inner: Element<'static, Message> = if cur.line.record.games == 0 {
+    let inner: Element<'static, Message> = if cur.line.record.games == 0 && list_unreadable {
+        head.into()
+    } else if cur.line.record.games == 0 {
         let empty = column![
             text(none_copy(filtered, "No games this season yet"))
                 .size(SIZE_BODY)

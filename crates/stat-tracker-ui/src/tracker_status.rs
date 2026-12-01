@@ -31,6 +31,8 @@ pub enum HeaderStatus {
     FocusUnknown,
     /// The tracker runs and waits for Overwatch, or this is the demo.
     Waiting,
+    /// The tracker may be running, but `live_snapshot.json` did not parse.
+    CantReadGames,
     /// The tracker service is not running.
     Down,
     /// The website answered 401 or 403 for the sync token.
@@ -46,12 +48,13 @@ pub enum HeaderStatus {
 }
 
 /// Every status, for tests that walk all of them.
-pub const ALL: [HeaderStatus; 11] = [
+pub const ALL: [HeaderStatus; 12] = [
     HeaderStatus::Capturing,
     HeaderStatus::CapturingAnyWindow,
     HeaderStatus::Paused,
     HeaderStatus::FocusUnknown,
     HeaderStatus::Waiting,
+    HeaderStatus::CantReadGames,
     HeaderStatus::Down,
     HeaderStatus::TokenRejected,
     HeaderStatus::Starting,
@@ -112,7 +115,10 @@ pub fn classify_header_status(input: HeaderStatusInput) -> HeaderStatus {
 pub fn shows_time(status: HeaderStatus) -> bool {
     !matches!(
         status,
-        HeaderStatus::Paused | HeaderStatus::FocusUnknown | HeaderStatus::StartFailed
+        HeaderStatus::Paused
+            | HeaderStatus::FocusUnknown
+            | HeaderStatus::StartFailed
+            | HeaderStatus::CantReadGames
     ) && !is_busy(status)
 }
 
@@ -142,6 +148,7 @@ pub fn header_status_color(status: HeaderStatus) -> Color {
         HeaderStatus::Capturing | HeaderStatus::CapturingAnyWindow | HeaderStatus::Waiting => {
             theme::OK
         }
+        HeaderStatus::CantReadGames => theme::WARN,
         // The pause is neutral: drawn as a grey ring, no warning.
         HeaderStatus::Paused => theme::TEXT_3,
         // Amber is kept for real warnings and the unsure focus only.
@@ -163,6 +170,7 @@ pub fn classic_status_color(status: HeaderStatus) -> Color {
         | HeaderStatus::Paused
         | HeaderStatus::FocusUnknown => theme::OK,
         HeaderStatus::Waiting
+        | HeaderStatus::CantReadGames
         | HeaderStatus::TokenRejected
         | HeaderStatus::Starting
         | HeaderStatus::Restarting
@@ -178,6 +186,7 @@ pub fn short_label(status: HeaderStatus) -> &'static str {
         HeaderStatus::Paused => crate::focus_status::PAUSED_SHORT,
         HeaderStatus::FocusUnknown => crate::focus_status::UNREADABLE_SHORT,
         HeaderStatus::Waiting => "Ready",
+        HeaderStatus::CantReadGames => "Can't read games",
         HeaderStatus::Down => "Stopped",
         HeaderStatus::TokenRejected => "Token rejected",
         HeaderStatus::StartFailed => "Couldn't start",
@@ -202,6 +211,7 @@ pub fn long_label(status: HeaderStatus) -> &'static str {
         HeaderStatus::Paused => crate::focus_status::PAUSED_LONG,
         HeaderStatus::FocusUnknown => crate::focus_status::UNREADABLE_LONG,
         HeaderStatus::Waiting => "Tracker ready",
+        HeaderStatus::CantReadGames => "Can't read games",
         HeaderStatus::Down => "Tracker stopped",
         HeaderStatus::TokenRejected => "Website token rejected",
         HeaderStatus::StartFailed => "Couldn't start the tracker",
@@ -259,7 +269,13 @@ fn header_input(app: &TrackerApp) -> HeaderStatusInput {
 }
 
 pub(crate) fn header_status_for(app: &TrackerApp) -> HeaderStatus {
-    classify_header_status(header_input(app))
+    let status = classify_header_status(header_input(app));
+    // "Tracker ready" is the green idle pill. An unreadable list is not idle.
+    if app.games_list_unreadable() && status == HeaderStatus::Waiting {
+        HeaderStatus::CantReadGames
+    } else {
+        status
+    }
 }
 
 /// The website answered 401 or 403 for the saved token. The top bar and

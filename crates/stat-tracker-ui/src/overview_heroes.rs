@@ -74,6 +74,9 @@ pub fn view<'a>(app: &'a TrackerApp, settled: &[&Game], width: f32) -> Element<'
     ]
     .align_y(Alignment::Center);
     let col = Column::new().spacing(8).push(header);
+    if cards.is_empty() && app.games_list_unreadable() {
+        return Column::new().into();
+    }
     if cards.is_empty() {
         return col
             .push(widgets::empty_surface(&empty_text(app.games.is_empty())))
