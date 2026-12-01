@@ -626,6 +626,14 @@ async fn a_stored_board_that_shows_the_result_ends_the_game_at_the_press() {
     let mut report = rejected_report("board-end");
     report.recorded = true;
     report.outcome = detect::MatchOutcome::Victory;
+    report.outcome_source = outcome_source_for_report(
+        detect::MatchOutcome::Victory,
+        detect::MatchOutcome::Unknown,
+        None,
+        detect::MatchOutcome::Victory,
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        false,
+    );
     report.gate_state = Some(GateState::default());
     assert!(!report.split);
     apply_capture_report(

@@ -608,7 +608,11 @@ pub(crate) async fn apply_capture_report(
                 }
                 return false;
             }
+            // A decided report with no read is not a result. Adopting it
+            // would leave a win or loss that shutdown and a restart then
+            // keep.
             if !matches!(report.outcome, detect::MatchOutcome::Unknown)
+                && report.outcome_source.is_some()
                 && let Some(g) = st.active_game.as_mut().filter(|g| g.session_id == sid)
                 && !g.finished()
             {
@@ -786,7 +790,7 @@ pub(crate) async fn apply_capture_report(
                         }
                     }
                 }
-                if !g.finished() && !matches!(report.outcome, detect::MatchOutcome::Unknown) {
+                if !g.finished() && report.outcome.is_decided() && report.outcome_source.is_some() {
                     g.record_outcome_at(report.outcome, now);
                     g.set_outcome_source(report.outcome_source.as_deref());
                     g.note_match_end(report.outcome, pressed, g.progressed_boards);
@@ -812,6 +816,35 @@ pub(crate) async fn apply_capture_report(
                         store_match_times(store, g).await;
                         refresh_snapshot_game_finished(store, data_dir).await;
                     }
+                } else if g.finished()
+                    && g.outcome_source.is_none()
+                    && report.outcome == g.outcome
+                    && report.outcome_source.is_some()
+                {
+                    // The game is already decided, so a matching frame is not
+                    // a new result. It can still name the read that was missing.
+                    g.set_outcome_source(report.outcome_source.as_deref());
+                    tracing::info!(
+                        target: "scuffed_stat_tracker",
+                        outcome = %g.outcome,
+                        source = g.outcome_source.as_deref(),
+                        session_id = %g.session_id,
+                        "agreeing frame named a result that had no read"
+                    );
+                    if g.session_created && g.outcome_source.is_some() {
+                        if let Err(e) = store
+                            .set_session_outcome(
+                                &g.session_id,
+                                &g.outcome.to_string(),
+                                g.outcome_source.as_deref(),
+                            )
+                            .await
+                        {
+                            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to name the unsourced result");
+                        }
+                        store_match_times(store, g).await;
+                        refresh_snapshot_game_finished(store, data_dir).await;
+                    }
                 } else if recorded
                     && g.finished()
                     && g.session_created
@@ -828,12 +861,6 @@ pub(crate) async fn apply_capture_report(
                         session_id = %g.session_id,
                         "capture finished after the result was decided: re-sealing the session"
                     );
-                    // A later frame that agrees can name a result that had
-                    // no read. A restored skeleton with no read keeps the
-                    // result it already stored.
-                    if g.outcome_source.is_none() && report.outcome == g.outcome {
-                        g.set_outcome_source(report.outcome_source.as_deref());
-                    }
                     if g.outcome_source.is_none() && g.outcome_locked {
                         tracing::info!(
                             target: "scuffed_stat_tracker",

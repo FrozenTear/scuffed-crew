@@ -183,6 +183,7 @@ pub(crate) async fn finished_board_report(
         finished_game_tab,
         ..blank_rejected_report(
             req.game_outcome,
+            req.outcome_source.as_deref(),
             &req.session_id,
             req.hero_auth.clone(),
             req,
