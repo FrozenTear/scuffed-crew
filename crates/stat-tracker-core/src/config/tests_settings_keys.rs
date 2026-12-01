@@ -118,6 +118,30 @@ fn each_key_round_trips_off_its_default() {
 }
 
 #[test]
+fn capture_mode_round_trips_and_an_old_file_stays_on_the_monitor() {
+    let loaded = Config::parse_file_contents(V050).expect("0.5.0 file");
+    assert_eq!(loaded.capture_mode, CaptureMode::Screen);
+    assert!(!loaded.window_fullscreen_fallback);
+    let (text, back) = save(V050, |c| {
+        c.capture_mode = CaptureMode::Window;
+        c.window_fullscreen_fallback = true;
+    });
+    assert!(text.contains("capture_mode = \"window\""), "{text}");
+    assert!(text.contains("window_fullscreen_fallback = true"), "{text}");
+    assert_eq!(back.capture_mode, CaptureMode::Window);
+    assert!(text.contains("from_a_newer_build = 1"), "unknown key kept");
+    let (again, _) = save(&text, |c| {
+        c.capture_mode = CaptureMode::Screen;
+        c.window_fullscreen_fallback = false;
+    });
+    assert_eq!(again, V050);
+    let unknown =
+        Config::parse_file_contents("data_dir = \"/keys/data\"\ncapture_mode = \"nope\"\n")
+            .expect("unknown mode still loads");
+    assert_eq!(unknown.capture_mode, CaptureMode::Screen);
+}
+
+#[test]
 fn explicit_default_values_load() {
     let text = V050.replace(
         "debug_ocr = false\n",

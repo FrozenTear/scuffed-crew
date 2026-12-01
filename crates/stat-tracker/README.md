@@ -141,7 +141,7 @@ Pin a tag by fetching that tag's bootstrap (the assignment has to be on
 `bash`, because `VAR=x curl … | bash` does not pass `VAR` to `bash`):
 
 ```sh
-TAG=stat-tracker-v0.6.1
+TAG=stat-tracker-v0.7.0-alpha.1
 curl --proto '=https' -fsSL "https://raw.githubusercontent.com/FrozenTear/scuffed-crew/${TAG}/crates/stat-tracker/dist/bootstrap.sh" \
   | STAT_TRACKER_TAG="$TAG" STAT_TRACKER_PREFIX="$HOME/.local" bash
 ```
@@ -196,8 +196,11 @@ The first command keeps saved games and settings. `--purge` deletes them too.
 `scuffed-stat-tracker-uninstall` does the same as the first command. It lists
 the files and asks before removing them. Add `--yes` to skip the question.
 
-The installer records each file it wrote. Uninstall removes those files and
-nothing else. A recorded path that leaves your home folder, or that contains
+The installer records each file it wrote. Uninstall removes those files.
+An interrupted update can also leave a temporary copy at
+`lib/.scuffed-stat-tracker-smoke` and two hidden previous binaries in
+`bin/`. Uninstall removes those three names too, and leaves every other
+file. A recorded path that leaves your home folder, or that contains
 `..`, is left alone. If that record is missing, uninstall shows the original
 files that are still there and asks first. Settings stay unless you also
 delete saved games.
@@ -312,6 +315,8 @@ rate.
 | `player_name` | Scoreboard name used to find your row (fetched from the server if unset) |
 | `capture_output` | Display/output name to capture (`--list-outputs`) |
 | `capture_route` | `auto` (default), `screencast`, `screenshot`, or `kwin` (KDE direct). See below. A non-empty `STAT_TRACKER_CAPTURE` wins over this |
+| `capture_mode` | `screen` (default, also when missing) or `window`. `window` asks the portal to share the Overwatch window (`SourceType` window, persist mode 2) instead of a monitor. Each mode keeps its own restore token. The choice is remembered. Not written while `screen`. Read when the tracker starts |
+| `window_fullscreen_fallback` | Off by default and not written while off. Only matters when `capture_mode` is `window`. Off: a failed window share, or a method with no window stream, pauses capture and says so, and the full screen is not recorded. On: the tracker captures the full screen and says so only where a screenshot beside a share is already safe (niri and other wlroots desktops). A KDE screen stream, GNOME Automatic, and a desktop the tracker does not recognise stay paused. On wayshot, X11, KDE direct and the screenshot portal there is no window stream, so this switch is what capture does |
 | `debug_portal_frames` | Off by default. Saves up to four Tab pairs under `{data_dir}/debug/portal-compare/` (`0001-stream.png` and `0001-screenshot.png`). Also `STAT_TRACKER_DEBUG_PORTAL_FRAMES=1`, which is not written to this file. The pictures stay on this machine and are not uploaded. Leave it off while a voice app is sharing the screen: the screenshot half can hit the KWin cursor crash |
 | `data_dir` | Store/log/debug location (default `~/.local/share/scuffed-stat-tracker`). Must be absolute. Required in the file: a `config.toml` without it does not load, and the default applies only when there is no file. `~` is not expanded, so write the full path. The systemd unit can write this path, the config dir, and the session runtime dir; a custom directory gets a drop-in at install (see below) |
 | `auto_detect.*` | Poll-based match start/end detection (interval, cooldown). `poll_interval_secs` is whole seconds; 4 means automatic (1.5 s with the new reader, 4 s otherwise). `poll_interval_ms`, when set, overrides that (500 to 10000). It is not written unless you set it |
@@ -334,7 +339,7 @@ rate.
 | `rank_reader` | Read your rank after Comp games (Settings, Advanced, Capture and reading, Readers). Off by default and not written while off. Turns on both rank-v1 readers: the rank update screen after a game (pack in `templates/rank-v1/`) and the queue title before it (pack in `templates/queue-title-v1/`). Read when the tracker starts. Env `STAT_TRACKER_RANK_RECOGNIZER` and `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` override it for their reader for one run when set to any non-blank value, and are never stored: `on`, `1`, `true`, `yes` or `rank-v1` (any case) turns the reader on, and any other value, a typo too, turns it off. Unset or blank leaves the switch in charge. A reader that is on with no usable pack reads nothing, games still record, and Settings shows a warning under the switch |
 | `share_stat_pictures` | Upload the grayscale stat area after each game to help train the reader (no names, kept 30 days on the server). Off by default and not written while off. Not read by this build yet: nothing is uploaded |
 | `share_report_pictures` | Whether the stat-area pictures on a misread report start ticked. Off by default and not written while off. Not read by this build yet: reports send pictures as before |
-| `capture_only_on_screen` | The focus gate: on by default and not written while on. Set it in the file or with **Only capture while Overwatch is in front** (Auto or Off) under Settings, Advanced, Capture and reading in the desktop app (tagged After restart). While a game runs, the desktop app's top bar shows it: Watching Overwatch, Capturing in any window (off), Paused while Overwatch isn't in front, or an amber Can't tell which window is in front that opens the setting. Poll and Tab reads pause while another window is focused, and go on as soon as Overwatch is focused again; a short alt-tab pauses reads only and never ends or splits a game or session. The window counts as Overwatch when its app id or class is exactly `overwatch.exe` (Battle.net under Wine) or `steam_app_2357570` (Steam under Proton), ignoring case. When the tracker cannot tell which window is focused (no source for this desktop, an error, a timeout), capture goes on as before and the gate reports `unreadable` in the status file, a warning, logged once and then at most every 5 minutes. On KDE Plasma Wayland the active window is read through a small KWin script the tracker loads (and unloads at shutdown); if KWin refuses it, the gate is unreadable and capture goes on. `false` turns the gate off: the focused window is never read and reads go on whatever is focused. Restart the tracker after a change. See Platform requirements, Focus gate |
+| `capture_only_on_screen` | The focus gate: on by default and not written while on. Set it in the file or with **Only capture while Overwatch is in front** (Auto or Off) under Settings, Advanced, Capture and reading in the desktop app (tagged After restart). While a game runs, the desktop app's top bar shows it: Watching Overwatch, Capturing in any window (off), Paused while Overwatch isn't in front, or an amber Can't tell which window is in front that opens the setting. Poll and Tab reads pause while another window is focused, and go on as soon as Overwatch is focused again; a short alt-tab pauses reads only and never ends or splits a game or session. The window counts as Overwatch when its app id or class is exactly `overwatch.exe` (Wine native Wayland) or `steam_app_2357570` (Proton under XWayland), ignoring case. Battle.net through Lutris may show `steam_app_0` or a umu id; those are unconfirmed and are not matched. When the tracker cannot tell which window is focused (no source for this desktop, an error, a timeout), capture goes on as before and the gate reports `unreadable` in the status file, a warning, logged once and then at most every 5 minutes. On KDE Plasma Wayland the active window is read through a small KWin script the tracker loads (and unloads at shutdown); if KWin refuses it, the gate is unreadable and capture goes on. `false` turns the gate off: the focused window is never read and reads go on whatever is focused. Restart the tracker after a change. See Platform requirements, Focus gate |
 
 Example low-RAM (a config file must set `data_dir`; the default path is
 only used when there is no file at all, so copy your own path in):
@@ -354,8 +359,16 @@ On KDE and GNOME Wayland the tracker opens one screen-share (PipeWire) and
 hides the cursor, instead of taking a new screenshot for every frame. You
 are asked to allow that share once. The permission is remembered in
 `screencast-restore-token` inside the data directory, so it is not asked
-again after a reboot. Settings → Stored data → Delete all local match data
-removes that file too (and its `.tmp`), so the next share asks again.
+again after a reboot. Window capture (`capture_mode = "window"`) keeps its
+own permission in `screencast-restore-token-window`, so a rejected window
+token does not wipe the monitor token. Full-screen fallback is off by
+default. It captures the full screen only where a screenshot beside a
+share is already safe (niri and other wlroots desktops). A KDE screen
+stream, GNOME Automatic, and a desktop the tracker does not recognise
+stay paused. On wayshot, X11, KDE direct and the screenshot portal there
+is no window stream: window mode pauses, or captures the full screen when
+the fallback is on, and says which. Settings → Stored data → Delete all local match data
+removes both files (and their `.tmp` files), so the next share asks again.
 The compositor is offered a variable framerate with a cap of
 `screencast_max_fps` frames per second (4 when that key is unset).
 A frame is copied only when the tracker needs one. On KWin 6.1 or newer
