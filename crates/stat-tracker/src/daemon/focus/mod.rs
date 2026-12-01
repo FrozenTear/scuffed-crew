@@ -9,10 +9,10 @@
 //! or a focused window with no id), not a failed read (`window=unknown`).
 //!
 //! While the poll's pre-game flag is on, on the screencast route only, the
-//! poll does not pause. The frame is classified on that tick, and only an
-//! Overwatch pre-game screen is kept. A screenshot route still pauses. A
-//! screencast grab that would fall back to a screenshot is skipped, so no
-//! fallback screenshot is written to disk. Tab reads still pause.
+//! poll does not pause. A live stream frame (screen share or window share)
+//! is classified on that tick, and only an Overwatch pre-game screen is
+//! kept. A full-screen fallback still pauses. A screenshot route still
+//! pauses. No fallback screenshot is written to disk. Tab reads still pause.
 //! Outside the pre-game the poll pauses as before. `window=none` is a good
 //! read (no focused window, or a focused window with no id) and pauses
 //! outside that screencast pre-game. `window=unknown` is a failed read and
@@ -391,6 +391,12 @@ impl FocusGuard {
             .store(pause, std::sync::atomic::Ordering::Release);
     }
 
+    /// The focus read before the window-share exception rewrote it. True
+    /// when another window was known to be focused.
+    pub(crate) fn raw_paused(&self) -> bool {
+        self.raw_pause.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// After the grab. A frame that did not come from the window stream is
     /// paused when another window is focused, the same as a screen share.
     /// The pre-grab exception does not apply to it.
@@ -651,7 +657,7 @@ pub(crate) async fn poll_skip(
 /// What the poll does with one focus decision while `pregame` is on.
 /// A pause becomes a read only on the screencast route. A screenshot route
 /// keeps pausing. The screencast read still skips a screenshot fallback, so
-/// another window is never written to disk.
+/// no fallback screenshot is written.
 pub(crate) fn pregame_poll_decision(
     decision: GateDecision,
     pregame: bool,
@@ -662,6 +668,31 @@ pub(crate) fn pregame_poll_decision(
     } else {
         (decision, false)
     }
+}
+
+/// The pre-game classifier path. A screen share's pause becomes a read.
+/// A window share's decision is already a read while another window is
+/// focused (`raw_other`); that frame is classified too, not fully read.
+pub(crate) fn reading_unfocused_pregame(
+    pregame: bool,
+    screencast: bool,
+    decision: GateDecision,
+    raw_other: bool,
+) -> (GateDecision, bool) {
+    let (decision, unfocused) = pregame_poll_decision(decision, pregame, screencast);
+    let unfocused = unfocused || (pregame && screencast && raw_other);
+    (decision, unfocused)
+}
+
+/// Whether the post-grab gate drops this frame before the pre-game classifier.
+///
+/// A live stream frame during the pre-game is not dropped. Dropping it would
+/// reset the phase thumbnail and log a pause, then the next tick would log
+/// a resume. A full-screen fallback still drops. Outside the pre-game,
+/// `pauses` is the screen-share rule: a screen stream pauses, a window
+/// stream does not.
+pub(crate) fn drops_before_unfocused(pregame: bool, from_stream: bool, pauses: bool) -> bool {
+    pauses && !(pregame && from_stream)
 }
 
 /// [`poll_skip`] on a given gate. `screencast` is the long-lived screen
@@ -678,7 +709,9 @@ pub(crate) async fn poll_skip_with(
     unfocused_pregame: &mut bool,
 ) -> bool {
     let decision = check_with(guard, now).await;
-    let (decision, reading_unfocused) = pregame_poll_decision(decision, pregame, screencast);
+    let raw_other = guard.is_some_and(FocusGuard::raw_paused);
+    let (decision, reading_unfocused) =
+        reading_unfocused_pregame(pregame, screencast, decision, raw_other);
     *unfocused_pregame = reading_unfocused;
     if reading_unfocused {
         if !*unfocused_logged {
@@ -731,14 +764,25 @@ pub(crate) fn tab_ignored_is_info_with(
     pregame || !logged.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// After the grab. True when this frame is a full-screen fallback (or any
-/// frame that did not come from the window stream) and another window is
-/// focused, so the read is skipped like a screen share.
+/// After the grab. True when this frame should be dropped before the
+/// pre-game classifier. A live stream frame during the pre-game returns
+/// false without publishing a pause, so the thumbnail stays and the pause
+/// log does not flap. A full-screen fallback still drops.
 pub(crate) fn skip_fallback(from_stream: bool) -> bool {
-    let Some(guard) = GUARD.get() else {
-        return false;
+    let pregame = in_pregame();
+    // Asking the gate publishes a pause. A stream frame we will classify
+    // must not do that, and must not reset the phase thumbnail.
+    let pauses = if pregame && from_stream {
+        false
+    } else {
+        match GUARD.get() {
+            Some(guard) => {
+                guard.pauses_non_stream(from_stream, stat_tracker::capture::window_capture_on())
+            }
+            None => false,
+        }
     };
-    guard.pauses_non_stream(from_stream, stat_tracker::capture::window_capture_on())
+    drops_before_unfocused(pregame, from_stream, pauses)
 }
 
 /// The poll arm's pause, given the focus `decision` for this tick. True

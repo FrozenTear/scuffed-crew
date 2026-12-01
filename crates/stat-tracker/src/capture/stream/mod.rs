@@ -1141,12 +1141,15 @@ async fn screenshot_with(
     take_fullscreen_shot(output_name, why).await
 }
 
-/// The shot itself, with no window-mode gate. `screenshot_with` is the
-/// gated entry. Callers that already chose a notice use this directly.
+/// The shot itself. The pre-game bypass refuses it here, so a caller that
+/// does not go through [`screenshot_with`] still does not write a file.
 async fn take_fullscreen_shot(
     output_name: Option<&str>,
     why: &str,
 ) -> Result<(DynamicImage, ShotMethod), Box<dyn std::error::Error + Send + Sync>> {
+    if policy::pregame_blocks_screenshot() {
+        return Err(why.into());
+    }
     if planned_shot_method() == ShotMethod::Wayshot {
         match super::wayshot::capture_with_output(output_name).await {
             Ok(image) => {

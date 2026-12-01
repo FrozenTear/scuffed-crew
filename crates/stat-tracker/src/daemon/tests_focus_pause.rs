@@ -716,6 +716,35 @@ async fn a_tabbed_out_stretch_keeps_the_phase_thumbnail() {
         st.ocr_stability.check("phase_top", &crop),
         "the phase thumbnail was cleared"
     );
+    // The post-grab drop is what resets the thumbnail and logs a pause.
+    // A pre-game stream frame does not take that path, so two ticks do not flap.
+    assert!(!drops_before_unfocused(true, true, true));
+    let logged_lines = super::tests_report_kit::Logged::at(tracing::Level::INFO);
+    logged_lines.during(|| {
+        for _ in 0..2 {
+            if drops_before_unfocused(true, true, true) {
+                poll_pause(&mut paused, GateDecision::Pause, &mut st);
+            }
+        }
+    });
+    let text = logged_lines.all().join("\n");
+    assert!(
+        !text.contains("poll paused") && !text.contains("poll resumed"),
+        "a pre-game stream frame flapped the pause log: {text}"
+    );
+    assert!(
+        st.ocr_stability.check("phase_top", &crop),
+        "a pre-game stream frame reset the phase thumbnail"
+    );
+    // A fallback frame still pauses, and that pause is what clears the thumbnail.
+    assert!(drops_before_unfocused(true, false, true));
+    if drops_before_unfocused(true, false, true) {
+        poll_pause(&mut paused, GateDecision::Pause, &mut st);
+    }
+    assert!(
+        !st.ocr_stability.check("phase_top", &crop),
+        "a pre-game fallback frame must still clear the thumbnail when it pauses"
+    );
 }
 
 #[test]

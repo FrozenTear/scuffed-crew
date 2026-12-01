@@ -7,7 +7,9 @@ use super::policy::{
     PREGAME_BLOCKS, ShotMethod, Stall, fallback_line_for, fallback_shot, first_shot_method,
     scope_pregame_no_shot, screenshot_fallback_is_safe,
 };
-use super::{screenshot, screenshot_if_safe, screenshot_with, stall_fallback};
+use super::{
+    screenshot, screenshot_if_safe, screenshot_with, stall_fallback, take_fullscreen_shot,
+};
 
 const N: u32 = 20;
 
@@ -138,17 +140,21 @@ async fn a_wayshot_failure_on_niri_does_not_fall_through_to_the_portal_during_pr
     assert_eq!(first_shot_method("niri", true), ShotMethod::Wayshot);
     assert_eq!(first_shot_method("wlroots", true), ShotMethod::Wayshot);
     assert_eq!(first_shot_method("sway", true), ShotMethod::Wayshot);
-    let body = fn_body("screenshot_with");
+    let body = own_body("take_fullscreen_shot");
+    assert!(
+        !body.contains("async fn screenshot"),
+        "the slice must be take_fullscreen_shot only"
+    );
     let gate = body
         .find("pregame_blocks_screenshot")
-        .expect("screenshot_with checks the pre-game rule");
+        .expect("take_fullscreen_shot checks the pre-game rule");
     let wayshot = body
         .find("wayshot::capture_with_output")
         .expect("wayshot is the first method");
     let portal = body
         .find("portal::capture")
         .expect("the portal is the second");
-    assert!(gate < wayshot && wayshot < portal);
+    assert!(gate < wayshot && gate < portal);
     let why = "wayshot screenshot failed";
     for _ in 0..N {
         let before = PREGAME_BLOCKS.load(Ordering::Relaxed);
@@ -212,4 +218,33 @@ async fn a_blocked_fallback_does_not_name_the_method() {
         ),
         "screencast backoff; falling back to Older screenshot"
     );
+}
+
+/// Window mode's opt-in full-screen fallback calls `take_fullscreen_shot`
+/// directly. The shot is refused there, before wayshot or the portal runs.
+#[tokio::test]
+async fn a_direct_fullscreen_shot_is_not_taken_during_pregame_bypass() {
+    let body = own_body("take_fullscreen_shot");
+    let gate = body
+        .find("pregame_blocks_screenshot")
+        .expect("the shot itself checks the pre-game rule");
+    let wayshot = body.find("wayshot::capture_with_output").expect("wayshot");
+    let portal = body.find("portal::capture").expect("portal");
+    assert!(gate < wayshot && gate < portal);
+    let src = shot_src();
+    for call in [
+        "take_fullscreen_shot(output_name, window::WINDOW_DECLINED_FALLBACK)",
+        "take_fullscreen_shot(output_name, full)",
+    ] {
+        assert!(
+            src.contains(call),
+            "a window-mode fallback must go through take_fullscreen_shot: {call}"
+        );
+    }
+    let why = "window full-screen fallback";
+    let err = match scope_pregame_no_shot(true, take_fullscreen_shot(None, why)).await {
+        Err(err) => err,
+        Ok(_) => panic!("the full-screen shot was taken"),
+    };
+    assert_eq!(err.to_string(), why);
 }

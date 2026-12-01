@@ -1,6 +1,7 @@
 //! Tabbed-out pre-game polls: real phase confirm, no text from a dropped
 //! frame, and the event-loop branch that skips every save and text read.
 
+use super::focus::{drops_before_unfocused, reading_unfocused_pregame};
 use super::pregame_dump::{PregamePhase, PregameTracker, PregameWant, Seen, classify_checked};
 use super::pregame_focus::{phase_history_after_unfocused, unfocused_poll_with};
 use super::tests_report_kit::Logged;
@@ -315,6 +316,77 @@ fn the_tabbed_out_poll_branch_only_calls_unfocused_poll() {
         flat.contains("capture::scope_pregame_no_shot(unfocused_pregame,capture::poll_grab(backend,capture_output,outcome_only)"),
         "the bypass flag must be what turns the no-screenshot scope on"
     );
+}
+
+/// A tabbed-out pre-game screen-share stream frame is classified. Dropping
+/// it first would reset the phase thumbnail and flap the pause log.
+#[test]
+fn a_tabbed_out_pregame_screen_share_stream_frame_is_classified() {
+    assert!(
+        !drops_before_unfocused(true, true, true),
+        "a pre-game screen-share stream frame must reach unfocused_analyze"
+    );
+    assert!(
+        !drops_before_unfocused(true, true, false),
+        "a pre-game window-share stream frame must reach unfocused_analyze"
+    );
+    let loop_src = include_str!("event_loop.rs");
+    let gate = loop_src
+        .find("if daemon::focus::skip_fallback(")
+        .expect("post-grab gate");
+    let analyze = loop_src.find("unfocused_analyze(").expect("classifier");
+    assert!(
+        gate < analyze,
+        "the drop runs before unfocused_analyze, so a true gate never classifies"
+    );
+    let arm = &loop_src[gate..analyze];
+    let pause = arm.find("poll_pause").expect("pause is inside the drop");
+    let cont = arm.find("continue").expect("the drop leaves the tick");
+    assert!(pause < cont);
+    assert!(
+        arm[pause..cont].contains("GateDecision::Pause"),
+        "only a dropped frame pauses, which is what resets the thumbnail"
+    );
+    let skip = fn_source("skip_fallback");
+    let early = skip
+        .find("pregame && from_stream")
+        .expect("stream frames during the pre-game return before the pause");
+    let side = skip
+        .find("pauses_non_stream")
+        .expect("the pause side effect");
+    assert!(
+        early < side,
+        "publishing a pause would flap the log and is skipped for a stream frame"
+    );
+    assert!(skip.contains("drops_before_unfocused"));
+}
+
+/// A tabbed-out pre-game full-screen fallback still pauses. Outside the
+/// pre-game a screen stream pauses and a window stream does not.
+#[test]
+fn a_tabbed_out_pregame_fallback_frame_still_pauses() {
+    assert!(
+        drops_before_unfocused(true, false, true),
+        "a pre-game fallback frame still pauses"
+    );
+    assert!(
+        drops_before_unfocused(false, true, true),
+        "outside the pre-game a screen stream pauses"
+    );
+    assert!(
+        !drops_before_unfocused(false, true, false),
+        "outside the pre-game a window stream keeps reading"
+    );
+    let (decision, unfocused) =
+        reading_unfocused_pregame(true, true, super::focus::GateDecision::Read, true);
+    assert_eq!(decision, super::focus::GateDecision::Read);
+    assert!(
+        unfocused,
+        "a window share tabbed out during the pre-game is classified, not fully read"
+    );
+    let (_, focused) =
+        reading_unfocused_pregame(true, true, super::focus::GateDecision::Read, false);
+    assert!(!focused, "Overwatch focused is a normal read");
 }
 
 fn strip_comments(src: &str) -> String {
