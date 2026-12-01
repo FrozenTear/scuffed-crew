@@ -285,11 +285,12 @@ fn the_tabbed_out_poll_branch_only_calls_unfocused_poll() {
         "the branch may only call unfocused_analyze, got {calls:?}"
     );
     let analyze = fn_source("unfocused_analyze");
+    let body_at = analyze.find('{').expect("unfocused_analyze body");
+    let analyze_calls = calls_in(&strip_comments(&analyze[body_at..]));
     assert_eq!(
-        calls_in(&strip_comments(analyze)),
+        analyze_calls,
         vec!["unfocused_poll".to_string()],
-        "unfocused_analyze may only call unfocused_poll, got {:?}",
-        calls_in(&strip_comments(analyze))
+        "unfocused_analyze may only call unfocused_poll, got {analyze_calls:?}"
     );
     let poll = fn_source("unfocused_poll");
     assert!(poll.contains("read_unfocused"));
