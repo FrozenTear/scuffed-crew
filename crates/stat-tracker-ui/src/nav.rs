@@ -403,13 +403,13 @@ pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
-    let (label, time) = bar_status(status, last_game.as_deref(), fit.status);
-    let tip = pill_tip(app, status, fit.status, last_game.as_deref());
-    let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
-
     let mut right = Row::new().spacing(CHIP_GAP).align_y(Alignment::Center);
-    right = right.push(status_slot(
-        app, status, fit.status, label, time, chevron, tip,
+    right = right.push(status_element(
+        app,
+        width,
+        status,
+        fit,
+        last_game.as_deref(),
     ));
     if count > 0 {
         right = right.push(needs_look_chip(count, fit.compact_chip));
@@ -493,6 +493,10 @@ fn status_slot<'a>(
     tip: Vec<(String, Color)>,
 ) -> Element<'a, Message> {
     let body = crate::status_pill::pill(app, status, form, label, time, chevron);
+    // An empty tip (the menu is open) must not draw a box over the menu.
+    if tip.is_empty() {
+        return body;
+    }
     let mut lines = column![].spacing(2);
     for (words, color) in tip {
         lines = lines.push(text(words).size(SIZE_STATUS).font(FONT_MEDIUM).color(color));
@@ -514,6 +518,45 @@ fn status_slot<'a>(
         .into()
 }
 
+/// The status slot [`top_bar`] pushes. `status`, `fit` and `last_game`
+/// are the values the bar already computed, so the games list is walked
+/// once per frame.
+fn status_element<'a>(
+    app: &'a TrackerApp,
+    width: f32,
+    status: HeaderStatus,
+    fit: crate::nav_fit::BarLayout,
+    last_game: Option<&str>,
+) -> Element<'a, Message> {
+    let (label, time) = bar_status(status, last_game, fit.status);
+    let tip = pill_tip(app, status, fit.status, last_game);
+    let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
+    status_slot(app, status, fit.status, label, time, chevron, tip)
+}
+
+/// Whether the status slot is wrapped in its tooltip. The rest of the bar
+/// is not looked at.
+#[cfg(test)]
+pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
+    use iced::advanced::widget::Tree;
+    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
+    let status = tracker_status::header_status_for(app);
+    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
+    let slot = status_element(app, width, status, fit, last_game.as_deref());
+    let sample: Element<'_, Message> = iced::widget::tooltip(
+        iced::widget::text(""),
+        iced::widget::text(""),
+        iced::widget::tooltip::Position::Top,
+    )
+    .into();
+    let tag = Tree::new(&sample).tag;
+    fn has(tree: &Tree, tag: &iced::advanced::widget::tree::Tag) -> bool {
+        tree.tag == *tag || tree.children.iter().any(|child| has(child, tag))
+    }
+    has(&Tree::new(&slot), &tag)
+}
+
 /// The pill's tooltip lines (spec 1.6): the long words with the time, the
 /// detail where the state has one, what the unreadable pill does, the
 /// reason a start failed, and the menu line when a click opens the menu.
@@ -523,6 +566,12 @@ pub fn pill_tip(
     form: StatusForm,
     last_game: Option<&str>,
 ) -> Vec<(String, Color)> {
+    // The drawn menu sits under the pill. The tooltip would cover its
+    // first item. A menu mark with no items draws nothing, so the tooltip
+    // stays.
+    if crate::status_pill::menu_is_drawn(app) {
+        return Vec::new();
+    }
     let (long, time) = bar_status(status, last_game, StatusForm::Long);
     let first = match time {
         Some(time) => format!("{long} {time}"),

@@ -987,11 +987,16 @@ fn edit_input_id(field: EditField) -> iced::widget::Id {
 }
 
 fn field_input<'a>(label: &'static str, value: &'a str, field: EditField) -> Element<'a, Message> {
+    // Enter stays in the field, so the status button does not see it.
+    // EditSubmit carries no text: a character and Enter in one frame must
+    // not put back the value from when this view was built. It does not
+    // save and does not close the form.
     column![
         label_text(label),
         text_input(label, value)
             .id(edit_input_id(field))
             .on_input(move |v| Message::EditField(field, v))
+            .on_submit(Message::Games(crate::games_table::Msg::EditSubmit))
             .padding(Padding::from([8, 10]))
             .size(SIZE_BODY)
             .style(theme::text_input_style)
