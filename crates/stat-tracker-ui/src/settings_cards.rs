@@ -313,9 +313,6 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     } else {
         "No login service installed. Start launches the tracker directly."
     })];
-    if let Some(pid) = d.pid {
-        state_help.push(hint(format!("Process {pid}")));
-    }
     if busy {
         state_help.push(hint("Working…"));
     }
@@ -475,8 +472,7 @@ pub(crate) const BANS_PICKS_LABEL: &str = "Read bans and picks";
 
 /// Help under [`BANS_PICKS_LABEL`] (UX Spec). The pictures are only held in
 /// memory for the read, none are written, and the result stays on this PC.
-pub(crate) const BANS_PICKS_HELP: &str =
-    "Reads the ban and hero select screens to fill in bans and picks. Works at 2560x1440 only.";
+pub(crate) const BANS_PICKS_HELP: &str = "Reads the ban and hero select screens to fill in bans and picks. Bans work at 2560x1440 and 1920x1080, picks at 2560x1440 only.";
 
 /// Read bans and picks. The tracker reads the key once at start: After
 /// restart. STAT_TRACKER_BANS_PICKS_RECOGNIZER set to off turns the reader
@@ -538,9 +534,13 @@ pub(crate) fn bans_picks_row(app: &TrackerApp, demo: bool) -> Element<'_, Messag
         .into()
 }
 
-/// Troubleshooting: debug images and screens around each game, then Report
-/// a problem, About and Uninstall. Demo draws them without actions. The
-/// extra number reader moved to READERS ([`shadow_reader_row`]).
+/// Under the process id in Troubleshooting, while a tracker is running.
+const TRACKER_PROCESS_HELP: &str = "Only needed if someone helping you asks for it.";
+
+/// Troubleshooting: debug images and screens around each game, the running
+/// tracker's process id, then Report a problem, About and Uninstall. Demo
+/// draws them without actions. The extra number reader moved to READERS
+/// ([`shadow_reader_row`]).
 pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     // STAT_TRACKER_DEBUG_OCR turns them on whatever the file says, so the
     // row shows On and locks, as OCR workers does.
@@ -607,7 +607,20 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
             .push(uninstall),
     ]
     .spacing(8);
-    divided(vec![debug, pregame, actions.into()])
+    let mut rows = vec![debug, pregame];
+    if let Some(pid) = app.daemon.pid {
+        rows.push(setting_row(
+            row_title("Tracker process"),
+            vec![hint(TRACKER_PROCESS_HELP)],
+            text(pid.to_string())
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_3)
+                .into(),
+        ));
+    }
+    rows.push(actions.into());
+    divided(rows)
 }
 
 /// The extra number reader (`shadow_recognizer`), under READERS in Capture
@@ -657,6 +670,7 @@ mod tests {
             SHORTCUT_LABEL,
             SHORTCUT_HELP,
             SHORTCUT_FIELD_HELP,
+            TRACKER_PROCESS_HELP,
         ] {
             assert!(!line.contains("S11"), "{line}");
         }
@@ -664,6 +678,33 @@ mod tests {
             crate::account_card::WHAT_LEAVES_LINK.ends_with(" ›"),
             "spec p6"
         );
+    }
+
+    /// The process id used to sit under Tracker ready ("Process 3"). It
+    /// belongs with the other diagnostic rows, and only while a tracker runs.
+    #[test]
+    fn the_process_id_sits_in_troubleshooting() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.fixture = None;
+        app.daemon.pid = None;
+        assert!(
+            !crate::chrome::texts_of(troubleshooting(&app, false))
+                .iter()
+                .any(|t| t == "Tracker process")
+        );
+        app.daemon.pid = Some(4242);
+        let service = crate::chrome::texts_of(tracker_service(&app, false));
+        assert!(
+            !service.iter().any(|t| t.contains("Process") || t == "4242"),
+            "{service:?}"
+        );
+        let trouble = crate::chrome::texts_of(troubleshooting(&app, false));
+        assert!(
+            trouble.iter().any(|t| t == "Tracker process"),
+            "{trouble:?}"
+        );
+        assert!(trouble.iter().any(|t| t == "4242"), "{trouble:?}");
+        assert!(trouble.iter().any(|t| t == TRACKER_PROCESS_HELP));
     }
 
     /// Under SCUFFED_TOKEN the Website connection fields are locked, so

@@ -5,7 +5,9 @@ mod outputs;
 pub mod portal;
 mod route;
 pub use flight::is_busy as is_capture_busy;
-pub use route::{KWIN_DIRECT_DEFAULT_ON_KDE, KwinProbe, SessionKind, is_gnome, is_kde};
+pub use route::{
+    KWIN_DIRECT_DEFAULT_ON_KDE, KwinProbe, SessionKind, env_selects_stream, is_gnome, is_kde,
+};
 mod select;
 mod state;
 mod stream;
@@ -23,6 +25,7 @@ pub use state::{
     stream_was_forced,
 };
 use state::{note_grab_worked, portal_path, prefs};
+pub use stream::{CaptureSurface, WindowControls, window_controls};
 use tab::SUPPRESS_STREAM_MISS_LOG;
 pub use tab::{
     FIRST_TAB_OPEN_WAIT, OUTCOME_POLL_LOCK_WAIT, OpeningTab, first_tab_while_opening,
@@ -123,6 +126,8 @@ pub fn is_expected_poll_miss(err: &str) -> bool {
         || stream::is_share_opening(err)
         || stream::is_declined_capture(err)
         || stream::is_share_closed_until_game(err)
+        || stream::is_window_not_mapped(err)
+        || stream::is_window_capture_paused(err)
         || stream::is_stream_miss(err)
         || err.contains(stream::pw::NO_STREAM_FRAME)
         || err.contains(portal::SHOT_BACKOFF)
@@ -132,7 +137,9 @@ pub fn is_expected_poll_miss(err: &str) -> bool {
 /// of the game: a declined share, or screenshot requests paused after the
 /// portal stopped answering.
 pub fn is_lasting_poll_miss(err: &str) -> bool {
-    stream::is_declined_capture(err) || err.contains(portal::SHOT_BACKOFF)
+    stream::is_declined_capture(err)
+        || stream::is_window_capture_paused(err)
+        || err.contains(portal::SHOT_BACKOFF)
 }
 
 /// A grab error from a screenshot portal that is not answering: a request
@@ -140,13 +147,37 @@ pub fn is_lasting_poll_miss(err: &str) -> bool {
 /// requests are paused or held after one ([`portal::SHOT_BACKOFF`]). The
 /// portal code logs its own WARN for these.
 pub fn is_portal_unanswered(err: &str) -> bool {
-    err.contains(portal::SHOT_UNANSWERED)
+    // A paused window capture uses the same quiet Tab miss as a portal that
+    // stopped answering: not an error, and not retried inside the pause.
+    err.contains(portal::SHOT_UNANSWERED) || stream::is_window_capture_paused(err)
 }
 
 pub use stream::{
     STREAM_MISS, close_if_open, is_declined_capture, is_share_opening, is_stream_miss,
-    note_game_running, note_game_seen, session_is_open, share_close_due, should_close_share,
+    is_window_capture_paused, is_window_not_mapped, note_game_running, note_game_seen,
+    note_overwatch_window, session_is_open, share_close_due, should_close_share,
 };
+
+/// Window capture is the saved mode. Used when a window share closes as
+/// Overwatch exits, with or without a restore token.
+pub fn window_capture_on() -> bool {
+    state::prefs().mode.is_window()
+}
+
+pub use stream::{
+    focus_follows_window, focus_reads_frame, monitor_fallback_notice, selected_output_log,
+};
+
+/// The running share is a window stream, so the focus gate follows that
+/// window. False for a screen share, and false when window mode has fallen
+/// back to a monitor share.
+pub fn focus_follows_game_window() -> bool {
+    focus_follows_window(
+        state::prefs().mode,
+        state::stream_route_active(),
+        monitor_fallback_notice(&state::current_window_notice()),
+    )
+}
 
 pub use stream::pause::{
     KeyHold, bridge_hold as stream_bridge_hold, decide_and_apply as decide_stream_pause,
@@ -160,7 +191,7 @@ pub use stream::remove_restore_token;
 
 /// A saved restore token can reopen the share without a prompt.
 pub fn share_restorable(data_dir: &std::path::Path) -> bool {
-    stream::restore_token_saved(data_dir)
+    stream::restore_token_saved_for(data_dir, state::prefs().mode)
 }
 
 pub async fn capture_screen_output(
@@ -189,8 +220,12 @@ pub async fn capture_screen_oneshot(
                 tracing::warn!(
                     "Capture now skipped: the tracker is sharing the screen, and a screenshot beside it can crash KWin"
                 );
-                let token_saved = stream::restore_token_saved(data_dir);
-                return Err(stream::capture_now_blocked_message(token_saved).into());
+                let token_saved = stream::any_restore_token_saved(data_dir);
+                return Err(stream::capture_now_blocked_message(
+                    token_saved,
+                    state::prefs().mode.is_window(),
+                )
+                .into());
             }
             if *backend == CaptureBackend::Kwin {
                 kwin::capture(output_name).await
@@ -198,7 +233,19 @@ pub async fn capture_screen_oneshot(
                 portal::capture(output_name).await
             }
         }
-        _ => capture_screen_output(backend, output_name).await,
+        CaptureBackend::Wayshot => wayshot::capture_with_output(output_name).await,
+        CaptureBackend::X11 => x11::capture_with_output(output_name).await,
+        // Check the picture always grabs the output. The window-mode gate
+        // would pause wayshot and X11 with a tracker sentence.
+        CaptureBackend::None => Err("no capture backend available".into()),
+    }
+}
+
+/// Log a route-gate notice once per distinct sentence, so a paused game
+/// is an info line in daemon.log and not only a TRACE poll skip.
+fn note_route_notice(notice: &str) {
+    if state::set_window_notice(notice) {
+        tracing::info!("{notice}");
     }
 }
 
@@ -236,6 +283,25 @@ pub async fn capture_screen_output_for(
     output_name: Option<&str>,
     kind: CaptureKind,
 ) -> Result<CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
+    let gate = prefs();
+    let portal_stream =
+        matches!(backend, CaptureBackend::Portal) && portal_path() == route::PortalPath::Stream;
+    let grab = stream::gate_for_backend(
+        *backend,
+        portal_stream,
+        gate.mode,
+        gate.window_fullscreen_fallback,
+    )?;
+    let announced = match stream::apply_gate(grab) {
+        Err(notice) => {
+            note_route_notice(notice);
+            return Err(notice.into());
+        }
+        Ok(notice) => notice,
+    };
+    if let Some(notice) = announced {
+        note_route_notice(notice);
+    }
     let started = std::time::Instant::now();
     let Some(name) = perf_backend_label(backend) else {
         return Err("no capture backend available".into());
@@ -739,6 +805,8 @@ mod tests {
             stream::policy::NO_CAPTURE_DECLINE_NOTICE.to_string(),
             stream::policy::timeout_notice(false).to_string(),
             stream::policy::SHARE_CLOSED_UNTIL_GAME.to_string(),
+            stream::WINDOW_NOT_MAPPED.to_string(),
+            stream::WINDOW_PAUSED_NOTICE.to_string(),
             stream::STREAM_MISS.to_string(),
             stream::pw::NO_STREAM_FRAME.to_string(),
             format!("portal screenshot: {}", portal::SHOT_BACKOFF),
@@ -761,10 +829,15 @@ mod tests {
             "Screen share was declined",
             "Screen share permission timed out: no captures until Overwatch is restarted",
             backoff.as_str(),
+            stream::WINDOW_PAUSED_NOTICE,
         ] {
             assert!(is_lasting_poll_miss(lasting), "{lasting}");
             assert!(is_expected_poll_miss(lasting), "{lasting}");
         }
+        assert!(
+            !is_lasting_poll_miss(stream::WINDOW_NOT_MAPPED),
+            "waiting for the window is not a pause that lasts the game"
+        );
         for passing in [stream::STREAM_MISS, "capture failed: EIO"] {
             assert!(!is_lasting_poll_miss(passing), "{passing}");
         }
@@ -987,6 +1060,110 @@ mod tests {
         assert_eq!(
             auto_output_index([("eDP-1", 1920 * 1080), ("eDP-2", 2560 * 1600)]),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn capture_screen_output_for_gates_a_backend_with_no_window_stream() {
+        let src = include_str!("mod.rs");
+        let start = src
+            .find("pub async fn capture_screen_output_for")
+            .expect("capture_screen_output_for");
+        let rest = &src[start..];
+        let end = rest
+            .find("pub async fn list_outputs")
+            .expect("list_outputs");
+        let body = &rest[..end];
+        let paused = body.find("Err(notice)").expect("pause arm");
+        let after = &body[paused..];
+        assert!(
+            after.contains("return Err(notice.into())"),
+            "removing the pause return must fail this test:\n{after}"
+        );
+        assert!(
+            after.find("return Err(notice.into())").unwrap()
+                < after.find("Wayshot").expect("backends follow the gate"),
+            "the pause returns before any backend grab"
+        );
+        assert!(
+            body.contains("gate_for_backend"),
+            "a missing backend must not use the window notice"
+        );
+        let gate_call = body.find("gate_for_backend(").expect("gate call");
+        let gate_args =
+            &body[gate_call..body[gate_call..].find("apply_gate").unwrap_or(400) + gate_call];
+        assert!(
+            gate_args.contains("gate.mode"),
+            "feeding the gate screen mode must fail this test:\n{gate_args}"
+        );
+        assert!(
+            gate_args.contains("gate.window_fullscreen_fallback"),
+            "{gate_args}"
+        );
+        assert!(!gate_args.contains("CaptureMode::Screen"));
+        let paused = stream::apply_gate(
+            stream::gate_for_backend(
+                CaptureBackend::Wayshot,
+                false,
+                crate::config::CaptureMode::Window,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(paused.contains("paused"), "{paused}");
+        assert!(paused.contains("no window stream"), "{paused}");
+        assert_eq!(
+            stream::apply_gate(
+                stream::gate_for_backend(
+                    CaptureBackend::Wayshot,
+                    false,
+                    crate::config::CaptureMode::Screen,
+                    true,
+                )
+                .unwrap()
+            ),
+            Ok(None),
+            "screen mode must not pause"
+        );
+        let oneshot_at = src
+            .find("pub async fn capture_screen_oneshot")
+            .expect("oneshot");
+        let oneshot = &src[oneshot_at
+            ..src[oneshot_at..]
+                .find("fn note_route_notice")
+                .expect("note_route")
+                + oneshot_at];
+        assert!(
+            !oneshot.contains("capture_screen_output("),
+            "check the picture must not run the window gate:\n{oneshot}"
+        );
+        assert!(oneshot.contains("wayshot::capture_with_output"));
+        assert!(oneshot.contains("x11::capture_with_output"));
+        let focus = include_str!("../daemon/focus/mod.rs");
+        assert!(
+            focus.contains("note_overwatch_window(self.source.is_some(), focused, unreadable)"),
+            "the focus guard must pass an unreadable read to window capture"
+        );
+        let stream = include_str!("stream/mod.rs");
+        assert!(
+            stream.contains("WINDOW_UNREADABLE_PAUSE"),
+            "give-up must name an unreadable focus read"
+        );
+        let reading = include_str!("../../../stat-tracker-ui/src/capture_reading.rs");
+        assert!(
+            reading.contains("window_controls("),
+            "the 0.6 page must draw the saved window controls"
+        );
+        let classic = include_str!("../../../stat-tracker-ui/src/settings.rs");
+        assert!(
+            classic.contains("classic_window_toggles("),
+            "the classic Capture card must offer the same switches"
+        );
+        let health = include_str!("../../../stat-tracker-ui/src/app.rs");
+        assert!(
+            health.contains("self.ocr_switch.capture_notice"),
+            "Tracker health must include the capture notice"
         );
     }
 }

@@ -86,6 +86,12 @@ fn sample(full: bool) -> Config {
         } else {
             CaptureRoute::Auto
         },
+        capture_mode: if full {
+            CaptureMode::Window
+        } else {
+            CaptureMode::Screen
+        },
+        window_fullscreen_fallback: full,
         debug_portal_frames: full,
         screencast_max_fps: full.then_some(4),
         screencast_pause_between_grabs: full.then_some(false),
@@ -150,6 +156,8 @@ fn toml_save_format_roundtrips_optional_fields_set_and_unset() {
         let raw = toml::to_string_pretty(&cfg).expect("toml 1 must serialize Config");
         if full {
             assert!(raw.contains("capture_output"), "{raw}");
+            assert!(raw.contains("capture_mode = \"window\""), "{raw}");
+            assert!(raw.contains("window_fullscreen_fallback = true"), "{raw}");
             assert!(raw.contains("player_name"), "{raw}");
             assert!(raw.contains("[sync]"), "{raw}");
             assert!(raw.contains("ocr_threads"), "{raw}");
@@ -157,6 +165,8 @@ fn toml_save_format_roundtrips_optional_fields_set_and_unset() {
             assert!(raw.contains("bans_picks_reader = false"), "{raw}");
         } else {
             assert!(!raw.contains("capture_output"), "{raw}");
+            assert!(!raw.contains("capture_mode"), "{raw}");
+            assert!(!raw.contains("window_fullscreen_fallback"), "{raw}");
             assert!(!raw.contains("player_name"), "{raw}");
             assert!(!raw.contains("[sync]"), "{raw}");
             assert!(!raw.contains("ocr_threads"), "{raw}");
