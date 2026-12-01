@@ -121,3 +121,49 @@ fn finish_unfocused(img: image::DynamicImage, read: UnfocusedRead) -> UnfocusedP
 pub(crate) fn phase_history_after_unfocused(tick: FrameStability) -> FrameStability {
     tick
 }
+
+/// The event loop's analyze-task 12-tuple for a tabbed-out pre-game poll.
+/// Same shape as the focused poll's result, with only phase, stability and
+/// the classifier output filled. No text read and no saved picture.
+pub(crate) type UnfocusedAnalyze = (
+    Option<(
+        stat_tracker::model::MatchOutcome,
+        stat_tracker::detect::match_end::OutcomeSource,
+    )>,
+    GamePhase,
+    Option<String>,
+    bool,
+    bool,
+    FrameStability,
+    Option<stat_tracker::shadow::result::ResultRead>,
+    Option<stat_tracker::report::kit::RankScreenPngs>,
+    Option<Option<stat_tracker::model::RankUpdate>>,
+    bool,
+    Option<(Classified, Option<Arc<image::DynamicImage>>)>,
+    Option<Arc<image::DynamicImage>>,
+);
+
+/// Phase and classifier only. The event loop's tabbed-out poll branch
+/// returns this and does no other work.
+pub(crate) fn unfocused_analyze(
+    img: image::DynamicImage,
+    stability: FrameStability,
+    want: Option<(PregameWant, Arc<BanTitleExamples>)>,
+    use_new_reader: bool,
+) -> UnfocusedAnalyze {
+    let read = unfocused_poll(img, stability, want, use_new_reader);
+    (
+        None,
+        read.phase,
+        None,
+        false,
+        false,
+        read.stability,
+        None,
+        None,
+        None,
+        false,
+        read.pregame,
+        None,
+    )
+}

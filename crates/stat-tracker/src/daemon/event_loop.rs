@@ -626,25 +626,11 @@ pub(crate) async fn run_loop(
                             let analyze_started = Instant::now();
                             if unfocused_pregame {
                                 // Phase and classifier only. No text read, no save.
-                                let read = daemon::pregame_focus::unfocused_poll(
+                                return daemon::pregame_focus::unfocused_analyze(
                                     img,
                                     stability,
                                     pregame_want,
                                     use_new_reader,
-                                );
-                                return (
-                                    None,
-                                    read.phase,
-                                    None,
-                                    false,
-                                    false,
-                                    read.stability,
-                                    None,
-                                    None,
-                                    None,
-                                    false,
-                                    read.pregame,
-                                    None,
                                 );
                                 // end tabbed-out pre-game poll
                             }

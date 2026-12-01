@@ -257,7 +257,8 @@ fn a_frame_that_fails_the_phase_gates_is_not_read_as_text() {
 }
 
 /// The closure does nothing before the tabbed-out branch except start the
-/// timer, and the branch's only call is `unfocused_poll`.
+/// timer, and the branch's only call is `unfocused_analyze`, which only
+/// calls `unfocused_poll`.
 #[test]
 fn the_tabbed_out_poll_branch_only_calls_unfocused_poll() {
     let body = fn_source("run_loop");
@@ -280,8 +281,15 @@ fn the_tabbed_out_poll_branch_only_calls_unfocused_poll() {
     let calls = calls_in(&strip_comments(&arm[..end]));
     assert_eq!(
         calls,
+        vec!["unfocused_analyze".to_string()],
+        "the branch may only call unfocused_analyze, got {calls:?}"
+    );
+    let analyze = fn_source("unfocused_analyze");
+    assert_eq!(
+        calls_in(&strip_comments(analyze)),
         vec!["unfocused_poll".to_string()],
-        "the branch may only call unfocused_poll, got {calls:?}"
+        "unfocused_analyze may only call unfocused_poll, got {:?}",
+        calls_in(&strip_comments(analyze))
     );
     let poll = fn_source("unfocused_poll");
     assert!(poll.contains("read_unfocused"));
