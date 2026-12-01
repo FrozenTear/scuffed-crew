@@ -19,6 +19,24 @@ pub struct CapturePrefs {
     pub debug_frames: bool,
     /// Screen-stream cap in frames per second. Already clamped.
     pub max_fps: u32,
+    /// Monitor or the Overwatch window. Missing prefs stay on the monitor.
+    pub mode: crate::config::CaptureMode,
+    /// Window mode only: a failed window share may capture the full screen.
+    pub window_fullscreen_fallback: bool,
+}
+
+impl CapturePrefs {
+    /// The prefs the daemon and the app set from `config.toml`.
+    pub fn from_config(data_dir: std::path::PathBuf, config: &crate::config::Config) -> Self {
+        Self {
+            data_dir,
+            route: config.capture_route,
+            debug_frames: config.debug_portal_frames_enabled(),
+            max_fps: config.screencast_max_fps(),
+            mode: config.capture_mode,
+            window_fullscreen_fallback: config.window_fullscreen_fallback,
+        }
+    }
 }
 
 /// A route that takes one fresh screenshot per grab, as

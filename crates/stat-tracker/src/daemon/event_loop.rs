@@ -272,6 +272,7 @@ pub(crate) async fn run_loop(
                             capture::stream_route_active(),
                             game_was_running,
                             running,
+                            capture::window_capture_on(),
                             || capture::share_restorable(data_dir),
                         ) {
                             capture::close_if_open().await;
@@ -430,6 +431,7 @@ pub(crate) async fn run_loop(
                     capture::stream_route_active(),
                     game_was_running,
                     running,
+                    capture::window_capture_on(),
                     || capture::share_restorable(data_dir),
                 ) {
                     capture::close_if_open().await;
@@ -527,6 +529,17 @@ pub(crate) async fn run_loop(
                         return Ok(());
                     }
                     Ok(Ok(captured)) => {
+                        // The focus exception is for a window-stream frame.
+                        // A fallback shot is decided here, after the grab.
+                        if daemon::focus::skip_fallback(captured.stream.is_some()) {
+                            daemon::focus::poll_pause(
+                                &mut focus_paused,
+                                daemon::focus::GateDecision::Pause,
+                                &mut st,
+                            );
+                            tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: fallback frame while another window is focused");
+                            continue;
+                        }
                         if let Some((failed, over)) = poll_failures.recovered(Instant::now()) {
                             tracing::info!(
                                 target: "scuffed_stat_tracker",
@@ -1004,6 +1017,7 @@ pub(crate) async fn run_loop(
                     capture::stream_route_active(),
                     game_was_running,
                     running,
+                    capture::window_capture_on(),
                     || capture::share_restorable(data_dir),
                 ) {
                     capture::close_if_open().await;
