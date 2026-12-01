@@ -1337,7 +1337,7 @@ fn manual_card<'a>(
             text("Close")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))

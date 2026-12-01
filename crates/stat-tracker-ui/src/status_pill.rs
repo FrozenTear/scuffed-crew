@@ -964,14 +964,25 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     .padding(Padding::from([9, 18]))
     .style(with_ring(theme::ghost_btn(), !confirm.on_action))
     .on_press(Message::Pill(Msg::Keep));
-    let go = button(text(action).size(SIZE_BODY).font(FONT_SEMIBOLD).color(TEXT))
-        .padding(Padding::from([9, 18]));
+    let go_ink = if confirm.verb == DaemonVerb::Stop {
+        TEXT
+    } else {
+        theme::ON_ACCENT
+    };
+    let go = button(
+        text(action)
+            .size(SIZE_BODY)
+            .font(FONT_SEMIBOLD)
+            .color(go_ink),
+    )
+    .padding(Padding::from([9, 18]));
     let go = if confirm.verb == DaemonVerb::Stop {
         go.style(with_ring(theme::danger_btn(true), confirm.on_action))
     } else {
-        go.style(with_ring(
+        go.style(ringed(
             crate::settings_page::primary_btn(true),
             confirm.on_action,
+            TEXT,
         ))
     };
     let card = container(
@@ -1017,10 +1028,20 @@ pub(crate) fn with_ring<S>(style: S, ring: bool) -> impl Fn(&Theme, button::Stat
 where
     S: Fn(&Theme, button::Status) -> button::Style,
 {
+    ringed(style, ring, ACCENT)
+}
+
+/// [`with_ring`], with the ring colour chosen by the caller. An accent
+/// fill uses [`TEXT`], the same ring as [`crate::settings_bar::button_style`],
+/// because an ACCENT ring on an ACCENT fill does not show.
+fn ringed<S>(style: S, ring: bool, ink: Color) -> impl Fn(&Theme, button::Status) -> button::Style
+where
+    S: Fn(&Theme, button::Status) -> button::Style,
+{
     move |theme_, status| {
         let mut out = style(theme_, status);
         if ring {
-            out.border.color = ACCENT;
+            out.border.color = ink;
             out.border.width = 2.0;
         }
         out
