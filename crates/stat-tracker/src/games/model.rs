@@ -599,6 +599,42 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_outcome_needs_a_look_once_the_game_has_closed() {
+        let row: super::PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z",
+                "outcome_source": "unread"
+            }"#,
+        )
+        .unwrap();
+        let game = super::Game::from_match(&row);
+        assert_eq!(game.outcome, super::Outcome::Unknown);
+        assert!(game.needs_look(false), "closed unread result needs a look");
+        assert!(!game.needs_look(true), "the open game is still in progress");
+    }
+
+    #[test]
+    fn an_older_game_without_a_source_still_shows_its_result() {
+        let row: super::PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        let game = super::Game::from_match(&row);
+        assert_eq!(game.outcome, super::Outcome::Win);
+        assert!(!game.needs_look(false));
+    }
+
+    #[test]
     fn in_progress_card_is_only_the_open_unknown_session() {
         use super::{IN_PROGRESS_LABEL, NOT_FINAL_NOTE, Outcome, game_card_in_progress};
 

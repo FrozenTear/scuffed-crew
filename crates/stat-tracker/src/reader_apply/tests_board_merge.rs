@@ -356,6 +356,7 @@ fn row(hero: &str, map: &str, mode: &str) -> PersonalMatch {
         rank_update: None,
         match_times: None,
         team_size: None,
+        outcome_source: None,
     }
 }
 

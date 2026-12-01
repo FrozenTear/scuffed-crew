@@ -1405,49 +1405,15 @@ pub(super) mod game {
             "the kit still holds the Tab read"
         );
 
+        let played = crate::storage::PersonalMatch {
+            recognizer: "cv-v7".into(),
+            ..serde_json::from_str(
+                r#"{"hero":"Ana","map_name":"Ilios","game_mode":"Control","role":"Support","outcome":"defeat","elims":7,"deaths":3,"assists":4,"damage":1000,"healing":2000,"mitigation":0,"played_at":"2026-10-09T12:05:00Z","session_id":"sess-1"}"#,
+            )
+            .unwrap()
+        };
         let snapshot = crate::storage::Snapshot {
-            matches: vec![crate::storage::PersonalMatch {
-                id: None,
-                hero: "Ana".into(),
-                map_name: "Ilios".into(),
-                game_mode: "Control".into(),
-                role: "Support".into(),
-                outcome: "defeat".into(),
-                elims: 7,
-                deaths: 3,
-                assists: 4,
-                damage: 1000,
-                healing: 2000,
-                mitigation: 0,
-                played_at: surrealdb_types::Datetime::from(t("2026-10-09T12:05:00Z")),
-                synced: false,
-                sync_rev: 0,
-                upload_reject: None,
-                session_id: "sess-1".into(),
-                corrected_hero: None,
-                corrected_role: None,
-                corrected_map_name: None,
-                corrected_outcome: None,
-                corrected_elims: None,
-                corrected_deaths: None,
-                corrected_assists: None,
-                corrected_damage: None,
-                corrected_healing: None,
-                corrected_mitigation: None,
-                edited_fields: Vec::new(),
-                edited_at: None,
-                heroes_played: Vec::new(),
-                segment_resolutions: Vec::new(),
-                recognizer: "cv-v7".into(),
-                suspect_fields: Vec::new(),
-                name_recognizer: None,
-                bans_picks: None,
-                bans_picks_status: None,
-                queue_title: None,
-                rank_update: None,
-                match_times: None,
-                team_size: None,
-            }],
+            matches: vec![played],
             ..crate::storage::Snapshot::default()
         };
         std::fs::write(

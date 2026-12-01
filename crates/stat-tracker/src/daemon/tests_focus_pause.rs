@@ -24,7 +24,11 @@ fn a_short_alt_tab_pauses_reads_and_resets_nothing_else() {
     let mut st = session(Some(active), now);
     st.word_outcome_streak = Some(word_streak(detect::MatchOutcome::Victory, now));
     st.end_reel_wake_until = Some(now + Duration::from_secs(45));
-    st.pending_outcome = Some((detect::MatchOutcome::Defeat, now));
+    st.pending_outcome = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Defeat,
+        seen_at: now,
+        source: None,
+    });
     st.poll_ticks_skipped = 1;
     st.last_tab_capture = Some(now - Duration::from_secs(5));
     st.last_game_open = Some(now - Duration::from_secs(300));
@@ -88,7 +92,11 @@ fn a_short_alt_tab_pauses_reads_and_resets_nothing_else() {
     assert_eq!(st.end_reel_wake_until, Some(now + Duration::from_secs(45)));
     assert_eq!(
         st.pending_outcome,
-        Some((detect::MatchOutcome::Defeat, now))
+        Some(PendingOutcome {
+            outcome: detect::MatchOutcome::Defeat,
+            seen_at: now,
+            source: None,
+        })
     );
     assert_eq!(st.poll_ticks_skipped, 1, "no cadence skip burnt");
     assert_eq!(st.last_tab_capture, Some(now - Duration::from_secs(5)));

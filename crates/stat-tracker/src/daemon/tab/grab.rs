@@ -70,101 +70,6 @@ pub(crate) fn reader_refusal(
     }
 }
 
-/// How a Tab grab ended, for the retry loop. A frame with no full
-/// scoreboard (the preflight's, or a board the new reader refuses), a Tab
-/// that got no fresh stream frame, and a share that is still opening are
-/// tried again ([`stat_tracker::tab_retry::TabResult::retries`]).
-/// A declined share, a team size the pitch does not settle, and an analysed
-/// frame the reader takes are not.
-pub(crate) fn tab_result(
-    outcome: &FrameAnalysisOutcome,
-    use_new_reader: bool,
-) -> stat_tracker::tab_retry::TabResult {
-    use stat_tracker::tab_retry::TabResult;
-    match outcome {
-        FrameAnalysisOutcome::Analyzed(a) if reader_refusal(a, use_new_reader).is_some() => {
-            TabResult::BoardRefused
-        }
-        FrameAnalysisOutcome::Analyzed(_) => TabResult::Accepted,
-        FrameAnalysisOutcome::NotAScoreboard { .. } => TabResult::NotAScoreboard,
-        FrameAnalysisOutcome::StreamMiss
-        | FrameAnalysisOutcome::ShareOpening
-        | FrameAnalysisOutcome::CaptureBusy => TabResult::NoFrameYet,
-        FrameAnalysisOutcome::Declined
-        | FrameAnalysisOutcome::PortalPaused
-        | FrameAnalysisOutcome::NotFocused
-        | FrameAnalysisOutcome::TeamSizeUncertain { .. } => TabResult::Final,
-    }
-}
-
-/// Why a Tab grab is tried again, for the log.
-pub(crate) fn tab_retry_reason(
-    outcome: &FrameAnalysisOutcome,
-    use_new_reader: bool,
-) -> &'static str {
-    match outcome {
-        FrameAnalysisOutcome::Analyzed(a) if reader_refusal(a, use_new_reader).is_some() => {
-            "the scoreboard reader refused the board (see board_refusal above)"
-        }
-        FrameAnalysisOutcome::NotAScoreboard { .. } => {
-            "rejected by the scoreboard check (the frame shows no full scoreboard)"
-        }
-        FrameAnalysisOutcome::StreamMiss => "no fresh stream frame arrived",
-        FrameAnalysisOutcome::ShareOpening => "the share is still opening",
-        FrameAnalysisOutcome::CaptureBusy => "the previous screenshot was still running",
-        FrameAnalysisOutcome::Declined
-        | FrameAnalysisOutcome::PortalPaused
-        | FrameAnalysisOutcome::NotFocused
-        | FrameAnalysisOutcome::TeamSizeUncertain { .. }
-        | FrameAnalysisOutcome::Analyzed(_) => "not retried",
-    }
-}
-
-/// How useful a Tab outcome is, so a later grab never replaces a better
-/// one. Higher is better: analysed and taken by the reader (5), analysed
-/// but refused by the reader (4), team size unsure (3), not a scoreboard
-/// (2), stream miss (1), share still opening or declined, a busy lock or a
-/// paused portal (0). Any analysed board outranks the rejects, as in rc.7:
-/// it carries the header outcome fallback and the own-seed verdict, which
-/// a reject does not. All of them carry the frame's outcome (the report
-/// back-fills an end-of-match VICTORY or DEFEAT from a reject too), and the
-/// rank does not look at it: a refused board with no outcome outranks an
-/// unsure team size that read one, and that read is lost. An outcome-aware
-/// tie-break is left for 0.6.
-pub(crate) fn tab_outcome_rank(outcome: &FrameAnalysisOutcome, use_new_reader: bool) -> u8 {
-    match outcome {
-        FrameAnalysisOutcome::Analyzed(a) if reader_refusal(a, use_new_reader).is_some() => 4,
-        FrameAnalysisOutcome::ShareOpening
-        | FrameAnalysisOutcome::Declined
-        | FrameAnalysisOutcome::CaptureBusy
-        | FrameAnalysisOutcome::PortalPaused
-        | FrameAnalysisOutcome::NotFocused => 0,
-        FrameAnalysisOutcome::StreamMiss => 1,
-        FrameAnalysisOutcome::NotAScoreboard { .. } => 2,
-        FrameAnalysisOutcome::TeamSizeUncertain { .. } => 3,
-        FrameAnalysisOutcome::Analyzed(_) => 5,
-    }
-}
-
-pub(crate) fn log_reused_frame_skip() {
-    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    let debug = {
-        let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
-        let now = Instant::now();
-        let debug =
-            capture::reused_frame_skip_is_debug(*last, now, capture::REUSED_FRAME_LOG_WINDOW);
-        if debug {
-            *last = Some(now);
-        }
-        debug
-    };
-    if debug {
-        tracing::debug!(target: "scuffed_stat_tracker", "poll skipped: stream frame already seen");
-    } else {
-        tracing::trace!(target: "scuffed_stat_tracker", "poll skipped: stream frame already seen");
-    }
-}
-
 pub(crate) async fn grab_tab_attempt(
     backend: &capture::CaptureBackend,
     output: Option<&str>,
@@ -382,10 +287,12 @@ pub(crate) async fn handle_capture(
                     // probed stays open (`settle_tab_probe`).
                     finished_game_tab: matches!(analysis, FrameAnalysisOutcome::NotFocused)
                         .then_some(boundary::FinishedGameTab::FocusSkipped),
+                    outcome_source: None,
                 });
             }
             FrameAnalysisOutcome::NotAScoreboard {
                 outcome,
+                source,
                 frame,
                 scan,
             } => {
@@ -396,10 +303,11 @@ pub(crate) async fn handle_capture(
                     spectral_pitch = ?scan.spectral_pitch,
                     "capture rejected: not a scoreboard (saved to debug/rejected when debug_ocr is on)"
                 );
-                Err((outcome, frame, "preflight"))
+                Err((outcome, source, frame, "preflight"))
             }
             FrameAnalysisOutcome::TeamSizeUncertain {
                 outcome,
+                source,
                 frame,
                 scan,
             } => {
@@ -410,12 +318,12 @@ pub(crate) async fn handle_capture(
                     spectral_pitch = ?scan.spectral_pitch,
                     "capture rejected: row pitch does not settle 5v5 vs 6v6 (saved to debug/rejected when debug_ocr is on)"
                 );
-                Err((outcome, frame, "teamsize"))
+                Err((outcome, source, frame, "teamsize"))
             }
         };
         let analysis = match analysis {
             Ok(a) => a,
-            Err((outcome, frame, reason)) => {
+            Err((outcome, source, frame, reason)) => {
                 archive_rejected_map_label_crop(
                     ctx.debug_ocr,
                     data_dir,
@@ -451,6 +359,14 @@ pub(crate) async fn handle_capture(
                     map_replaces_text_fallback: false,
                     rejoin_carry: None,
                     finished_game_tab: None,
+                    outcome_source: outcome_source_for_report(
+                        outcome,
+                        game_outcome,
+                        req.outcome_source.as_deref(),
+                        outcome,
+                        source.as_deref(),
+                        false,
+                    ),
                 });
             }
         };
@@ -458,6 +374,7 @@ pub(crate) async fn handle_capture(
     };
     let FrameAnalysis {
         mut frame_outcome,
+        frame_outcome_source,
         ocr,
         rows,
         board: analysis_board,
@@ -515,12 +432,14 @@ pub(crate) async fn handle_capture(
     // The full-board text is already paid for, so this costs nothing; it is
     // limited to the first lines (header position) so chat or player names
     // deeper in the board can never supply a result (fleet::tracker-wl ET-2).
+    let mut frame_source = frame_outcome_source.map(detect::match_end::OutcomeSource::id);
     if matches!(frame_outcome, detect::MatchOutcome::Unknown) {
         match parse::outcome_from_board_header(&ocr_result.raw_text) {
             detect::MatchOutcome::Unknown => {}
             o => {
                 tracing::info!(target: "scuffed_stat_tracker", outcome = ?o, "outcome read from scoreboard OCR header line");
                 frame_outcome = o;
+                frame_source = Some(stat_tracker::model::OUTCOME_SOURCE_RESULT_CROP);
             }
         }
     }
@@ -614,6 +533,14 @@ pub(crate) async fn handle_capture(
             map_replaces_text_fallback: false,
             rejoin_carry: None,
             finished_game_tab: None,
+            outcome_source: outcome_source_for_report(
+                outcome,
+                game_outcome,
+                req.outcome_source.as_deref(),
+                frame_outcome,
+                frame_source,
+                false,
+            ),
         });
     }
 
@@ -718,6 +645,8 @@ pub(crate) async fn handle_capture(
                     // (`settle_tab_probe`); this row does not carry it, nor
                     // the result words read for it (`unlatch_false_outcome`).
                     req.game_outcome = detect::MatchOutcome::Unknown;
+                    req.outcome_source = None;
+                    req.keep_unsourced = false;
                     req.hint = None;
                     req.after_end_screen = false;
                     req.result_evidence = Default::default();
@@ -725,17 +654,15 @@ pub(crate) async fn handle_capture(
                     // disagree, and this frame was read with the fresh
                     // session's age gate: its outcome is not taken.
                     frame_outcome = detect::MatchOutcome::Unknown;
+                    frame_source = None;
                     if ctx.use_new_reader {
                         req.member_map_edit = session_has_member_map_edit(&ctx.store, &req).await;
                     }
                     hero_auth = req.hero_auth.clone();
-                    outcome = if req.game_outcome.is_decided() {
-                        req.game_outcome
-                    } else {
-                        frame_outcome
-                    };
+                    outcome = detect::MatchOutcome::Unknown;
                     outcome_label = outcome.to_string();
                     parsed.outcome = outcome_label.clone();
+                    parsed.outcome_source = None;
                 }
                 finished_game_tab = Some(verdict);
             }
@@ -960,8 +887,17 @@ pub(crate) async fn handle_capture(
             }
             let split = staged.split;
             outcome = staged.outcome;
-            outcome_label = staged.outcome_label.clone();
+            let mut outcome_source = outcome_source_for_report(
+                outcome,
+                game_outcome,
+                req.outcome_source.as_deref(),
+                frame_outcome,
+                frame_source,
+                split,
+            );
+            outcome_label = outcome.to_string();
             parsed.outcome = outcome_label.clone();
+            parsed.outcome_source = outcome_source.clone();
             let target_session = staged.target_session.clone();
             // This board's session, including a split's new game. Slot 1 and
             // slot 2 (60 s or more later) both write to the local debug
@@ -1117,8 +1053,11 @@ pub(crate) async fn handle_capture(
             // for training: untracked modes never upload.
             commit_tab_map_label_crop(map_label_crop, prepared, &parsed);
             if prepared == PreparedRow::Drop {
+                // The frame's read goes with its result, as on the other
+                // rejected frames.
                 return Ok(CaptureReport {
                     finished_game_tab,
+                    outcome_source,
                     ..blank_rejected_report(outcome, session_id, hero_auth, &req)
                 });
             }
@@ -1173,6 +1112,13 @@ pub(crate) async fn handle_capture(
                     board,
                     pack_hero.as_deref(),
                 );
+                if parsed.outcome_source.as_deref()
+                    != Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL)
+                    && let Some(source) =
+                        source_from_result_evidence(&req.result_evidence, &parsed.outcome)
+                {
+                    parsed.outcome_source = Some(source);
+                }
                 // The reader's number for each cell, sure or not; a cell with
                 // none keeps what the row holds.
                 let held = [
@@ -1242,10 +1188,21 @@ pub(crate) async fn handle_capture(
                     &capture_gate::unsure_fields(&held_cells),
                 );
             }
+            settle_stored_outcome(
+                &mut parsed,
+                req.keep_unsourced,
+                &req.game_outcome.to_string(),
+            );
+            outcome = detect::MatchOutcome::parse_lenient(&parsed.outcome);
+            outcome_source = parsed.outcome_source.clone();
+            outcome_label = parsed.outcome.clone();
+            staged.outcome_label = outcome_label.clone();
+            staged.outcome_source = outcome_source.clone();
             let report = CaptureReport {
                 best_guess: None,
                 recorded: true,
                 outcome,
+                outcome_source: outcome_source.clone(),
                 map: staged.recorded_map.clone(),
                 map_source: staged.map_source,
                 session_id: target_session.clone(),
@@ -1494,6 +1451,14 @@ pub(crate) async fn handle_capture(
                 map_replaces_text_fallback: false,
                 rejoin_carry: None,
                 finished_game_tab: None,
+                outcome_source: outcome_source_for_report(
+                    outcome,
+                    game_outcome,
+                    req.outcome_source.as_deref(),
+                    frame_outcome,
+                    frame_source,
+                    false,
+                ),
             })
         }
     }

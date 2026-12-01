@@ -34,9 +34,19 @@ async fn an_in_flight_unknown_capture_keeps_a_decided_outcome() {
     early.outcome = "unknown".into();
     store.insert_match(early).await.unwrap();
     // The end-reel poll decides the game while the Tab capture runs.
-    store.set_session_outcome("s1", "victory").await.unwrap();
+    store
+        .set_session_outcome(
+            "s1",
+            "victory",
+            Some(crate::model::OUTCOME_SOURCE_END_TITLE),
+        )
+        .await
+        .unwrap();
     let now = SurrealDatetime::from(Utc::now());
-    store.append_capture("s1", now, "unknown").await.unwrap();
+    store
+        .append_capture("s1", now, "unknown", None)
+        .await
+        .unwrap();
     assert_eq!(
         final_outcome(&store, "s1").await.as_deref(),
         Some("victory")
@@ -54,7 +64,15 @@ async fn an_in_flight_unknown_capture_keeps_a_decided_outcome() {
             .collect::<Vec<_>>()
     );
     // A decided capture still writes its result.
-    store.append_capture("s1", now, "defeat").await.unwrap();
+    store
+        .append_capture(
+            "s1",
+            now,
+            "defeat",
+            Some(crate::model::OUTCOME_SOURCE_RESULT_CROP),
+        )
+        .await
+        .unwrap();
     assert_eq!(final_outcome(&store, "s1").await.as_deref(), Some("defeat"));
     // An undecided session leaves an unknown row unknown.
     store
@@ -64,13 +82,49 @@ async fn an_in_flight_unknown_capture_keeps_a_decided_outcome() {
     let mut open = snap("s2", 1);
     open.outcome = "unknown".into();
     store.insert_match(open).await.unwrap();
-    store.append_capture("s2", now, "unknown").await.unwrap();
+    store
+        .append_capture("s2", now, "unknown", None)
+        .await
+        .unwrap();
     assert_eq!(
         final_outcome(&store, "s2").await.as_deref(),
         Some("unknown")
     );
     let rows = store.get_session_snapshots("s2").await.unwrap();
     assert_eq!(rows[0].outcome, "unknown");
+}
+
+/// A win with no named read is stored as unread. The game row stays.
+#[tokio::test]
+async fn a_result_with_no_source_is_stored_unread_and_the_game_stays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open store");
+    store
+        .create_session(&session_row("s1", "unknown"))
+        .await
+        .unwrap();
+    store.insert_match(snap("s1", 4)).await.unwrap();
+    store
+        .set_session_outcome("s1", "victory", None)
+        .await
+        .unwrap();
+    let rows = store.get_all_matches().await.unwrap();
+    assert_eq!(rows.len(), 1, "the game is not dropped");
+    assert_eq!(rows[0].outcome, "unknown");
+    assert_eq!(
+        rows[0].outcome_source.as_deref(),
+        Some(crate::model::OUTCOME_SOURCE_UNREAD)
+    );
+    assert_eq!(rows[0].display_outcome(), "unknown");
+    assert_eq!(
+        final_outcome(&store, "s1").await.as_deref(),
+        Some("unknown")
+    );
+    let sessions = store.get_all_sessions().await.unwrap();
+    assert_eq!(
+        sessions[0].outcome_source.as_deref(),
+        Some(crate::model::OUTCOME_SOURCE_UNREAD)
+    );
 }
 
 /// The fallback log follows a row that took the session's result.
