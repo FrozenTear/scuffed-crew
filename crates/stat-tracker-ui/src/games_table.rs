@@ -38,6 +38,8 @@ pub enum Msg {
     Escape,
     /// Enter no widget took: close the open row unless the edit form is up.
     Enter,
+    /// Enter while the caret is still in an edit field. Does not save.
+    EditSubmit,
     /// Open a game's saved scoreboard picture.
     OpenScoreboard(String),
     /// A row clicked: open it, or close it when it is the open one.
@@ -48,7 +50,10 @@ pub enum Msg {
     CancelDelete,
     /// The strip's Delete game.
     Delete(String),
-    /// Tab no widget took: Cancel and Delete game in the strip.
+    /// Tab the status button handed over when the key arrived. No count
+    /// starts. An open row moves the ring onto Delete game and back off.
+    /// The ring a delete left is dropped. The strip swaps Cancel and
+    /// Delete game. An open search keeps the ring where it is.
     Tab,
     /// Space no widget took: press the focused button.
     Space,
@@ -64,6 +69,12 @@ pub enum Msg {
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
+    // The status button is the one key listener. A row key that also
+    // arrives while a count is pending is the listener's second copy.
+    // Tab is the button's own forward, so it still runs.
+    if app.pill.tab_wait && is_key(&msg) && !matches!(msg, Msg::Tab) {
+        return iced::Task::none();
+    }
     // A picker that Edit, the delete confirm or another row replaced is
     // gone: it must not keep taking Enter and Delete.
     if !matches!(msg, Msg::Picker(crate::games_picker::Msg::Open(..)))
@@ -78,6 +89,7 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
         return iced::Task::none();
     }
     match msg {
+        Msg::EditSubmit => {}
         Msg::SetGrouping(g) => app.games_tab.view.grouping = g,
         // The click acts on the sort the header shows: under 1100 px a Hero
         // or E/D/A sort reads as TIME, so a TIME click flips that.
@@ -113,9 +125,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
             match focus {
                 Focus::Cancel => *focus = Focus::ConfirmDelete,
                 Focus::ConfirmDelete => *focus = Focus::Cancel,
-                // The panel's other controls are iced widgets with no
-                // focus of their own, so Delete game is its one Tab stop.
-                Focus::DeleteButton => *focus = Focus::None,
+                // Delete game is the open row's one Tab stop. The ring a
+                // delete left drops the same way.
+                Focus::DeleteButton | Focus::Row(_) => *focus = Focus::None,
                 _ if app.expanded.is_some() && !app.editing => *focus = Focus::DeleteButton,
                 _ => {}
             }

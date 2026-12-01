@@ -85,7 +85,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     }
 
     // Capped so the controls stay near their labels. Two columns sit on
-    // the gutter; one column is centred in the space it leaves (Robert's
+    // the gutter; one column is centred in the space it leaves (FrozenTear's
     // call for narrow windows), so the gutter stays the least margin.
     let page = container(page.max_width(page_width(content_width))).width(Fill);
     if two_columns {
@@ -278,6 +278,7 @@ fn advanced_values(app: &TrackerApp) -> AdvancedValues {
             .then(|| config.debug_portal_frames_enabled()),
         extra_reader: app.settings.displayed_reader().file_flag(),
         report_pictures: config.share_report_pictures,
+        window: config.capture_mode.is_window(),
     }
 }
 
@@ -451,7 +452,7 @@ mod tests {
         assert!((page.bounds().width - crate::settings_model::PAGE_MAX).abs() < 0.5);
     }
 
-    /// Robert's call: on a narrow window (1024, so 976 inside the 24 px
+    /// FrozenTear's call: on a narrow window (1024, so 976 inside the 24 px
     /// gutters) the one column is centred, with equal space each side.
     /// Narrower than the cap it fills, so the gutter is the least margin.
     #[test]

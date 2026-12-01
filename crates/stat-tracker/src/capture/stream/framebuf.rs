@@ -166,6 +166,9 @@ pub struct PackedFrame {
     /// When this buffer was dequeued, milliseconds on the stream clock.
     /// `0` until the stream thread stamps it.
     pub arrived_ms: u64,
+    /// `SPA_META_VideoCrop` for a window stream. Monitor streams leave this
+    /// empty, so the whole buffer is the frame.
+    pub crop: Option<super::window::VideoCrop>,
 }
 
 /// True when `frame` was produced after `opened`. A non-positive presentation
@@ -247,6 +250,7 @@ pub fn pack(
         bytes: src[..need].to_vec(),
         clock,
         arrived_ms: 0,
+        crop: None,
     })
 }
 
@@ -344,7 +348,19 @@ pub fn format_name(format: u32) -> &'static str {
 }
 
 pub fn to_dynamic(frame: &PackedFrame) -> Option<DynamicImage> {
-    to_rgb(frame).map(DynamicImage::ImageRgb8)
+    let img = DynamicImage::ImageRgb8(to_rgb(frame)?);
+    Some(apply_crop(img, frame.crop))
+}
+
+fn apply_crop(img: DynamicImage, crop: Option<super::window::VideoCrop>) -> DynamicImage {
+    let Some(crop) = crop else {
+        return img;
+    };
+    let Some((x, y, width, height)) = super::window::crop_inside(img.width(), img.height(), crop)
+    else {
+        return img;
+    };
+    img.crop_imm(x, y, width, height)
 }
 
 #[cfg(test)]
@@ -354,6 +370,33 @@ mod tests {
 
     fn clock() -> FrameClock {
         FrameClock { seq: 1, pts: 1 }
+    }
+
+    #[test]
+    fn a_window_crop_cuts_the_rgb_frame_and_a_missing_crop_keeps_it() {
+        let frame = pack(
+            FMT_RGB,
+            4,
+            2,
+            12,
+            &[
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+            ],
+            clock(),
+        )
+        .unwrap();
+        let whole = to_dynamic(&frame).unwrap();
+        assert_eq!((whole.width(), whole.height()), (4, 2));
+        let mut cropped = frame.clone();
+        cropped.crop = Some(super::super::window::VideoCrop {
+            x: 1,
+            y: 0,
+            width: 2,
+            height: 1,
+        });
+        let img = to_dynamic(&cropped).unwrap();
+        assert_eq!((img.width(), img.height()), (2, 1));
+        assert_eq!(img.to_rgb8().get_pixel(0, 0).0, [4, 5, 6]);
     }
 
     #[test]

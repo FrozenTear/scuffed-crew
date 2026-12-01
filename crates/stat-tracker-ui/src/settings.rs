@@ -1140,7 +1140,8 @@ fn daemon_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     settings_card("Tracker service", body.into())
 }
 
-/// Status, pid and the start, stop and login buttons.
+/// Status and the start, stop and login buttons. The process id is on
+/// the 0.6 Troubleshooting row, not here.
 pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let d = &app.daemon;
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
@@ -1178,22 +1179,10 @@ pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message>
     }
 
     let mut body = column![
-        row![
-            text(d.status_label())
-                .size(SIZE_BODY)
-                .font(FONT_SEMIBOLD)
-                .color(if d.running() { theme::OK } else { TEXT_2 }),
-            space().width(Fill),
-            text(if let Some(pid) = d.pid {
-                format!("process {pid}")
-            } else {
-                String::new()
-            })
-            .size(SIZE_META)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-        ]
-        .align_y(Alignment::Center),
+        text(d.status_label())
+            .size(SIZE_BODY)
+            .font(FONT_SEMIBOLD)
+            .color(if d.running() { theme::OK } else { TEXT_2 }),
         text(if d.service_installed {
             if d.autostart {
                 "Starts with this computer"
@@ -1292,6 +1281,7 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         );
     }
     body = capture_shared::push_route_notes(body, app);
+    body = body.push(capture_shared::classic_window_toggles(app, demo));
     body = body.push(field_caption("Monitor")).push(chips.wrap()).push(
         text(format!(
             "Detected: {}",
@@ -1301,7 +1291,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         .font(FONT_MEDIUM)
         .color(TEXT_3),
     );
-
     if let Some(note) = app.capture_env_note() {
         body = body.push(
             text(note)
@@ -1310,7 +1299,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .color(theme::DANGER),
         );
     }
-
     if !demo {
         let label = capture_shared::capture_button_label(app.backend.is_some(), app.capturing);
         let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD))
@@ -1321,7 +1309,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         }
         body = body.push(btn);
     }
-
     if let Some(err) = capture_shared::preview_error(app) {
         body = body.push(err);
     }
@@ -1339,10 +1326,12 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .height(iced::Length::Fixed(280.0)),
         );
         body = body.push(
-            text(capture_shared::PREVIEW_CAPTION)
-                .size(SIZE_LABEL)
-                .font(FONT_MEDIUM)
-                .color(TEXT_3),
+            text(capture_shared::preview_caption(
+                app.saved_config.capture_mode.is_window(),
+            ))
+            .size(SIZE_LABEL)
+            .font(FONT_MEDIUM)
+            .color(TEXT_3),
         );
     }
 
