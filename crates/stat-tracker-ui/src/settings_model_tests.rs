@@ -138,7 +138,7 @@ fn values() -> AdvancedValues {
         auto_detect: true,
         poll_ms: 1500,
         cooldown_secs: 120,
-        games: 857,
+        games: Some(857),
         store_bytes: Some(38_240_000),
         sync_host: Some("ow.example.no".into()),
         debug_images: false,

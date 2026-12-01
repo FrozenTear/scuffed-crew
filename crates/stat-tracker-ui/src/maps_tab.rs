@@ -322,6 +322,9 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
             ))
             .into();
     }
+    if app.games_list_unreadable() {
+        return page.into();
+    }
     if crate::overview_page::shows_filters(app) {
         let pool = filter_games(&app.games, &app.header_filter());
         page = page.push(crate::overview_page::chip_row_except(

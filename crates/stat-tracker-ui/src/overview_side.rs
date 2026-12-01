@@ -32,14 +32,14 @@ const VERSUS_CHIP_MAX: f32 = crate::overview_page::SIDE_W - 36.0 - 120.0;
 /// The panel for `settled`: the filtered games less one still being played
 /// ([`crate::overview_page::settled`]).
 pub fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Message> {
-    column![
-        season_card(app, settled),
-        needs_look_card(app),
-        companion_card(app)
-    ]
-    .spacing(crate::overview_page::GAP)
-    .width(Fill)
-    .into()
+    let mut col = column![].spacing(crate::overview_page::GAP).width(Fill);
+    // An unreadable list is not "No games" and not "nothing to check".
+    if !app.games_list_unreadable() {
+        col = col
+            .push(season_card(app, settled))
+            .push(needs_look_card(app));
+    }
+    col.push(companion_card(app)).into()
 }
 
 fn panel<'a>(content: Element<'a, Message>, warn: bool) -> Element<'a, Message> {

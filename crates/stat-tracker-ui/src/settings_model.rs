@@ -191,9 +191,6 @@ impl AdvancedSection {
         }
     }
 
-    /// One line under the row: the current values, so a closed row says
-    /// how it is set without opening it. It names only what the open row
-    /// holds.
     pub fn summary(self, v: &AdvancedValues) -> String {
         match self {
             AdvancedSection::CaptureReading => {
@@ -229,14 +226,7 @@ impl AdvancedSection {
                 }
             }
             // No size until measured, and none for an empty or missing store.
-            AdvancedSection::StoredData => match v.store_bytes.filter(|b| *b > 0) {
-                Some(bytes) => format!(
-                    "{} on this computer, {}. Compact, Delete",
-                    games_line(v.games),
-                    crate::settings_open::size_line(bytes)
-                ),
-                None => format!("{} on this computer. Compact, Delete", games_line(v.games)),
-            },
+            AdvancedSection::StoredData => stored_data_line(v.games, v.store_bytes),
             AdvancedSection::WebsiteConnection => match &v.sync_host {
                 Some(host) => {
                     format!("Uploads to {host}. Manual server and token, has its own Apply")
@@ -294,7 +284,7 @@ pub struct AdvancedValues {
     pub auto_detect: bool,
     pub poll_ms: u64,
     pub cooldown_secs: u64,
-    pub games: usize,
+    pub games: Option<usize>,
     /// Size of the stored data, once Settings has measured it.
     pub store_bytes: Option<u64>,
     /// The website's host while uploads are on.
@@ -340,6 +330,17 @@ fn games_line(n: usize) -> String {
         "1 game".to_string()
     } else {
         format!("{n} games")
+    }
+}
+
+fn stored_data_line(games: Option<usize>, bytes: Option<u64>) -> String {
+    let size = bytes
+        .filter(|b| *b > 0)
+        .map(|b| format!(", {}", crate::settings_open::size_line(b)))
+        .unwrap_or_default();
+    match games {
+        None => format!("Can't read the game list{size}. Compact, Delete"),
+        Some(n) => format!("{} on this computer{size}. Compact, Delete", games_line(n)),
     }
 }
 

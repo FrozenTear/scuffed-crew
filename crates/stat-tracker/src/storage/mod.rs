@@ -31,8 +31,8 @@ pub use crate::model::{
 
 pub use commands::{StoreCommand, queue_command, read_commands, remove_command_file};
 pub use files::{
-    Snapshot, append_match_log, clear_match_log, force_clear_data_dir, read_match_log,
-    read_snapshot,
+    Snapshot, SnapshotReadError, append_match_log, clear_match_log, force_clear_data_dir,
+    read_match_log, read_snapshot,
 };
 pub use rules::{
     MatchEdit, apply_segment_action, carry_member_hero_edit, collect_segment_resolutions,

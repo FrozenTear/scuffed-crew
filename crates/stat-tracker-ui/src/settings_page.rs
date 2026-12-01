@@ -265,7 +265,7 @@ fn advanced_values(app: &TrackerApp) -> AdvancedValues {
             .poll_interval(config.reader.is_new())
             .as_millis() as u64,
         cooldown_secs: config.auto_detect.cooldown_secs,
-        games: app.games.len(),
+        games: (!app.games_list_unreadable()).then_some(app.games.len()),
         store_bytes: app.page_state.opened.store_bytes,
         sync_host: config
             .sync

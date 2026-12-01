@@ -396,6 +396,9 @@ pub fn view<'a>(
         col = col.push(retry_all);
     }
     if shown.is_empty() {
+        if app.games_list_unreadable() {
+            return col.into();
+        }
         // Deleting the last row the filters leave still says so.
         if let Some(note) = crate::games_delete::empty_note(app) {
             col = col.push(crate::games_delete::deleted_line(note));

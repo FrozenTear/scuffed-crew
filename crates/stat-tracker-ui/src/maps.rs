@@ -19,7 +19,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     }
 
     if stats.maps.is_empty() {
-        col = col.push(widgets::empty_surface(MAPS_EMPTY));
+        if !app.games_list_unreadable() {
+            col = col.push(widgets::empty_surface(MAPS_EMPTY));
+        }
         return col.into();
     }
 

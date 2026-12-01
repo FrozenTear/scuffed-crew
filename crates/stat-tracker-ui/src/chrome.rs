@@ -392,7 +392,11 @@ fn page_body<'a>(
     } else {
         Length::Shrink
     };
-    let content = content.spacing(16).width(Fill).height(height).push(
+    let mut content = content.spacing(16).width(Fill).height(height);
+    if let Some(warning) = crate::snapshot_notice::view(app) {
+        content = content.push(warning);
+    }
+    let content = content.push(
         responsive(move |size| match app.screen {
             Screen::Overview => crate::overview::view(app, size.width),
             Screen::Games => crate::games::view(app, size.width, size.width + 2.0 * pad_x),

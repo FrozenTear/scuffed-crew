@@ -519,7 +519,7 @@ fn health_names_an_insecure_saved_sync_url() {
     let dir = std::env::temp_dir().join(format!("sst-health-m20-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("live_snapshot.json"), b"{}").unwrap();
-    let paused = super::health_status_for(&dir, &[], Some(("http://example.com", "tok")));
+    let paused = super::health_status_for(&dir, &[], Some(("http://example.com", "tok")), false);
     assert!(
         paused.starts_with("Sync paused:"),
         "existing cleartext config must be visible in tracker health, got {paused}"
@@ -528,33 +528,48 @@ fn health_names_an_insecure_saved_sync_url() {
     assert!(!paused.contains('–'), "{paused}");
     assert!(paused.contains("https"), "{paused}");
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("https://crew.example", "tok"))),
+        super::health_status_for(&dir, &[], Some(("https://crew.example", "tok")), false),
         "Ready"
     );
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("http://127.0.0.1:3030", "tok"))),
+        super::health_status_for(&dir, &[], Some(("http://127.0.0.1:3030", "tok")), false),
         "Ready"
     );
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("http://localhost", "tok"))),
+        super::health_status_for(&dir, &[], Some(("http://localhost", "tok")), false),
         "Ready"
     );
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("http://[::1]", "tok"))),
+        super::health_status_for(&dir, &[], Some(("http://[::1]", "tok")), false),
         "Ready"
     );
     stat_tracker::sync::write_auth_pause(&dir, "https://crew.example", "old-token").unwrap();
-    let rejected = super::health_status_for(&dir, &[], Some(("https://crew.example", "old-token")));
+    let rejected = super::health_status_for(
+        &dir,
+        &[],
+        Some(("https://crew.example", "old-token")),
+        false,
+    );
     assert_eq!(rejected, stat_tracker::sync::SYNC_TOKEN_REJECTED_STATUS);
     assert!(rejected.contains("Sync token rejected"), "{rejected}");
     assert!(rejected.contains("Settings"), "{rejected}");
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("https://crew.example", "new-token"))),
+        super::health_status_for(
+            &dir,
+            &[],
+            Some(("https://crew.example", "new-token")),
+            false
+        ),
         "Ready",
         "a changed token clears the rejected state"
     );
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("https://other.example", "old-token"))),
+        super::health_status_for(
+            &dir,
+            &[],
+            Some(("https://other.example", "old-token")),
+            false
+        ),
         "Ready",
         "a changed URL clears the rejected state"
     );
@@ -565,16 +580,141 @@ fn health_names_an_insecure_saved_sync_url() {
         stat_tracker::sync::AuthPauseReason::Expired,
     )
     .unwrap();
-    let expired =
-        super::health_status_for(&dir, &[], Some(("https://crew.example", "expired-token")));
+    let expired = super::health_status_for(
+        &dir,
+        &[],
+        Some(("https://crew.example", "expired-token")),
+        false,
+    );
     assert_eq!(expired, stat_tracker::sync::SYNC_TOKEN_EXPIRED_STATUS);
     assert_eq!(expired, "Sync token expired, relink in Settings");
     assert!(expired.contains("relink"), "{expired}");
     assert!(expired.contains("Settings"), "{expired}");
     assert_eq!(
-        super::health_status_for(&dir, &[], Some(("https://crew.example", "other-token"))),
+        super::health_status_for(
+            &dir,
+            &[],
+            Some(("https://crew.example", "other-token")),
+            false
+        ),
         "Ready",
         "a changed token clears the expired state"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_list_is_not_ready_and_a_missing_file_still_waits() {
+    let missing = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::health_status_for(missing.path(), &[], None, false),
+        super::HEALTH_WAITING
+    );
+    let present = tempfile::tempdir().unwrap();
+    std::fs::write(
+        present.path().join("live_snapshot.json"),
+        br#"{"matches":["#,
+    )
+    .unwrap();
+    assert_eq!(
+        super::health_status_for(present.path(), &[], None, true),
+        super::HEALTH_CANT_READ
+    );
+    assert_ne!(super::HEALTH_CANT_READ, super::HEALTH_READY);
+    let notice = "Reading on hold: the maps-v1 reader pack is not installed.";
+    assert_eq!(
+        super::health_with_ocr_notice(super::HEALTH_CANT_READ.into(), Some(notice)),
+        format!("{}\n{notice}", super::HEALTH_CANT_READ)
+    );
+    let paused = super::health_status_for(
+        present.path(),
+        &[],
+        Some(("http://example.com", "tok")),
+        true,
+    );
+    assert!(
+        paused.starts_with("Sync paused:") && paused.ends_with(super::HEALTH_CANT_READ),
+        "{paused}"
+    );
+}
+
+#[test]
+fn a_truncated_file_warns_once_a_missing_file_stays_empty_and_a_valid_file_reads() {
+    let (_valid_dir, valid_app) = crate::fixtures::test_app();
+    assert!(valid_app.snapshot_error.is_none());
+    assert!(crate::snapshot_notice::view(&valid_app).is_none());
+    assert_eq!(valid_app.health_status, super::HEALTH_READY);
+
+    let (missing_dir, mut missing_app) = crate::fixtures::test_app();
+    std::fs::remove_file(missing_dir.path().join("live_snapshot.json")).unwrap();
+    missing_app.reload_games();
+    assert!(
+        missing_app.snapshot_error.is_none(),
+        "a missing file is a first run"
+    );
+    assert!(missing_app.games.is_empty());
+    assert!(crate::snapshot_notice::view(&missing_app).is_none());
+    assert_eq!(missing_app.health_status, super::HEALTH_WAITING);
+
+    let warns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(WarnMessages(warns.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let (dir, mut app) = crate::fixtures::test_app();
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        app.reload_games();
+        app.reload_games();
+        let error = app.snapshot_error.clone().expect("parse error kept");
+        assert!(error.contains("could not parse"), "{error}");
+        assert!(app.games.is_empty());
+        assert!(crate::snapshot_notice::view(&app).is_some());
+        assert_eq!(app.health_status, super::HEALTH_CANT_READ);
+        assert_eq!(
+            crate::tracker_status::header_status_for(&app),
+            crate::tracker_status::HeaderStatus::CantReadGames
+        );
+    });
+    let logged = warns.lock().unwrap();
+    let reads = logged
+        .iter()
+        .filter(|line| line.contains("could not read the game list"))
+        .count();
+    assert_eq!(reads, 1, "polls must not repeat the warning: {logged:?}");
+}
+
+struct WarnMessages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S> tracing_subscriber::Layer<S> for WarnMessages
+where
+    S: tracing::Subscriber,
+{
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        let mut message = String::new();
+        event.record(&mut MessageField(&mut message));
+        if !message.is_empty() {
+            self.0.lock().expect("warn lock").push(message);
+        }
+    }
+}
+
+struct MessageField<'a>(&'a mut String);
+
+impl tracing::field::Visit for MessageField<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.push_str(&format!("{value:?}"));
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        }
+    }
 }
