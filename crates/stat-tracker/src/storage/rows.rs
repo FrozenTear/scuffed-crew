@@ -191,7 +191,7 @@ impl LocalStore {
 
     /// Copy a session as stored. A pre-PR result with no source keeps that
     /// result. Vacuum uses this so a rewrite does not mark old games unread.
-    pub async fn create_session_kept(
+    pub(super) async fn create_session_kept(
         &self,
         session: &MatchSession,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -257,10 +257,7 @@ impl LocalStore {
         // are listed by that stamp.
         let mut existing = self
             .db
-            .query(
-                "SELECT last_capture_at, final_outcome, outcome_source FROM match_session \
-                 WHERE session_id = $sid ORDER BY last_capture_at DESC LIMIT 1",
-            )
+            .query("SELECT last_capture_at FROM match_session WHERE session_id = $sid")
             .bind(("sid", session_id.to_string()))
             .await?;
         let rows: Vec<SessionStamp> = existing.take(0)?;
@@ -283,24 +280,11 @@ impl LocalStore {
             !session_id.is_empty(),
             "append_capture with an empty session id"
         );
-        // A pre-PR session already stores this decided label with no source.
-        // A later capture of that same result must not mark the session unread.
-        let keep_restored = rows.first().is_some_and(|row| {
-            source.is_none()
-                && outcome_is_decided(outcome)
-                && row.final_outcome.as_deref() == Some(outcome)
-                && row.outcome_source.is_none()
-        });
         // Fixed fragments only; the outcome and its source are bind parameters.
         // A decided label with no named read replaces a stored win or loss
-        // with unread, except the kept restored result above. A capture that
-        // is already unread keeps that mark. An already-unknown capture does not.
-        let stored = if keep_restored {
-            crate::model::StoredOutcome {
-                outcome: outcome.to_string(),
-                source: None,
-            }
-        } else if source == Some(crate::model::OUTCOME_SOURCE_UNREAD) {
+        // with unread. A capture that is already unread keeps that mark.
+        // An already-unknown capture does not.
+        let stored = if source == Some(crate::model::OUTCOME_SOURCE_UNREAD) {
             crate::model::StoredOutcome {
                 outcome: crate::model::MatchOutcome::Unknown.to_string(),
                 source: Some(crate::model::OUTCOME_SOURCE_UNREAD.to_string()),
@@ -309,9 +293,7 @@ impl LocalStore {
             crate::model::stored_outcome(outcome, source)
         };
         let withheld = stored.source.as_deref() == Some(crate::model::OUTCOME_SOURCE_UNREAD);
-        let query = if keep_restored {
-            "UPDATE match_session SET last_capture_at = $time, capture_count += 1 WHERE session_id = $sid"
-        } else if withheld || outcome_is_decided(&stored.outcome) {
+        let query = if withheld || outcome_is_decided(&stored.outcome) {
             "UPDATE match_session SET last_capture_at = $time, capture_count += 1, \
              final_outcome = $outcome, outcome_source = $source WHERE session_id = $sid"
         } else {
@@ -463,12 +445,6 @@ struct LastCaptureRow {
 #[derive(Debug, Deserialize, SurrealValue)]
 struct SessionStamp {
     last_capture_at: SurrealDatetime,
-    #[serde(default)]
-    #[surreal(default)]
-    final_outcome: Option<String>,
-    #[serde(default)]
-    #[surreal(default)]
-    outcome_source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, SurrealValue)]

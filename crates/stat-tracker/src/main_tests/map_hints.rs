@@ -932,7 +932,7 @@ async fn a_rejected_frame_adopts_the_outcome_and_clears_the_arm() {
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
-        outcome_source: Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string()),
+        outcome_source: None,
     };
     apply_capture_report(
         &mut night.st,
@@ -944,10 +944,6 @@ async fn a_rejected_frame_adopts_the_outcome_and_clears_the_arm() {
     )
     .await;
     assert_eq!(night.game().outcome, detect::MatchOutcome::Victory);
-    assert_eq!(
-        night.game().outcome_source.as_deref(),
-        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE)
-    );
     assert!(
         !night.game().pending_boundary,
         "adopting the rejected frame's outcome clears the armed boundary"

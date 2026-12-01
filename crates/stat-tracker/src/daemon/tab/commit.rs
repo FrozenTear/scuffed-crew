@@ -378,7 +378,6 @@ pub(crate) fn prepare_capture_row(
 
 pub(crate) fn blank_rejected_report(
     outcome: detect::MatchOutcome,
-    outcome_source: Option<&str>,
     session_id: &str,
     hero_auth: HeroAuthState,
     req: &CaptureRequest,
@@ -410,7 +409,7 @@ pub(crate) fn blank_rejected_report(
         map_replaces_text_fallback: false,
         rejoin_carry: None,
         finished_game_tab: None,
-        outcome_source: stat_tracker::model::named_outcome_source(outcome_source),
+        outcome_source: None,
     }
 }
 

@@ -43,7 +43,7 @@ pub(crate) async fn adopt_accolade_map_over(
         decision,
         now,
         use_new_reader,
-        Some(detect::match_end::OutcomeSource::ResultWord),
+        Some(detect::match_end::OutcomeSource::EndTitle),
     )
     .await;
     st.active_game.expect("the accolade stays on this session")

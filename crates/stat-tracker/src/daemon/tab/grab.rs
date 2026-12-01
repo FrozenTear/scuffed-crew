@@ -633,7 +633,6 @@ pub(crate) async fn handle_capture(
                         finished_game_tab: Some(verdict),
                         ..blank_rejected_report(
                             old.game_outcome,
-                            old.outcome_source.as_deref(),
                             &old.session_id,
                             old.hero_auth.clone(),
                             &old,
@@ -1054,23 +1053,9 @@ pub(crate) async fn handle_capture(
             // for training: untracked modes never upload.
             commit_tab_map_label_crop(map_label_crop, prepared, &parsed);
             if prepared == PreparedRow::Drop {
-                let dropped_source = outcome_source_for_report(
-                    outcome,
-                    game_outcome,
-                    req.outcome_source.as_deref(),
-                    frame_outcome,
-                    frame_source,
-                    false,
-                );
                 return Ok(CaptureReport {
                     finished_game_tab,
-                    ..blank_rejected_report(
-                        outcome,
-                        dropped_source.as_deref(),
-                        session_id,
-                        hero_auth,
-                        &req,
-                    )
+                    ..blank_rejected_report(outcome, session_id, hero_auth, &req)
                 });
             }
 

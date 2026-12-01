@@ -47,6 +47,10 @@ pub(crate) async fn apply_poll_decision(
         boundary::PollDecision::Open(open) => (open.candidates.clone(), None),
         _ => (Vec::new(), None),
     };
+    let confirmed = match &decision {
+        boundary::PollDecision::Update(update) => update.record_outcome,
+        _ => None,
+    };
     let commit = boundary::commit_poll(&mut state, decision, now);
     if let Some(closed) = commit.closed {
         let new_id = format!("{:016x}", rand_id());
@@ -124,7 +128,14 @@ pub(crate) async fn apply_poll_decision(
         return;
     };
     g.apply_boundary_state(&state);
-    if let Some(outcome) = commit.recorded_outcome {
+    // A decided result with no read can take the confirming read's name.
+    // A member correction already has source `manual`, so it is not this.
+    let repair = commit.recorded_outcome.is_none()
+        && confirmed == Some(g.outcome)
+        && g.outcome.is_decided()
+        && g.outcome_source.is_none();
+    if commit.recorded_outcome.is_some() || repair {
+        let outcome = commit.recorded_outcome.unwrap_or(g.outcome);
         g.touch_at(now);
         g.set_outcome_source(source.map(detect::match_end::OutcomeSource::id));
         // The progressed boards since the mark are read from `before`: the
@@ -397,10 +408,6 @@ pub(crate) async fn apply_poll_tick(
         )
         .await;
         if !opened {
-            // A decided game ignores a further word (`Phase::PostMatch`),
-            // so the decision never records it. The word can still name a
-            // result that has no read, when it agrees.
-            name_agreed_read(st, store, data_dir, tick, now).await;
             note_locked_game_end(st, store, data_dir, tick, now).await;
         }
     } else if tick.signal_confirmed
@@ -424,55 +431,6 @@ pub(crate) async fn apply_poll_tick(
     {
         open_detected_game(st, data_dir, screen, now, debounce);
     }
-}
-
-/// A confirmed word that matches a decided result with no read names that
-/// result. A member correction already has source `manual` and is left
-/// alone. A decided game is `PostMatch`, where the word is ignored as a
-/// new result, so this is not a boundary change.
-async fn name_agreed_read(
-    st: &mut SessionState,
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
-    tick: &ResolvedWordTick,
-    now: Instant,
-) {
-    let Some(outcome) = tick.signal.filter(|_| tick.signal_confirmed) else {
-        return;
-    };
-    let Some(g) = st.active_game.as_mut() else {
-        return;
-    };
-    if g.outcome != outcome || !g.outcome.is_decided() || g.outcome_source.is_some() {
-        return;
-    }
-    g.set_outcome_source(tick.source.map(detect::match_end::OutcomeSource::id));
-    if g.outcome_source.is_none() {
-        return;
-    }
-    g.note_match_end(outcome, now, g.progressed_boards);
-    tracing::info!(
-        target: "scuffed_stat_tracker",
-        ?outcome,
-        source = g.outcome_source.as_deref(),
-        session_id = %g.session_id,
-        "confirming read named a result that had none"
-    );
-    if g.session_created {
-        if let Err(e) = store
-            .set_session_outcome(
-                &g.session_id,
-                &g.outcome.to_string(),
-                g.outcome_source.as_deref(),
-            )
-            .await
-        {
-            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to name the unsourced result");
-        }
-        store_match_times(store, g).await;
-        refresh_snapshot_game_finished(store, data_dir).await;
-    }
-    persist_active_game(data_dir, Some(g));
 }
 
 /// A result that cannot be cleared by a read ([`ActiveGame::outcome_locked`]:

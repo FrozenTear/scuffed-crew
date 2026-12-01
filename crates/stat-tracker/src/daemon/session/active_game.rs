@@ -526,8 +526,7 @@ pub(crate) fn active_game_from_persisted(
         restored_with_result: hint_recovered,
         restart_recovered_at: None,
         rejoin_carry: p.rejoin_carry,
-        // A restored result stays locked so a Tab does not clear it. Its
-        // source is on the skeleton when one was saved.
+        // The source of a restored result is not saved: never un-latched.
         outcome_locked: p.outcome.is_decided(),
         last_board_pressed_at: None,
         match_times: p.match_times,
@@ -1026,39 +1025,18 @@ pub(crate) async fn write_imported_hold(
     let outcome = game.outcome.to_string();
     let source = game.outcome_source.clone();
     let played_at = game.deferred_at.unwrap_or_else(Utc::now);
-    // Only a restored result with no read is kept. A result this process
-    // recorded without a read is unread, so shutdown does not store a win
-    // that nothing named.
-    let restored_unsourced = game.outcome_locked
-        && game.outcome.is_decided()
-        && stat_tracker::model::named_outcome_source(source.as_deref()).is_none();
-    if restored_unsourced {
-        store_held_board_kept(
-            store,
-            data_dir,
-            &game.session_id,
-            &hero,
-            &map_name,
-            &outcome,
-            source.as_deref(),
-            counters,
-            played_at,
-        )
-        .await
-    } else {
-        store_held_board(
-            store,
-            data_dir,
-            &game.session_id,
-            &hero,
-            &map_name,
-            &outcome,
-            source.as_deref(),
-            counters,
-            played_at,
-        )
-        .await
-    }
+    store_held_board_kept(
+        store,
+        data_dir,
+        &game.session_id,
+        &hero,
+        &map_name,
+        &outcome,
+        source.as_deref(),
+        counters,
+        played_at,
+    )
+    .await
 }
 
 pub(crate) fn clear_imported_hold(game: &mut ActiveGame) {
