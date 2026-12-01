@@ -114,6 +114,11 @@ pub struct Decision {
     pub fallback: Option<String>,
 }
 
+/// True when `STAT_TRACKER_CAPTURE` asks for the screen stream.
+pub fn env_selects_stream(raw: &str) -> bool {
+    matches!(classify(raw), ForceWord::Stream)
+}
+
 /// Keyword set shared with `force_target`. Exact, after ASCII case fold.
 pub fn classify(raw: &str) -> ForceWord {
     match raw.trim().to_ascii_lowercase().as_str() {

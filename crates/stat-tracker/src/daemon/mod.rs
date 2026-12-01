@@ -17,6 +17,7 @@ mod poll;
 pub(crate) mod postgame_dump;
 pub(crate) mod pregame_ban_title;
 pub(crate) mod pregame_dump;
+mod pregame_focus;
 pub(crate) mod query_server;
 pub(crate) mod queue_title;
 pub(crate) mod rank;
@@ -59,6 +60,8 @@ mod tests_postgame_round;
 mod tests_pregame_ban_title;
 #[cfg(test)]
 mod tests_pregame_dump;
+#[cfg(test)]
+mod tests_pregame_focus;
 #[cfg(test)]
 mod tests_pregame_one_tick;
 #[cfg(test)]

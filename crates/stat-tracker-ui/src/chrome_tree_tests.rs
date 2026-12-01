@@ -59,6 +59,28 @@ pub(crate) fn headless() -> iced::Renderer {
     renderer
 }
 
+/// The texts of `view`, laid out at 1280 px. Settings tests share this.
+pub(crate) fn texts_of(mut view: Element<'_, Message>) -> Vec<String> {
+    use iced::advanced::widget::Tree;
+    struct Texts(Vec<String>);
+    impl Operation<()> for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_string());
+        }
+    }
+    let renderer = headless();
+    let mut tree = Tree::new(&view);
+    let limits = Limits::new(Size::ZERO, Size::new(1280.0, 4000.0));
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let mut texts = Texts(Vec::new());
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
+    texts.0
+}
+
 fn app() -> (tempfile::TempDir, TrackerApp) {
     let (dir, mut app) = crate::fixtures::test_app();
     app.nav_style = NavStyle::TopTabs;

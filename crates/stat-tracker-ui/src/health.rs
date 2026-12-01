@@ -8,16 +8,12 @@ pub(crate) const HEALTH_WAITING: &str = "Waiting for a capture";
 /// `live_snapshot.json` is present and could not be parsed.
 pub(crate) const HEALTH_CANT_READ: &str = "Can't read games";
 
-/// Tracker health with a notice: the tracker's own (`settings::daemon_health_notice`)
-/// or a declined screen share. It takes the place of the two idle lines;
-/// after a sync problem, an unreadable game list, or an earlier notice it
-/// starts a new line, as the keyboard notice ends with a shell command.
+/// Tracker health plus one notice, including a declined share or a capture
+/// route line. A sentence already on the line is not repeated. An idle
+/// Ready or Waiting line is replaced; a sync pause or an unreadable game
+/// list stays, with the notice on the next line.
 pub(crate) fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    match notice {
-        None => base,
-        Some(notice) if base == HEALTH_READY || base == HEALTH_WAITING => notice.to_string(),
-        Some(notice) => format!("{base}\n{notice}"),
-    }
+    crate::focus_status::health_line(base, notice, HEALTH_READY, HEALTH_WAITING)
 }
 
 /// `games_unreadable` is set when the game list file did not parse. That
