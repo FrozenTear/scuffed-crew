@@ -5,20 +5,12 @@
 //! stream also asks for `SPA_META_VideoCrop` and applies it only to that
 //! stream. The
 //! restore token is stored in the data dir so the prompt is once per
-//! machine, not once per boot. A backend that rejects the token is asked
-//! again without it. If the portal is down, or its cursor-mode property
-//! cannot be read, the open is logged as unavailable and the token is kept.
-//! If the session cannot start, or a grab sees no frame within
+//! machine, not once per boot. A rejected token is asked again without it.
+//! If the portal is down, the open is logged as unavailable and the token
+//! is kept. If the session cannot start, or a grab sees no frame within
 //! [`SCREENCAST_FRAME_WAIT`], a screenshot is used only where that is safe
-//! (niri, wlroots, forced GNOME). KDE skips it and logs. A stream that is
-//! dead, waiting for a reopen, or quiet for [`QUIET_STALL`] while Overwatch
-//! runs follows the same rule for Tab and poll grabs. A failed start is
-//! not retried for [`START_BACKOFF`]. Cancelling or closing the permission
-//! dialog is a decline: asking stops until the next Overwatch launch, KDE
-//! takes no captures, and the restore token stays. A permission dialog that
-//! times out is that same No only when no restore token was sent. A timeout
-//! after a token was sent waits out the backoff and is not a No. Shutdown
-//! aborts the dialog.
+//! (niri, wlroots, forced GNOME), including a quiet stream ([`QUIET_STALL`]).
+//! A tabbed-out pre-game poll skips that fallback and writes no file.
 //!
 //! [`QUIET_STALL`]: policy::QUIET_STALL
 
@@ -63,6 +55,7 @@ use super::portal;
 use super::types::CaptureKind;
 
 use fit::{fit_stream, save_compare};
+pub(crate) use policy::scope_pregame_no_shot;
 use policy::{
     FRESH_MISS_LIMIT, NEVER_STREAMING_WAIT, Observe, OpenErrorAction, OpenPermit,
     PERMISSION_DIALOG_TIMEOUT, REOPEN_NO_TOKEN, ReopenStep, ReopenWatch, SCREENCAST_FRAME_WAIT,
@@ -80,11 +73,7 @@ use token::read_token_for;
 pub(crate) use token::restore_token_saved_for;
 use window::{ShotGate, WindowReady};
 
-/// Health for a decision, after the pause fail-safe has had its look: a
-/// resume the compositor never answered trips there first, so a stream the
-/// tracker paused is not reopened with pausing still on.
-/// A portal session that closed ends the stream from outside: tell the
-/// pause fail-safe before it judges a resume or a death.
+/// Health after the pause fail-safe, including a portal close from outside.
 fn mark_if_portal_closed(stream: &pw::Handle) {
     mark_external_if(portal_session_closed(), stream);
 }
@@ -1021,8 +1010,7 @@ fn note_fallback(state: &mut CastState, message: &str) {
     }
 }
 
-/// A grab that arrived while the permission dialog is still up. KDE must
-/// not open the screenshot portal beside a share that is about to start.
+/// A grab while the permission dialog is still up. KDE does not screenshot beside it.
 async fn while_opening(
     output_name: Option<&str>,
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
@@ -1092,10 +1080,16 @@ fn planned_shot_method() -> ShotMethod {
     first_shot_method(&desktop, super::wayshot::is_available())
 }
 
-/// Logged before the screenshot, so it names the method tried first. A
-/// wayshot failure that falls through to the portal logs that separately.
+/// The line logged before a fallback. A refused grab says the shot was skipped.
 fn fallback_line(why: &str) -> String {
-    fallback_line_for(why, fallback_is_safe().then(planned_shot_method))
+    fallback_line_for(
+        why,
+        policy::fallback_shot(
+            policy::pregame_no_shot(),
+            fallback_is_safe(),
+            planned_shot_method(),
+        ),
+    )
 }
 
 async fn screenshot(
@@ -1141,15 +1135,21 @@ async fn screenshot_with(
     if let Some(notice) = window_shot_stop() {
         return Err(notice.into());
     }
+    if policy::pregame_blocks_screenshot() {
+        return Err(why.into());
+    }
     take_fullscreen_shot(output_name, why).await
 }
 
-/// The shot itself, with no window-mode gate. `screenshot_with` is the
-/// gated entry. Callers that already chose a notice use this directly.
+/// The shot itself. The pre-game bypass refuses it here, so a caller that
+/// does not go through [`screenshot_with`] still does not write a file.
 async fn take_fullscreen_shot(
     output_name: Option<&str>,
     why: &str,
 ) -> Result<(DynamicImage, ShotMethod), Box<dyn std::error::Error + Send + Sync>> {
+    if policy::pregame_blocks_screenshot() {
+        return Err(why.into());
+    }
     if planned_shot_method() == ShotMethod::Wayshot {
         match super::wayshot::capture_with_output(output_name).await {
             Ok(image) => {
@@ -1162,8 +1162,6 @@ async fn take_fullscreen_shot(
         }
     }
     tracing::debug!(why, "screencast skipped; using Older screenshot");
-    // `portal::capture` runs the request on its own task, so a dropped grab
-    // does not leave the portal's file behind.
     portal::capture(output_name)
         .await
         .map(|image| (image, ShotMethod::Portal))
@@ -1177,6 +1175,9 @@ async fn screenshot_if_safe(
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(notice) = window_shot_stop() {
         return Err(notice.into());
+    }
+    if policy::pregame_blocks_screenshot() {
+        return Err(why.into());
     }
     if fallback_is_safe() {
         screenshot(output_name, why).await
@@ -1202,6 +1203,9 @@ fn log_screenshot_skipped(why: &str) {
         tracing::debug!(why, "screencast screenshot skipped");
     }
 }
+
+#[cfg(test)]
+mod tests_pregame_shot;
 
 #[cfg(test)]
 #[path = "tests_mod.rs"]

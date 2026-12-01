@@ -261,7 +261,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share_report_pictures: bool,
     /// The focus gate: poll and
-    /// Tab reads pause while a good read says another window is focused. On
+    /// Tab reads pause while a good read says another window is focused,
+    /// except a screencast poll during the pre-game, which keeps reading and
+    /// drops any frame that is not an Overwatch pre-game screen. A screenshot
+    /// route still pauses. While another window is known to have focus, a
+    /// screencast grab that would fall back to a screenshot is skipped, so
+    /// no fallback screenshot is written to a file. On
     /// ("Auto" in Settings, Only capture while Overwatch is in front, also
     /// when missing) and not written while on;
     /// `false` turns the gate off, the focused window is never read and

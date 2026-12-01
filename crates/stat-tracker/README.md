@@ -24,6 +24,13 @@ install paths and the `.desktop` entry stay the same).
 - **Focus gate (`capture_only_on_screen`, on by default).** Reads pause only
   when the tracker can read that a window other than Overwatch is focused.
   Where it cannot tell, capture goes on and the status says `unreadable`.
+  On the screencast route, a poll during the pre-game keeps reading and
+  keeps only a frame classed as an Overwatch pre-game screen. A screenshot
+  route, including Older screenshot, still pauses. While another window is
+  known to have focus, a screencast grab that would fall back to a screenshot
+  (a declined share, a stall, the start backoff, forced-stream GNOME, or a
+  wayshot failure on niri or wlroots) is skipped, so no fallback screenshot
+  is written to disk. Tab reads still pause.
   - niri: the IPC socket (`NIRI_SOCKET`), which also lists XWayland windows.
   - KDE Plasma Wayland: a small KWin script, loaded over D-Bus
     (`org.kde.KWin /Scripting`), reports the active window to the tracker.
@@ -339,7 +346,7 @@ rate.
 | `rank_reader` | Read your rank after Comp games (Settings, Advanced, Capture and reading, Readers). Off by default and not written while off. Turns on both rank-v1 readers: the rank update screen after a game (pack in `templates/rank-v1/`) and the queue title before it (pack in `templates/queue-title-v1/`). Read when the tracker starts. Env `STAT_TRACKER_RANK_RECOGNIZER` and `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` override it for their reader for one run when set to any non-blank value, and are never stored: `on`, `1`, `true`, `yes` or `rank-v1` (any case) turns the reader on, and any other value, a typo too, turns it off. Unset or blank leaves the switch in charge. A reader that is on with no usable pack reads nothing, games still record, and Settings shows a warning under the switch |
 | `share_stat_pictures` | Upload the grayscale stat area after each game to help train the reader (no names, kept 30 days on the server). Off by default and not written while off. Not read by this build yet: nothing is uploaded |
 | `share_report_pictures` | Whether the stat-area pictures on a misread report start ticked. Off by default and not written while off. Not read by this build yet: reports send pictures as before |
-| `capture_only_on_screen` | The focus gate: on by default and not written while on. Set it in the file or with **Only capture while Overwatch is in front** (Auto or Off) under Settings, Advanced, Capture and reading in the desktop app (tagged After restart). While a game runs, the desktop app's top bar shows it: Watching Overwatch, Capturing in any window (off), Paused while Overwatch isn't in front, or an amber Can't tell which window is in front that opens the setting. Poll and Tab reads pause while another window is focused, and go on as soon as Overwatch is focused again; a short alt-tab pauses reads only and never ends or splits a game or session. The window counts as Overwatch when its app id or class is exactly `overwatch.exe` (Wine native Wayland) or `steam_app_2357570` (Proton under XWayland), ignoring case. Battle.net through Lutris may show `steam_app_0` or a umu id; those are unconfirmed and are not matched. When the tracker cannot tell which window is focused (no source for this desktop, an error, a timeout), capture goes on as before and the gate reports `unreadable` in the status file, a warning, logged once and then at most every 5 minutes. On KDE Plasma Wayland the active window is read through a small KWin script the tracker loads (and unloads at shutdown); if KWin refuses it, the gate is unreadable and capture goes on. `false` turns the gate off: the focused window is never read and reads go on whatever is focused. Restart the tracker after a change. See Platform requirements, Focus gate |
+| `capture_only_on_screen` | The focus gate: on by default and not written while on. Set it in the file or with **Only capture while Overwatch is in front** (Auto or Off) under Settings, Advanced, Capture and reading in the desktop app (tagged After restart). While a game runs, the desktop app's top bar shows it: Watching Overwatch, Capturing in any window (off), Paused while Overwatch isn't in front, or an amber Can't tell which window is in front that opens the setting. Poll and Tab reads pause while another window is focused, and go on as soon as Overwatch is focused again; a short alt-tab pauses reads only and never ends or splits a game or session. On the screencast route, a poll during the pre-game (map vote, hero ban, hero select, loading, roster, ban results, and up to 3 minutes after the last of those while no scoreboard is stored) keeps reading and keeps only a frame classed as an Overwatch pre-game screen. A screenshot route, including Older screenshot, still pauses so it does not write another window to a file. The window counts as Overwatch when its app id or class is exactly `overwatch.exe` (Wine native Wayland) or `steam_app_2357570` (Proton under XWayland), ignoring case. Battle.net through Lutris may show `steam_app_0` or a umu id; those are unconfirmed and are not matched. When the tracker cannot tell which window is focused (no source for this desktop, an error, a timeout), capture goes on as before and the gate reports `unreadable` in the status file, a warning, logged once and then at most every 5 minutes. On KDE Plasma Wayland the active window is read through a small KWin script the tracker loads (and unloads at shutdown); if KWin refuses it, the gate is unreadable and capture goes on. `false` turns the gate off: the focused window is never read and reads go on whatever is focused. Restart the tracker after a change. See Platform requirements, Focus gate |
 
 Example low-RAM (a config file must set `data_dir`; the default path is
 only used when there is no file at all, so copy your own path in):
@@ -838,7 +845,14 @@ today it shows only in this file and in the journal, not in the app.
 
 **Reads pause while I play, or `focus gate` lines in `daemon.log`.**
 The focus gate pauses reads while another window is focused and logs `focus
-gate: another window is focused, reads pause` once when that starts. If it
+gate: another window is focused, reads pause` once when that starts. On the
+screencast route, during the pre-game (the map vote, hero ban, hero select,
+and also the loading screen, the roster and the ban results, and for up to
+3 minutes after the last of those while no scoreboard is stored) the poll
+keeps reading and logs `focus gate: pre-game read while another window is
+focused` once per stretch. It keeps only a frame classed as an Overwatch
+pre-game screen. A screenshot route still pauses. Tab still pauses, and logs
+`Tab ignored: another window is focused`. If it
 pauses while Overwatch is in front, the game window's app id or class is not
 one the tracker knows (`overwatch.exe`, `steam_app_2357570`); please send a
 problem report with the id your desktop shows (for example `niri msg
