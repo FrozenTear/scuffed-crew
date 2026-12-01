@@ -17,7 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## 0.7.0-alpha.1
 
-0.7.0-alpha.1 is a test build of the tracker and desktop app for Overwatch. With Read my rank after Comp games on, Competitive games now show the queue they were played in. In the default top tabs layout, the Games and Heroes tabs show more of what the tracker reads, and leaving Settings with typed changes not saved asks you first.
+0.7.0-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-01. With Read my rank after Comp games on, Competitive games now show the queue they were played in, and Settings can capture the Overwatch window instead of a whole monitor. In the default top tabs layout, the Games and Heroes tabs show more of what the tracker reads, and leaving Settings with typed changes not saved asks you first.
 
 ### Highlights
 
@@ -30,7 +30,7 @@ A 0.6.1 install is offered this build only when Get alpha updates is on in Setti
 
 Every change in this build:
 
-- Settings can capture the Overwatch window instead of a whole monitor. In window mode, reading does not pause when another window has focus (#791).
+- Settings can capture the Overwatch window instead of a whole monitor. In window mode, reading from the picked window does not pause when another window has focus. If capture falls back to a full-screen grab, that grab pauses while another window has focus, the same as a screen share (#791).
 - Settings no longer shows the tracker process id next to the tracker status, in the default top tabs layout or the classic sidebar. In the default top tabs layout it is under Troubleshooting, only while the tracker is running, and the line says it is only needed if someone helping you asks for it. The classic sidebar has no Troubleshooting section, so the id is no longer shown there. In the default top tabs layout, Share stat pictures and Report pictures stay visible but cannot be turned on, because this build does not read them yet. If one is already on, its switch still turns it off (#986).
 - In the default top tabs layout, on Overview and Seasons, the change over your last games names what it is compared with (all time or the season's name), Needs a look says "Nothing to check yet." until a game has finished, and the season dates note says the dates come from the website. The setup guide's Skip button now says Skip setup (#981).
 - In the default top tabs layout, Needs a look on Overview and Seasons counts each game once, under one reason, so the parts add up to the total and both tabs show the same number of games missing only a map (#985).
