@@ -1086,4 +1086,69 @@ mod tests {
         // A 1100 px window (24 px gutters) has the rail, 1099 px does not.
         assert!(tab_bits::has_rail(1052.0) && !tab_bits::has_rail(1051.0));
     }
+
+    /// The sort segment wraps under the heading only when the pair does
+    /// not fit. A fixed break at 752 px of content (an 800 px window)
+    /// would still be one row at the width just under the pair, and a
+    /// row that never wraps would still be one row at 400.
+    #[test]
+    fn the_sort_segment_wraps_only_when_the_heading_does_not_fit() {
+        let long = "Season 12: Midsummer";
+        let pair = pair_width(long, 31, 857);
+        assert!(
+            pair > 752.0,
+            "the long heading must be wider than the old 800 px break, was {pair}"
+        );
+        let just_under = pair - 1.0;
+        assert!(just_under > 752.0);
+        assert!(
+            segment_below(long, 31, 857, 400.0),
+            "narrow: the segment wraps"
+        );
+        assert!(
+            segment_below(long, 31, 857, just_under),
+            "just under the pair ({just_under}): wraps, past the old 752 px break"
+        );
+        assert!(
+            !segment_below(long, 31, 857, pair + 32.0),
+            "wide: the segment stays on the heading's line"
+        );
+    }
+
+    fn pair_width(scope: &str, maps: usize, games: usize) -> f32 {
+        let (label, seg) = sort_children(scope, maps, games, 10_000.0);
+        assert!(
+            (seg.y - label.y).abs() < 8.0,
+            "the pair fits at 10000 px (label {} seg {})",
+            label.y,
+            seg.y
+        );
+        seg.x + seg.width - label.x
+    }
+
+    fn segment_below(scope: &str, maps: usize, games: usize, width: f32) -> bool {
+        let (label, seg) = sort_children(scope, maps, games, width);
+        seg.y > label.y + 8.0
+    }
+
+    fn sort_children(
+        scope: &str,
+        maps: usize,
+        games: usize,
+        width: f32,
+    ) -> (iced::Rectangle, iced::Rectangle) {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::widget::Tree;
+        let renderer = crate::chrome::headless();
+        let mut element = sort_line(scope, maps, games, MapsUi::default());
+        let mut tree = Tree::new(&element);
+        let node = element.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(iced::Size::ZERO, iced::Size::new(width, 4000.0)),
+        );
+        let kids = node.children();
+        assert_eq!(kids.len(), 2, "heading and segment, at {width}");
+        (kids[0].bounds(), kids[1].bounds())
+    }
 }

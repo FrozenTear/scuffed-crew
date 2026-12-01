@@ -7,6 +7,12 @@ use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
 
 use crate::model::{Game, Outcome, game_card_in_progress};
 
+/// A one-mark strip is a stray dot. Overview (settled games) and Games
+/// (ticks) both show the strip from two marks.
+pub fn shows_form_strip(marks: usize) -> bool {
+    marks >= 2
+}
+
 /// One form-strip tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tick {
@@ -177,6 +183,13 @@ mod tests {
     use super::*;
     use crate::games_rows::tests::{game, timed, utc};
     use chrono::TimeDelta;
+
+    #[test]
+    fn the_form_strip_starts_at_two_marks() {
+        assert!(!shows_form_strip(0));
+        assert!(!shows_form_strip(1));
+        assert!(shows_form_strip(2));
+    }
 
     #[test]
     fn duration_labels() {

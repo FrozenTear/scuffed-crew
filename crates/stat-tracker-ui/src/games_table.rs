@@ -502,7 +502,7 @@ fn controls(app: &TrackerApp, state: TabState) -> Element<'static, Message> {
 fn session_header(head: games_rows::SessionHead, ticks: Vec<Tick>) -> Element<'static, Message> {
     // A one-tick strip is a stray dot, the same rule as Overview.
     let mut line = row![text(head.title).size(15).font(FONT_EXTRABOLD).color(TEXT)];
-    if ticks.len() >= 2 {
+    if crate::games_sessions::shows_form_strip(ticks.len()) {
         line = line.push(form_strip(&ticks));
     }
     line.push(space().width(Fill))

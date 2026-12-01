@@ -149,9 +149,9 @@ fn session_card(
 }
 
 /// A one-mark strip reads as a stray dot after the record. Show it from
-/// two games.
+/// two games. Same predicate as the Games header.
 fn shows_session_form(games: usize) -> bool {
-    games >= 2
+    crate::games_sessions::shows_form_strip(games)
 }
 
 /// "4-1", draws as "3-3-1", then "· 1 undecided" (no rate).
@@ -521,6 +521,53 @@ mod tests {
         assert!(!shows_session_form(0));
         assert!(!shows_session_form(1));
         assert!(shows_session_form(2));
+        let renderer = crate::chrome::headless();
+        assert_eq!(
+            spark_bars(&renderer, session_of(1)),
+            0,
+            "one game, no strip"
+        );
+        assert!(
+            spark_bars(&renderer, session_of(2)) >= 2,
+            "two games still draw the strip"
+        );
+    }
+
+    /// Win bars are 3 by 8. A card that hides the strip has none.
+    fn spark_bars(renderer: &iced::Renderer, card: Element<'_, Message>) -> usize {
+        fn walk(node: &iced::advanced::layout::Node) -> usize {
+            let b = node.bounds();
+            let hit = (b.width - 3.0).abs() < 0.1 && (b.height - 8.0).abs() < 0.1;
+            usize::from(hit) + node.children().iter().map(walk).sum::<usize>()
+        }
+        let mut card = card;
+        let mut tree = iced::advanced::widget::Tree::new(&card);
+        let node = card.as_widget_mut().layout(
+            &mut tree,
+            renderer,
+            &iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(800.0, 2000.0)),
+        );
+        walk(&node)
+    }
+
+    fn session_of(n: usize) -> Element<'static, Message> {
+        let start = chrono::DateTime::parse_from_rfc3339("2026-10-19T14:40:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let games: Vec<Game> = (0..n)
+            .map(|i| {
+                let mut g =
+                    crate::games_rows::tests::game(Outcome::Win, "2026-10-19T14:40:00Z", &[]);
+                g.played_at = start + chrono::TimeDelta::minutes(10 * i as i64);
+                g.session_id = format!("sitting-{i}");
+                g
+            })
+            .collect();
+        let refs: Vec<&Game> = games.iter().collect();
+        let group =
+            crate::aggregate::group_by_session_gap(&refs, chrono::TimeDelta::hours(3)).remove(0);
+        assert_eq!(group.games.len(), n);
+        session_card(&group, start, None)
     }
 
     #[test]
