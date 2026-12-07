@@ -6,7 +6,7 @@
 >   still pins `docker.io/surrealdb/surrealdb:v3.2.3`, and the `surrealdb`
 >   crate stays on 3.2.x.
 > - PR1 (crate 4 plus the image pin) and the live conversion window each
->   need Robert's separate go (R3 and R5 below).
+>   need FrozenTear's separate go (R3 and R5 below).
 > - Nothing in this file runs on the live host without the matching go.
 
 Route A2: stop the database, cold copy the RocksDB directory, convert the
@@ -27,10 +27,10 @@ The 4.0 server image is written as `"${NEW_IMAGE}:v4.0.2"` in this file, with
 | --- | --- |
 | Scuffed API | Contabo, the live database, disk and version checks, restic health, the rehearsal host, deploys, running the window, and whether the relay profile is in production |
 | SurrealDB bot | Draft HOLD-MERGE PRs, reviews, and this plan. No merge, tag, deploy, CI edit, or live data write |
-| Chief of Staff | Coordination, and bringing decisions to Robert |
-| Robert | Every merge, the Phase A production deploy, the live window and conversion, any copy of production data off the host, and any delete of rollback copies |
+| Chief of Staff | Coordination, and bringing decisions to FrozenTear |
+| FrozenTear | Every merge, the Phase A production deploy, the live window and conversion, any copy of production data off the host, and any delete of rollback copies |
 
-## Go points (Robert, in order)
+## Go points (FrozenTear, in order)
 
 - **R1:** route A2 vs B vs wait, and confirmation that 0.6 first boot is
   done in production.
@@ -39,9 +39,9 @@ The 4.0 server image is written as `"${NEW_IMAGE}:v4.0.2"` in this file, with
 - **R4:** Phase A production deploy of the crate-4 app against the
   still-3.2.3 server.
 - **R5:** the live conversion window.
-- **R6:** delete of `scuffed-3x.db`, the pre-upgrade tarball/export, and/or
-  the v3.2.3 image, only after the retention period (see
-  [Rollback](#rollback)).
+- **R6:** delete of `scuffed-3x.db`, `scuffed.db/_rocksdb_backup/`, the
+  pre-upgrade tarball/export, and/or the v3.2.3 image, only after the
+  retention period (see [Rollback](#rollback)).
 
 Nothing below starts on the live host without the matching go.
 
@@ -58,6 +58,30 @@ the author of this file.
   there is plenty of room, also for the export and the tarball.
 - 0.6 first boot is done.
 - `plays_on` has 0 duplicates.
+
+Also reported by Scuffed API on 2026-12-07. The commands below depend on
+these:
+
+- Access: `ssh contabo-dev` (user `ts6dev`), then `sudo -i`. The containers
+  are rootful; as `ts6dev`, `podman ps` shows none of them.
+- The database container is `scuffed-crew-surrealdb-1` (hyphen). The app
+  container is `scuffed-crew_site-server_1` (underscore).
+- The database runs `/surreal start rocksdb:/data/scuffed.db` on the volume
+  `scuffed-crew_surrealdb-data`.
+- podman-compose 1.5 on the host needs
+  `COMPOSE_FILE=compose.yml:/root/scuffed-crew-overrides/env-fix.yml` for
+  every compose, `update.sh` and `relay-up.sh` call.
+- `surreal export` over http fails on 3.2.3 ("Method not allowed"), and ws
+  is not supported for export. The working export is a curl POST to the
+  server's `/export` from inside the site-server container, with the
+  credentials passed through `curl -K -`. See
+  [Phase B step 2](#d-phase-b-the-conversion-window).
+- `surreal is-ready --endpoint http://127.0.0.1:8000` fails on 3.2.3.
+- Backups on the host live in `/root/scuffed-crew-backups/`.
+- Twin rule: recreate only `surrealdb`, and only with `--no-deps`. Anything
+  else can start a hyphen/underscore twin on the same volume.
+- `update.sh` keeps the running Surreal container and stops or removes stray
+  project Surreal containers (twins).
 
 Re-run the B1 commands and the `du`/`df` checks at the start of the window.
 The numbers above are a snapshot.
@@ -126,8 +150,14 @@ Needs R4. After PR1 is on `main`, deploy the crate-4 app while the database
 stays on 3.2.3. If the relay is in production, rebuild it with
 `./scripts/relay-up.sh` too.
 
+Every compose, `update.sh` and `relay-up.sh` call on Contabo needs the
+`COMPOSE_FILE` override (see [Verified facts](#verified-facts)). Access as in
+the Phase B preamble.
+
 ```bash
+export COMPOSE_FILE=compose.yml:/root/scuffed-crew-overrides/env-fix.yml
 SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1 ./scripts/update.sh
+./scripts/relay-up.sh                     # only if the relay is in production
 ```
 
 Crate 4 talks to 3.x and 4.x servers. Crate 3 refuses a 4.x server. That is
@@ -149,31 +179,81 @@ Needs R5. Start only when Phase A is stable, the rehearsal is signed off
 with measured timings, and the [backup checklist](#backup-before-upgrade-checklist)
 is done.
 
+Access: `ssh contabo-dev` (user `ts6dev`), then `sudo -i`, then `cd` to the
+real checkout path. Every command in this file runs as root in that
+checkout.
+
+Every compose, `update.sh` and `relay-up.sh` call on Contabo needs
+`COMPOSE_FILE=compose.yml:/root/scuffed-crew-overrides/env-fix.yml`. The
+preamble exports it for the whole shell.
+
 Set the names first (based on the Phase B preamble in `docs/deploy.md`, plus
 the volume mountpoint and the new image):
 
 ```bash
-cd /path/to/scuffed-crew
+cd /path/to/scuffed-crew             # the real checkout path on the host
+export COMPOSE_FILE=compose.yml:/root/scuffed-crew-overrides/env-fix.yml
 podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep -E 'surrealdb|site-server|strfry'
-DB=scuffed-crew-surrealdb-1          # the one Up database container
-APP=scuffed-crew-site-server-1
+DB=scuffed-crew-surrealdb-1          # hyphen; the one Up database container
+APP=scuffed-crew_site-server_1       # underscore (podman-compose 1.5)
+podman ps -a --format '{{.Names}}' | grep -E '^scuffed-crew[-_]site-server([-_][0-9]+)?$'
+                                     # as update.sh finds it: must print exactly $APP; stop if empty
 RELAY=                               # strfry container name, if deployed
-VOL=$(podman volume ls --format '{{.Name}}' | grep 'surrealdb-data$' | head -1)
+VOL=scuffed-crew_surrealdb-data
+podman inspect "$DB" --format '{{range .Mounts}}{{.Name}} {{end}}'   # must list $VOL; stop if not
 MP=$(podman volume inspect "$VOL" --format '{{.Mountpoint}}')
+BK=/root/scuffed-crew-backups
 NEW_IMAGE=docker.io/surrealdb/surrealdb
 set -a; . data/secrets.env; set +a
-du -sh "$MP/scuffed.db"; df -h "$MP" /root
+du -sh "$MP/scuffed.db"; df -h "$MP" "$BK"
 ```
 
 1. **Record and pause.** Record IDs and versions (B1, saves
    `/root/scuffed-surrealdb-old-image.txt`). Pause the backup timer (B2).
 2. **Back up.** The [checklist](#backup-before-upgrade-checklist), including
-   per-table counts from the running 3.2.3.
-3. **Stop** `site-server`, then the relay if deployed, then the database.
-   The old database container can stay until GO.
+   per-table counts from the running 3.2.3. The logical export does **not**
+   use `surreal export` (it fails on 3.2.3, see
+   [Verified facts](#verified-facts)). Run curl inside `$APP` against the
+   compose service name, with the credentials on curl's stdin (`-K -`), never
+   on a command line. The flags follow `backup_surreal_export` in
+   `scripts/update.sh`:
+
+   ```bash
+   EXPORT="$BK/scuffed-pre-upgrade-$(date +%F).surql"
+   pw="${SURREALDB_PASSWORD//\\/\\\\}"; pw="${pw//\"/\\\"}"
+   http=$(printf 'user = "%s:%s"\n' "${SURREALDB_USER:-root}" "$pw" \
+     | podman exec -i "$APP" curl -sS -f -K - -X POST --max-time 600 \
+         -H "surreal-ns: ${SURREALDB_NS:-scuffed_crew}" \
+         -H "surreal-db: ${SURREALDB_DB:-main}" \
+         -H 'Accept: application/octet-stream' \
+         -w '%{http_code}' -o /tmp/pre-upgrade.surql http://surrealdb:8000/export)
+   echo "exit=$? http=$http"                 # must be exit=0 and a 2xx status
+   unset pw
+   podman cp "$APP":/tmp/pre-upgrade.surql "$EXPORT"
+   podman exec "$APP" rm -f /tmp/pre-upgrade.surql
+   chmod 600 "$EXPORT"; ls -lh "$EXPORT"     # non-empty
+   grep -a -m1 -v '^[[:space:]]*$' "$EXPORT"   # first line starts with --, OPTION or DEFINE
+   grep -a -qE '^(OPTION IMPORT|DEFINE |INSERT )' "$EXPORT" && echo surql-ok
+   ```
+
+   Reject the export if the exit code is not 0, the status is not 2xx, the
+   file is empty, or it is not SurrealQL (an HTML or JSON error body). Delete
+   it and stop; do not start the window without a good export. Then copy it
+   off the host.
+
+3. **Stop** `site-server` first and check that no site-server container is
+   left. The old database container can stay until GO/NO-GO 1.
 
    ```bash
    podman stop "$APP"; podman rm "$APP"
+   podman ps -a --format '{{.Names}}' | grep -E '^scuffed-crew[-_]site-server([-_][0-9]+)?$'   # must print nothing
+   ```
+
+   If that prints a name, stop here and remove that container first
+   (podman-compose may have made it depend on `$DB`). Only when it prints
+   nothing, stop the relay if deployed, then the database:
+
+   ```bash
    [ -n "$RELAY" ] && podman stop "$RELAY"
    podman stop "$DB"
    ```
@@ -181,8 +261,8 @@ du -sh "$MP/scuffed.db"; df -h "$MP" /root
 4. **Optional, recommended: cold tarball.**
 
    ```bash
-   podman volume export "$VOL" -o /root/scuffed-surrealdb-pre-upgrade-$(date +%F).tar
-   tar tf /root/scuffed-surrealdb-pre-upgrade-*.tar | head   # scuffed.db/...
+   podman volume export "$VOL" -o "$BK/scuffed-surrealdb-pre-upgrade-$(date +%F).tar"
+   tar tf "$BK"/scuffed-surrealdb-pre-upgrade-*.tar | head   # scuffed.db/...
    ```
 
 5. **Copy, then convert the copy.** One-off container: no health check, no
@@ -191,31 +271,56 @@ du -sh "$MP/scuffed.db"; df -h "$MP" /root
 
    ```bash
    cp -a "$MP/scuffed.db" "$MP/scuffed-skv.db"
+   SURREAL_PASS="$SURREALDB_PASSWORD" \
    podman run -d --name scuffed-surreal4-upgrade --network none -u 0:0 \
      -v "${VOL}:/data" \
-     -e SURREAL_USER="${SURREALDB_USER:-root}" -e SURREAL_PASS="$SURREALDB_PASSWORD" \
+     -e SURREAL_USER="${SURREALDB_USER:-root}" -e SURREAL_PASS \
      -e SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X=true \
      "${NEW_IMAGE}:v4.0.2" \
      start --bind 127.0.0.1:8000 surrealkv:/data/scuffed-skv.db
    ```
 
+   `-e SURREAL_PASS` with no value makes podman take the value from its own
+   environment, so the password is not on the host command line.
+
    The server does not answer until the conversion is finished. If it stops
    half-way, the next flagged start resumes or starts over without losing
    data.
+
+   The conversion runs in place on `scuffed-skv.db` and keeps the original
+   RocksDB files in `scuffed-skv.db/_rocksdb_backup/`.
 
 6. **Watch and verify.**
 
    ```bash
    podman logs -f scuffed-surreal4-upgrade
+   podman exec scuffed-surreal4-upgrade /surreal version     # 4.0.2
    podman exec scuffed-surreal4-upgrade /surreal is-ready --endpoint http://127.0.0.1:8000
+   echo "is-ready exit=$?"                   # confirm on rehearsal
    ```
+
+   **Confirm on rehearsal:** `is-ready` over http fails on 3.2.3 and is
+   untested on 4.0.2. Do not treat it as the only signal. The fallback is the
+   server's started line in `podman logs`, `/surreal version`, and one
+   authenticated count using the method proven on the rehearsal host (write
+   that method here after the rehearsal).
 
    Recount the tables with `/surreal sql` inside the container and compare
    with step 2.
 
    **GO / NO-GO 1 (data):** counts and users match, no errors in the log.
    On NO-GO: stop and remove the one-off, delete `scuffed-skv.db`, start
-   3.2.3 on the untouched `scuffed.db`, resume the app.
+   3.2.3 on the untouched `scuffed.db`, and resume the app. `compose.yml`
+   names v4.0.2 by now, so `update.sh` needs the mismatch flag:
+
+   ```bash
+   podman stop scuffed-surreal4-upgrade; podman rm scuffed-surreal4-upgrade
+   [ -n "$MP" ] && rm -rf "$MP/scuffed-skv.db"
+   podman start "$DB"                        # the old 3.2.3 container, untouched scuffed.db
+   SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1 ./scripts/update.sh   # COMPOSE_FILE exported above
+   [ -n "$RELAY" ] && podman start "$RELAY"  # or ./scripts/relay-up.sh
+   systemctl start scuffed-backup.timer
+   ```
 
 7. **Swap.** Stop the one-off. With every database container stopped:
 
@@ -224,16 +329,28 @@ du -sh "$MP/scuffed.db"; df -h "$MP" /root
    cd "$MP" && mv scuffed.db scuffed-3x.db && mv scuffed-skv.db scuffed.db; cd -
    ```
 
+   After the swap, `scuffed.db/_rocksdb_backup/` is a second 3.x copy left by
+   the conversion. It is **not** the rollback path (`scuffed-3x.db` is).
+   Never point a 3.x server at it. Delete it only under R6.
+
 8. **Start 4.0.2 from compose.** Remove the old database container (never
    the volume). Compose now names v4.0.2 and `surrealkv:/data/scuffed.db`,
    with no opt-in flag.
 
    ```bash
    podman rm "$DB"
-   podman compose --env-file data/secrets.env up -d --no-deps surrealdb
+   podman compose --env-file data/secrets.env up -d --no-deps surrealdb   # COMPOSE_FILE exported
    DB=<the new name from podman ps>
    podman exec "$DB" /surreal version        # 4.0.2
-   podman exec "$DB" /surreal is-ready --endpoint http://127.0.0.1:8000 && echo ready
+   podman logs --tail 50 "$DB"               # the server's started line, no errors
+   podman exec "$DB" /surreal is-ready --endpoint http://127.0.0.1:8000
+   echo "is-ready exit=$?"                   # confirm on rehearsal, see step 6
+   ```
+
+   Do not go on until the version, the log and one authenticated count (the
+   step 6 fallback) are good. Then:
+
+   ```bash
    ./scripts/update.sh                       # images match now; no mismatch flag
    [ -n "$RELAY" ] && podman restart "$RELAY"   # or ./scripts/relay-up.sh
    ```
@@ -253,9 +370,14 @@ du -sh "$MP/scuffed.db"; df -h "$MP" /root
 
    ```bash
    set -a; . /etc/scuffed-crew/backup.env; set +a
-   ./scripts/backup.sh                       # first 4.0 snapshot and export
+   ./scripts/backup.sh                       # first 4.0 snapshot and export; confirm on rehearsal
    systemctl start scuffed-backup.timer
    ```
+
+   **Confirm on rehearsal** that `backup.sh` completes against 4.0.2. Its
+   export step uses `surreal export` over http, which fails on 3.2.3. If it
+   fails, take the export as in Phase B step 2 and fix `backup.sh` in a
+   separate change.
 
 3. Keep every rollback artifact for 14 days (see [Rollback](#rollback)).
 
@@ -334,8 +456,9 @@ One way to run them, one `surreal sql` call per statement (confirm the exact
 CLI form on the rehearsal host first):
 
 ```bash
+export SURREAL_PASS="$SURREALDB_PASSWORD"   # podman exec -e SURREAL_PASS reads it from here
 while read -r IDX TBL; do
-  echo "REBUILD INDEX ${IDX} ON ${TBL};" | podman exec -i -e SURREAL_PASS="$SURREALDB_PASSWORD" "$DB" \
+  echo "REBUILD INDEX ${IDX} ON ${TBL};" | podman exec -i -e SURREAL_PASS "$DB" \
     /surreal sql --endpoint http://127.0.0.1:8000 --username "${SURREALDB_USER:-root}" \
     --namespace "${SURREALDB_NS:-scuffed_crew}" --database "${SURREALDB_DB:-main}" \
     || { echo "FAILED: ${IDX}"; break; }
@@ -362,6 +485,7 @@ device_link_expires_idx device_link
 stat_report_member_created_idx stat_report
 stat_report_expires_idx stat_report
 EOF
+unset SURREAL_PASS
 ```
 
 Tracker local stores on players' machines have their own rebuild marker,
@@ -379,27 +503,40 @@ is why A2 converts a copy.
 ### Keep these for at least 14 days of stable 4.0.2
 
 - `scuffed-3x.db` (the untouched cold 3.x directory, same volume), and the
-  volume tarball under `/root` if taken.
+  volume tarball under `/root/scuffed-crew-backups/` if taken.
+- `scuffed.db/_rocksdb_backup/` (the conversion's own copy of the 3.x files).
+  It is not the rollback path; never start 3.x on it.
 - The v3.2.3 image and `/root/scuffed-surrealdb-old-image.txt`. Do not run
   `podman image prune`.
 - The previous `site-server` image (`update.sh`'s `:rollback` tag, or the
   sha from `/api/health`). Crate 4 also talks to 3.x, so the Phase A image
   can serve after a data rollback, but keep the pre-Phase-A image too in
   case the crate-4 app itself is at fault.
-- The pre-upgrade logical export (`/root/scuffed-pre-upgrade-*.surql`) and
-  the restic snapshot from just before the window, off-host.
+- The pre-upgrade logical export
+  (`/root/scuffed-crew-backups/scuffed-pre-upgrade-*.surql`) and the restic
+  snapshot from just before the window, off-host.
 - The `data/secrets.env` copies needed for restore (`ENCRYPTION_KEY`,
   database passwords).
 
 This is longer than the "at least a week" in B8. **Any delete** of
-`scuffed-3x.db`, the pre-upgrade tarball or export, or the v3.2.3 image
-needs Robert's explicit yes (R6), and only after the 14 days.
+`scuffed-3x.db`, `scuffed.db/_rocksdb_backup/`, the pre-upgrade tarball or
+export, or the v3.2.3 image needs FrozenTear's explicit yes (R6), and only after the 14 days.
 
 ### Roll back while `scuffed-3x.db` exists
 
 **All writes made after the switch to 4.0 are lost.** They cannot be
 replayed into 3.2.3: the 4.0 format does not open on 3.x, and a 4.0 export
 is not a supported path back to 3.x.
+
+In a new shell, re-run the [Phase B preamble](#d-phase-b-the-conversion-window)
+and set `DB` to the running 4.0.2 container first (step 8 renamed it). The
+steps below use `$APP`, `$DB`, `$MP` and `$RELAY` from it, and need the
+`COMPOSE_FILE` override:
+
+```bash
+export COMPOSE_FILE=compose.yml:/root/scuffed-crew-overrides/env-fix.yml
+DB=<the running 4.0.2 container from podman ps>
+```
 
 1. Stop `site-server`, the relay if deployed, and the database.
 
@@ -425,17 +562,24 @@ is not a supported path back to 3.x.
    grep -nE 'image:|command:' compose.yml | head -4
    ```
 
+   This leaves the checkout dirty. `update.sh` runs `git pull --ff-only`
+   first, and a later pull that touches `compose.yml` stops it. A reset would
+   quietly bring v4.0.2 back (the surreal guard then refuses). So keep the
+   `sed` as the immediate rollback, then land a revert of the PR1 image pin
+   on `main` before a later `update.sh` pull. Once that revert is on `main`,
+   drop the local edit (`git checkout -- compose.yml`) and pull.
+
 4. Start it and check the version:
 
    ```bash
-   podman compose --env-file data/secrets.env up -d --no-deps surrealdb
+   podman compose --env-file data/secrets.env up -d --no-deps surrealdb   # COMPOSE_FILE exported
    podman exec <new surreal name> /surreal version   # 3.2.3
    ```
 
 5. Start the app and the rest:
 
    ```bash
-   ./scripts/update.sh                       # compose and the running DB match again
+   ./scripts/update.sh                       # compose and the running DB match again; COMPOSE_FILE exported
    [ -n "$RELAY" ] && podman restart "$RELAY"
    systemctl start scuffed-backup.timer
    ```
@@ -459,9 +603,20 @@ rehearsal copy.
    does not run mid-conversion.
 3. `set -a; . /etc/scuffed-crew/backup.env; set +a; ./scripts/backup.sh`,
    then `restic snapshots --tag scuffed-crew` and a `restic check`.
-4. Logical export to `/root` (not only restic), as in B3, plus a second copy
-   off the host. Confirm the file is non-empty SurrealQL, not an HTML or
-   JSON error page.
+   **Confirm on rehearsal:** with the database port unpublished, `backup.sh`
+   exports with `surreal export` over http, which fails on 3.2.3 ("Method
+   not allowed"). It then stops before restic (`set -euo pipefail`). If it
+   does, take the export in item 4 first, then a restic snapshot that
+   includes it (for example
+   `restic backup --tag scuffed-crew --tag pre-upgrade /root/scuffed-crew-backups`),
+   and record the command proven on the rehearsal host here.
+4. Logical export to `/root/scuffed-crew-backups/` (not only restic), plus a
+   second copy off the host. Not `surreal export` and not B3's CLI export:
+   use the curl POST to `http://surrealdb:8000/export` from inside the
+   site-server container, credentials through `curl -K -`, exactly as in
+   [Phase B step 2](#d-phase-b-the-conversion-window). Reject a non-2xx
+   answer, an empty file, or a file that is not SurrealQL (an HTML or JSON
+   error page).
 5. Optional cold `podman volume export` of `surrealdb-data` with the
    database stopped (consistent). Never `podman volume rm`.
 6. Record per-table counts and `INFO FOR ROOT; INFO FOR NS; INFO FOR DB;`.
@@ -470,7 +625,8 @@ rehearsal copy.
    `site_settings` count is 1. Save `/root/scuffed-surrealdb-old-image.txt`.
 7. Before downtime, pull the new image and record the digest:
    `podman pull "${NEW_IMAGE}:v4.0.2"`.
-8. After GO: the first 4.0 `./scripts/backup.sh`, then resume the timer.
+8. After GO: the first 4.0 `./scripts/backup.sh` (confirm on rehearsal, see
+   [After GO](#e-after-go)), then resume the timer.
 
 A restore drill of the latest 3.2.3 export into a scratch v3.2.3 store
 should already have passed on the rehearsal host before R5.
@@ -494,7 +650,7 @@ should already have passed on the rehearsal host before R5.
    points at this server; `mem://` tests are not a substitute.
 5. **Rehearsal host** with a recent production copy. Write the measured
    timings into this runbook. Rehearse the rollback once (swap back, start
-   v3.2.3, app serves). Copying production data off Contabo needs Robert's
+   v3.2.3, app serves). Copying production data off Contabo needs FrozenTear's
    go.
 6. **Live**, only after R5 and a signed-off rehearsal.
 
