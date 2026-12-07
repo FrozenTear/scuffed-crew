@@ -187,13 +187,13 @@ fn map_homoglyph(c: char) -> char {
 
 /// True when `err` is the unique-index rejection for [`DISPLAY_NAME_KEY_INDEX`].
 ///
-/// SurrealDB v3 reports that as `IndexExists` / "already contains", and the
-/// message names the index. Matching only "already contains" would also catch
-/// `member_user_idx` and `member_nostr_pubkey_idx`.
+/// SurrealDB reports that as "Database index `member_display_name_key_idx`
+/// already contains ..." (3.2 and 4.0). The check is anchored on that whole
+/// phrase: matching only "already contains" would also catch
+/// `member_user_idx` and `member_nostr_pubkey_idx`, and the index name plus
+/// "unique" would report 4.x's `IndexBuildFailed` as "name taken".
 pub(crate) fn is_display_name_key_conflict(err: &surrealdb::Error) -> bool {
-    let msg = err.to_string().to_ascii_lowercase();
-    msg.contains(DISPLAY_NAME_KEY_INDEX)
-        && (msg.contains("already") || msg.contains("unique") || msg.contains("indexexist"))
+    crate::errors::is_unique_conflict_on(err, DISPLAY_NAME_KEY_INDEX)
 }
 
 pub(crate) fn map_display_name_key_conflict(err: surrealdb::Error) -> DbError {

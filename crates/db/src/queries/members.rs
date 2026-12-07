@@ -95,16 +95,22 @@ pub async fn ensure_bootstrap_lock_sentinel(client: &Surreal<Any>) -> DbResult<(
         .await
     {
         Ok(created) => created,
-        Err(e) => {
-            let msg = e.to_string().to_ascii_lowercase();
-            if msg.contains("already") || msg.contains("unique") || msg.contains("exists") {
-                None
-            } else {
-                return Err(e.into());
-            }
-        }
+        Err(e) if is_bootstrap_lock_taken(&e) => None,
+        Err(e) => return Err(e.into()),
     };
     Ok(())
+}
+
+/// UNIQUE index on `bootstrap_lock.slot`.
+pub(crate) const BOOTSTRAP_LOCK_SLOT_INDEX: &str = "bootstrap_lock_slot_idx";
+
+/// True when a sentinel CREATE lost to another migrator: the record
+/// `bootstrap_lock:setup` already exists (typed `AlreadyExists` record, or its
+/// text), or [`BOOTSTRAP_LOCK_SLOT_INDEX`] already holds the slot. A bare
+/// "exists" would also swallow 4.x's "The table 'x' does not exist".
+pub(crate) fn is_bootstrap_lock_taken(e: &surrealdb::Error) -> bool {
+    crate::errors::is_record_exists_in(e, "bootstrap_lock")
+        || crate::errors::is_unique_conflict_on(e, BOOTSTRAP_LOCK_SLOT_INDEX)
 }
 
 fn parse_role(s: &str) -> OrgRole {
@@ -628,7 +634,8 @@ impl Database {
         with_timeout(async {
             let q = format!(
                 "SELECT {MEMBER_SAFE_COLS} FROM member \
-                 WHERE is_active = true AND nostr_pubkey != NONE LIMIT 2000"
+                 WHERE is_active = true AND nostr_pubkey != NONE \
+                 ORDER BY display_name ASC, id ASC LIMIT 2000"
             );
             let mut result = self.client.query(&q).await?;
             let members: Vec<DbMember> = result.take(0)?;

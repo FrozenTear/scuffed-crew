@@ -5,6 +5,7 @@
 
 mod client;
 mod display_name;
+mod errors;
 pub mod migrations;
 pub mod queries;
 pub mod rewrap;
@@ -67,6 +68,24 @@ pub enum DbError {
 pub type DbResult<T> = Result<T, DbError>;
 
 const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Stack size for every Tokio worker thread that may run the SurrealDB engine
+/// or SDK: 10 MiB. SurrealDB 4.x recurses on the native stack (it dropped
+/// `reblessive`), and its docs ask embedding programs for
+/// `thread_stack_size(10 * 1024 * 1024)`; the official server image uses the
+/// same default. `#[tokio::main]` cannot set it, so binaries build their
+/// runtime with [`tokio_runtime`]. Tests get the same size from
+/// `RUST_MIN_STACK` in `.cargo/config.toml`.
+pub const RUNTIME_THREAD_STACK_SIZE: usize = 10 * 1024 * 1024;
+
+/// The multi-thread runtime `#[tokio::main]` would build (default worker
+/// count, all drivers on), with [`RUNTIME_THREAD_STACK_SIZE`] stacks.
+pub fn tokio_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(RUNTIME_THREAD_STACK_SIZE)
+        .build()
+}
 
 /// Extract a string from a `RecordIdKey` enum (SurrealDB v3).
 pub(crate) fn record_id_key_to_string(key: surrealdb_types::RecordIdKey) -> String {

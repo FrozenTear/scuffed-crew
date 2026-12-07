@@ -7,6 +7,7 @@ use surrealdb::Surreal;
 use surrealdb_types::RecordId;
 use surrealdb_types::SurrealValue;
 
+use crate::errors;
 use crate::types::{NamedRosterEntry, RosterEntry, TeamRole};
 use crate::{with_timeout, Database, DbResult};
 
@@ -133,35 +134,39 @@ pub(crate) const PLAYS_ON_PAIR_INDEX: &str = "plays_on_member_team_idx";
 const ADD_ATTEMPTS: u32 = 2;
 
 /// True when `err` is the unique-index rejection for [`PLAYS_ON_PAIR_INDEX`],
-/// a `RecordExists` on a `plays_on` key (two adds relating the same
+/// a record-exists on a `plays_on` key (two adds relating the same
 /// [`pair_edge_key`]), or a transaction conflict from two adds writing the
-/// same pair at once. SurrealDB v3 reports the index case as `IndexExists` /
-/// "already contains", the record case as "Database record `plays_on:..`
-/// already exists", and a commit race on the shared key as a retryable
-/// "Transaction conflict: Write conflict".
+/// same pair at once.
+///
+/// Typed kinds first (`TransactionConflict`, `AlreadyExists` record on
+/// `plays_on`), then the anchored texts: "Database index
+/// `plays_on_member_team_idx` already contains", "Database record
+/// `plays_on:..` already exists", and the retryable "Transaction conflict".
+/// A bare "already contains" or the index name alone is not enough: 4.x's
+/// `IndexBuildFailed` names the index too, and is not a race.
 fn is_plays_on_pair_conflict(err: &surrealdb::Error) -> bool {
-    is_plays_on_pair_conflict_text(&err.to_string())
+    errors::is_txn_conflict(err)
+        || errors::is_record_exists_in(err, "plays_on")
+        || errors::is_unique_conflict_on(err, PLAYS_ON_PAIR_INDEX)
 }
 
-/// Text check behind [`is_plays_on_pair_conflict`], split out so the known
-/// SurrealDB 3.x messages can be tested without staging a real race.
+/// Text-only form of [`is_plays_on_pair_conflict`], for the known SurrealDB
+/// messages, tested without staging a real race.
+#[cfg(test)]
 fn is_plays_on_pair_conflict_text(text: &str) -> bool {
-    let msg = text.to_ascii_lowercase();
-    msg.contains(PLAYS_ON_PAIR_INDEX)
-        || msg.contains("already contains")
-        || msg.contains("indexexists")
-        || (msg.contains("database record `plays_on:") && msg.contains("already exists"))
-        || msg.contains("can be retried")
-        || msg.contains("write conflict")
+    errors::is_txn_conflict_text(text)
+        || errors::is_record_exists_text_in(text, "plays_on")
+        || errors::is_unique_conflict_text_on(text, PLAYS_ON_PAIR_INDEX)
 }
 
 /// The error to report from a failed BEGIN/COMMIT query, if any.
 ///
-/// SurrealDB 3.x rewrites every slot before the failing one to a generic
+/// SurrealDB rewrites every slot before the failing one to a generic
 /// "not executed due to a failed transaction", and puts a commit conflict
 /// only on the COMMIT row, so the first error (what `check()` returns) can
-/// hide the conflict. Prefer a pair conflict so [`ADD_ATTEMPTS`] still
-/// retries, then the first specific error, then the first error.
+/// hide the conflict. Prefer, in slot order: a pair conflict (typed conflict
+/// or the anchored pair texts) so [`ADD_ATTEMPTS`] still retries, then the
+/// first slot that is not a placeholder, then slot 0.
 fn pick_txn_error(errors: HashMap<usize, surrealdb::Error>) -> Option<surrealdb::Error> {
     if errors.is_empty() {
         return None;
@@ -174,19 +179,17 @@ fn pick_txn_error(errors: HashMap<usize, surrealdb::Error>) -> Option<surrealdb:
         .or_else(|| {
             errors
                 .iter()
-                .position(|(_, e)| !is_txn_not_executed_text(&e.to_string()))
+                .position(|(_, e)| !crate::errors::is_txn_placeholder(e))
         })
         .unwrap_or(0);
     Some(errors.swap_remove(pos).1)
 }
 
-/// True for the placeholder SurrealDB 3.x writes into the slots of a failed
-/// or cancelled transaction that did not cause the failure.
+/// Text-only placeholder check (see [`errors::is_txn_placeholder`], which
+/// also reads the typed `NotExecuted` / `Cancelled` kinds).
+#[cfg(test)]
 fn is_txn_not_executed_text(text: &str) -> bool {
-    let msg = text.to_ascii_lowercase();
-    msg.contains("not executed due to a failed transaction")
-        || msg.contains("not executed due to a cancelled transaction")
-        || msg.contains("cannot commit: the transaction was aborted")
+    errors::is_txn_placeholder_text(text)
 }
 
 /// State of [`PLAYS_ON_PAIR_INDEX`] as `INFO FOR TABLE plays_on` reports it.
@@ -433,8 +436,12 @@ pub(crate) async fn migrate_plays_on_pair_index(client: &Surreal<Any>) -> DbResu
 /// not have an active ban. `moderation_action.member_id` is the bare key, so
 /// compare it with `meta::id(in)` (same normalisation as `count_actionable_admins`).
 /// A suspension is not a ban: those members stay active and stay on the roster.
+///
+/// `$order` is the ORDER BY clause, required so every caller picks a stable
+/// order: SurrealDB returns rows without ORDER BY in no fixed order (4.x
+/// does so on `mem://` too).
 macro_rules! roster_select {
-    ($select:literal) => {
+    ($select:literal, $order:literal) => {
         concat!(
             $select,
             " AND is_active = true ",
@@ -444,7 +451,8 @@ macro_rules! roster_select {
             "WHERE is_active = true ",
             "AND action_type = 'ban' ",
             "AND (expires_at IS NONE OR expires_at > time::now()) ",
-            ")"
+            ") ",
+            $order
         )
     };
 }
@@ -580,7 +588,8 @@ impl Database {
                 .query(roster_select!(
                     r#"SELECT *, meta::id(id) as id, <string>in as in, <string>out as out
                        FROM plays_on
-                       WHERE out = $team_rid"#
+                       WHERE out = $team_rid"#,
+                    "ORDER BY joined_at ASC, id ASC"
                 ))
                 .bind(("team_rid", team_rid(team_id)))
                 .await?;
@@ -606,7 +615,8 @@ impl Database {
                     r#"SELECT <string>in AS member_id, team_role, joined_at,
                        in.display_name AS member_name, in.avatar_url AS avatar_url
                        FROM plays_on
-                       WHERE out = $team_rid"#
+                       WHERE out = $team_rid"#,
+                    "ORDER BY joined_at ASC, member_id ASC"
                 ))
                 .bind(("team_rid", team_rid(team_id)))
                 .await?;
@@ -632,7 +642,8 @@ impl Database {
             let mut result = self
                 .client
                 .query(roster_select!(
-                    "SELECT <string>in AS member_id, <string>out AS team_id FROM plays_on WHERE true"
+                    "SELECT <string>in AS member_id, <string>out AS team_id FROM plays_on WHERE true",
+                    "ORDER BY member_id ASC, team_id ASC"
                 ))
                 .await?;
             let rows: Vec<Pair> = result.take(0)?;
@@ -657,7 +668,8 @@ impl Database {
                 .query(
                     r#"SELECT *, meta::id(id) as id, <string>in as in, <string>out as out
                        FROM plays_on
-                       WHERE in = $member_rid AND is_active = true"#,
+                       WHERE in = $member_rid AND is_active = true
+                       ORDER BY joined_at ASC, id ASC"#,
                 )
                 .bind(("member_rid", member_rid(member_id)))
                 .await?;
@@ -742,6 +754,10 @@ impl Database {
         .await
     }
 }
+
+#[cfg(test)]
+#[path = "roster_txn_tests.rs"]
+mod txn_tests;
 
 #[cfg(test)]
 mod tests {
