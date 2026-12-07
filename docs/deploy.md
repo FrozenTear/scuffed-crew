@@ -959,6 +959,12 @@ window: until it is done, `update.sh` refuses (or needs
 `SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1`). Read the release notes of the new
 version for one-way format changes (3.2.5 and later) before you merge.
 
+**4.x upgrade (draft).** The planned 3.2.3 to 4.0.2 upgrade (route A2: cold
+copy, convert the copy to SurrealKV) is drafted in
+[docs/notes/surrealdb-4-upgrade-a2.md](notes/surrealdb-4-upgrade-a2.md). It
+is a draft and does not apply yet: `compose.yml` still pins v3.2.3. PR1
+and the window each need Robert's separate go.
+
 The upgrade from rc.5 has two phases. Do Phase A first and let it run. Do
 Phase B as its own maintenance window.
 
