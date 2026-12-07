@@ -114,3 +114,54 @@ fn the_note_fits_the_rank_column_at_every_grid() {
         assert!(width <= rank_w, "{grid:?}: {width} is wider than {rank_w}");
     }
 }
+
+/// The texts the real Rank cell draws, read back through a headless
+/// layout at the column width. Same Operation collector as
+/// `heroes_banned_view_tests`.
+fn drawn(g: &Game) -> Vec<String> {
+    use iced::Rectangle;
+    use iced::advanced::Layout;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::widget::operation::Operation;
+    use iced::advanced::widget::{Id, Tree};
+    struct Collect(Vec<String>);
+    impl Operation<()> for Collect {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_string());
+        }
+    }
+    let renderer = crate::games_bans_view::tests::headless();
+    let mut cell = crate::games_rank::cell(g);
+    let mut tree = Tree::new(&cell);
+    let node = cell.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &Limits::new(iced::Size::ZERO, iced::Size::new(96.0, 400.0)),
+    );
+    let mut collect = Collect(Vec::new());
+    cell.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut collect);
+    collect.0
+}
+
+/// What `games_rank::cell` actually draws: the note for a Competitive game
+/// with no rank read, and "-" for Quick Play, no queue title, and hero SR
+/// alone. Predicate and width tests do not read this text.
+#[test]
+fn the_rank_cell_draws_the_note() {
+    assert_eq!(drawn(&game_with(Some("5V5 ROLE QUEUE"), None)), [NOT_READ]);
+    assert_eq!(drawn(&game_with(Some("OPEN QUEUE"), None)), [NOT_READ]);
+    assert_eq!(drawn(&game_with(Some("QUICK PLAY"), None)), ["-"]);
+    assert_eq!(drawn(&game_with(None, None)), ["-"]);
+    let sr = RankUpdate {
+        hero_sr: Some(RankNumber {
+            value: 3300,
+            confidence: 0.9,
+        }),
+        ..RankUpdate::default()
+    };
+    assert_eq!(drawn(&game_with(Some("OPEN QUEUE"), Some(sr))), ["-"]);
+}
