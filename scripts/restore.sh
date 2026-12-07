@@ -46,20 +46,7 @@ apply_backup_env_file
 load_restic_access
 
 SECRETS_DEST="${SCUFFED_SECRETS_FILE:-${ROOT}/data/secrets.env}"
-DO_IMPORT=0
-SNAPSHOT=""
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --import)
-            DO_IMPORT=1
-            shift
-            ;;
-        *)
-            SNAPSHOT="$1"
-            shift
-            ;;
-    esac
-done
+SNAPSHOT="${1:-}"
 
 if [[ -z "${SNAPSHOT}" ]]; then
     echo "Available snapshots:"
@@ -168,98 +155,62 @@ fi
 
 echo
 echo "Encryption key matches. Secrets are in ${SECRETS_DEST}."
-echo "Do not start site-server until the import below has finished."
-echo "First boot seeds rows such as bootstrap_lock:setup, and the export's INSERT then fails on those ids."
+echo "Import the database next if you need to. Start the app only after that, using this secrets file."
 
-# Read one assignment from an env file. No shell execution. Quotes are stripped.
-read_env_assignment() {
-    local file="$1"
-    local key="$2"
-    local line val
-    [[ -f "${file}" ]] || return 1
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        line="${line%$'\r'}"
-        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-        if [[ "${line}" =~ ^[[:space:]]*${key}=(.*)$ ]]; then
-            val="${BASH_REMATCH[1]}"
-            val="${val#"${val%%[![:space:]]*}"}"
-            val="${val%"${val##*[![:space:]]}"}"
-            if (( ${#val} >= 2 )); then
-                local first="${val:0:1}" last="${val: -1}"
-                if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
-                    val="${val:1:${#val}-2}"
-                fi
-            fi
-            printf '%s' "${val}"
-            return 0
-        fi
-    done < "${file}"
-    return 1
-}
-
-# Import only while site-server is stopped, into the surrealdb container on
-# the compose network. The root password is the one just installed from the
-# snapshot. It is passed to curl on stdin.
-import_via_compose_network() {
-    local file="$1"
-    local site="${SCUFFED_SITE_CONTAINER:-scuffed-crew_site-server_1}"
-    local db_name="${SCUFFED_DB_CONTAINER:-scuffed-crew-surrealdb-1}"
-    local running ip user pass u p
-    running="$(podman inspect -f '{{.State.Running}}' "${site}" 2>/dev/null || true)"
-    if [[ "${running}" == "true" ]]; then
-        echo "error: ${site} is running. Stop site-server before the import." >&2
-        echo "  Leave surrealdb running. Do not import through site-server." >&2
-        return 1
-    fi
-    ip="$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${db_name}" 2>/dev/null | awk '{print $1}')" || true
-    if [[ -z "${ip}" ]]; then
-        echo "error: ${db_name} has no compose-network address. Start only surrealdb, on an empty volume, with the restored secrets." >&2
-        return 1
-    fi
-    user="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_USER || true)"
-    pass="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_PASSWORD || true)"
-    [[ -n "${user}" ]] || user="${SURREALDB_USER:-root}"
-    if [[ -z "${pass}" ]]; then
-        echo "error: ${SECRETS_DEST} has no SURREALDB_PASSWORD. Install the snapshot secrets before starting surrealdb." >&2
-        return 1
-    fi
-    SURREAL_NS="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_NS || true)"
-    SURREAL_DB="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_DB || true)"
-    [[ -n "${SURREAL_NS}" ]] || SURREAL_NS="${SURREALDB_NS:-scuffed_crew}"
-    [[ -n "${SURREAL_DB}" ]] || SURREAL_DB="${SURREALDB_DB:-main}"
-    echo "Importing ${file} into ${db_name} at ${ip}:8000. site-server is stopped."
-    u="$(printf '%s' "${user}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    p="$(printf '%s' "${pass}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    unset pass
-    printf 'user = "%s:%s"\n' "${u}" "${p}" | curl -sS -f -K - \
-        -H "surreal-ns: ${SURREAL_NS}" \
-        -H "surreal-db: ${SURREAL_DB}" \
-        -H "Accept: application/json" \
-        -H "Content-Type: application/octet-stream" \
-        --data-binary @"${file}" \
-        --max-time 600 \
-        "http://${ip}:8000/import"
-    unset u p
-}
-
+# Check for logical export. Skip the prompt when stdin is not a terminal so a
+# non-interactive restore can exit 0 after the key check.
+# The manual import (restore.sh --import) is not in this change. It lands in
+# the follow-up pull request.
 EXPORT_FILE=$(find "${RESTORE_DIR}" -name '*.surql' -type f | head -1 || true)
 if [[ -n "${EXPORT_FILE}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"
-fi
-if [[ "${DO_IMPORT}" -eq 1 ]]; then
-    if [[ -z "${EXPORT_FILE}" ]]; then
-        echo "error: the snapshot has no .surql to import." >&2
-        exit 1
+    echo
+    if [[ ! -t 0 ]]; then
+        echo "Not a terminal. Skipping SurrealDB import."
+        echo "Import ${EXPORT_FILE} yourself before starting the app."
+    else
+        read -rp "Import into SurrealDB? (y/N): " CONFIRM
+        if [[ "${CONFIRM}" =~ ^[Yy]$ ]]; then
+            SURREAL_URL="${SURREALDB_URL:-http://localhost:8000}"
+            ROOT_USER="${SURREALDB_ROOT_USER:-root}"
+            read -rsp "SurrealDB root password: " ROOT_PASS
+            echo
+
+            SURREAL_NS="${SURREALDB_NS:-scuffed_crew}"
+            SURREAL_DB="${SURREALDB_DB:-main}"
+
+            echo "Importing into ${SURREAL_NS}/${SURREAL_DB}..."
+            if command -v surreal >/dev/null 2>&1; then
+                SURREAL_PASS="${ROOT_PASS}" surreal import \
+                    --endpoint "${SURREAL_URL}" \
+                    --username "${ROOT_USER}" \
+                    --namespace "${SURREAL_NS}" \
+                    --database "${SURREAL_DB}" \
+                    "${EXPORT_FILE}"
+            else
+                CID="$(podman ps --filter ancestor=docker.io/surrealdb/surrealdb --format '{{.ID}}' 2>/dev/null | head -1 || true)"
+                if [[ -z "${CID}" ]]; then
+                    CID="$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i surreal | head -1 || true)"
+                fi
+                if [[ -z "${CID}" ]]; then
+                    echo "error: no surreal binary on the host and no running SurrealDB container" >&2
+                    exit 1
+                fi
+                echo "No surreal on the host; importing via podman exec (${CID})..."
+                podman cp "${EXPORT_FILE}" "${CID}:/tmp/scuffed-import.surql"
+                podman exec -e SURREAL_PASS="${ROOT_PASS}" "${CID}" /surreal import \
+                    --endpoint "http://127.0.0.1:8000" \
+                    --username "${ROOT_USER}" \
+                    --namespace "${SURREAL_NS}" \
+                    --database "${SURREAL_DB}" \
+                    "/tmp/scuffed-import.surql"
+            fi
+            echo "Import complete."
+        fi
     fi
-    import_via_compose_network "${EXPORT_FILE}"
-    echo "Import complete. Start site-server next, check the manifest counts and the running encryption key, then open the proxy."
-else
-    echo "Secrets are installed. site-server must stay stopped."
-    echo "Next: start only surrealdb on an empty volume using ${SECRETS_DEST}, then:"
-    echo "  ./scripts/restore.sh --import ${SNAPSHOT:-latest}"
-    echo "After the import, start site-server, check counts and the running key, then open the proxy."
 fi
 
 echo
 echo "Restore directory: ${RESTORE_DIR}"
 echo "Review the restored data, then clean up with: rm -rf ${RESTORE_DIR}"
+echo "Do not start the app unless the encryption-key check above succeeded."

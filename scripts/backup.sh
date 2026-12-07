@@ -69,10 +69,6 @@ source "${SCRIPT_DIR}/lib/restic-access.sh"
 
 umask 077
 
-# Reads /etc/scuffed-crew/backup.env when those variables are not already
-# set (systemd EnvironmentFile or the caller wins). See apply_backup_env_file.
-apply_backup_env_file
-
 # Runs inside the site-server container (/bin/sh, not bash). The database
 # password is expanded there from the container environment and passed to
 # curl on stdin. It is not an argument of podman or curl.
@@ -128,6 +124,41 @@ ping_hc() {
     printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
 }
 
+# Run podman and keep its stderr. A failure is printed. A missing optional
+# volume ("no such volume") returns 1 with no output.
+podman_stdout() {
+    local err="${STAGE_ROOT}/podman-err.txt"
+    local out="${STAGE_ROOT}/podman-out.txt"
+    mkdir -p "${STAGE_ROOT}"
+    if ! podman "$@" >"${out}" 2>"${err}"; then
+        echo "error: podman $* failed" >&2
+        cat "${err}" >&2
+        rm -f "${err}" "${out}"
+        return 1
+    fi
+    cat "${out}"
+    rm -f "${err}" "${out}"
+}
+
+podman_stdout_optional() {
+    local err="${STAGE_ROOT}/podman-err.txt"
+    local out="${STAGE_ROOT}/podman-out.txt"
+    mkdir -p "${STAGE_ROOT}"
+    if podman "$@" >"${out}" 2>"${err}"; then
+        cat "${out}"
+        rm -f "${err}" "${out}"
+        return 0
+    fi
+    if grep -qi 'no such volume' "${err}"; then
+        rm -f "${err}" "${out}"
+        return 1
+    fi
+    echo "error: podman $* failed" >&2
+    cat "${err}" >&2
+    rm -f "${err}" "${out}"
+    return 2
+}
+
 # The running container's mount is the volume. A stale volume with a similar
 # name is not used. Two mounts at the same destination is an error.
 resolve_mounted_volume() {
@@ -144,12 +175,12 @@ resolve_mounted_volume() {
             return 1
         fi
         got="${name}"
-    done < <(podman inspect "${container}" --format '{{range .Mounts}}{{.Name}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null || true)
+    done < <(podman_stdout inspect "${container}" --format '{{range .Mounts}}{{.Name}}|{{.Destination}}{{"\n"}}{{end}}')
     if [[ -z "${got}" ]]; then
         echo "error: ${container} has no mount at ${dest} (${label})." >&2
         return 1
     fi
-    path="$(podman volume inspect "${got}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+    path="$(podman_stdout volume inspect "${got}" --format '{{.Mountpoint}}')" || return 1
     if [[ -z "${path}" || ! -d "${path}" ]]; then
         echo "error: volume ${got} for ${label} has no mountpoint." >&2
         return 1
@@ -161,10 +192,14 @@ resolve_mounted_volume() {
 # Both existing is ambiguous and is refused. No suffix search.
 resolve_exact_volume() {
     local suffix="$1"
-    local name path found_path="" found_name=""
+    local name path found_path="" found_name="" vol_rc
     for name in "${suffix}" "scuffed-crew_${suffix}"; do
-        path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-        if [[ -n "${path}" && -d "${path}" ]]; then
+        vol_rc=0
+        path="$(podman_stdout_optional volume inspect "${name}" --format '{{.Mountpoint}}')" || vol_rc=$?
+        if [[ "${vol_rc}" -eq 2 ]]; then
+            return 2
+        fi
+        if [[ "${vol_rc}" -eq 0 && -n "${path}" && -d "${path}" ]]; then
             if [[ -n "${found_path}" ]]; then
                 echo "error: ${suffix} matches both ${found_name} and ${name}." >&2
                 return 2
@@ -194,26 +229,43 @@ hc_failed=0
 cleanup() {
     [[ -n "${EXPORT_DIR}" ]] && rm -rf "${EXPORT_DIR}"
     [[ -n "${SECRETS_STAGE}" ]] && rm -rf "${SECRETS_STAGE}"
+    rm -f "${STAGE_ROOT}/restic-stderr.txt" "${STAGE_ROOT}/podman-err.txt" "${STAGE_ROOT}/podman-out.txt"
     if [[ "${hc_failed}" == 1 ]]; then
         ping_hc /fail
     fi
 }
 
+# Take the lock before any ping. A run that finds it held exits 75, which
+# the service treats as success, so there is no /fail and no OnFailure ping.
+LOCK_FILE="${SCUFFED_BACKUP_LOCK:-${STAGE_ROOT}.lock}"
+ok_marker="${SCUFFED_BACKUP_OK:-/run/scuffed-crew/backup.ok}"
+mkdir -p "$(dirname "${LOCK_FILE}")"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+    echo "backup: another run holds ${LOCK_FILE}. This run exits without a healthchecks ping." >&2
+    exit 75
+fi
+# This run owns the night. Drop the previous success marker so a failure
+# pings the backup check, not the restore check.
+rm -f "${ok_marker}"
+# If the ping URL is already in the environment, arm the trap before the
+# env file is read. A bad env file then pings the backup URL.
+armed=0
+if [[ -n "${HEALTHCHECKS_URL:-}" ]]; then
+    hc_failed=1
+    trap cleanup EXIT
+    ping_hc "/start"
+    armed=1
+fi
+apply_backup_env_file
 if [[ -z "${HEALTHCHECKS_URL:-}" ]]; then
     echo "error: HEALTHCHECKS_URL is required so a failed backup can ping /fail." >&2
     exit 1
 fi
-hc_failed=1
-trap cleanup EXIT
-ping_hc "/start"
-# One backup at a time. The lock is outside the stage directory so a second
-# run cannot delete this run's export while restic is reading it.
-LOCK_FILE="${SCUFFED_BACKUP_LOCK:-${STAGE_ROOT}.lock}"
-mkdir -p "$(dirname "${LOCK_FILE}")"
-exec 9>"${LOCK_FILE}"
-if ! flock -n 9; then
-    echo "error: another backup holds ${LOCK_FILE}." >&2
-    exit 1
+if [[ "${armed}" -ne 1 ]]; then
+    hc_failed=1
+    trap cleanup EXIT
+    ping_hc "/start"
 fi
 EXPORT_DIR="${STAGE_ROOT}/export"
 SECRETS_STAGE="${STAGE_ROOT}/secrets"
@@ -431,7 +483,8 @@ unset _backup_path
 # restic stored a snapshot but some files were incomplete. That is a warning,
 # not a failed night, because the export file was written before restic ran.
 echo "Running restic backup..."
-RESTIC_LOG="$(mktemp)"
+RESTIC_LOG="${STAGE_ROOT}/restic-stderr.txt"
+rm -f "${RESTIC_LOG}"
 set +e
 restic_invoke backup \
     --tag scuffed-crew \
@@ -469,9 +522,7 @@ for path in paths:
     if path == surreal or path.startswith(surreal + "/"):
         saw_surreal = True
         continue
-    for other in others:
-        if path == other or path.startswith(other + "/"):
-            sys.exit("restic could not read " + path + ", which is not under surrealdb-data")
+    sys.exit("restic could not read " + path + ", which is not under surrealdb-data")
 if not saw_surreal:
     sys.exit("restic exit 3 did not name a surrealdb-data path")
 PY

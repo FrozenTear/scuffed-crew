@@ -168,6 +168,10 @@ case "${cmd}" in
         sub="${1:-}"
         shift || true
         if [[ "${sub}" == inspect ]]; then
+            if [[ -f "${state}/podman-inspect-fail" ]]; then
+                echo "podman-boom: inspect refused" >&2
+                exit 1
+            fi
             name=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
@@ -179,12 +183,18 @@ case "${cmd}" in
                 while IFS= read -r suffix; do
                     [[ -z "${suffix}" ]] && continue
                     case "${name}" in
-                        "${suffix}"|*"_${suffix}") exit 1 ;;
+                        "${suffix}"|*"_${suffix}")
+                            echo "Error: no such volume ${name}" >&2
+                            exit 1
+                            ;;
                     esac
                 done < "${state}/miss-volume"
             fi
             case "${name}" in
-                *strfry-data*|*hero-icons-data*|*packs-data*) exit 1 ;;
+                *strfry-data*|*hero-icons-data*|*packs-data*)
+                    echo "Error: no such volume ${name}" >&2
+                    exit 1
+                    ;;
             esac
             dir="${state}/vols/${name}"
             mkdir -p "${dir}"
@@ -385,7 +395,7 @@ reset_logs() {
     : > "${STATE}/restic-argv"
     rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail" \
         "${STATE}/miss-volume" "${STATE}/restic-backup-rc" "${STATE}/restic-backup-err" \
-        "${STATE}/ambiguous-db" "${STATE}/curl-stdin.last"
+        "${STATE}/ambiguous-db" "${STATE}/podman-inspect-fail" "${STATE}/curl-stdin.last"
 }
 
 assert_no_secret_argv() {
@@ -703,5 +713,59 @@ SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
     "${SCRIPT_DIR}/backup-fail-ping.sh"
 grep -q 'url = "http://healthchecks.example/restore/fail"' "${STATE}/curl-stdin" || fail "restore failure did not ping the restore URL"
 grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" && fail "restore failure also pinged the backup URL"
+
+echo "== a second run does not ping when the lock is held =="
+reset_logs
+mkdir -p "${BASE}"
+exec 8>"${BASE}/stage.lock"
+flock -n 8
+set +e
+"${SCRIPT_DIR}/backup.sh" >"${STATE}/lock.out" 2>"${STATE}/lock.err"
+lock_rc=$?
+set -e
+flock -u 8
+[[ "${lock_rc}" -eq 75 ]] || fail "lock conflict exited ${lock_rc}: $(cat "${STATE}/lock.err")"
+if grep -q 'healthchecks.example' "${STATE}/curl-stdin" "${STATE}/curl-argv" 2>/dev/null; then
+    fail "lock conflict sent a healthchecks ping"
+fi
+grep -q 'without a healthchecks ping' "${STATE}/lock.err" || fail "lock conflict was not logged"
+
+echo "== a failed backup clears the success marker =="
+reset_logs
+: > "${BASE}/backup.ok"
+printf 'uploads-data\n' > "${STATE}/miss-volume"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/mark.out" 2>"${STATE}/mark.err"; then
+    fail "missing volume was accepted while checking the marker"
+fi
+[[ ! -f "${BASE}/backup.ok" ]] || fail "backup.ok was not cleared at the start of the failed run"
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" || fail "failed backup did not ping the backup URL"
+
+echo "== an unreadable staged file is not accepted with exit 3 =="
+reset_logs
+printf '3\n' > "${STATE}/restic-backup-rc"
+{
+    printf 'error: read %s/sst: input/output error\n' "${STATE}/vols/surrealdb-data"
+    printf 'error: read %s/export/db.surql: input/output error\n' "${BASE}/stage"
+} > "${STATE}/restic-backup-err"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/stage3.out" 2>"${STATE}/stage3.err"; then
+    fail "exit 3 on the staged export was accepted"
+fi
+[[ ! -e "${BASE}/stage/restic-stderr.txt" ]] || fail "restic stderr was left in the stage dir"
+
+echo "== podman errors are shown =="
+reset_logs
+touch "${STATE}/podman-inspect-fail"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/pod.out" 2>"${STATE}/pod.err"; then
+    fail "a failed podman inspect was accepted"
+fi
+grep -q 'podman-boom' "${STATE}/pod.err" || fail "podman stderr was dropped: $(cat "${STATE}/pod.err")"
+
+echo "== a TABLE DATA header that cannot be parsed fails =="
+bad_export="${STATE}/bad-table-data.surql"
+printf '%s\n' '-- TABLE DATA: not a name!' 'INSERT [ { id: x:1 } ];' > "${bad_export}"
+if python3 "${SCRIPT_DIR}/lib/surql-counts.py" "${bad_export}" >"${STATE}/bad.out" 2>"${STATE}/bad.err"; then
+    fail "an unparseable TABLE DATA header was accepted"
+fi
+grep -q 'cannot be parsed' "${STATE}/bad.err" || fail "bad header was skipped: $(cat "${STATE}/bad.err")"
 
 echo "ok: backup and restore-check"

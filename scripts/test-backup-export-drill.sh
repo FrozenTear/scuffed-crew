@@ -63,7 +63,7 @@ sql() {
 
 sql "${SRC_PORT}" 'DEFINE NAMESPACE IF NOT EXISTS scuffed_crew; DEFINE DATABASE IF NOT EXISTS main;'
 sql "${SRC_PORT}" 'DEFINE TABLE member SCHEMALESS; DEFINE TABLE team SCHEMALESS; DEFINE TABLE member_of TYPE RELATION IN member OUT team SCHEMALESS;'
-sql "${SRC_PORT}" 'INSERT INTO member [ { id: member:1, note: "a ] b" }, { id: member:2, quote: "say \"hi\"" } ];'
+sql "${SRC_PORT}" 'INSERT INTO member [ { id: member:1, note: "try INSERT [ 1, 2, 3 ] here", extra: "try INSERT [ 1, 2, 3 ] here", sneak: "see -- TABLE DATA: ghost", broken: "see INSERT [" }, { id: member:2, quote: "say \"hi\"" } ];'
 sql "${SRC_PORT}" 'INSERT INTO team { id: team:1, name: "crew" };'
 sql "${SRC_PORT}" 'RELATE member:1->member_of->team:1 SET since = "2026";'
 

@@ -17,7 +17,7 @@ DEFINE TABLE member TYPE ANY SCHEMALESS PERMISSIONS NONE;
 -- TABLE DATA: member
 -- ------------------------------
 
-INSERT [ { id: member:1, note: 'a ] b' }, { id: member:2, quote: 'say "hi"' } ];
+INSERT [ { id: member:1, note: 'try INSERT [ 1, 2, 3 ] here', extra: "try INSERT [ 1, 2, 3 ] here", sneak: 'see -- TABLE DATA: ghost', broken: 'see INSERT [' }, { id: member:2, quote: 'say "hi"' } ];
 
 -- ------------------------------
 -- TABLE: member_of

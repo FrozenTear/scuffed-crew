@@ -7,6 +7,8 @@ OnFailure=scuffed-backup-fail.service
 
 [Service]
 Type=oneshot
+# Exit 75 means another backup already holds the lock. That is not a failure.
+SuccessExitStatus=75
 User=root
 Group=root
 # Root-only. RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE, SFTP_COMMAND,
