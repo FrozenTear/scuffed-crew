@@ -24,6 +24,7 @@ use stat_tracker::game_running::GameProcessGate;
 use crate::aggregate::{Record, aggregate};
 use crate::cli::{Cli, FixtureKind};
 use crate::model::{Game, Outcome, Role, SeasonSel, display_hero_name};
+use crate::overlay_pages::{self, Page, PageState};
 use crate::overview::tonight_games;
 use crate::seasons;
 use crate::snapshot::{self, games_from_snapshot};
@@ -32,7 +33,7 @@ use crate::theme::{
     SIZE_LABEL, SIZE_META, SIZE_TITLE, STRIPE, TEXT, TEXT_2, TEXT_3,
 };
 
-/// Design §4.6, width 360, margins 24, exclusive zone 0.
+/// UX Spec companion-spec: width 360, bottom-right, margins 24, exclusive zone 0.
 pub const OVERLAY_WIDTH: u32 = 360;
 pub const OVERLAY_MARGIN: i32 = 24;
 pub const OVERLAY_EXCLUSIVE_ZONE: i32 = 0;
@@ -285,6 +286,9 @@ pub struct OverlayShellSpec {
     pub width: u32,
     pub height: u32,
     pub margin: i32,
+    /// Bottom-right, 24 px margin: clear of the pick and ban map name.
+    pub anchor_bottom: bool,
+    pub anchor_right: bool,
     pub exclusive_zone: i32,
     pub layer_overlay: bool,
     pub keyboard_none: bool,
@@ -298,6 +302,8 @@ pub fn overlay_shell_spec(height: u32, capture_output: Option<&str>) -> OverlayS
         width: OVERLAY_WIDTH,
         height: height.max(200),
         margin: OVERLAY_MARGIN,
+        anchor_bottom: true,
+        anchor_right: true,
         exclusive_zone: OVERLAY_EXCLUSIVE_ZONE,
         layer_overlay: true,
         keyboard_none: true,
@@ -365,6 +371,8 @@ pub struct OverlayModel {
     pub live: bool,
     /// One-line footer when a companion shortcut is on. `None` when disabled.
     pub hotkey_hint: Option<String>,
+    /// The page on show and the safe-page hold (`overlay_pages`).
+    pub pages: PageState,
     /// `live_snapshot.json` is present and did not parse.
     pub list_unreadable: bool,
 }
@@ -428,6 +436,7 @@ pub fn build_model(
         },
         live,
         hotkey_hint: None,
+        pages: PageState::default(),
         list_unreadable: false,
     }
 }
@@ -446,7 +455,20 @@ fn season_label(sel: &SeasonSel, seasons: &[Season]) -> String {
 /// Height of the layer surface. Layer-shell needs an explicit size; this
 /// tracks the card stack so the panel is "height to content".
 pub fn content_height(model: &OverlayModel) -> u32 {
-    let mut h: u32 = 16 + 48 + 12;
+    // The page indicator row, on every page.
+    let mut h: u32 = 16 + 18 + 12;
+    if model.pages.held {
+        h += 22;
+    }
+    if model.pages.page != Page::Tonight {
+        // Pages other than Tonight are stubs for now: indicator and footer.
+        h += 36 + 16;
+        if model.hotkey_hint.is_some() {
+            h += 22;
+        }
+        return h.clamp(200, 900);
+    }
+    h += 48 + 12;
     h += if model.last_game.is_some() { 196 } else { 72 };
     h += 12 + 28;
     h += 12 + 18;
@@ -603,13 +625,20 @@ pub enum OverlayViewMessage {
 }
 
 pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
-    let mut body = column![header_row(model)].spacing(GRID_GAP).width(Fill);
-    body = body.push(last_game_card(
-        model.last_game.as_ref(),
-        model.list_unreadable,
-    ));
-    body = body.push(tonight_strip(&model.tonight_outcomes));
-    body = body.push(heroes_block(&model.top_heroes, model.list_unreadable));
+    let mut body = column![page_indicator(&model.pages)]
+        .spacing(GRID_GAP)
+        .width(Fill);
+    // Only Tonight has its content yet; the other pages show the indicator
+    // and the footer. Nothing hint-related is ever drawn on Tonight.
+    if model.pages.page == Page::Tonight {
+        body = body.push(header_row(model));
+        body = body.push(last_game_card(
+            model.last_game.as_ref(),
+            model.list_unreadable,
+        ));
+        body = body.push(tonight_strip(&model.tonight_outcomes));
+        body = body.push(heroes_block(&model.top_heroes, model.list_unreadable));
+    }
     body = body.push(footer_row(model));
 
     container(body)
@@ -758,16 +787,122 @@ fn format_stat(n: u32) -> String {
     }
 }
 
+/// The letter in a Tonight square, so the result is not colour alone. An
+/// unknown result has no letter.
+pub fn outcome_letter(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Win => "W",
+        Outcome::Loss => "L",
+        Outcome::Draw => "D",
+        Outcome::Unknown => "",
+    }
+}
+
+use crate::overlay_marks::{page_indicator_labels, tonight_strip_cells, tonight_strip_labels};
+
 fn tonight_strip(outcomes: &[Outcome]) -> Element<'static, OverlayViewMessage> {
+    let labels = tonight_strip_labels(outcomes);
     let mut row = row![label("Tonight")].spacing(6).align_y(Alignment::Center);
     if outcomes.is_empty() {
-        row = row.push(text("-").size(SIZE_META).font(FONT_MEDIUM).color(TEXT_3));
+        row = row.push(
+            text(labels[0].clone())
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_3),
+        );
     } else {
-        for outcome in outcomes {
-            row = row.push(container(space().width(10).height(16)).style(theme::stripe(*outcome)));
+        let (shown, _) = tonight_strip_cells(outcomes);
+        for (outcome, letter) in shown.iter().zip(labels.iter()) {
+            let mark = text(letter.clone())
+                .size(SIZE_LABEL)
+                .font(FONT_BOLD)
+                .color(theme::BG);
+            row = row.push(
+                container(mark)
+                    .center_x(14)
+                    .center_y(16)
+                    .style(theme::stripe(*outcome)),
+            );
+        }
+        if let Some(plus) = labels.iter().find(|s| s.starts_with('+')) {
+            row = row.push(
+                text(plus.clone())
+                    .size(SIZE_META)
+                    .font(FONT_SEMIBOLD)
+                    .color(TEXT_2),
+            );
         }
     }
     row.into()
+}
+
+/// Four dots and the page name in words, on every in-match page. The
+/// Tonight pip carries a T, the lit dot is larger and filled, and the name
+/// is spelled out, so colour is never the only cue. Tip shows only its
+/// name. The hold adds its tag beside the name.
+fn page_indicator(pages: &PageState) -> Element<'static, OverlayViewMessage> {
+    let ind = overlay_pages::indicator(pages);
+    let labels = page_indicator_labels(pages);
+    let mut row = row![].spacing(6).align_y(Alignment::Center);
+    let mut label_i = 0;
+    if let Some(lit) = ind.dot {
+        for i in 0..Page::IN_MATCH.len() {
+            let dot = page_dot(i == lit);
+            row = if i == 0 {
+                let pip = text(labels[label_i])
+                    .size(SIZE_LABEL)
+                    .font(FONT_BOLD)
+                    .color(if lit == 0 { TEXT } else { TEXT_3 });
+                label_i += 1;
+                row.push(row![pip, dot].spacing(3).align_y(Alignment::Center))
+            } else {
+                row.push(dot)
+            };
+        }
+    }
+    row = row.push(
+        text(labels[label_i])
+            .size(SIZE_META)
+            .font(FONT_SEMIBOLD)
+            .color(TEXT),
+    );
+    label_i += 1;
+    if ind.held {
+        row = row.push(
+            container(
+                text(labels[label_i])
+                    .size(SIZE_LABEL)
+                    .font(FONT_SEMIBOLD)
+                    .color(TEXT),
+            )
+            .padding(Padding::from([2, 8]))
+            .style(|_t| container::Style {
+                background: Some(Background::Color(theme::ACCENT_SOFT)),
+                border: Border {
+                    color: theme::ACCENT,
+                    width: 1.0,
+                    radius: theme::RADIUS_CHIP.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+    container(row).height(18).center_y(18).into()
+}
+
+fn page_dot(lit: bool) -> Element<'static, OverlayViewMessage> {
+    let size = if lit { 8.0 } else { 6.0 };
+    container(space().width(size).height(size))
+        .style(move |_| container::Style {
+            background: lit.then_some(Background::Color(theme::ACCENT)),
+            border: Border {
+                color: if lit { theme::ACCENT } else { TEXT_3 },
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn heroes_block(
@@ -829,20 +964,21 @@ fn footer_row(model: &OverlayModel) -> Element<'_, OverlayViewMessage> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    match &model.hotkey_hint {
-        Some(hint) => column![
-            chips,
+    let safe = crate::overlay_marks::safe_page_footer_label(
+        &model.pages,
+        overlay_pages::DEFAULT_SAFE_BIND,
+    );
+    let mut col = column![chips].spacing(6).width(Fill);
+    for hint in [model.hotkey_hint.clone(), safe].into_iter().flatten() {
+        col = col.push(
             text(hint)
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(TEXT_3)
                 .width(Fill),
-        ]
-        .spacing(6)
-        .width(Fill)
-        .into(),
-        None => chips.into(),
+        );
     }
+    col.into()
 }
 
 fn chip<'a>(label_s: &'a str) -> Element<'a, OverlayViewMessage> {
@@ -997,6 +1133,7 @@ impl OverlayApp {
             let season = seasons::resolve_selection(persisted, &seasons.seasons);
             self.clock = Utc::now();
             let config = stat_tracker::config::Config::load().unwrap_or_default();
+            let pages = self.model.pages;
             let live = self.process_check.detect(
                 &self.data_dir,
                 &config.game_process_names,
@@ -1012,6 +1149,7 @@ impl OverlayApp {
                 config.sync.is_some(),
                 live,
             );
+            self.model.pages = pages;
             self.model.list_unreadable = loaded.unreadable.is_some();
         }
         self.model.hotkey_hint = hint;
@@ -1033,381 +1171,5 @@ pub fn run_companion(_cli: Cli) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cli::FixtureKind;
-    use crate::fixtures;
-    use crate::model::Game;
-    use crate::snapshot::games_from_snapshot;
-    use chrono::{TimeZone, Utc};
-
-    fn sample_games() -> Vec<Game> {
-        games_from_snapshot(&fixtures::snapshot(FixtureKind::Sample))
-    }
-
-    fn sample_seasons() -> Vec<Season> {
-        serde_json::from_str(fixtures::sample_seasons_json()).unwrap()
-    }
-
-    #[test]
-    fn visible_only_when_game_live_and_not_session_hidden() {
-        assert!(!overlay_visible(&OverlayHold::Auto, false));
-        assert!(overlay_visible(&OverlayHold::Auto, true));
-        assert!(!overlay_visible(
-            &OverlayHold::Hidden("sess-1".into()),
-            true
-        ));
-        assert!(!overlay_visible(
-            &OverlayHold::Hidden("sess-1".into()),
-            false
-        ));
-    }
-
-    #[test]
-    fn manual_hide_sticks_until_game_ends_then_next_launch_shows() {
-        let key = Some("sess-1");
-        let hidden = toggle_hold(OverlayHold::Auto, key);
-        assert_eq!(hidden, OverlayHold::Hidden("sess-1".into()));
-        assert!(!overlay_visible(&hidden, true));
-
-        let still = reconcile_hold(hidden.clone(), key);
-        assert_eq!(still, hidden, "do not reopen mid-session");
-        assert!(!overlay_visible(&still, true));
-
-        let ended = reconcile_hold(still, None);
-        assert_eq!(ended, OverlayHold::Auto);
-        assert!(!overlay_visible(&ended, false));
-
-        let next = reconcile_hold(ended, Some("sess-2"));
-        assert_eq!(next, OverlayHold::Auto);
-        assert!(overlay_visible(&next, true));
-    }
-
-    #[test]
-    fn hide_before_first_tab_survives_session_id() {
-        let hidden = toggle_hold(OverlayHold::Auto, Some("process"));
-        let upgraded = reconcile_hold(hidden, Some("sess-tab"));
-        assert_eq!(upgraded, OverlayHold::Hidden("sess-tab".into()));
-        assert!(!overlay_visible(&upgraded, true));
-    }
-
-    #[test]
-    fn new_match_while_process_up_keeps_hide() {
-        let hold = OverlayHold::Hidden("sess-old".into());
-        let next = reconcile_hold(hold, Some("sess-new"));
-        assert_eq!(next, OverlayHold::Hidden("sess-new".into()));
-        assert!(!overlay_visible(&next, true));
-        let menu = reconcile_hold(next, Some("process"));
-        assert_eq!(menu, OverlayHold::Hidden("process".into()));
-        assert!(!overlay_visible(&menu, true));
-    }
-
-    #[test]
-    fn unhide_mid_session_and_toggle_without_game() {
-        let hidden = OverlayHold::Hidden("sess-1".into());
-        assert_eq!(toggle_hold(hidden, Some("sess-1")), OverlayHold::Auto);
-        assert_eq!(
-            toggle_hold(OverlayHold::Hidden("x".into()), None),
-            OverlayHold::Auto
-        );
-    }
-
-    #[test]
-    fn empty_process_names_are_not_running() {
-        assert!(!process_is_running(&[]));
-        assert!(!process_is_running(&["no-such-process-zzz.exe".into()]));
-    }
-
-    /// The window keeps one gate. A second check with the same names must
-    /// reuse it: the cache stamp holds and the change is logged once, at
-    /// debug. A new name list builds a new gate and logs once more.
-    #[test]
-    fn repeated_checks_reuse_the_gate_and_log_debug_once() {
-        let names = vec!["no-such-process-zzz.exe".to_string()];
-        let mut check = ProcessCheck::new(&names);
-        let log = capture_log(|| {
-            assert!(!check.is_running(&names));
-            let cached = check.gate.cached_scan().expect("first scan is cached");
-            assert!(!cached.1);
-            assert!(!check.is_running(&names));
-            assert_eq!(
-                check.gate.cached_scan(),
-                Some(cached),
-                "same names reuse the gate and its cache"
-            );
-            assert!(!check.is_running(&[]));
-            assert!(
-                check.gate.cached_scan().is_none(),
-                "empty names do not scan"
-            );
-            let renamed = vec!["also-missing-process-zzz.exe".to_string()];
-            assert!(!check.is_running(&renamed));
-            let again = check.gate.cached_scan().expect("rebuilt gate scanned");
-            assert_ne!(again.0, cached.0, "a new name list rebuilds the gate");
-        });
-        let lines: Vec<_> = log
-            .lines()
-            .filter(|line| line.contains("game process"))
-            .collect();
-        assert_eq!(lines.len(), 2, "one line per gate, not per check: {log}");
-        assert!(
-            lines
-                .iter()
-                .all(|line| line.contains("DEBUG") && !line.contains("INFO")),
-            "gui check logs at debug: {log}"
-        );
-    }
-
-    fn capture_log(f: impl FnOnce()) -> String {
-        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let writer = buf.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || {
-                struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-                impl std::io::Write for Buf {
-                    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-                        self.0.lock().unwrap().extend_from_slice(data);
-                        Ok(data.len())
-                    }
-                    fn flush(&mut self) -> std::io::Result<()> {
-                        Ok(())
-                    }
-                }
-                Buf(writer.clone())
-            })
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .finish();
-        static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
-        KEEP_TWO
-            .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::callsite::rebuild_interest_cache();
-            f();
-        });
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
-    }
-
-    #[test]
-    fn fixture_counts_as_game_running() {
-        let dir = std::env::temp_dir().join(format!(
-            "sst-overlay-fix-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(detect_game_running(&dir, &[], true));
-        assert!(!detect_game_running(&dir, &[], false));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn stale_active_game_json_does_not_open_the_gate() {
-        let dir = std::env::temp_dir().join(format!(
-            "sst-overlay-ag-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 9, 2, 20, 0, 0).unwrap();
-        std::fs::write(
-            dir.join("active_game.json"),
-            r#"{"session_id":"s1","outcome":"defeat","session_created":false,"last_activity":"2026-09-01T18:00:00Z"}"#,
-        )
-        .unwrap();
-        assert_eq!(active_game_session_id(&dir).as_deref(), Some("s1"));
-        assert_eq!(live_active_game_key(&dir, 1800, now), None);
-        assert_eq!(
-            resolve_live_session_key(&dir, false, 1800, now, false),
-            None,
-            "no process → not running, file ignored"
-        );
-        assert_eq!(
-            resolve_live_session_key(&dir, false, 1800, now, true).as_deref(),
-            Some("process"),
-            "process live + decided leftover → process key, not last night's id"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn unfinished_recent_active_game_supplies_key_only_while_process_live() {
-        let dir = std::env::temp_dir().join(format!(
-            "sst-overlay-ag-live-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 9, 2, 20, 0, 0).unwrap();
-        std::fs::write(
-            dir.join("active_game.json"),
-            r#"{"session_id":"sess-tab","outcome":"unknown","last_activity":"2026-09-02T19:55:00Z"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            live_active_game_key(&dir, 1800, now).as_deref(),
-            Some("sess-tab")
-        );
-        assert_eq!(
-            live_active_game_key(&dir, 1800, now + chrono::Duration::hours(1)),
-            None,
-            "last_activity older than session window"
-        );
-        assert_eq!(
-            resolve_live_session_key(&dir, false, 1800, now, false),
-            None
-        );
-        assert_eq!(
-            resolve_live_session_key(&dir, false, 1800, now, true).as_deref(),
-            Some("sess-tab")
-        );
-        assert_eq!(
-            in_progress_session_id(&dir, 1800, now, true).as_deref(),
-            Some("sess-tab")
-        );
-        assert_eq!(in_progress_session_id(&dir, 1800, now, false), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn shell_spec_matches_design_doc() {
-        let spec = overlay_shell_spec(412, Some("DP-1"));
-        assert_eq!(spec.width, 360);
-        assert_eq!(spec.margin, 24);
-        assert_eq!(spec.exclusive_zone, 0);
-        assert!(spec.layer_overlay);
-        assert!(spec.keyboard_none);
-        assert!(spec.events_transparent);
-        assert_eq!(spec.output.as_deref(), Some("DP-1"));
-        assert_eq!(overlay_shell_spec(100, Some("  ")).output, None);
-        assert_eq!(overlay_shell_spec(100, None).height, 200);
-    }
-
-    #[test]
-    fn sample_model_has_header_last_game_strip_and_heroes() {
-        let games = sample_games();
-        let seasons = sample_seasons();
-        // Newest game's instant, 22:00 UTC is already 00:00 in Europe/Oslo
-        // and drops the Sept 2 evening games off "tonight".
-        let clock = games[0].played_at;
-        let model = build_model(
-            &games,
-            &seasons,
-            &SeasonSel::Season("season-17".into()),
-            clock,
-            true,
-            true,
-        );
-        assert_eq!(model.season_label, "Season 17");
-        assert_eq!(model.record.wins, 2);
-        assert_eq!(model.record.losses, 1);
-        assert!(
-            model.win_rate_line().contains("67%"),
-            "{}",
-            model.win_rate_line()
-        );
-        assert!(
-            model.win_rate_line().contains("2-1"),
-            "{}",
-            model.win_rate_line()
-        );
-        let last = model.last_game.as_ref().expect("last game");
-        assert_eq!(last.map_name, "King's Row");
-        assert_eq!(last.hero, "Junker Queen");
-        assert_eq!(last.outcome, Outcome::Win);
-        assert!(last.has_stat_line());
-        assert_eq!(model.tonight_outcomes.len(), 3);
-        assert_eq!(
-            model.tonight_outcomes,
-            vec![Outcome::Win, Outcome::Loss, Outcome::Win]
-        );
-        assert_eq!(model.top_heroes.len(), 3);
-        let names: Vec<&str> = model.top_heroes.iter().map(|h| h.hero.as_str()).collect();
-        assert_eq!(names, ["Ana", "Ashe", "Junker Queen"]);
-        // Stored 21:14Z; the strip shows it in the machine's zone.
-        assert_eq!(games[0].played_at.format("%H:%M").to_string(), "21:14");
-        let expected = crate::model::local_hm(games[0].played_at);
-        assert_eq!(model.last_tab, format!("Last Tab {expected}"));
-        assert_eq!(model.sync_label, "Sync on");
-        assert!(content_height(&model) >= 200);
-        assert!(content_height(&model) <= 900);
-    }
-
-    #[test]
-    fn empty_model_copy() {
-        let clock = Utc.with_ymd_and_hms(2026, 9, 2, 22, 0, 0).unwrap();
-        let model = build_model(&[], &[], &SeasonSel::AllTime, clock, false, false);
-        assert_eq!(model.season_label, "All time");
-        assert!(model.last_game.is_none());
-        assert!(model.tonight_outcomes.is_empty());
-        assert!(model.top_heroes.is_empty());
-        assert_eq!(model.last_tab, "No Tab yet");
-        assert_eq!(model.sync_label, "Sync off");
-        assert_eq!(companion_copy(false, false), "Companion waiting for game");
-        assert_eq!(companion_copy(false, true), "Companion hidden");
-        assert_eq!(companion_copy(true, true), "Companion showing");
-        assert_eq!(model.hotkey_hint, None);
-        let with_hint = OverlayModel {
-            hotkey_hint: Some("Hide or show with Super+Shift+C".into()),
-            ..model
-        };
-        assert!(content_height(&with_hint) > content_height(&empty_without_hint(&clock)));
-        let _ = view(&with_hint);
-    }
-
-    fn empty_without_hint(clock: &DateTime<Utc>) -> OverlayModel {
-        build_model(&[], &[], &SeasonSel::AllTime, *clock, false, false)
-    }
-
-    #[test]
-    fn overlay_view_builds_for_empty_and_sample() {
-        let games = sample_games();
-        let clock = games[0].played_at;
-        let empty = build_model(&[], &[], &SeasonSel::AllTime, clock, false, false);
-        let _ = view(&empty);
-        let sample = build_model(
-            &games,
-            &sample_seasons(),
-            &SeasonSel::Season("season-17".into()),
-            clock,
-            true,
-            true,
-        );
-        let _ = view(&sample);
-    }
-
-    #[test]
-    fn tonight_heroes_survive_utc_offsets() {
-        use chrono::FixedOffset;
-        let games = sample_games();
-        let clock = games[0].played_at;
-        for hours in [-12, -5, 0, 2, 9, 12] {
-            let tz = FixedOffset::east_opt(hours * 3600).unwrap();
-            let today = clock.with_timezone(&tz).date_naive();
-            let tonight: Vec<Game> = games
-                .iter()
-                .filter(|g| g.played_at.with_timezone(&tz).date_naive() == today)
-                .cloned()
-                .collect();
-            assert_eq!(tonight.len(), 3, "offset {hours}h tonight count");
-            let stats = crate::aggregate::aggregate(&tonight, None, None);
-            assert_eq!(
-                stats.heroes.len(),
-                3,
-                "offset {hours}h heroes (aggregation is not TZ-dated)"
-            );
-        }
-    }
-
-    #[test]
-    fn ellipsize_caps_one_line() {
-        assert_eq!(ellipsize("King's Row", 28), "King's Row");
-        assert_eq!(ellipsize("abcdefghij", 8), "abcdefg…");
-    }
-}
+#[path = "overlay_tests.rs"]
+mod tests;
