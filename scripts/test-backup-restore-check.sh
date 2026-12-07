@@ -760,6 +760,21 @@ if "${SCRIPT_DIR}/backup.sh" >"${STATE}/pod.out" 2>"${STATE}/pod.err"; then
 fi
 grep -q 'podman-boom' "${STATE}/pod.err" || fail "podman stderr was dropped: $(cat "${STATE}/pod.err")"
 
+echo "== a failure before the lock clears the success marker =="
+reset_logs
+: > "${BASE}/backup.ok"
+: > "${BASE}/not-a-dir"
+set +e
+SCUFFED_BACKUP_LOCK="${BASE}/not-a-dir/lock" \
+    "${SCRIPT_DIR}/backup.sh" >"${STATE}/early.out" 2>"${STATE}/early.err"
+early_rc=$?
+set -e
+[[ "${early_rc}" -ne 0 ]] || fail "a lock directory that is a file was accepted: $(cat "${STATE}/early.err")"
+[[ ! -f "${BASE}/backup.ok" ]] || fail "backup.ok survived a failure before the lock"
+if grep -q 'healthchecks.example' "${STATE}/curl-stdin" "${STATE}/curl-argv" 2>/dev/null; then
+    fail "a failure before the lock sent a healthchecks ping"
+fi
+
 echo "== a TABLE DATA header that cannot be parsed fails =="
 bad_export="${STATE}/bad-table-data.surql"
 printf '%s\n' '-- TABLE DATA: not a name!' 'INSERT [ { id: x:1 } ];' > "${bad_export}"
@@ -767,5 +782,58 @@ if python3 "${SCRIPT_DIR}/lib/surql-counts.py" "${bad_export}" >"${STATE}/bad.ou
     fail "an unparseable TABLE DATA header was accepted"
 fi
 grep -q 'cannot be parsed' "${STATE}/bad.err" || fail "bad header was skipped: $(cat "${STATE}/bad.err")"
+
+echo "== DEFINE EVENT inserts are not rows, INSERT IGNORE counts, a stray statement fails =="
+python3 - "${SCRIPT_DIR}/lib/surql-counts.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("counts", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+event = """
+-- TABLE DATA: member
+INSERT [ { id: member:1 }, { id: member:2 } ];
+-- TABLE: team
+DEFINE EVENT ev ON team THEN { INSERT [ { id: team:1 }, { id: team:2 } ] };
+-- TABLE DATA: team
+INSERT [ { id: team:9 } ];
+"""
+got = mod.count_tables(event)
+if got.get("member") != 2 or got.get("team") != 1:
+    sys.exit(f"DEFINE EVENT changed the counts: {got}")
+
+ignore = """
+-- TABLE DATA: member
+INSERT IGNORE [ { id: member:1 }, { id: member:2 }, { id: member:3 } ];
+"""
+got = mod.count_tables(ignore)
+if got.get("member") != 3:
+    sys.exit(f"INSERT IGNORE counted {got}")
+
+relation = """
+-- TABLE DATA: member_of
+INSERT RELATION [ { id: member_of:1, in: member:1, out: team:1 } ];
+"""
+got = mod.count_tables(relation)
+if got.get("member_of") != 1:
+    sys.exit(f"INSERT RELATION counted {got}")
+
+field = """
+-- TABLE DATA: member
+INSERT [ { id: member:1, insert: [ { id: ghost:1 }, { id: ghost:2 } ] }, { id: member:2 } ];
+"""
+got = mod.count_tables(field)
+if got.get("member") != 2:
+    sys.exit(f"a field named insert changed the count: {got}")
+
+try:
+    mod.count_tables("-- TABLE DATA: member\nUPDATE member SET x = 1;\n")
+except mod.ExportError as exc:
+    if "unexpected statement" not in str(exc):
+        sys.exit(f"unexpected failure text: {exc}")
+else:
+    sys.exit("an UPDATE inside a data section was accepted")
+print("parser cases ok")
+PY
 
 echo "ok: backup and restore-check"

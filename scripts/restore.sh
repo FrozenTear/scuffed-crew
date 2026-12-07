@@ -159,8 +159,8 @@ echo "Import the database next if you need to. Start the app only after that, us
 
 # Check for logical export. Skip the prompt when stdin is not a terminal so a
 # non-interactive restore can exit 0 after the key check.
-# The manual import (restore.sh --import) is not in this change. It lands in
-# the follow-up pull request.
+# Pull request 1182 adds restore.sh --import. The prompt below is the
+# interactive import in this script.
 EXPORT_FILE=$(find "${RESTORE_DIR}" -name '*.surql' -type f | head -1 || true)
 if [[ -n "${EXPORT_FILE}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"

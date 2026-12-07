@@ -20,6 +20,9 @@ EnvironmentFile=/etc/scuffed-crew/backup.env
 # Point WorkingDirectory and ExecStart at that tree before enabling.
 WorkingDirectory=/opt/scuffed-crew
 # Stop after a failed backup. Do not start the restore check.
+# The leading - ignores a missing marker. backup.sh removes it again
+# before any other command, including when the path is overridden.
+ExecStartPre=-/bin/rm -f /run/scuffed-crew/backup.ok
 ExecStart=/bin/bash -c 'set -euo pipefail; /opt/scuffed-crew/scripts/backup.sh && /opt/scuffed-crew/scripts/restore-check.sh'
 TimeoutStartSec=6h
 UMask=0077
