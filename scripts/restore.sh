@@ -8,18 +8,21 @@
 #
 # Usage:
 #   ./scripts/restore.sh [snapshot-id]
-#   ./scripts/restore.sh --import [snapshot-id]
 #   ./scripts/restore.sh --import-file path/to/export.surql
+#   ./scripts/restore.sh --copy-volumes
 #
 # Without --import this restores the snapshot into one directory
 # (<repo>/data/restore, or SCUFFED_RESTORE_DIR), installs secrets when
 # asked or when SCUFFED_RESTORE_INSTALL_SECRETS=1, and checks
 # ENCRYPTION_KEY. It does not import and it does not start a container.
-# --import does that restore, then posts the .surql to the surrealdb
+# --import-file posts one .surql that is already on disk to the surrealdb
 # container. It refuses a database that already has tables, defines the
-# namespace and database, fails if any statement returns ERR, and
-# compares per-table counts with manifest.json before it reports success.
-# --import-file skips restic and imports one file that is already on disk.
+# namespace and database, accepts an import only when every statement
+# status is exactly OK, and compares every table in the target with
+# manifest.json before it reports success. The manifest must sit beside
+# the export. --copy-volumes copies scuffed-crew_uploads-data,
+# scuffed-crew_reports-data, and scuffed-crew_strfry-data (if present)
+# from the restore directory onto those volumes.
 # The password is read from the secrets file and passed to curl on stdin.
 #
 # Reads /etc/scuffed-crew/backup.env when the variables below are not already
@@ -56,12 +59,17 @@ source "${SCRIPT_DIR}/lib/restic-access.sh"
 
 SECRETS_DEST="${SCUFFED_SECRETS_FILE:-${ROOT}/data/secrets.env}"
 DO_IMPORT=0
+DO_VOLUMES=0
 IMPORT_FILE=""
 SNAPSHOT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --import)
             DO_IMPORT=1
+            shift
+            ;;
+        --copy-volumes)
+            DO_VOLUMES=1
             shift
             ;;
         --import-file)
@@ -72,6 +80,16 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             shift 2
+            ;;
+        --help|-h)
+            echo "usage: restore.sh [snapshot-id]"
+            echo "       restore.sh --import-file path/to/export.surql"
+            echo "       restore.sh --copy-volumes"
+            exit 0
+            ;;
+        --*)
+            echo "error: unknown option: $1" >&2
+            exit 2
             ;;
         *)
             SNAPSHOT="$1"
@@ -87,6 +105,8 @@ if [[ -n "${IMPORT_FILE}" ]]; then
     fi
     RESTORE_DIR="$(cd "$(dirname "${IMPORT_FILE}")" && pwd)"
     EXPORT_FILE="$(cd "$(dirname "${IMPORT_FILE}")" && pwd)/$(basename "${IMPORT_FILE}")"
+elif [[ "${DO_VOLUMES}" -eq 1 && "${DO_IMPORT}" -eq 0 ]]; then
+    RESTORE_DIR="${SCUFFED_RESTORE_DIR:-${ROOT}/data/restore}"
 else
 # Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
 apply_backup_env_file
@@ -116,6 +136,7 @@ rm -rf "${RESTORE_DIR}"
 mkdir -p "${RESTORE_DIR}"
 chmod 700 "${RESTORE_DIR}"
 echo "Restoring snapshot '${SNAPSHOT}' to ${RESTORE_DIR}..."
+echo "Reuse this snapshot. Do not run restore.sh again with latest."
 
 # latest without --tag would restore some other repository snapshot.
 if [[ "${SNAPSHOT}" == "latest" ]]; then
@@ -251,12 +272,24 @@ container_cli() {
 # Running site-server, under either compose name (hyphen or underscore) or
 # the compose service label. A stopped container does not block the import.
 site_server_is_running() {
-    local name label
+    local name label ids rc
     for label in com.docker.compose.service io.podman.compose.service; do
-        if [[ -n "$(container_cli ps -q --filter "label=${label}=site-server" 2>/dev/null || true)" ]]; then
+        rc=0
+        ids="$(container_cli ps -q --filter "label=${label}=site-server")" || rc=$?
+        if [[ "${rc}" -ne 0 ]]; then
+            echo "error: could not list containers (ps exited ${rc}). Refusing to import." >&2
+            return 2
+        fi
+        if [[ -n "${ids}" ]]; then
             return 0
         fi
     done
+    rc=0
+    ids="$(container_cli ps --format '{{.Names}}')" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        echo "error: could not list containers (ps exited ${rc}). Refusing to import." >&2
+        return 2
+    fi
     while IFS= read -r name; do
         [[ -n "${name}" ]] || continue
         case "${name}" in
@@ -264,9 +297,11 @@ site_server_is_running() {
                 return 0
                 ;;
         esac
-    done < <(container_cli ps --format '{{.Names}}' 2>/dev/null || true)
+    done <<< "${ids}"
     if [[ -n "${SCUFFED_SITE_CONTAINER:-}" ]]; then
-        if [[ "$(container_cli inspect -f '{{.State.Running}}' "${SCUFFED_SITE_CONTAINER}" 2>/dev/null || true)" == "true" ]]; then
+        rc=0
+        name="$(container_cli inspect -f '{{.State.Running}}' "${SCUFFED_SITE_CONTAINER}" 2>/dev/null)" || rc=$?
+        if [[ "${rc}" -eq 0 && "${name}" == "true" ]]; then
             return 0
         fi
     fi
@@ -274,31 +309,113 @@ site_server_is_running() {
 }
 
 resolve_db_container() {
-    local name label id
+    local name label id rc found
     if [[ -n "${SCUFFED_DB_CONTAINER:-}" ]]; then
         printf '%s\n' "${SCUFFED_DB_CONTAINER}"
         return 0
     fi
+    found=""
     for label in com.docker.compose.service io.podman.compose.service; do
-        id="$(container_cli ps -q --filter "label=${label}=surrealdb" 2>/dev/null | head -1 || true)"
+        rc=0
+        id="$(container_cli ps -q --filter "label=${label}=surrealdb")" || rc=$?
+        if [[ "${rc}" -ne 0 ]]; then
+            echo "error: could not list surrealdb containers (ps exited ${rc})." >&2
+            return 1
+        fi
+        if [[ "$(printf '%s\n' "${id}" | grep -c . || true)" -gt 1 ]]; then
+            echo "error: more than one surrealdb container is running. Stop the extra one." >&2
+            return 1
+        fi
         if [[ -n "${id}" ]]; then
-            name="$(container_cli inspect -f '{{.Name}}' "${id}" 2>/dev/null || true)"
+            name="$(container_cli inspect -f '{{.Name}}' "${id}")" || return 1
             name="${name#/}"
-            if [[ -n "${name}" ]]; then
-                printf '%s\n' "${name}"
-                return 0
+            if [[ -n "${found}" && "${found}" != "${name}" ]]; then
+                echo "error: more than one surrealdb container is running (${found} and ${name})." >&2
+                return 1
             fi
+            found="${name}"
         fi
     done
+    if [[ -n "${found}" ]]; then
+        printf '%s\n' "${found}"
+        return 0
+    fi
+    rc=0
+    id="$(container_cli ps --format '{{.Names}}')" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        echo "error: could not list containers (ps exited ${rc})." >&2
+        return 1
+    fi
+    found=""
     while IFS= read -r name; do
         case "${name}" in
             *-surrealdb|*-surrealdb-*|*_surrealdb|*_surrealdb_*)
-                printf '%s\n' "${name}"
-                return 0
+                if [[ -n "${found}" ]]; then
+                    echo "error: more than one surrealdb container is running (${found} and ${name})." >&2
+                    return 1
+                fi
+                found="${name}"
                 ;;
         esac
-    done < <(container_cli ps --format '{{.Names}}' 2>/dev/null || true)
+    done <<< "${id}"
+    if [[ -n "${found}" ]]; then
+        printf '%s\n' "${found}"
+        return 0
+    fi
     printf '%s\n' "scuffed-crew-surrealdb-1"
+}
+
+# Copy scuffed-crew_<name>/_data from the snapshot onto that volume.
+# uploads-data and reports-data are required. strfry-data is optional.
+copy_snapshot_volumes() {
+    local restore_dir="$1"
+    local suffix vol src dest candidate
+    if [[ ! -d "${restore_dir}" ]]; then
+        echo "error: restore directory ${restore_dir} does not exist." >&2
+        return 1
+    fi
+    for suffix in uploads-data reports-data strfry-data; do
+        vol="scuffed-crew_${suffix}"
+        src=""
+        while IFS= read -r candidate; do
+            src="${candidate}"
+            break
+        done < <(find "${restore_dir}" -type d -path "*/${vol}/_data")
+        if [[ -z "${src}" ]]; then
+            if [[ "${suffix}" == "strfry-data" ]]; then
+                echo "no ${vol} in this snapshot"
+                continue
+            fi
+            echo "error: required volume ${vol} is not in the snapshot." >&2
+            return 1
+        fi
+        if ! container_cli volume inspect "${vol}" >/dev/null 2>&1; then
+            container_cli volume create "${vol}" >/dev/null
+        fi
+        dest="$(container_cli volume inspect "${vol}" --format '{{.Mountpoint}}')"
+        if [[ -z "${dest}" ]]; then
+            echo "error: ${vol} has no mountpoint." >&2
+            return 1
+        fi
+        case "${dest}" in
+            *"/${vol}/"*|*"/${vol}") ;;
+            *)
+                echo "error: ${dest} is not ${vol}." >&2
+                return 1
+                ;;
+        esac
+        if [[ -d "${dest}" ]]; then
+            find "${dest}" -mindepth 1 -delete
+            cp -a "${src}/." "${dest}/"
+        elif command -v sudo >/dev/null 2>&1 && sudo test -d "${dest}"; then
+            sudo find "${dest}" -mindepth 1 -delete
+            sudo cp -a "${src}/." "${dest}/"
+        else
+            echo "error: ${vol} has no mountpoint." >&2
+            return 1
+        fi
+        echo "restored ${vol} from ${src}"
+    done
 }
 
 # Import only while site-server is stopped, into the surrealdb container on
@@ -306,15 +423,23 @@ resolve_db_container() {
 # file and is passed to curl on stdin, never as an argument.
 import_via_compose_network() {
     local file="$1"
-    local manifest="${SCUFFED_MANIFEST:-}"
-    local db_name ip user pass u p body http row table expected got
-    if site_server_is_running; then
+    local manifest="${SCUFFED_MANIFEST:-$(dirname "${file}")/manifest.json}"
+    local db_name ip user pass u p body http row table expected got scratch guard_rc
+    scratch="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap 'rm -rf "'"${scratch}"'"' RETURN
+    local guard_rc=0
+    site_server_is_running || guard_rc=$?
+    if [[ "${guard_rc}" -eq 0 ]]; then
         echo "error: site-server is running. Stop it before the import." >&2
         echo "  This matches a compose service label of site-server and both container names (hyphen and underscore)." >&2
         echo "  Leave surrealdb running. Do not import through site-server." >&2
         return 1
     fi
-    db_name="$(resolve_db_container)"
+    if [[ "${guard_rc}" -eq 2 ]]; then
+        return 1
+    fi
+    db_name="$(resolve_db_container)" || return 1
     ip="$(container_cli inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${db_name}" 2>/dev/null | awk '{print $1}')" || true
     if [[ -z "${ip}" ]]; then
         echo "error: ${db_name} has no compose-network address. Start only surrealdb, on an empty volume, with the restored secrets." >&2
@@ -335,15 +460,28 @@ import_via_compose_network() {
         echo "error: namespace or database is not an identifier." >&2
         return 1
     fi
-    if [[ -z "${manifest}" ]]; then
-        local candidate
-        while IFS= read -r candidate; do
-            manifest="${candidate}"
-            break
-        done < <(find "${RESTORE_DIR}" -name manifest.json -type f)
-    fi
     if [[ ! -f "${manifest}" ]]; then
-        echo "error: ${manifest} is missing. Refusing to report success without a count check." >&2
+        echo "error: ${manifest} is missing. The manifest must sit beside the export." >&2
+        return 1
+    fi
+    python3 -B - "${manifest}" > "${scratch}/tables" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(doc, dict) or "tables" not in doc or not isinstance(doc.get("tables"), dict):
+    sys.exit("manifest has no tables object")
+tables = doc["tables"]
+if not tables:
+    sys.exit("manifest has no tables")
+for name, count in tables.items():
+    if not name or not all(ch.isalnum() or ch == "_" for ch in name) or name[0].isdigit():
+        sys.exit("manifest table name is not an identifier: " + str(name))
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        sys.exit("manifest count is not an integer: " + str(name))
+for name, count in sorted(tables.items()):
+    print(f"{name} {count}")
+PY
+    if [[ ! -s "${scratch}/tables" ]]; then
+        echo "error: manifest was not accepted." >&2
         return 1
     fi
     command -v python3 >/dev/null 2>&1 || {
@@ -353,7 +491,7 @@ import_via_compose_network() {
     u="$(printf '%s' "${user}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     p="$(printf '%s' "${pass}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     unset pass
-    body="$(mktemp)"
+    body="${scratch}/body"
     echo "Defining ${SURREAL_NS}/${SURREAL_DB} on ${db_name} at ${ip}:8000. site-server is stopped."
     http="$(printf 'user = "%s:%s"\n' "${u}" "${p}" | curl -sS -K - \
         -o "${body}" -w '%{http_code}' \
@@ -416,19 +554,19 @@ PY
         --data-binary @"${file}" \
         --max-time 600 \
         "http://${ip}:8000/import")" || { rm -f "${body}"; unset u p; return 1; }
-    if [[ "${http}" != 2* ]] || ! python3 - "${body}" <<'PY'
+    if [[ "${http}" != 2* ]] || ! python3 -B - "${body}" <<'PY'
 import json, sys
 raw = open(sys.argv[1], encoding="utf-8").read()
 try:
     body = json.loads(raw)
 except json.JSONDecodeError as exc:
     sys.exit("import response was not JSON: " + str(exc))
-items = body if isinstance(body, list) else [body]
-for item in items:
-    if isinstance(item, dict) and item.get("status") == "ERR":
-        sys.exit("import statement failed: " + str(item.get("result")))
-    if isinstance(item, dict) and item.get("code") not in (None, 200):
-        sys.exit("import failed: " + str(item.get("description") or item.get("information") or item))
+if isinstance(body, dict) or not isinstance(body, list):
+    sys.exit("import response was not a list of statements")
+for item in body:
+    if not isinstance(item, dict) or item.get("status") != "OK":
+        detail = item.get("result") if isinstance(item, dict) else item
+        sys.exit("import statement failed: " + str(detail))
 PY
     then
         echo "error: import failed (HTTP ${http}). A 2xx response is not success when a statement returns ERR." >&2
@@ -437,20 +575,7 @@ PY
         unset u p
         return 1
     fi
-    python3 - "${manifest}" <<'PY' >"${body}.tables"
-import json, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-tables = doc["tables"] if isinstance(doc, dict) and "tables" in doc else doc
-if not isinstance(tables, dict) or not tables:
-    sys.exit("manifest has no tables")
-for name in tables:
-    if not name or not all(ch.isalnum() or ch == "_" for ch in name) or name[0].isdigit():
-        sys.exit("manifest table name is not an identifier: " + name)
-for name, count in sorted(tables.items()):
-    print(f"{name} {int(count)}")
-PY
-    mapfile -t count_rows < "${body}.tables"
-    rm -f "${body}.tables"
+    mapfile -t count_rows < "${scratch}/tables"
     for row in "${count_rows[@]}"; do
         table="${row%% *}"
         expected="${row##* }"
@@ -464,7 +589,7 @@ PY
             --data-binary "SELECT count() FROM ${table} GROUP ALL;" \
             --max-time 60 \
             "http://${ip}:8000/sql")" || { rm -f "${body}"; unset u p; return 1; }
-        got="$(python3 - "${body}" <<'PY'
+        got="$(python3 -B - "${body}" <<'PY'
 import json, sys
 body = json.load(open(sys.argv[1], encoding="utf-8"))
 item = body[0] if isinstance(body, list) and body else {}
@@ -490,7 +615,33 @@ PY
         fi
         echo "${table}: manifest ${expected}, restored ${got}"
     done
-    rm -f "${body}"
+    http="$(printf 'user = "%s:%s"\n' "${u}" "${p}" | curl -sS -K - \
+        -o "${body}" -w '%{http_code}' \
+        -H "surreal-ns: ${SURREAL_NS}" \
+        -H "surreal-db: ${SURREAL_DB}" \
+        -H "Accept: application/json" \
+        -H "Content-Type: text/plain" \
+        --data-binary "INFO FOR DB;" \
+        --max-time 60 \
+        "http://${ip}:8000/sql")" || { unset u p; return 1; }
+    python3 -B - "${body}" "${scratch}/tables" <<'PY'
+import json, sys
+body = json.load(open(sys.argv[1], encoding="utf-8"))
+item = body[0] if isinstance(body, list) and body else {}
+if not isinstance(item, dict) or item.get("status") != "OK":
+    sys.exit("INFO FOR DB failed after import")
+tables = item.get("result", {}).get("tables") if isinstance(item.get("result"), dict) else None
+if not isinstance(tables, dict):
+    sys.exit("INFO FOR DB did not return a tables object")
+expected = set()
+for line in open(sys.argv[2], encoding="utf-8"):
+    line = line.strip()
+    if line:
+        expected.add(line.split()[0])
+extra = sorted(set(tables) - expected)
+if extra:
+    sys.exit("target has tables the manifest does not list: " + ", ".join(extra))
+PY
     unset u p
 }
 
@@ -500,6 +651,9 @@ fi
 if [[ -n "${EXPORT_FILE:-}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"
 fi
+if [[ "${DO_VOLUMES}" -eq 1 ]]; then
+    copy_snapshot_volumes "${RESTORE_DIR}"
+fi
 if [[ "${DO_IMPORT}" -eq 1 ]]; then
     if [[ -z "${EXPORT_FILE:-}" ]]; then
         echo "error: the snapshot has no .surql to import." >&2
@@ -507,12 +661,12 @@ if [[ "${DO_IMPORT}" -eq 1 ]]; then
     fi
     import_via_compose_network "${EXPORT_FILE}"
     echo "Import complete. Counts match the manifest. site-server is still stopped."
-    echo "Restore uploads-data, reports-data and strfry-data from ${RESTORE_DIR} before starting site-server or strfry."
+    echo "Copy volumes with ./scripts/restore.sh --copy-volumes before starting site-server or strfry."
     echo "Then check the running encryption key, and only then open the proxy."
-else
+elif [[ "${DO_VOLUMES}" -eq 0 ]]; then
     echo "Secrets are installed. site-server must stay stopped."
     echo "Next: clear the surrealdb volume and start only surrealdb with ${SECRETS_DEST}, then:"
-    echo "  ./scripts/restore.sh --import ${SNAPSHOT:-latest}"
+    echo "  ./scripts/restore.sh --import-file <the .surql path printed above>"
     echo "That command refuses a database that already has tables. It does not start site-server."
 fi
 

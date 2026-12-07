@@ -5,8 +5,8 @@
 # INSERT, regex literals /a--b/ and /^\(/, INSERT IGNORE, and a relation),
 # exports with GET /export, and counts by importing that file into a second
 # memory server through scripts/lib/surreal-throwaway.sh.
-# Not run by CI. Needs docker or podman, and the image
-# docker.io/surrealdb/surrealdb:v3.2.3.
+# Not run by CI. Needs rootful podman or docker, because --import reads the
+# container IP, and the image docker.io/surrealdb/surrealdb:v3.2.3.
 #
 # v3.2.3's own /export stops mid-file when the schema has a field named
 # insert or insert[*], so those two definitions are not part of this drill.
@@ -35,10 +35,16 @@ GUARD_HYPHEN=scuffed-crew-site-server-1
 GUARD_UNDER=scuffed-crew_site-server_1
 ERR_DB=scuffed-import-err
 MISMATCH_DB=scuffed-import-mismatch
+OK_DB=scuffed-import-ok
+work=""
 
 cleanup() {
     remove_count_container || true
-    "${RUN[@]}" rm -f "${SRC}" "${DST}" "${GUARD_HYPHEN}" "${GUARD_UNDER}" "${ERR_DB}" "${MISMATCH_DB}" >/dev/null 2>&1 || true
+    "${RUN[@]}" rm -f "${SRC}" "${DST}" "${GUARD_HYPHEN}" "${GUARD_UNDER}" "${ERR_DB}" "${MISMATCH_DB}" "${OK_DB}" >/dev/null 2>&1 || true
+    "${RUN[@]}" volume rm -f scuffed-crew_uploads-data scuffed-crew_reports-data >/dev/null 2>&1 || true
+    if [[ -n "${work}" ]]; then
+        rm -rf "${work}"
+    fi
 }
 trap cleanup EXIT
 
@@ -249,8 +255,39 @@ grep -q 'manifest says 99' "${work}/mismatch.out" || {
 [[ "${bad_rc}" -ne 0 ]] || { echo "error: mismatch import exited 0" >&2; exit 1; }
 grep -q 'Import complete' "${work}/mismatch.out" && { echo "error: mismatch import reported success" >&2; exit 1; }
 echo "drill: count mismatch fails"
-if grep -q 'fixture-pass' "${work}/guard-hyphen.out" "${work}/nonempty.out" "${work}/err.out" "${work}/mismatch.out"; then
+echo "== --import into an empty database succeeds =="
+"${RUN[@]}" run -d --name "${OK_DB}" -p "127.0.0.1:18015:8000" \
+    "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
+wait_ready 18015
+ok_rc="$(run_import "${OK_DB}" "${work}/export.surql" "${work}/manifest.json" "${work}/ok.out")"
+[[ "${ok_rc}" -eq 0 ]] || { echo "error: empty import failed: $(cat "${work}/ok.out")" >&2; exit 1; }
+grep -q 'Import complete' "${work}/ok.out" || { echo "error: empty import did not report success" >&2; exit 1; }
+echo "drill: empty import succeeded"
+
+echo "== --copy-volumes copies the prefixed volume trees =="
+volroot="${work}/volumes"
+mkdir -p "${volroot}/somewhere/scuffed-crew_uploads-data/_data" \
+    "${volroot}/somewhere/scuffed-crew_reports-data/_data"
+printf 'upload\n' > "${volroot}/somewhere/scuffed-crew_uploads-data/_data/keep"
+printf 'report\n' > "${volroot}/somewhere/scuffed-crew_reports-data/_data/keep"
+SCUFFED_RESTORE_DIR="${volroot}" SCUFFED_CONTAINER_CLI="${RUN[*]}" \
+    "${SCRIPT_DIR}/restore.sh" --copy-volumes
+up_dest="$("${RUN[@]}" volume inspect scuffed-crew_uploads-data --format '{{.Mountpoint}}')"
+rep_dest="$("${RUN[@]}" volume inspect scuffed-crew_reports-data --format '{{.Mountpoint}}')"
+read_vol() {
+    if [[ "${RUN[0]}" == "sudo" ]]; then
+        sudo cat "$1"
+    else
+        cat "$1"
+    fi
+}
+read_vol "${up_dest}/keep" | grep -q 'upload' || { echo "error: uploads-data was not copied" >&2; exit 1; }
+read_vol "${rep_dest}/keep" | grep -q 'report' || { echo "error: reports-data was not copied" >&2; exit 1; }
+echo "drill: volumes copied"
+
+if grep -q 'fixture-pass' "${work}/guard-hyphen.out" "${work}/guard-under.out" "${work}/nonempty.out" "${work}/err.out" "${work}/mismatch.out" "${work}/ok.out"; then
     echo "error: the database password was printed" >&2
     exit 1
 fi
 rm -rf "${work}"
+work=""

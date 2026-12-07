@@ -1195,8 +1195,9 @@ restic snapshot and import with `./scripts/restore.sh --import latest`
 (see [Restore](#restore)). `--import` does not ask before it writes. It
 refuses a database that already has tables, defines the namespace and
 database, fails if any statement returns `ERR`, and compares per-table
-counts with the manifest before it reports success. Do not use
-`surreal import` on SurrealDB 3.2.3: that CLI returns "Method not allowed".
+counts with the manifest before it reports success. Use
+`./scripts/restore.sh --import-file` for that import. `surreal import` does
+not refuse a database that already has tables and does not compare counts.
 **Do not** start the old version on a volume the new one has opened.
 
 ## Backups
@@ -1365,7 +1366,7 @@ ssh-keygen -lf /etc/scuffed-crew/backup_known_hosts
 # The fingerprints must match before you continue.
 ```
 
-3. Install the snapshot secrets, including `SURREALDB_PASSWORD` and `ENCRYPTION_KEY`, and do not import yet. Everything from the snapshot goes into one directory, `<checkout>/data/restore` (override with `SCUFFED_RESTORE_DIR`). Later steps use that same directory.
+3. Install the snapshot secrets, including `SURREALDB_PASSWORD` and `ENCRYPTION_KEY`, and do not import yet. Everything from the snapshot goes into one directory, `<checkout>/data/restore` (override with `SCUFFED_RESTORE_DIR`). `data/restore/` is gitignored. Later steps use that same directory, then step 7 removes it. `site-server` and `strfry` stay stopped. `surrealdb` may still be running; step 4 stops it.
 
 ```bash
 install -d -m 700 /etc/scuffed-crew
@@ -1374,8 +1375,10 @@ install -m 600 /dev/null /etc/scuffed-crew/restic-password
 chown root:root /etc/scuffed-crew/restic-password
 install -m 600 /dev/null /etc/scuffed-crew/backup.env
 chown root:root /etc/scuffed-crew/backup.env
-# Write RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic", the quoted
-# SFTP_COMMAND, and RESTIC_PASSWORD_FILE. Mode stays 600 and the owner stays root.
+# Write RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic",
+# RESTIC_PASSWORD_FILE, and the quoted SFTP_COMMAND from
+# deploy/backup.env.example (the commented SFTP_COMMAND line).
+# Mode stays 600 and the owner stays root.
 # apply_backup_env_file refuses anything else.
 set -a
 . /etc/scuffed-crew/backup.env
@@ -1383,72 +1386,61 @@ set +a
 SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest </dev/null
 ```
 
-That command must print `encryption key matches` and must not import. `surrealdb` is still stopped here.
-4. Clear the database volume and start only `surrealdb`, using `data/secrets.env` from step 3. Do not run `install.sh`. Do not start `site-server` or `strfry`.
+That command must print `encryption key matches` and must not import. It also prints `Restoring snapshot 'latest'` and `Found logical export: <path>`. Keep that path. Do not run `restore.sh latest` again. A newer snapshot could land between the two calls.
+4. On this host, set `COMPOSE_FILE` before any compose command. The value is the commented `COMPOSE_FILE` line in `deploy/backup.env.example`. Stop and remove the surrealdb container, keep a cold copy of the volume, then start only `surrealdb` on an empty volume using `data/secrets.env`. Do not run `install.sh`. Do not start `site-server` or `strfry`. podman-compose has no `rm` command, so remove the container with `podman rm`.
 
 ```bash
+export COMPOSE_FILE="${COMPOSE_FILE:-compose.yml:/root/scuffed-crew-overrides/env-fix.yml}"
 podman compose --env-file data/secrets.env stop surrealdb
-podman compose --env-file data/secrets.env rm -f surrealdb
-# This host's volume is scuffed-crew_surrealdb-data. Compose v2 may have
-# named it scuffed-crew-surrealdb-data. Remove only the database volume.
-podman volume rm scuffed-crew_surrealdb-data
+DB=$(podman ps -aq --filter label=com.docker.compose.service=surrealdb | head -1)
+if [ -z "$DB" ]; then
+  DB=$(podman ps -a --format '{{.Names}}' | grep -E '(^|[_-])surrealdb([_-]|$)' | head -1)
+fi
+[ -n "$DB" ] && podman rm -f "$DB"
+if podman volume inspect scuffed-crew_surrealdb-data >/dev/null 2>&1; then
+  podman volume export scuffed-crew_surrealdb-data -o "/root/scuffed-surrealdb-pre-restore-$(date +%F).tar"
+  podman volume rm scuffed-crew_surrealdb-data
+fi
 podman compose --env-file data/secrets.env up -d --no-deps surrealdb
 podman ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep surrealdb   # exactly one
-DB=<the name printed above>
+DB=$(podman ps --format '{{.Names}}' | grep -E '(^|[_-])surrealdb([_-]|$)' | head -1)
 podman exec "$DB" /surreal version
 ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$DB" | awk '{print $1}')
 curl -fsS --max-time 20 "http://${ip}:8000/version" && echo ready
 ```
 
-If `podman volume rm` reports no such volume, remove `scuffed-crew-surrealdb-data` instead. If two surreal containers are running, stop the new one and see Troubleshooting (duplicate `_` vs `-`) before going on.
-5. Import while `site-server` is still stopped. Compose does not publish port 8000. `--import` posts to the surrealdb container's address on the compose network. The password is read from the installed secrets file and passed to curl on stdin.
+If two surreal containers are running, stop the extra one and see Troubleshooting (duplicate `_` vs `-`) before going on. The volume name is `scuffed-crew_surrealdb-data`.
+5. Import the export from step 3 while `site-server` is still stopped. Compose does not publish port 8000. `--import-file` posts to the surrealdb container's address on the compose network. The password is read from the installed secrets file and passed to curl on stdin. The manifest must be the `manifest.json` beside that `.surql`.
 
 ```bash
-./scripts/restore.sh --import latest
+./scripts/restore.sh --import-file '<the .surql path from step 3>'
 ```
 
-`--import` refuses a database that already has tables. It runs `DEFINE NAMESPACE` and `DEFINE DATABASE` for the namespace and database named in the secrets file. It fails when any statement in the response has status `ERR`, including when HTTP status is 200. It then runs `SELECT count() FROM <table> GROUP ALL` for every table in `manifest.json` and exits non-zero if a count differs. It prints `Import complete` only after those counts match. Do not start `site-server` when this command fails.
-6. Put `uploads-data`, `reports-data`, and `strfry-data` back from that same restore directory. `site-server` and `strfry` are still stopped. Skip a volume the snapshot does not contain. `hero-icons-data` and `packs-data` are not in the snapshot.
+`--import-file` checks the manifest before it writes. It refuses a database that already has tables, including a database whose only content is `DEFINE TABLE`. It runs `DEFINE NAMESPACE` and `DEFINE DATABASE` for the namespace and database named in the secrets file. The import response must be a list whose items all have status `OK` (SurrealDB 3.2.3 answers `[]` when the import succeeded). It then compares every table in the target with `manifest.json`, including tables the manifest does not list. It prints `Import complete` only after those counts match. If the import fails after it has started writing, 3.2.3 keeps those rows and a second import is refused. Go back to step 4 and empty the volume before you retry. Do not start `site-server` when this command fails.
+6. Put `scuffed-crew_uploads-data` and `scuffed-crew_reports-data` back from that same restore directory. `scuffed-crew_strfry-data` is copied when the snapshot has it. `site-server` and `strfry` are still stopped. The snapshot stores each volume as `.../scuffed-crew_<name>/_data`. `hero-icons-data` and `packs-data` are not in the snapshot. A missing uploads or reports tree fails the command.
 
 ```bash
-restore_volume() {
-  suffix="$1"
-  src="$(find data/restore -type d -path "*/${suffix}/_data" | head -1)"
-  if [ -z "$src" ]; then
-    echo "no ${suffix} in this snapshot"
-    return 0
-  fi
-  dest="$(podman volume inspect "${suffix}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-  if [ -z "$dest" ]; then
-    dest="$(podman volume inspect "scuffed-crew_${suffix}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-  fi
-  if [ -z "$dest" ] || [ ! -d "$dest" ]; then
-    echo "error: no mountpoint for ${suffix}" >&2
-    return 1
-  fi
-  case "$dest" in
-    *"${suffix}"*) ;;
-    *) echo "error: ${dest} is not ${suffix}" >&2; return 1 ;;
-  esac
-  find "$dest" -mindepth 1 -delete
-  cp -a "$src"/. "$dest"/
-  echo "restored ${suffix} from ${src} to ${dest}"
-}
-restore_volume uploads-data
-restore_volume reports-data
-restore_volume strfry-data
+./scripts/restore.sh --copy-volumes
 ```
 
-7. Start `site-server`. If step 6 restored `strfry-data`, start `strfry` as well. Check the running `ENCRYPTION_KEY` fingerprint against `encryption-key.fingerprint` in the restore directory. Open the public proxy only after the two fingerprints match.
+7. Start `site-server`. If step 6 restored strfry, start `strfry` as well. Compare the running `ENCRYPTION_KEY` with the snapshot fingerprint. Do not run `restore-check.sh` for this. It pings the restore check and imports the snapshot again. Open the public proxy only after the two fingerprints match, then remove the restore directory.
 
 ```bash
+export COMPOSE_FILE="${COMPOSE_FILE:-compose.yml:/root/scuffed-crew-overrides/env-fix.yml}"
 podman compose --env-file data/secrets.env up -d --no-deps site-server
-if find data/restore -type d -path '*/strfry-data/_data' | grep -q .; then
+if find data/restore -type d -path '*/scuffed-crew_strfry-data/_data' | grep -q .; then
   podman compose --env-file data/secrets.env --profile relay up -d --no-deps strfry
 fi
+APP=$(podman ps --format '{{.Names}}' | grep -E '(^|[_-])site-server([_-]|$)' | head -1)
+fp=$(find data/restore -name encryption-key.fingerprint -type f | head -1)
+snap=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$fp")
+live=$(podman exec "$APP" /bin/sh -c 'key=$ENCRYPTION_KEY; ver=${ENCRYPTION_KEY_VERSION:-1}; prev=$ENCRYPTION_KEY_PREVIOUS; case $ver in ""|*[!0-9]*) ver=1;; *) ver=$(echo "$ver" | sed "s/^0*//"); [ -n "$ver" ] || ver=0; [ "$ver" -gt 4294967295 ] && ver=1;; esac; printf "%s\n%s\n%s" "$key" "$ver" "$prev" | sha256sum')
+echo "snapshot $snap"
+echo "running  $live"
+rm -rf data/restore
 ```
 
-The fingerprint comparison is the one in `scripts/restore-check.sh`: sha256 of the key, the version, and the previous key, with the same version rules as `scripts/lib/encryption-key.sh` (a blank or non-numeric version is 1, and leading zeros collapse). The container name is `scuffed-crew_site-server_1` or `scuffed-crew-site-server-1`.
+The version rule matches `scripts/lib/encryption-key.sh`: a blank or non-numeric version is 1, and leading zeros collapse. The container name is `scuffed-crew_site-server_1` or `scuffed-crew-site-server-1`. The two hex strings must match before you open the proxy.
 
 `restore.sh` without `--import` never starts a container and never imports. `--import` refuses to run while `site-server` is running, whether the container name uses `_` or `-`, and when the compose service label is `site-server`.
 

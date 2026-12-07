@@ -615,7 +615,12 @@ export SFTP_COMMAND='ssh -i /etc/scuffed-crew/backup_ed25519 -o IdentitiesOnly=y
 export SCUFFED_BACKUP_WDAY=7
 "${SCRIPT_DIR}/backup.sh" >/dev/null
 "${SCRIPT_DIR}/restore-check.sh" >/dev/null
-"${SCRIPT_DIR}/restore.sh" latest </dev/null >/dev/null
+checkout_restore="$(cd "${SCRIPT_DIR}/.." && pwd)/data/restore"
+before_restore="$(find "${checkout_restore}" -print 2>/dev/null | sort | sha256sum)"
+SCUFFED_RESTORE_DIR="${BASE}/restore-out" "${SCRIPT_DIR}/restore.sh" latest </dev/null >/dev/null
+after_restore="$(find "${checkout_restore}" -print 2>/dev/null | sort | sha256sum)"
+[[ "${before_restore}" == "${after_restore}" ]] || fail "restore.sh changed the checkout data/restore"
+[[ -d "${BASE}/restore-out" ]] || fail "restore.sh did not use SCUFFED_RESTORE_DIR"
 python3 - "${STATE}/restic-argv" "${SECRET}" "${KEYMAT}" "${RESTIC_PW}" <<'PY'
 import pathlib, shlex, sys
 log, secret, keymat, restic_pw = sys.argv[1:]
