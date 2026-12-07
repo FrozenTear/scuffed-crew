@@ -21,6 +21,7 @@ mod pregame_focus;
 pub(crate) mod query_server;
 pub(crate) mod queue_title;
 pub(crate) mod rank;
+mod rank_fast;
 mod rank_training;
 mod session;
 mod shutdown;
