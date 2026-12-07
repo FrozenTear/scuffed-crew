@@ -56,6 +56,11 @@
 #   COMPOSE_FILE                Honoured if a command here calls compose.
 #                               This script does not call compose.
 
+# Drop the previous success marker before anything else. A failure while
+# sourcing the libraries, or while creating the lock directory, must not
+# leave last night's marker, or the fail unit pings the restore check.
+rm -f "${SCUFFED_BACKUP_OK:-/run/scuffed-crew/backup.ok}"
+
 set -euo pipefail
 # A parent `bash -x` would print secrets.env assignments. Tracing stays off.
 set +x
@@ -238,16 +243,12 @@ cleanup() {
 # Take the lock before any ping. A run that finds it held exits 75, which
 # the service treats as success, so there is no /fail and no OnFailure ping.
 LOCK_FILE="${SCUFFED_BACKUP_LOCK:-${STAGE_ROOT}.lock}"
-ok_marker="${SCUFFED_BACKUP_OK:-/run/scuffed-crew/backup.ok}"
 mkdir -p "$(dirname "${LOCK_FILE}")"
 exec 9>"${LOCK_FILE}"
 if ! flock -n 9; then
     echo "backup: another run holds ${LOCK_FILE}. This run exits without a healthchecks ping." >&2
     exit 75
 fi
-# This run owns the night. Drop the previous success marker so a failure
-# pings the backup check, not the restore check.
-rm -f "${ok_marker}"
 # If the ping URL is already in the environment, arm the trap before the
 # env file is read. A bad env file then pings the backup URL.
 armed=0
@@ -453,12 +454,10 @@ echo "Including uploads-data from ${UPLOADS_VOL}"
 REPORTS_VOL="$(require_mounted reports-data "${SCUFFED_SITE_CONTAINER}" /app/data/reports)"
 BACKUP_PATHS+=("${REPORTS_VOL}")
 echo "Including reports-data from ${REPORTS_VOL}"
-OTHER_VOLS=("${UPLOADS_VOL}" "${REPORTS_VOL}")
 strfry_rc=0
 STRFRY_PATH="$(resolve_exact_volume strfry-data)" || strfry_rc=$?
 if [[ "${strfry_rc}" -eq 0 ]]; then
     BACKUP_PATHS+=("${STRFRY_PATH}")
-    OTHER_VOLS+=("${STRFRY_PATH}")
     echo "Including strfry-data from ${STRFRY_PATH}"
 elif [[ "${strfry_rc}" -eq 2 ]]; then
     exit 1
@@ -501,11 +500,10 @@ fi
 # uploads or reports file fails the night. The .surql is the restore source
 # for the database. It does not replace uploads or reports.
 if [[ "${restic_rc}" -eq 3 ]]; then
-    python3 - "${RESTIC_LOG}" "${SURREAL_VOL}" "${OTHER_VOLS[@]}" <<'PY'
+    python3 - "${RESTIC_LOG}" "${SURREAL_VOL}" <<'PY'
 import sys
 log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 surreal = sys.argv[2].rstrip("/")
-others = [p.rstrip("/") for p in sys.argv[3:]]
 paths = []
 token = ""
 for ch in log:
