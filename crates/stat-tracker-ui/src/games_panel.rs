@@ -898,21 +898,28 @@ pub(crate) fn key_cap(label: &'static str) -> Element<'static, Message> {
         .into()
 }
 
-/// Whether Esc, Enter, Tab, Space and Delete go to the Games tab: only under the
-/// top tabs, while a row is open or has the focus after a delete (the
-/// classic card has its own keys).
+/// Whether the status button forwards Esc, Enter, Space, Delete and the
+/// arrows to the Games tab: only under the top tabs, while a row is open
+/// or has the focus after a delete (the classic card has its own keys).
+/// There is no second key listener. Tab is forwarded when the row wants
+/// its ring.
 pub fn listens(app: &TrackerApp) -> bool {
     let row_focus = matches!(app.games_tab.focus, games_rows::Focus::Row(_));
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs
 }
 
-/// Esc, Enter, Tab, Space, Delete, Up or Down that no widget took (so
-/// never while a text input has the focus; Up and Down move the picker's
-/// highlight): Esc closes the picker, cancels the delete
-/// strip or an edit, else closes the row; Enter and Space press the
-/// focused button, Enter else closes the row; Delete opens the delete
-/// confirm ([`crate::games_table::update`]). The picker's search box takes
-/// Esc, so a taken Esc cancels the picker (a no-op when none is open).
+/// The row-key mapping, checked here. The status button forwards these
+/// keys itself. Nothing subscribes to this. Esc, Enter, Space, Delete,
+/// Up or Down that no widget took (so never while a text input has the
+/// focus; Up and Down move the picker's highlight). Tab is not here: the
+/// status button hands an open row its ring when that row wants it. Esc closes the
+/// picker, cancels the delete strip or an edit, else closes the row.
+/// Enter and Space press the focused button, Enter else closes the row.
+/// Delete opens the delete confirm ([`crate::games_table::update`]). The
+/// picker's search box takes Esc, so a taken Esc cancels the picker (a
+/// no-op when none is open). An edit field's Enter is
+/// [`crate::games_table::Msg::EditSubmit`], not this Enter.
+#[cfg(test)]
 pub fn close_keys(
     event: iced::Event,
     status: iced::event::Status,
@@ -924,6 +931,7 @@ pub fn close_keys(
     key_msg(&key, status).map(Message::Games)
 }
 
+#[cfg(test)]
 fn key_msg(key: &iced::keyboard::Key, status: iced::event::Status) -> Option<Msg> {
     use iced::keyboard::{Key, key::Named};
     if status != iced::event::Status::Ignored {
@@ -933,7 +941,8 @@ fn key_msg(key: &iced::keyboard::Key, status: iced::event::Status) -> Option<Msg
     match key {
         Key::Named(Named::Escape) => Some(Msg::Escape),
         Key::Named(Named::Enter) => Some(Msg::Enter),
-        Key::Named(Named::Tab) => Some(Msg::Tab),
+        // The status button decides Tab, then may forward it to the row.
+        Key::Named(Named::Tab) => None,
         Key::Named(Named::Space) => Some(Msg::Space),
         Key::Named(Named::Delete) => Some(Msg::DeleteKey),
         // The search box leaves Up and Down: they move the picker's
@@ -976,7 +985,11 @@ mod tests {
         assert_eq!(key_msg(&enter, Status::Ignored), Some(Msg::Enter));
         assert_eq!(key_msg(&enter, Status::Captured), None);
         let tab = Key::Named(Named::Tab);
-        assert_eq!(key_msg(&tab, Status::Ignored), Some(Msg::Tab));
+        assert_eq!(
+            key_msg(&tab, Status::Ignored),
+            None,
+            "Tab is the status button's"
+        );
         assert_eq!(key_msg(&tab, Status::Captured), None);
         let space = Key::Named(Named::Space);
         assert_eq!(key_msg(&space, Status::Ignored), Some(Msg::Space));
@@ -985,6 +998,10 @@ mod tests {
         let delete = Key::Named(Named::Delete);
         assert_eq!(key_msg(&delete, Status::Ignored), Some(Msg::DeleteKey));
         assert_eq!(key_msg(&delete, Status::Captured), None);
+        let mouse = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: iced::Point::ORIGIN,
+        });
+        assert!(close_keys(mouse, Status::Ignored, iced::window::Id::unique()).is_none());
     }
 
     /// Esc cancels the edit first, then closes; Enter never closes over
@@ -1064,7 +1081,7 @@ mod tests {
         // queue chip on a long map name with an unsure map read, and an
         // unsure queue with its warning and no chip.
         let sure = find(crate::fixtures_games::QUEUE_SURE);
-        assert!(detail::map_chips(sure).contains(&"OPEN QUEUE".to_string()));
+        assert!(detail::map_chips(sure).contains(&"6V6 OPEN QUEUE".to_string()));
         assert_eq!(detail::queue_warning(sure), None);
         let sure_items = games_rows::unsure_items(sure, false);
         assert!(sure_items.contains(&games_rows::UnsureItem::Map));

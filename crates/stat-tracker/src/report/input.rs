@@ -184,7 +184,14 @@ impl GameReportInput {
         built_at: DateTime<Utc>,
     ) -> Result<Self, ReportError> {
         let mut kit = super::kit::load(&config.data_dir, session_id);
-        let snapshot = crate::storage::read_snapshot(&config.data_dir);
+        // A missing file and a file that did not parse both leave this
+        // report without stored rows. The parse error itself is written
+        // into `log.txt` by the bundle (`with_snapshot_note`).
+        let snapshot = match crate::storage::read_snapshot(&config.data_dir) {
+            Ok(snapshot) => Some(snapshot),
+            Err(crate::storage::SnapshotReadError::Missing)
+            | Err(crate::storage::SnapshotReadError::Unreadable(_)) => None,
+        };
         // A game from before alpha.8 (or one whose kit was pruned) has no
         // saved reads. Its stored row still names the game, so the report
         // carries those values and the session id, with no pictures.

@@ -587,7 +587,7 @@ pub fn view(g: &Game, p: &Picker, in_progress: bool, sync_on: bool) -> Element<'
         .on_submit(pick_msg(Msg::Submit))
         .size(SIZE_META)
         .padding(Padding::from([8, 10]))
-        .style(search_style);
+        .style(theme::text_input_style);
 
     let names = candidates(p.field, &p.query, raw);
     let list: Element<'static, Message> = if names.is_empty() {
@@ -615,7 +615,7 @@ pub fn view(g: &Game, p: &Picker, in_progress: bool, sync_on: bool) -> Element<'
             let on = status != button::Status::Disabled;
             button::Style {
                 background: Some(iced::Background::Color(if on { ACCENT } else { SURFACE })),
-                text_color: if on { TEXT } else { TEXT_3 },
+                text_color: if on { theme::ON_ACCENT } else { TEXT_3 },
                 border: Border {
                     color: if on { ACCENT } else { BORDER },
                     width: 1.0,
@@ -756,18 +756,6 @@ fn option(
         })
         .on_press(pick_msg(Msg::Pick(name.to_string())))
         .into()
-}
-
-/// The search box: the accent edge while it has the focus.
-fn search_style(
-    theme: &Theme,
-    status: iced::widget::text_input::Status,
-) -> iced::widget::text_input::Style {
-    let mut s = theme::text_input_style(theme, status);
-    if matches!(status, iced::widget::text_input::Status::Focused { .. }) {
-        s.border.color = ACCENT;
-    }
-    s
 }
 
 #[cfg(test)]

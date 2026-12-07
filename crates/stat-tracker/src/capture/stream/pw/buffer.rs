@@ -4,8 +4,8 @@
 use std::sync::atomic::Ordering;
 
 use super::ffi::{
-    PwBuffer, SPA_DATA_DMA_BUF, SPA_DATA_MEM_FD, SPA_DATA_MEM_PTR, SPA_META_HEADER, SpaChunk,
-    SpaData, SpaMeta, SpaMetaHeader,
+    PwBuffer, SPA_DATA_DMA_BUF, SPA_DATA_MEM_FD, SPA_DATA_MEM_PTR, SPA_META_HEADER,
+    SPA_META_VIDEO_CROP, SpaChunk, SpaData, SpaMeta, SpaMetaHeader,
 };
 use super::{PackedFrame, State, data_type_name, framebuf};
 
@@ -64,6 +64,32 @@ pub(super) fn header_pts(buf: *mut PwBuffer) -> Option<i64> {
             let bytes = unsafe { std::slice::from_raw_parts(meta.data as *const u8, len) };
             if let Some(pts) = pts_from_header(bytes) {
                 return Some(pts);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn video_crop(buf: *mut PwBuffer) -> Option<super::super::window::VideoCrop> {
+    if buf.is_null() {
+        return None;
+    }
+    let pw = unsafe { &*buf };
+    if pw.buffer.is_null() {
+        return None;
+    }
+    let spa = unsafe { &*pw.buffer };
+    if spa.n_metas == 0 || spa.metas.is_null() || spa.n_metas > 16 {
+        return None;
+    }
+    let metas =
+        unsafe { std::slice::from_raw_parts(spa.metas as *const SpaMeta, spa.n_metas as usize) };
+    for meta in metas {
+        if meta.type_ == SPA_META_VIDEO_CROP && !meta.data.is_null() && meta.size >= 16 {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(meta.data as *const u8, meta.size as usize) };
+            if let Some(crop) = super::super::window::parse_video_crop(bytes) {
+                return Some(crop);
             }
         }
     }
@@ -151,6 +177,14 @@ pub(super) fn copy_buffer(
             framebuf::FrameClock { seq, pts },
         )?;
         frame.arrived_ms = now_ms;
+        // The crop meta is requested only for a window stream. A monitor
+        // stream leaves `meta_pod` empty and keeps the whole buffer.
+        let parsed = if state.meta_pod.is_empty() {
+            None
+        } else {
+            video_crop(buf)
+        };
+        frame.crop = super::super::window::crop_for_stream(!state.meta_pod.is_empty(), parsed);
         Some(frame)
     })
 }

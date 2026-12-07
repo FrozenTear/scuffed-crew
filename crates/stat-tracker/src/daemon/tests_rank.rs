@@ -52,8 +52,24 @@ fn frame() -> RgbImage {
     RgbImage::new(2560, 1440)
 }
 
+/// The next tick of a 1.5 s poll in this thread, so the miss budget (tick
+/// count and [`RANK_SETTLE_GAP`]) matches a regular poll when tests use
+/// [`tick`] or the replay [`poll`] without a clock of their own.
+fn next_poll_time() -> DateTime<Utc> {
+    use std::cell::Cell;
+    thread_local! {
+        static NOW: Cell<Option<DateTime<Utc>>> = const { Cell::new(None) };
+    }
+    NOW.with(|c| {
+        let n = c.get().unwrap_or_else(Utc::now) + chrono::Duration::milliseconds(1500);
+        c.set(Some(n));
+        n
+    })
+}
+
 /// [`super::tick`] on a tick the stability gate did not hold back, as the
-/// store and hint tests run it.
+/// store and hint tests run it. Each call is one regular interval after
+/// the last in this thread ([`next_poll_time`]).
 async fn tick(
     feed: &mut RankFeed,
     seen: Option<Option<RankUpdate>>,
@@ -61,7 +77,7 @@ async fn tick(
     store: &impl RankStore,
     dump: Option<&mut PregameDump>,
 ) -> bool {
-    super::tick(feed, seen, false, game, store, dump).await
+    super::tick_at(feed, seen, false, game, store, dump, next_poll_time()).await
 }
 
 /// The store, with its rank writes failing while `fail` is set.
@@ -208,23 +224,37 @@ fn an_agreed_field_has_the_lower_confidence() {
 fn reads_are_held_for_their_game_and_settle_when_the_screen_is_gone() {
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
     let now = Utc::now();
-    assert_eq!(feed.observe(Some(Some(full(40))), Some("g1"), now), None);
-    assert_eq!(feed.observe(Some(Some(full(40))), Some("g1"), now), None);
+    let at = |ms: i64| now + chrono::Duration::milliseconds(ms);
+    assert_eq!(feed.observe(Some(Some(full(40))), Some("g1"), at(0)), None);
+    assert_eq!(
+        feed.observe(Some(Some(full(40))), Some("g1"), at(1500)),
+        None
+    );
     // one missed tick is not the end of the screen
-    assert_eq!(feed.observe(None, Some("g1"), now), None);
+    assert_eq!(feed.observe(None, Some("g1"), at(3000)), None);
     assert_eq!(RANK_SETTLE_MISSES, 2);
-    let s = feed.observe(None, Some("g1"), now).expect("settled");
+    assert_eq!(RANK_SETTLE_GAP, Duration::from_millis(2_500));
+    // two misses still hold until the gap has passed: a 1 s dark stretch
+    // at the 500 ms pace is two misses after 1 s, not the end of the screen
+    assert_eq!(
+        feed.observe(None, Some("g1"), at(1500 + 2_499)),
+        None,
+        "two misses, but under RANK_SETTLE_GAP"
+    );
+    let s = feed
+        .observe(None, Some("g1"), at(1500 + 2_500))
+        .expect("settled");
     assert_eq!(s.session, "g1");
     assert_eq!(s.rank, full(40));
     // nothing held any more
-    assert_eq!(feed.observe(None, Some("g1"), now), None);
-    assert_eq!(feed.observe(None, Some("g1"), now), None);
+    assert_eq!(feed.observe(None, Some("g1"), at(5000)), None);
+    assert_eq!(feed.observe(None, Some("g1"), at(6500)), None);
     // a missed tick between two reads breaks the pair
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(None, Some("g1"), now);
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(None, Some("g1"), now);
-    assert_eq!(feed.observe(None, Some("g1"), now), None, "no pair");
+    feed.observe(Some(Some(full(40))), Some("g1"), at(8000));
+    feed.observe(None, Some("g1"), at(9500));
+    feed.observe(Some(Some(full(40))), Some("g1"), at(11000));
+    feed.observe(None, Some("g1"), at(12500));
+    assert_eq!(feed.observe(None, Some("g1"), at(14000)), None, "no pair");
     // the open game closing (no game any more) settles at once
     feed.observe(Some(Some(full(40))), Some("g1"), now);
     feed.observe(Some(Some(full(40))), Some("g1"), now);
@@ -1167,7 +1197,7 @@ fn poll(
     let read = feed.reader();
     let held_back = fixed && rank_held_back(feed.holds_screen(), first_seen);
     let seen = read_rank_screen(Some(&read), source, held_back, img);
-    feed.observe_tick(seen, held_back, Some("g1"), Utc::now())
+    feed.observe_tick(seen, held_back, Some("g1"), next_poll_time())
 }
 
 /// A black frame with white bars inside the rank word crop (x 1% to 25%,

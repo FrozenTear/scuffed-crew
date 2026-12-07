@@ -1,10 +1,8 @@
 //! What the tracker is doing, as the window shows it.
 //!
-//! One [`HeaderStatus`] feeds the dot and words in the 0.6 top bar and the
-//! dot in the 0.6 Settings strip. The strip and the Tracker service row
-//! say "Tracker running" or "Tracker stopped" from whether it runs
-//! ([`strip_label`]), so a rejected token never hides that. The classic
-//! (0.5) header keeps its own text ("Last game HH:MM"), its 0.5 dot rules
+//! One [`HeaderStatus`] feeds the dot and words in the 0.6 top bar, and
+//! the Tracker service row in Settings uses the same long words. The
+//! classic (0.5) header keeps its own text ("Last game HH:MM"), its 0.5 dot rules
 //! ([`classify_classic_status`]: a capture the app runs is mint, a failed
 //! one red) and its 0.5 dot colours ([`classic_status_color`]).
 
@@ -14,11 +12,11 @@ use iced::Color;
 use stat_tracker::ocr_status::FocusGateStatus;
 
 use crate::app::TrackerApp;
+use crate::daemon::DaemonVerb;
 use crate::model::Game;
 use crate::theme;
 
-/// What the tracker is doing, for the top bar, the Settings strip and the
-/// classic header dot.
+/// What the tracker is doing, for the top bar and the classic header dot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderStatus {
     /// The tracker runs and Overwatch is open (menus included). The focus
@@ -33,21 +31,36 @@ pub enum HeaderStatus {
     FocusUnknown,
     /// The tracker runs and waits for Overwatch, or this is the demo.
     Waiting,
+    /// The tracker may be running, but `live_snapshot.json` did not parse.
+    CantReadGames,
     /// The tracker service is not running.
     Down,
     /// The website answered 401 or 403 for the sync token.
     TokenRejected,
+    /// A Start runs and has not answered yet ([`crate::status_pill`]).
+    Starting,
+    /// A Restart runs and has not answered yet.
+    Restarting,
+    /// A Stop runs and has not answered yet (it can take up to 90 s).
+    Stopping,
+    /// The last Start or Restart failed. It stays until the next verb.
+    StartFailed,
 }
 
 /// Every status, for tests that walk all of them.
-pub const ALL: [HeaderStatus; 7] = [
+pub const ALL: [HeaderStatus; 12] = [
     HeaderStatus::Capturing,
     HeaderStatus::CapturingAnyWindow,
     HeaderStatus::Paused,
     HeaderStatus::FocusUnknown,
     HeaderStatus::Waiting,
+    HeaderStatus::CantReadGames,
     HeaderStatus::Down,
     HeaderStatus::TokenRejected,
+    HeaderStatus::Starting,
+    HeaderStatus::Restarting,
+    HeaderStatus::Stopping,
+    HeaderStatus::StartFailed,
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -59,12 +72,26 @@ pub struct HeaderStatusInput {
     /// The focus gate as the bar shows it (debounced,
     /// [`crate::focus_status::FocusDisplay`]). Read only while Capturing.
     pub focus: FocusGateStatus,
+    /// The verb the app runs now ([`crate::status_pill`]).
+    pub busy: Option<DaemonVerb>,
+    /// The last Start or Restart failed ([`crate::status_pill`]).
+    pub start_failed: bool,
 }
 
 /// A failed test capture (Capture now, Check the picture) is not part of
 /// this: its error shows under Check the picture, and the tracker still
 /// runs. A capture the GUI runs itself is not a game either.
 pub fn classify_header_status(input: HeaderStatusInput) -> HeaderStatus {
+    // The demo runs no verb and always shows Ready.
+    if !input.demo {
+        match input.busy {
+            Some(DaemonVerb::Start) => return HeaderStatus::Starting,
+            Some(DaemonVerb::Restart) => return HeaderStatus::Restarting,
+            Some(DaemonVerb::Stop) => return HeaderStatus::Stopping,
+            None if input.start_failed => return HeaderStatus::StartFailed,
+            None => {}
+        }
+    }
     if input.sync_token_rejected {
         return HeaderStatus::TokenRejected;
     }
@@ -84,9 +111,23 @@ pub fn classify_header_status(input: HeaderStatusInput) -> HeaderStatus {
 }
 
 /// Whether the long and medium words end in the last game's time. The
-/// pause and the unreadable pill drop it.
+/// pause, the unreadable pill, a verb in flight and a failed start drop it.
 pub fn shows_time(status: HeaderStatus) -> bool {
-    !matches!(status, HeaderStatus::Paused | HeaderStatus::FocusUnknown)
+    !matches!(
+        status,
+        HeaderStatus::Paused
+            | HeaderStatus::FocusUnknown
+            | HeaderStatus::StartFailed
+            | HeaderStatus::CantReadGames
+    ) && !is_busy(status)
+}
+
+/// Starting, Restarting or Stopping: the pill has no menu then.
+pub fn is_busy(status: HeaderStatus) -> bool {
+    matches!(
+        status,
+        HeaderStatus::Starting | HeaderStatus::Restarting | HeaderStatus::Stopping
+    )
 }
 
 /// The detail line (tooltip) for a status, if it has one.
@@ -99,7 +140,7 @@ pub fn detail(status: HeaderStatus) -> Option<&'static str> {
     }
 }
 
-/// Dot colour in the 0.6 top bar and Settings strip.
+/// Dot colour in the 0.6 top bar (the status pill).
 pub fn header_status_color(status: HeaderStatus) -> Color {
     match status {
         // Running is green, whether Overwatch is open or the tracker waits
@@ -107,11 +148,15 @@ pub fn header_status_color(status: HeaderStatus) -> Color {
         HeaderStatus::Capturing | HeaderStatus::CapturingAnyWindow | HeaderStatus::Waiting => {
             theme::OK
         }
+        HeaderStatus::CantReadGames => theme::WARN,
         // The pause is neutral: drawn as a grey ring, no warning.
         HeaderStatus::Paused => theme::TEXT_3,
         // Amber is kept for real warnings and the unsure focus only.
         HeaderStatus::TokenRejected | HeaderStatus::FocusUnknown => theme::WARN,
-        HeaderStatus::Down => theme::DANGER,
+        // A verb in flight: a static amber dot, never Ready's green. The
+        // app has no reduced-motion source, so it never pulses.
+        HeaderStatus::Starting | HeaderStatus::Restarting | HeaderStatus::Stopping => theme::WARN,
+        HeaderStatus::Down | HeaderStatus::StartFailed => theme::DANGER,
     }
 }
 
@@ -124,8 +169,13 @@ pub fn classic_status_color(status: HeaderStatus) -> Color {
         | HeaderStatus::CapturingAnyWindow
         | HeaderStatus::Paused
         | HeaderStatus::FocusUnknown => theme::OK,
-        HeaderStatus::Waiting | HeaderStatus::TokenRejected => theme::WARN,
-        HeaderStatus::Down => theme::DANGER,
+        HeaderStatus::Waiting
+        | HeaderStatus::CantReadGames
+        | HeaderStatus::TokenRejected
+        | HeaderStatus::Starting
+        | HeaderStatus::Restarting
+        | HeaderStatus::Stopping => theme::WARN,
+        HeaderStatus::Down | HeaderStatus::StartFailed => theme::DANGER,
     }
 }
 
@@ -136,8 +186,20 @@ pub fn short_label(status: HeaderStatus) -> &'static str {
         HeaderStatus::Paused => crate::focus_status::PAUSED_SHORT,
         HeaderStatus::FocusUnknown => crate::focus_status::UNREADABLE_SHORT,
         HeaderStatus::Waiting => "Ready",
+        HeaderStatus::CantReadGames => "Can't read games",
         HeaderStatus::Down => "Stopped",
         HeaderStatus::TokenRejected => "Token rejected",
+        HeaderStatus::StartFailed => "Couldn't start",
+        busy => busy_label(busy),
+    }
+}
+
+/// The words while a verb runs, the same at every width.
+fn busy_label(status: HeaderStatus) -> &'static str {
+    match status {
+        HeaderStatus::Starting => "Starting...",
+        HeaderStatus::Restarting => "Restarting...",
+        _ => "Stopping...",
     }
 }
 
@@ -149,20 +211,11 @@ pub fn long_label(status: HeaderStatus) -> &'static str {
         HeaderStatus::Paused => crate::focus_status::PAUSED_LONG,
         HeaderStatus::FocusUnknown => crate::focus_status::UNREADABLE_LONG,
         HeaderStatus::Waiting => "Tracker ready",
+        HeaderStatus::CantReadGames => "Can't read games",
         HeaderStatus::Down => "Tracker stopped",
         HeaderStatus::TokenRejected => "Website token rejected",
-    }
-}
-
-/// Words in the Settings strip and the Tracker service row (spec p6:
-/// "Tracker running"): whether the tracker runs, whatever the website
-/// does with the token. A rejected token turns the strip's dot amber, and
-/// the Website account card says why.
-pub fn strip_label(running: bool) -> &'static str {
-    if running {
-        "Tracker running"
-    } else {
-        "Tracker stopped"
+        HeaderStatus::StartFailed => "Couldn't start the tracker",
+        busy => busy_label(busy),
     }
 }
 
@@ -210,16 +263,23 @@ fn header_input(app: &TrackerApp) -> HeaderStatusInput {
         game_running: app.game_running,
         sync_token_rejected: sync_token_rejected(app),
         focus: app.page_state.focus.shown(),
+        busy: app.pill.in_flight,
+        start_failed: app.pill.failure.is_some(),
     }
 }
 
 pub(crate) fn header_status_for(app: &TrackerApp) -> HeaderStatus {
-    classify_header_status(header_input(app))
+    let status = classify_header_status(header_input(app));
+    // "Tracker ready" is the green idle pill. An unreadable list is not idle.
+    if app.games_list_unreadable() && status == HeaderStatus::Waiting {
+        HeaderStatus::CantReadGames
+    } else {
+        status
+    }
 }
 
-/// The website answered 401 or 403 for the saved token. The top bar, the
-/// Settings strip and the Website account card all read this. It is the
-/// value [`TrackerApp::refresh_token_rejected`] last read, so a frame does
+/// The website answered 401 or 403 for the saved token. The top bar and
+/// the Website account card read this. It is the value [`TrackerApp::refresh_token_rejected`] last read, so a frame does
 /// not read `auth_pause.json`.
 pub(crate) fn sync_token_rejected(app: &TrackerApp) -> bool {
     app.page_state.token_rejected
@@ -290,6 +350,8 @@ mod tests {
             game_running: game,
             sync_token_rejected: false,
             focus: FocusGateStatus::Unknown,
+            busy: None,
+            start_failed: false,
         }
     }
 
@@ -438,6 +500,72 @@ mod tests {
         }
     }
 
+    /// Spec 1.2: the states the status pill adds.
+    #[test]
+    fn the_pill_states_read_as_spec_1_2() {
+        let table = [
+            (
+                HeaderStatus::Starting,
+                "Starting...",
+                "Starting...",
+                theme::WARN,
+            ),
+            (
+                HeaderStatus::Restarting,
+                "Restarting...",
+                "Restarting...",
+                theme::WARN,
+            ),
+            (
+                HeaderStatus::Stopping,
+                "Stopping...",
+                "Stopping...",
+                theme::WARN,
+            ),
+            (
+                HeaderStatus::StartFailed,
+                "Couldn't start",
+                "Couldn't start the tracker",
+                theme::DANGER,
+            ),
+        ];
+        for (status, short, long, color) in table {
+            assert_eq!(short_label(status), short);
+            assert_eq!(long_label(status), long);
+            assert_eq!(header_status_color(status), color);
+            assert!(!shows_time(status), "{status:?}");
+            assert_eq!(is_busy(status), status != HeaderStatus::StartFailed);
+        }
+        // A verb in flight wins over every reported state, a rejected
+        // token included; the demo never runs one.
+        for (verb, want) in [
+            (DaemonVerb::Start, HeaderStatus::Starting),
+            (DaemonVerb::Restart, HeaderStatus::Restarting),
+            (DaemonVerb::Stop, HeaderStatus::Stopping),
+        ] {
+            let mut busy = input(false, true, true);
+            busy.sync_token_rejected = true;
+            busy.start_failed = true;
+            busy.busy = Some(verb);
+            assert_eq!(classify_header_status(busy), want);
+            busy.demo = true;
+            busy.sync_token_rejected = false;
+            assert_eq!(classify_header_status(busy), HeaderStatus::Waiting);
+        }
+        let mut failed = input(false, false, false);
+        failed.start_failed = true;
+        assert_eq!(classify_header_status(failed), HeaderStatus::StartFailed);
+        failed.daemon_running = true;
+        assert_eq!(classify_header_status(failed), HeaderStatus::StartFailed);
+        // The classic header keeps its own rules.
+        let classic = ClassicStatusInput {
+            shared: failed,
+            capturing: false,
+            capture_error: false,
+        };
+        assert_eq!(classify_classic_status(classic), HeaderStatus::Waiting);
+    }
+
     #[test]
     fn classic_header_keeps_the_0_5_dot() {
         assert_eq!(classic_status_color(HeaderStatus::Capturing), theme::OK);
@@ -472,8 +600,6 @@ mod tests {
                 assert!(!text.chars().any(|c| c.is_ascii_digit()), "no bare time");
             }
         }
-        assert_eq!(strip_label(true), "Tracker running");
-        assert_eq!(strip_label(false), "Tracker stopped");
     }
 
     /// The classic dot keeps the 0.5 rules for a capture the app runs and
