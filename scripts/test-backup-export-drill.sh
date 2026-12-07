@@ -1,119 +1,118 @@
 #!/usr/bin/env bash
 # Throwaway end-to-end check of a SurrealDB 3.2.3 HTTP export.
-# Creates a few rows, including a relation and strings that contain brackets
-# and quotes, exports with GET /export, counts with scripts/lib/surql-counts.py,
-# imports that file into a second empty server, and compares SELECT count().
+# Builds rows and schema that have broken text counters (stored INSERT and
+# TABLE DATA strings, a DEFINE FUNCTION and DEFINE EVENT whose bodies contain
+# INSERT, regex literals /a--b/ and /^\(/, INSERT IGNORE, and a relation),
+# exports with GET /export, and counts by importing that file into a second
+# memory server through scripts/lib/surreal-throwaway.sh.
 # Not run by CI. Needs docker or podman, and the image
 # docker.io/surrealdb/surrealdb:v3.2.3.
+#
+# v3.2.3's own /export stops mid-file when the schema has a field named
+# insert or insert[*], so those two definitions are not part of this drill.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/surreal-throwaway.sh
+source "${SCRIPT_DIR}/lib/surreal-throwaway.sh"
+
 if command -v podman >/dev/null 2>&1; then
     RUN=(podman)
-elif command -v docker >/dev/null 2>&1; then
-    RUN=(sudo docker)
 else
-    echo "error: podman or docker is required" >&2
-    exit 1
+    command -v docker >/dev/null 2>&1 || { echo "error: podman or docker is required" >&2; exit 1; }
+    RUN=(sudo docker)
+    export SCUFFED_CONTAINER_CLI="sudo docker"
 fi
 
 IMAGE=docker.io/surrealdb/surrealdb:v3.2.3
 PASS=fixture-pass
 SRC=scuffed-export-drill-src
-DST=scuffed-export-drill-dst
 SRC_PORT=18011
-DST_PORT=18012
 
 cleanup() {
-    "${RUN[@]}" rm -f "${SRC}" "${DST}" >/dev/null 2>&1 || true
+    remove_count_container || true
+    "${RUN[@]}" rm -f "${SRC}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-"${RUN[@]}" rm -f "${SRC}" "${DST}" >/dev/null 2>&1 || true
+"${RUN[@]}" rm -f "${SRC}" >/dev/null 2>&1 || true
 "${RUN[@]}" run -d --name "${SRC}" -p "127.0.0.1:${SRC_PORT}:8000" \
     "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
-"${RUN[@]}" run -d --name "${DST}" -p "127.0.0.1:${DST_PORT}:8000" \
-    "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
 
-wait_ready() {
-    local port="$1"
-    for _ in $(seq 1 40); do
-        if curl -fsS --max-time 2 "http://127.0.0.1:${port}/version" >/dev/null 2>&1; then
-            return 0
-        fi
-        sleep 0.5
-    done
-    echo "error: surreal on ${port} did not answer /version" >&2
-    return 1
-}
-wait_ready "${SRC_PORT}"
-wait_ready "${DST_PORT}"
+for _ in $(seq 1 40); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:${SRC_PORT}/version" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+done
+curl -fsS --max-time 2 "http://127.0.0.1:${SRC_PORT}/version" >/dev/null
 
-auth() { printf 'user = "root:%s"\n' "${PASS}"; }
-sql() {
-    local port="$1"
-    local query="$2"
-    auth | curl -sS -f -K - \
-        -H 'surreal-ns: scuffed_crew' -H 'surreal-db: main' \
-        -H 'Accept: application/json' -H 'Content-Type: text/plain' \
-        --data-binary "${query}" \
-        "http://127.0.0.1:${port}/sql" >/dev/null
-}
-
-sql "${SRC_PORT}" 'DEFINE NAMESPACE IF NOT EXISTS scuffed_crew; DEFINE DATABASE IF NOT EXISTS main;'
-sql "${SRC_PORT}" 'DEFINE TABLE member SCHEMALESS; DEFINE TABLE team SCHEMALESS; DEFINE TABLE member_of TYPE RELATION IN member OUT team SCHEMALESS;'
-sql "${SRC_PORT}" 'INSERT INTO member [ { id: member:1, note: "try INSERT [ 1, 2, 3 ] here", extra: "try INSERT [ 1, 2, 3 ] here", sneak: "see -- TABLE DATA: ghost", broken: "see INSERT [" }, { id: member:2, quote: "say \"hi\"" } ];'
-sql "${SRC_PORT}" 'INSERT INTO team { id: team:1, name: "crew" };'
-sql "${SRC_PORT}" 'RELATE member:1->member_of->team:1 SET since = "2026";'
-
-work="$(mktemp -d)"
-auth | curl -sS -f -K - \
-    -H 'surreal-ns: scuffed_crew' -H 'surreal-db: main' \
-    -H 'Accept: text/plain' \
-    -o "${work}/export.surql" \
-    "http://127.0.0.1:${SRC_PORT}/export"
-echo "export bytes: $(wc -c < "${work}/export.surql" | tr -d '[:space:]')"
-grep -n 'TABLE DATA' "${work}/export.surql"
-python3 "${SCRIPT_DIR}/lib/surql-counts.py" "${work}/export.surql" | tee "${work}/manifest-tables.json"
-
-# Empty destination. No site-server, so nothing seeds bootstrap_lock.
-# The export is one database. The namespace and database have to exist first
-# or every statement in the file answers NotFound.
-sql "${DST_PORT}" 'DEFINE NAMESPACE IF NOT EXISTS scuffed_crew; DEFINE DATABASE IF NOT EXISTS main;'
-import_body="$(auth | curl -sS -f -K - \
-    -H 'surreal-ns: scuffed_crew' -H 'surreal-db: main' \
-    -H 'Accept: application/json' -H 'Content-Type: application/octet-stream' \
-    --data-binary @"${work}/export.surql" \
-    "http://127.0.0.1:${DST_PORT}/import")"
-if printf '%s' "${import_body}" | grep -q '"status":"ERR"'; then
-    echo "error: import reported a statement error" >&2
-    printf '%s\n' "${import_body}" >&2
-    exit 1
-fi
-
-python3 - "${work}/manifest-tables.json" "${DST_PORT}" "${PASS}" <<'PY'
+python3 -B - "${SRC_PORT}" "${PASS}" <<'PY'
 import json, subprocess, sys
-manifest = json.load(open(sys.argv[1], encoding="utf-8"))
-port, password = sys.argv[2], sys.argv[3]
-cfg = f'user = "root:{password}"\n'
-for table, expected in sorted(manifest.items()):
-    query = f"SELECT count() FROM {table} GROUP ALL;"
+port, password = sys.argv[1], sys.argv[2]
+auth = f'user = "root:{password}"\n'
+statements = [
+    "DEFINE NAMESPACE IF NOT EXISTS scuffed_crew;",
+    "DEFINE DATABASE IF NOT EXISTS main;",
+    "DEFINE TABLE member SCHEMALESS;",
+    "DEFINE TABLE team SCHEMALESS;",
+    "DEFINE TABLE member_of TYPE RELATION IN member OUT team SCHEMALESS;",
+    "DEFINE TABLE shape SCHEMALESS;",
+    "DEFINE FIELD note ON shape TYPE string ASSERT $value = /a--b/ OR true;",
+    r"DEFINE FIELD code ON shape TYPE string ASSERT $value = /^\(/ OR true;",
+    "DEFINE FUNCTION fn::seed() { INSERT [{ id: member:90 }, { id: member:91 }]; };",
+    "DEFINE EVENT ev ON team WHEN false THEN { INSERT [{ id: team:8 }, { id: team:9 }]; };",
+    "INSERT INTO member [ { id: member:1, note: 'try INSERT [ 1, 2, 3 ] here', sneak: 'see -- TABLE DATA: ghost' }, { id: member:2, quote: 'say \"hi\"' } ];",
+    "INSERT IGNORE INTO member [ { id: member:1, note: 'dup' } ];",
+    "INSERT INTO team { id: team:1, name: 'crew' };",
+    "RELATE member:1->member_of->team:1 SET since = '2026';",
+]
+for query in statements:
     proc = subprocess.run(
         ["curl", "-sS", "-f", "-K", "-",
          "-H", "surreal-ns: scuffed_crew", "-H", "surreal-db: main",
          "-H", "Accept: application/json", "-H", "Content-Type: text/plain",
          "--data-binary", query, f"http://127.0.0.1:{port}/sql"],
-        input=cfg, text=True, check=True, capture_output=True,
+        input=auth, text=True, check=True, capture_output=True,
     )
     body = json.loads(proc.stdout)
-    result = body[0]["result"]
-    if isinstance(result, str):
-        sys.exit(f"{table}: {result}")
-    got = result[0]["count"]
-    print(f"{table}: manifest {expected}, restored {got}")
-    if int(got) != int(expected):
-        sys.exit(f"mismatch for {table}")
-print("drill: counts match")
+    if not isinstance(body, list) or any(item.get("status") != "OK" for item in body):
+        sys.exit(query[:80] + "\n" + proc.stdout[:400])
+print("drill: source rows created")
 PY
+
+work="$(mktemp -d)"
+printf 'user = "root:%s"\n' "${PASS}" | curl -sS -f -K - \
+    -H 'surreal-ns: scuffed_crew' -H 'surreal-db: main' \
+    -H 'Accept: text/plain' \
+    -o "${work}/export.surql" \
+    "http://127.0.0.1:${SRC_PORT}/export"
+echo "export bytes: $(wc -c < "${work}/export.surql" | tr -d '[:space:]')"
+grep -q 'try INSERT \[ 1, 2, 3 \] here' "${work}/export.surql" || { echo "error: export missed the stored INSERT string" >&2; exit 1; }
+grep -q 'see -- TABLE DATA:' "${work}/export.surql" || { echo "error: export missed the stored TABLE DATA string" >&2; exit 1; }
+grep -q 'fn::seed' "${work}/export.surql" || { echo "error: export missed the function" >&2; exit 1; }
+grep -q 'DEFINE EVENT' "${work}/export.surql" || { echo "error: export missed the event" >&2; exit 1; }
+grep -q '/a--b/' "${work}/export.surql" || { echo "error: export missed /a--b/" >&2; exit 1; }
+grep -F -q '/^\(' "${work}/export.surql" || { echo "error: export missed the caret regex" >&2; exit 1; }
+grep -q 'INSERT RELATION' "${work}/export.surql" || { echo "error: export missed the relation" >&2; exit 1; }
+grep -q 'INSERT \[' "${work}/export.surql" || { echo "error: export missed the member INSERT" >&2; exit 1; }
+
+surreal_throwaway_counts "${IMAGE}" "${work}/export.surql" scuffed_crew main \
+    "${work}/counts.tsv" "scuffed-backup-count-drill"
+echo "throwaway counts:"
+cat "${work}/counts.tsv"
+awk -F '\t' '
+$1=="member" { m=$2 }
+$1=="team" { t=$2 }
+$1=="member_of" { r=$2 }
+$1=="shape" { s=$2 }
+END {
+  if (m+0 != 2 || t+0 != 1 || r+0 != 1 || s+0 != 0) {
+    printf "error: expected member 2, team 1, member_of 1, shape 0\n" > "/dev/stderr"
+    exit 1
+  }
+}
+' "${work}/counts.tsv"
+echo "drill: counts match"
 rm -rf "${work}"

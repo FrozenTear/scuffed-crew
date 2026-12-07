@@ -19,10 +19,12 @@ EnvironmentFile=/etc/scuffed-crew/backup.env
 # Shipped path. On this host the checkout is /root/github/scuffed-crew.
 # Point WorkingDirectory and ExecStart at that tree before enabling.
 WorkingDirectory=/opt/scuffed-crew
-# Stop after a failed backup. Do not start the restore check.
-# The leading - ignores a missing marker. backup.sh removes it again
-# before any other command, including when the path is overridden.
+# The leading - matters when rm fails for a reason other than a missing
+# file. rm -f already exits 0 when the marker is absent. backup.sh removes
+# the marker again before any other command, including when the path is
+# overridden.
 ExecStartPre=-/bin/rm -f /run/scuffed-crew/backup.ok
+# Stop after a failed backup. Do not start the restore check.
 ExecStart=/bin/bash -c 'set -euo pipefail; /opt/scuffed-crew/scripts/backup.sh && /opt/scuffed-crew/scripts/restore-check.sh'
 TimeoutStartSec=6h
 UMask=0077
