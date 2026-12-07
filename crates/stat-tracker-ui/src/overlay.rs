@@ -637,7 +637,7 @@ fn last_game_card(
             text(copy)
                 .size(SIZE_BODY)
                 .font(FONT_MEDIUM)
-                .color(TEXT_3)
+                .color(if list_unreadable { theme::WARN } else { TEXT_3 })
                 .width(Fill)
                 .wrapping(iced::widget::text::Wrapping::Word),
         )
@@ -1348,6 +1348,9 @@ mod tests {
         let clock = games[0].played_at;
         let empty = build_model(&[], &[], &SeasonSel::AllTime, clock, false, false);
         let _ = view(&empty);
+        let mut unreadable = empty.clone();
+        unreadable.list_unreadable = true;
+        let _ = view(&unreadable);
         let sample = build_model(
             &games,
             &sample_seasons(),
@@ -1357,6 +1360,16 @@ mod tests {
             true,
         );
         let _ = view(&sample);
+    }
+
+    #[test]
+    fn an_unreadable_list_uses_warn_and_an_empty_list_stays_quiet() {
+        let src = include_str!("overlay.rs");
+        assert!(
+            src.contains(".color(if list_unreadable { theme::WARN } else { TEXT_3 })"),
+            "the empty card must use WARN only when the list cannot be read"
+        );
+        assert_ne!(crate::theme::WARN, crate::theme::TEXT_3);
     }
 
     #[test]

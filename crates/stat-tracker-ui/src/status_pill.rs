@@ -978,16 +978,11 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
             .font(FONT_SEMIBOLD)
             .color(go_ink),
     )
-    .padding(Padding::from([9, 18]));
-    let go = if confirm.verb == DaemonVerb::Stop {
-        go.style(ringed(theme::danger_btn(true), confirm.on_action, TEXT))
-    } else {
-        go.style(ringed(
-            crate::settings_page::primary_btn(true),
-            confirm.on_action,
-            TEXT,
-        ))
-    };
+    .padding(Padding::from([9, 18]))
+    .style(go_style(
+        confirm.verb == DaemonVerb::Stop,
+        confirm.on_action,
+    ));
     let card = container(
         column![
             text(title)
@@ -1024,6 +1019,19 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     .on_press(Message::Pill(Msg::Keep));
     let card = container(opaque(card)).padding(28).center(Fill);
     Some(stack![scrim, card].width(Fill).height(Fill).into())
+}
+
+/// Stop and Restart share this. Stop is the danger fill. Restart is the
+/// accent fill. Both rings are [`TEXT`], because an accent ring on the
+/// accent fill does not show.
+fn go_style(stop: bool, ring: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme_, status| {
+        if stop {
+            ringed(theme::danger_btn(true), ring, TEXT)(theme_, status)
+        } else {
+            ringed(crate::settings_page::primary_btn(true), ring, TEXT)(theme_, status)
+        }
+    }
 }
 
 /// `style` with a 2 px ACCENT ring when the button has the keyboard.

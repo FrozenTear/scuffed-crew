@@ -1464,23 +1464,18 @@ fn classic_settings_stop_asks_first_mid_game() {
 }
 
 #[test]
-fn the_stop_confirm_ring_is_text_on_the_danger_fill() {
+fn the_restart_confirm_ring_is_text_not_accent() {
     let theme = crate::theme::iced_theme();
     let active = iced::widget::button::Status::Active;
-    let stop = super::ringed(crate::theme::danger_btn(true), true, crate::theme::TEXT);
-    let got = stop(&theme, active);
-    assert_eq!(got.border.color, crate::theme::TEXT);
-    assert!((got.border.width - 2.0).abs() < f32::EPSILON);
-    assert_eq!(got.text_color, crate::theme::ON_ACCENT);
-    let restart = super::ringed(
-        crate::settings_page::primary_btn(true),
-        true,
-        crate::theme::TEXT,
-    );
+    let restart = super::go_style(false, true);
     let got = restart(&theme, active);
     assert_eq!(got.border.color, crate::theme::TEXT);
-    let src = include_str!("status_pill.rs");
-    assert!(src.contains("ringed(theme::danger_btn(true), confirm.on_action, TEXT)"));
+    assert_ne!(got.border.color, crate::theme::ACCENT);
+    assert!((got.border.width - 2.0).abs() < f32::EPSILON);
+    let stop = super::go_style(true, true);
+    let got = stop(&theme, active);
+    assert_eq!(got.border.color, crate::theme::TEXT);
+    assert_eq!(got.text_color, crate::theme::ON_ACCENT);
 }
 
 #[path = "status_pill_key_tests.rs"]
