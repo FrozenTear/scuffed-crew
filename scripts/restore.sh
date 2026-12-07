@@ -72,7 +72,7 @@ SNAPSHOT="${1:-}"
 if [[ -z "${SNAPSHOT}" ]]; then
     echo "Available snapshots:"
     echo
-    restic snapshots --tag scuffed-crew
+    restic_invoke snapshots --tag scuffed-crew
     echo
     read -rp "Enter snapshot ID to restore (or 'latest'): " SNAPSHOT
 fi
@@ -85,7 +85,7 @@ fi
 RESTORE_DIR="$(mktemp -d)"
 echo "Restoring snapshot '${SNAPSHOT}' to ${RESTORE_DIR}..."
 
-restic restore "${SNAPSHOT}" --target "${RESTORE_DIR}"
+restic_invoke restore "${SNAPSHOT}" --target "${RESTORE_DIR}"
 
 echo
 echo "Restored files:"

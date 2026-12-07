@@ -169,3 +169,16 @@ load_restic_access() {
     fi
     return 0
 }
+
+# Run restic. SFTP_COMMAND, when set, is one argv element after -o so spaces
+# in the ssh command stay inside sftp.command. The value is a command line
+# (key path, host, options), not key material and not the restic password.
+# Leave SFTP_COMMAND unset for s3, b2, rest, or any other non-sftp backend.
+# restic rejects sftp.command on those backends.
+restic_invoke() {
+    if [[ -n "${SFTP_COMMAND:-}" ]]; then
+        restic -o "sftp.command=${SFTP_COMMAND}" "$@"
+    else
+        restic "$@"
+    fi
+}

@@ -246,6 +246,20 @@ set -euo pipefail
 state="${SCUFFED_STUB_STATE:?}"
 printf '%q ' restic "$@" >> "${state}/restic-argv"
 echo >> "${state}/restic-argv"
+# Skip -o sftp.command=... before the subcommand. The full argv is already logged.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o)
+            shift 2
+            ;;
+        -o*)
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
 cmd="${1:?}"
 shift
 case "${cmd}" in
@@ -290,7 +304,7 @@ export SCUFFED_DB_CONTAINER=scuffed-crew-surrealdb-1
 export SCUFFED_SITE_CONTAINER=scuffed-crew_site-server_1
 export RESTIC_REPOSITORY='sftp:backup@backup.example:/srv/restic/scuffed-crew'
 export RESTIC_PASSWORD_FILE="${BASE}/restic-password"
-unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO HEALTHCHECKS_URL HEALTHCHECKS_RESTORE_URL || true
+unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO HEALTHCHECKS_URL HEALTHCHECKS_RESTORE_URL SFTP_COMMAND || true
 export SCUFFED_BACKUP_WDAY=1
 
 reset_logs() {
@@ -347,6 +361,7 @@ assert_no_secret_argv "backup"
 grep -q 'hero-icons-data' "${STATE}/restic-argv" && fail "restic argv includes hero-icons-data"
 grep -q 'packs-data' "${STATE}/restic-argv" && fail "restic argv includes packs-data"
 grep -q 'forget' "${STATE}/restic-argv" && fail "forget ran on a non-Sunday"
+grep -q 'sftp.command' "${STATE}/restic-argv" && fail "sftp.command was passed while SFTP_COMMAND was unset"
 assert_clean_tmp
 # The staged snapshot must still be there (the stub copy, not the temp dir).
 [[ -f "${STATE}/snap/secrets.env" ]] || fail "secrets.env missing from snapshot"
@@ -362,6 +377,7 @@ grep -q -- '--keep-weekly 8' "${STATE}/restic-argv" || fail "keep-weekly 8 missi
 grep -q -- '--keep-monthly 6' "${STATE}/restic-argv" || fail "keep-monthly 6 missing"
 grep -q -- '--prune' "${STATE}/restic-argv" || fail "prune missing"
 grep -q -- '--keep-yearly' "${STATE}/restic-argv" && fail "keep-yearly was set"
+grep -q 'sftp.command' "${STATE}/restic-argv" && fail "Sunday prune passed sftp.command while SFTP_COMMAND was unset"
 assert_no_secret_argv "sunday backup"
 export SCUFFED_BACKUP_WDAY=1
 
@@ -406,6 +422,7 @@ printf '%s\n' "${check_out}" | grep -q 'row counts match the manifest' || fail "
 printf '%s\n' "${check_out}" | grep -q 'encryption key matches' || fail "success path did not check the key"
 printf '%s\n' "${check_out}" | grep -q 'restic check --read-data-subset=10%' || fail "Sunday did not run restic check"
 grep -q -- '--read-data-subset=10%' "${STATE}/restic-argv" || fail "restic check args missing"
+grep -q 'sftp.command' "${STATE}/restic-argv" && fail "restore check passed sftp.command while SFTP_COMMAND was unset"
 grep -q 'http://surrealdb:8000' "${STATE}/curl-urls" && fail "restore check called the live database"
 grep -q 'http://127.0.0.1:18080/import' "${STATE}/curl-urls" || fail "import was not against localhost"
 grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "throwaway container was not removed on success"
@@ -455,5 +472,64 @@ grep -q 'scuffed-crew-surrealdb-1' "${STATE}/podman-rm" && fail "import failure 
 grep -q 'scuffed-crew_site-server_1' "${STATE}/podman-rm" && fail "import failure removed site-server"
 assert_clean_tmp
 assert_no_secret_argv "import failure"
+
+echo "== sftp.command is passed only when SFTP_COMMAND is set =="
+reset_logs
+export SFTP_COMMAND='ssh -i /etc/scuffed-crew/backup_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/scuffed-crew/backup_known_hosts -o BatchMode=yes scuffed-backup@soot -s sftp'
+export SCUFFED_BACKUP_WDAY=7
+"${SCRIPT_DIR}/backup.sh" >/dev/null
+"${SCRIPT_DIR}/restore-check.sh" >/dev/null
+"${SCRIPT_DIR}/restore.sh" latest </dev/null >/dev/null
+python3 - "${STATE}/restic-argv" "${SECRET}" "${KEYMAT}" "${RESTIC_PW}" <<'PY'
+import pathlib, shlex, sys
+log, secret, keymat, restic_pw = sys.argv[1:]
+lines = [ln for ln in pathlib.Path(log).read_text(encoding="utf-8").splitlines() if ln.strip()]
+if not lines:
+    sys.exit("no restic calls")
+seen = set()
+for ln in lines:
+    args = shlex.split(ln)
+    if not args or args[0] != "restic":
+        sys.exit("unexpected restic log line: " + ln)
+    opt = None
+    i = 1
+    while i < len(args):
+        if args[i] == "-o" and i + 1 < len(args) and args[i + 1].startswith("sftp.command="):
+            opt = args[i + 1]
+            i += 2
+            continue
+        break
+    if opt is None:
+        sys.exit("sftp.command missing: " + ln)
+    command = opt.split("=", 1)[1]
+    if "/etc/scuffed-crew/backup_ed25519" not in command:
+        sys.exit("key path missing from sftp.command")
+    if "scuffed-backup@soot" not in command:
+        sys.exit("sftp target missing from sftp.command")
+    for secret_value in (secret, keymat, restic_pw):
+        if secret_value in ln:
+            sys.exit("secret in restic argv")
+    # ssh and -i must stay inside the option value, not as restic arguments.
+    if "ssh" in args or "-i" in args:
+        sys.exit("ssh command leaked into restic argv: " + ln)
+    # subcommand is the next positional after options
+    sub = None
+    j = 1
+    while j < len(args):
+        if args[j] == "-o":
+            j += 2
+            continue
+        if args[j].startswith("-"):
+            j += 1
+            continue
+        sub = args[j]
+        break
+    if sub:
+        seen.add(sub)
+for required in ("backup", "forget", "restore", "check"):
+    if required not in seen:
+        sys.exit("missing restic " + required + " while SFTP_COMMAND is set: " + ",".join(sorted(seen)))
+PY
+unset SFTP_COMMAND
 
 echo "ok: backup and restore-check"

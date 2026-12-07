@@ -192,7 +192,7 @@ mkdir -p "${RESTORE_DIR}" "${DATA_DIR}"
 THROW_NAME="scuffed-restore-check-$$"
 
 echo "Restoring latest snapshot to a temp directory..."
-restic restore latest --tag scuffed-crew --target "${RESTORE_DIR}"
+restic_invoke restore latest --tag scuffed-crew --target "${RESTORE_DIR}"
 
 mapfile -t SURQLS < <(find "${RESTORE_DIR}" -name '*.surql' -type f | sort)
 if [[ "${#SURQLS[@]}" -ne 1 ]]; then
@@ -372,7 +372,7 @@ echo "Checking the snapshot encryption-key fingerprint..."
 
 if [[ "$(backup_weekday)" == "7" ]]; then
     echo "Sunday in Europe/Oslo: restic check --read-data-subset=10%."
-    restic check --read-data-subset=10%
+    restic_invoke check --read-data-subset=10%
 else
     echo "Skipping restic check --read-data-subset until Sunday (Europe/Oslo)."
 fi

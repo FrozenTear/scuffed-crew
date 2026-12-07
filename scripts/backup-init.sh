@@ -15,6 +15,6 @@ source "${SCRIPT_DIR}/lib/restic-access.sh"
 load_restic_access
 
 echo "Initializing restic repository at ${RESTIC_REPOSITORY}..."
-restic init
+restic_invoke init
 
 echo "Repository initialized. You can now run backup.sh."

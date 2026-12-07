@@ -127,6 +127,8 @@ _pwfile_set=${RESTIC_PASSWORD_FILE+y}
 _pwfile=${RESTIC_PASSWORD_FILE-}
 _allow_set=${BACKUP_ALLOW_LOCAL_REPO+y}
 _allow=${BACKUP_ALLOW_LOCAL_REPO-}
+_sftp_set=${SFTP_COMMAND+y}
+_sftp=${SFTP_COMMAND-}
 if [[ -n "${SECRETS_FILE}" ]]; then
     # shellcheck disable=SC1090
     set -a
@@ -138,7 +140,8 @@ fi
 [[ -n "${_pw_set}" ]] && RESTIC_PASSWORD="${_pw}"
 [[ -n "${_pwfile_set}" ]] && RESTIC_PASSWORD_FILE="${_pwfile}"
 [[ -n "${_allow_set}" ]] && BACKUP_ALLOW_LOCAL_REPO="${_allow}"
-unset _repo_set _repo _pw_set _pw _pwfile_set _pwfile _allow_set _allow
+[[ -n "${_sftp_set}" ]] && SFTP_COMMAND="${_sftp}"
+unset _repo_set _repo _pw_set _pw _pwfile_set _pwfile _allow_set _allow _sftp_set _sftp
 
 if ! load_restic_access; then
     exit 1
@@ -491,7 +494,7 @@ unset _backup_path
 # 4. Restic backup. Backend credentials are whatever the env file exported
 #    (AWS_*, B2_*, RESTIC_REST_*, ...). This script does not pick a backend.
 echo "Running restic backup..."
-restic backup \
+restic_invoke backup \
     --tag scuffed-crew \
     --tag surrealdb \
     --tag secrets \
@@ -501,7 +504,7 @@ restic backup \
 #    only way retention lags, and a weekday run cannot delete history.
 if [[ "$(backup_weekday)" == "7" ]]; then
     echo "Sunday in Europe/Oslo: restic forget --prune (14 daily, 8 weekly, 6 monthly)."
-    restic forget \
+    restic_invoke forget \
         --prune \
         --tag scuffed-crew \
         --keep-daily 14 \
