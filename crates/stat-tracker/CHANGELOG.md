@@ -17,12 +17,12 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## 0.7.0-alpha.2
 
-0.7.0-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-07. The companion now has pages you can step through with keys, turns to the map vote by itself, and shows W, L or D on each game of the night. The tracker now picks up new reader packs while it runs, between games, without a restart.
+0.7.0-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-07. The companion now has pages you can step through with keys and shows W, L or D on each game of the night. The tracker now picks up new reader packs while it runs, between games, without a restart.
 
 ### Highlights
 
 - The companion shows a row of four dots and the page name, and next, previous and safe-page keys (Super+Shift+N, Super+Shift+B and Super+Shift+G by default) change the page. Hold the stream page in Settings keeps it on Tonight.
-- During the map vote the companion turns to Map vote by itself once the three maps are read, and goes back to Tonight when the hero ban or hero select starts.
+- With New reader off in Settings, the companion turns to Map vote by itself once the three vote maps are read, and goes back to Tonight when the hero ban or hero select starts. With New reader on, the default, it does not turn to Map vote by itself yet.
 - A running tracker checks for newer reader packs about once an hour and loads a new rank, queue title, hero or bans and picks pack between games. If a new pack does not load, the tracker keeps the one it has.
 
 A 0.7.0-alpha.1 install is offered this build only when Get alpha updates is on in Settings.
