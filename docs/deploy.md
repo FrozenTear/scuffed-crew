@@ -1339,7 +1339,7 @@ Leave `data/secrets.env` where it is. The restic password file can stay until yo
 
 ## Restore
 
-The manual restore runbook, including `restore.sh --import`, is not in this change. It lands in the follow-up pull request. Until that merges, `scripts/restore.sh` still restores a snapshot to a temp directory and checks `ENCRYPTION_KEY`. The nightly job's proof that a snapshot can be loaded is `scripts/restore-check.sh`, which uses a throwaway database and does not touch the live one.
+The manual restore runbook, including `restore.sh --import`, is not in this change. It lands in pull request 1182 (https://github.com/FrozenTear/scuffed-crew/pull/1182). Until that merges, `scripts/restore.sh` still restores a snapshot to a temp directory and checks `ENCRYPTION_KEY`. The nightly job's proof that a snapshot can be loaded is `scripts/restore-check.sh`, which uses a throwaway database and does not touch the live one.
 
 Stop the app first. Restore secrets before starting it. A fresh
 `install.sh` on a rebuilt host generates a new `ENCRYPTION_KEY`, and that key
