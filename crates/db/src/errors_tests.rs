@@ -201,7 +201,17 @@ fn placeholders_are_typed_or_anchored_but_never_a_real_commit_error() {
     )));
 }
 
-/// The first error of `sql`, run on a fresh in-memory database.
+/// A fresh in-memory database with the production schema (indexes and the
+/// `bootstrap_lock:setup` sentinel come from the migrations).
+async fn migrated_db() -> Database {
+    let db = Database::connect_memory().await.expect("mem db");
+    crate::migrations::run_migrations(&db.client)
+        .await
+        .expect("migrations");
+    db
+}
+
+/// The first error of `sql`.
 async fn real_error(db: &Database, sql: &str) -> surrealdb::Error {
     db.client
         .query(sql)
@@ -212,11 +222,12 @@ async fn real_error(db: &Database, sql: &str) -> surrealdb::Error {
 }
 
 const PM_ROW: &str = "hero = 'Ana', map_name = 'Oasis', game_mode = 'control', role = 'Support', \
-                      outcome = 'victory', played_at = time::now()";
+                      outcome = 'victory', elims = 3, deaths = 1, assists = 1, damage = 1, \
+                      healing = 1, mitigation = 0, played_at = time::now(), uploaded_at = time::now()";
 
 #[tokio::test]
 async fn real_pm_session_violation_is_matched() {
-    let db = Database::connect_memory().await.expect("mem db");
+    let db = migrated_db().await;
     let first = format!("CREATE personal_match SET member_id = 'm1', session_id = 's1', {PM_ROW}");
     db.client.query(&first).await.unwrap().check().unwrap();
     let err = real_error(&db, &first).await;
@@ -231,7 +242,7 @@ async fn real_pm_session_violation_is_matched() {
 #[tokio::test]
 async fn real_bootstrap_lock_duplicates_are_matched() {
     // Migrations already created the `bootstrap_lock:setup` sentinel.
-    let db = Database::connect_memory().await.expect("mem db");
+    let db = migrated_db().await;
     let same_id = real_error(&db, "CREATE bootstrap_lock:setup SET slot = 'setup'").await;
     assert!(is_record_exists_in(&same_id, "bootstrap_lock"), "{same_id}");
     assert!(
@@ -260,7 +271,7 @@ async fn real_bootstrap_lock_duplicates_are_matched() {
 
 #[tokio::test]
 async fn real_record_exists_is_typed() {
-    let db = Database::connect_memory().await.expect("mem db");
+    let db = migrated_db().await;
     let err = real_error(&db, "CREATE bootstrap_lock:setup SET slot = 'setup'").await;
     assert!(
         matches!(
