@@ -71,6 +71,8 @@ ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib/encryption-key.sh"
 # shellcheck source=lib/restic-access.sh
 source "${SCRIPT_DIR}/lib/restic-access.sh"
+# shellcheck source=lib/surreal-throwaway.sh
+source "${SCRIPT_DIR}/lib/surreal-throwaway.sh"
 
 umask 077
 
@@ -232,6 +234,7 @@ EXPORT_DIR=""
 SECRETS_STAGE=""
 hc_failed=0
 cleanup() {
+    remove_count_container || true
     [[ -n "${EXPORT_DIR}" ]] && rm -rf "${EXPORT_DIR}"
     [[ -n "${SECRETS_STAGE}" ]] && rm -rf "${SECRETS_STAGE}"
     rm -f "${STAGE_ROOT}/restic-stderr.txt" "${STAGE_ROOT}/podman-err.txt" "${STAGE_ROOT}/podman-out.txt"
@@ -392,9 +395,10 @@ mv "${EXPORT_TMP}" "${EXPORT_FILE}"
 chmod 600 "${EXPORT_FILE}"
 echo "Export saved ($(wc -c < "${EXPORT_FILE}" | tr -d '[:space:]') bytes)."
 
-# 2. Row counts come from the export text, so a write after the export
-# cannot disagree with the manifest. The image tag is the running container.
-echo "Writing row-count manifest from the export..."
+# 2. SurrealDB parses the export. A throwaway server on the pinned image
+#    imports it and answers INFO FOR DB plus one count per table. The image
+#    tag recorded below is still the running container.
+echo "Counting rows by importing the export into a throwaway SurrealDB..."
 IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.ImageName}}' 2>/dev/null || true)"
 if [[ -z "${IMAGE_REF}" || "${IMAGE_REF}" == "<no value>" ]]; then
     IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.Config.Image}}' 2>/dev/null || true)"
@@ -406,22 +410,35 @@ fi
 
 MANIFEST="${EXPORT_DIR}/manifest.json"
 GENERATED_AT="$(date -Iseconds)"
-tables_json="$(python3 "${SCRIPT_DIR}/lib/surql-counts.py" "${EXPORT_FILE}")"
-python3 - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${tables_json}" "${MANIFEST}" <<'PY'
+COUNTS_FILE="${EXPORT_DIR}/counts.tsv"
+PINNED_IMAGE="docker.io/surrealdb/surrealdb:v3.2.3"
+if ! surreal_throwaway_counts "${PINNED_IMAGE}" "${EXPORT_FILE}" "${SURREAL_NS}" "${SURREAL_DB}" "${COUNTS_FILE}" "scuffed-backup-count-$$"; then
+    echo "error: could not count the export on a throwaway SurrealDB." >&2
+    exit 1
+fi
+python3 -B - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${COUNTS_FILE}" "${MANIFEST}" <<'PY'
 import json, sys
-image, ns, db, generated, tables_json, dest = sys.argv[1:]
+image, ns, db, generated, counts_path, dest = sys.argv[1:]
 tag = ""
 ref = image.split("@", 1)[0]
 leaf = ref.rsplit("/", 1)[-1]
 if ":" in leaf:
     tag = leaf.rsplit(":", 1)[-1]
+tables = {}
+with open(counts_path, encoding="utf-8") as fh:
+    for line in fh:
+        line = line.rstrip("\n")
+        if not line:
+            continue
+        name, raw = line.split("\t", 1)
+        tables[name] = int(raw)
 doc = {
     "surrealdb_image": image,
     "surrealdb_image_tag": tag,
     "namespace": ns,
     "database": db,
     "generated_at": generated,
-    "tables": json.loads(tables_json),
+    "tables": tables,
 }
 with open(dest, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2, sort_keys=True)

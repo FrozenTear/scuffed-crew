@@ -56,8 +56,7 @@ cat > "${STATE}/info.json" <<'EOF'
 [{"status":"OK","time":"1s","result":{"tables":{"member":"DEFINE TABLE member","member_of":"DEFINE TABLE member_of","team":"DEFINE TABLE team"}}}]
 EOF
 
-printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/backup-counts"
-printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/restore-counts"
+printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/counts"
 printf '01\n' > "${STATE}/container-key-version"
 
 cat > "${BIN}/curl" <<'STUB'
@@ -71,6 +70,8 @@ args=("$@")
 url=""
 data=""
 kdash=0
+outfile=""
+writeout=0
 i=0
 while [[ ${i} -lt ${#args[@]} ]]; do
     a="${args[$i]}"
@@ -81,10 +82,12 @@ while [[ ${i} -lt ${#args[@]} ]]; do
                 kdash=1
             fi
             ;;
-        -o|--output|--data|--data-binary|--data-raw|--max-time|--connect-timeout|--retry|-H|--header|-X|--request)
+        -o|--output|--data|--data-binary|--data-raw|--max-time|--connect-timeout|--retry|-H|--header|-X|--request|-w|--write-out)
             i=$((i + 1))
             case "${a}" in
                 --data|--data-binary|--data-raw) data="${args[$i]}" ;;
+                -o|--output) outfile="${args[$i]}" ;;
+                -w|--write-out) writeout=1 ;;
             esac
             ;;
         -s|-S|-sS|-f|-fsS|-sf|--fail|--silent|--show-error|--retry-all-errors)
@@ -109,40 +112,59 @@ if [[ -z "${url}" && -f "${state}/curl-stdin.last" ]]; then
     url="$(sed -n 's/^url = "\(.*\)"/\1/p' "${state}/curl-stdin.last" | tail -1)"
 fi
 printf '%s\n' "${url}" >> "${state}/curl-urls"
+body="${state}/curl-body"
+: > "${body}"
+
+emit() {
+    if [[ -n "${outfile}" ]]; then
+        cp "${body}" "${outfile}"
+        if [[ "${writeout}" == 1 ]]; then
+            printf '200'
+        fi
+    else
+        cat "${body}"
+    fi
+}
 
 case "${url}" in
     */export)
         if [[ -f "${state}/export_empty" ]]; then
             exit 0
         fi
-        cat "${state}/export.surql"
+        cat "${state}/export.surql" > "${body}"
         ;;
     */import)
         if [[ -f "${state}/import_fail" ]]; then
             echo "curl stub: import rejected" >&2
             exit 22
         fi
-        printf '{}\n'
+        if [[ -f "${state}/import_err" ]]; then
+            printf '[{"result":"boom","status":"ERR","time":"1s"}]\n' > "${body}"
+        else
+            printf '[{"result":null,"status":"OK","time":"1s"}]\n' > "${body}"
+        fi
         ;;
     */sql)
         if [[ "${data}" == "INFO FOR DB;" ]]; then
-            cat "${state}/info.json"
+            cat "${state}/info.json" > "${body}"
+        elif [[ "${data}" == DEFINE\ * ]]; then
+            printf '[{"result":null,"status":"OK","time":"1s"}]\n' > "${body}"
         elif [[ "${data}" == SELECT\ count\(\)\ FROM\ * ]]; then
-            table="$(printf '%s' "${data}" | sed -n 's/.*FROM \([A-Za-z0-9_]*\).*/\1/p')"
-            counts="${state}/backup-counts"
-            case "${url}" in
-                http://127.0.0.1:*|http://localhost:*) counts="${state}/restore-counts" ;;
-            esac
-            n="$(awk -v t="${table}" '$1==t { print $2 }' "${counts}")"
-            [[ -n "${n}" ]] || { echo "curl stub: no count for ${table}" >&2; exit 2; }
-            printf '[{"result":[{"count":%s}],"status":"OK","time":"1s"}]\n' "${n}"
+            if [[ -f "${state}/count_fail" ]]; then
+                printf '[{"result":"count failed","status":"ERR","time":"1s"}]\n' > "${body}"
+            else
+                table="$(printf '%s' "${data}" | sed -n 's/.*FROM \([A-Za-z0-9_]*\).*/\1/p')"
+                n="$(awk -v t="${table}" '$1==t { print $2 }' "${state}/counts")"
+                [[ -n "${n}" ]] || { echo "curl stub: no count for ${table}" >&2; exit 2; }
+                printf '[{"result":[{"count":%s}],"status":"OK","time":"1s"}]\n' "${n}" > "${body}"
+            fi
         else
             echo "curl stub: unexpected sql" >&2
             exit 2
         fi
         ;;
     */version)
-        printf 'surrealdb-3.2.3\n'
+        printf 'surrealdb-3.2.3\n' > "${body}"
         ;;
     *healthchecks.example*)
         exit 0
@@ -152,6 +174,7 @@ case "${url}" in
         exit 2
         ;;
 esac
+emit
 STUB
 
 cat > "${BIN}/podman" <<'STUB'
@@ -395,7 +418,8 @@ reset_logs() {
     : > "${STATE}/restic-argv"
     rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail" \
         "${STATE}/miss-volume" "${STATE}/restic-backup-rc" "${STATE}/restic-backup-err" \
-        "${STATE}/ambiguous-db" "${STATE}/podman-inspect-fail" "${STATE}/curl-stdin.last"
+        "${STATE}/ambiguous-db" "${STATE}/podman-inspect-fail" "${STATE}/curl-stdin.last" \
+        "${STATE}/import_err" "${STATE}/count_fail"
 }
 
 assert_no_secret_argv() {
@@ -436,7 +460,28 @@ assert doc["namespace"] == "scuffed_crew"
 assert doc["database"] == "main"
 PY
 grep -q 'http://surrealdb:8000/export' "${STATE}/curl-urls" || fail "export did not use /export"
-grep -q 'http://surrealdb:8000/import' "${STATE}/curl-urls" && fail "backup called /import"
+grep -q 'http://surrealdb:8000/import' "${STATE}/curl-urls" && fail "backup imported into the live database"
+grep -q 'http://127.0.0.1:18080/import' "${STATE}/curl-urls" || fail "backup did not import into the throwaway"
+grep -q 'memory' "${STATE}/podman-argv" || fail "throwaway did not use memory storage"
+grep -q '127.0.0.1::8000' "${STATE}/podman-argv" || fail "throwaway port is not bound to localhost"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "backup did not remove the throwaway"
+grep -q 'scuffed-crew_internal' "${STATE}/podman-argv" && fail "throwaway joined the compose network"
+if [[ -f "${STATE}/throwaway.env.copy" ]]; then
+    python3 -B - "${STATE}/throwaway.env.copy" "${STATE}/podman-argv" "${STATE}/curl-argv" <<'PY'
+import pathlib, sys
+env, podman, curl = sys.argv[1:]
+text = pathlib.Path(env).read_text(encoding="utf-8")
+password = ""
+for line in text.splitlines():
+    if line.startswith("SURREAL_PASS="):
+        password = line.split("=", 1)[1]
+if not password:
+    sys.exit("throwaway env has no password")
+blob = pathlib.Path(podman).read_text(encoding="utf-8") + pathlib.Path(curl).read_text(encoding="utf-8")
+if password in blob:
+    sys.exit("throwaway password appeared in argv")
+PY
+fi
 grep -q 'user = "root:'"${SECRET}"'"' "${STATE}/curl-stdin" || fail "curl did not read credentials on stdin"
 assert_no_secret_argv "backup"
 grep -q 'hero-icons-data' "${STATE}/restic-argv" && fail "restic argv includes hero-icons-data"
@@ -530,7 +575,7 @@ export SCUFFED_BACKUP_WDAY=1
 
 echo "== row-count mismatch fails the restore check =="
 reset_logs
-printf 'member\t4\nmember_of\t1\nteam\t1\n' > "${STATE}/restore-counts"
+printf 'member\t4\nmember_of\t1\nteam\t1\n' > "${STATE}/counts"
 if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/mis.out" 2>"${STATE}/mis.err"; then
     fail "row-count mismatch was accepted"
 fi
@@ -552,7 +597,7 @@ PY
 
 echo "== cleanup on import error =="
 reset_logs
-printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/restore-counts"
+printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/counts"
 touch "${STATE}/import_fail"
 if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/imp.out" 2>"${STATE}/imp.err"; then
     fail "failed import was accepted"
@@ -775,65 +820,26 @@ if grep -q 'healthchecks.example' "${STATE}/curl-stdin" "${STATE}/curl-argv" 2>/
     fail "a failure before the lock sent a healthchecks ping"
 fi
 
-echo "== a TABLE DATA header that cannot be parsed fails =="
-bad_export="${STATE}/bad-table-data.surql"
-printf '%s\n' '-- TABLE DATA: not a name!' 'INSERT [ { id: x:1 } ];' > "${bad_export}"
-if python3 "${SCRIPT_DIR}/lib/surql-counts.py" "${bad_export}" >"${STATE}/bad.out" 2>"${STATE}/bad.err"; then
-    fail "an unparseable TABLE DATA header was accepted"
+echo "== an import ERR fails the backup and the throwaway is removed =="
+reset_logs
+touch "${STATE}/import_err"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/ierr.out" 2>"${STATE}/ierr.err"; then
+    fail "an import ERR was accepted"
 fi
-grep -q 'cannot be parsed' "${STATE}/bad.err" || fail "bad header was skipped: $(cat "${STATE}/bad.err")"
+grep -q 'throwaway import failed' "${STATE}/ierr.err" || fail "import ERR text missing: $(cat "${STATE}/ierr.err")"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "import ERR did not remove the throwaway"
+assert_no_secret_argv "import ERR"
+rm -f "${STATE}/import_err"
 
-echo "== DEFINE EVENT inserts are not rows, INSERT IGNORE counts, a stray statement fails =="
-python3 - "${SCRIPT_DIR}/lib/surql-counts.py" <<'PY'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("counts", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-event = """
--- TABLE DATA: member
-INSERT [ { id: member:1 }, { id: member:2 } ];
--- TABLE: team
-DEFINE EVENT ev ON team THEN { INSERT [ { id: team:1 }, { id: team:2 } ] };
--- TABLE DATA: team
-INSERT [ { id: team:9 } ];
-"""
-got = mod.count_tables(event)
-if got.get("member") != 2 or got.get("team") != 1:
-    sys.exit(f"DEFINE EVENT changed the counts: {got}")
-
-ignore = """
--- TABLE DATA: member
-INSERT IGNORE [ { id: member:1 }, { id: member:2 }, { id: member:3 } ];
-"""
-got = mod.count_tables(ignore)
-if got.get("member") != 3:
-    sys.exit(f"INSERT IGNORE counted {got}")
-
-relation = """
--- TABLE DATA: member_of
-INSERT RELATION [ { id: member_of:1, in: member:1, out: team:1 } ];
-"""
-got = mod.count_tables(relation)
-if got.get("member_of") != 1:
-    sys.exit(f"INSERT RELATION counted {got}")
-
-field = """
--- TABLE DATA: member
-INSERT [ { id: member:1, insert: [ { id: ghost:1 }, { id: ghost:2 } ] }, { id: member:2 } ];
-"""
-got = mod.count_tables(field)
-if got.get("member") != 2:
-    sys.exit(f"a field named insert changed the count: {got}")
-
-try:
-    mod.count_tables("-- TABLE DATA: member\nUPDATE member SET x = 1;\n")
-except mod.ExportError as exc:
-    if "unexpected statement" not in str(exc):
-        sys.exit(f"unexpected failure text: {exc}")
-else:
-    sys.exit("an UPDATE inside a data section was accepted")
-print("parser cases ok")
-PY
+echo "== a failed count removes the throwaway =="
+reset_logs
+touch "${STATE}/count_fail"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/cfail.out" 2>"${STATE}/cfail.err"; then
+    fail "a failed count was accepted"
+fi
+grep -q 'statement failed' "${STATE}/cfail.err" || fail "count failure text missing: $(cat "${STATE}/cfail.err")"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "count failure did not remove the throwaway"
+assert_no_secret_argv "count failure"
+rm -f "${STATE}/count_fail"
 
 echo "ok: backup and restore-check"
