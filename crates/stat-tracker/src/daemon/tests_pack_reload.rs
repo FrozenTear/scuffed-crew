@@ -422,3 +422,170 @@ async fn a_newer_bans_and_picks_pack_replaces_the_reader_and_a_broken_one_keeps_
         .await;
     assert_eq!(loads(), 2);
 }
+
+/// A queue title only saver, its feed reading `queue-1`.
+fn queue_only_dump(dir: &Path) -> PregameDump {
+    publish(dir, "queue", "queue-1");
+    queue_dump(dir).expect("a saver for the queue title reader")
+}
+
+#[test]
+fn a_pre_game_on_screen_holds_the_reload_while_overwatch_runs() {
+    use daemon::pregame_dump::{PregamePhase, Seen};
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    // a saver with no pre-game seen and no frames held is between games
+    let quiet = queue_only_dump(dir.path());
+    assert!(!quiet.in_pregame(now) && !quiet.holds_reader_frames());
+    assert!(is_between_games(false, true, Some(&quiet), None, now));
+
+    let mut dump = queue_only_dump(dir.path());
+    dump.observe(now, Seen::Phase(PregamePhase::MapVote), None);
+    assert!(dump.in_pregame(now), "the map vote is on screen");
+    assert!(!dump.holds_reader_frames(), "no frame was fed");
+    assert!(
+        !is_between_games(false, true, Some(&dump), None, now),
+        "a pre-game on screen holds the reload"
+    );
+    // Overwatch closed: the pre-game it last showed is not on screen
+    assert!(is_between_games(false, false, Some(&dump), None, now));
+
+    let mut loading = queue_only_dump(dir.path());
+    loading.observe(now, Seen::Loading, None);
+    assert!(loading.in_pregame(now), "the loading screen is on");
+    assert!(!is_between_games(false, true, Some(&loading), None, now));
+    assert!(is_between_games(false, false, Some(&loading), None, now));
+}
+
+#[test]
+fn held_queue_title_frames_hold_the_reload_inside_the_game_window_only() {
+    use daemon::bans_picks::GAME_WINDOW_MINUTES;
+    use daemon::pregame_dump::{PregameOp, PregamePhase, PregameShot};
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut dump = queue_only_dump(dir.path());
+    let ban = PregameOp::Save(PregameShot {
+        folder: "20261207_1200_g1".to_string(),
+        name: PregamePhase::HeroBan.last_name(),
+        frame: Arc::new(image::DynamicImage::new_rgb8(64, 36)),
+    });
+    dump.queue_feed_mut().unwrap().observe(&[ban], None);
+    assert!(dump.holds_reader_frames(), "the hero ban frame is held");
+    assert!(!dump.in_pregame(now), "no pre-game on screen");
+    // a game starting now would take them, Overwatch open or closed
+    assert!(!is_between_games(false, true, Some(&dump), None, now));
+    assert!(!is_between_games(false, false, Some(&dump), None, now));
+
+    // still inside the window a minute before it ends
+    let feed = dump.queue_feed_mut().unwrap();
+    feed.age_frames(chrono::Duration::minutes(GAME_WINDOW_MINUTES - 1));
+    assert!(dump.holds_reader_frames());
+    assert!(!is_between_games(false, false, Some(&dump), None, now));
+
+    // past the window no game starting now takes them
+    let feed = dump.queue_feed_mut().unwrap();
+    feed.age_frames(chrono::Duration::minutes(2));
+    assert!(!dump.holds_reader_frames());
+    assert!(is_between_games(false, true, Some(&dump), None, now));
+    assert!(is_between_games(false, false, Some(&dump), None, now));
+}
+
+/// [`between_games`] on the daemon's [`LIVE_PACKS`]: whether its tick saw
+/// a game on. Only this test ticks it; nothing is marked, so no load runs.
+fn game_on_after_tick(ctx: &DaemonCtx, game: Option<ActiveGame>, running: bool) -> bool {
+    let st = crate::main_tests::session(game, Instant::now());
+    let (mut dump, mut rank) = (None, None);
+    between_games(ctx, &st, running, &mut dump, &mut rank);
+    LIVE_PACKS.game_on()
+}
+
+#[tokio::test]
+async fn the_command_tick_holds_the_reload_while_the_open_game_takes_reads() {
+    use crate::main_tests::{game, o8_ctx};
+    use daemon::session::POST_MATCH_GRACE;
+    use detect::MatchOutcome::{Unknown, Victory};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = o8_ctx(dir.path(), false).await;
+    // put back what the static held, even when an assert fails
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIVE_PACKS.game_on.store(self.0, Ordering::Relaxed);
+        }
+    }
+    let _restore = Restore(LIVE_PACKS.game_on());
+    let now = Instant::now();
+    let past_grace = POST_MATCH_GRACE.as_secs() + 5;
+
+    // played, no result yet, Overwatch running: the game is open
+    assert!(game_on_after_tick(
+        &ctx,
+        Some(game(Unknown, None, now)),
+        true
+    ));
+    // a result just read: its post-match scoreboard still belongs to it
+    assert!(game_on_after_tick(
+        &ctx,
+        Some(game(Victory, Some(0), now)),
+        true
+    ));
+    // past the grace, Overwatch closed, or no game: between games
+    let past = game(Victory, Some(past_grace), now);
+    assert!(!game_on_after_tick(&ctx, Some(past), true));
+    assert!(!game_on_after_tick(
+        &ctx,
+        Some(game(Unknown, None, now)),
+        false
+    ));
+    assert!(!game_on_after_tick(&ctx, None, true));
+    assert!(matches!(*LIVE_PACKS.stage.lock().unwrap(), Stage::Idle));
+}
+
+#[test]
+fn a_hero_pack_with_no_loadable_portrait_does_not_load() {
+    let empty = tempfile::tempdir().unwrap();
+    assert!(load_heroes(empty.path()).is_err(), "no pack at all");
+    let junk = tempfile::tempdir().unwrap();
+    let pack = junk.path().join("templates").join("heroes-v2");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(pack.join("ana.png"), b"not a png").unwrap();
+    assert!(
+        load_heroes(junk.path()).is_err(),
+        "a pack whose png does not load is no pack"
+    );
+}
+
+#[test]
+fn a_hero_pack_that_does_not_load_keeps_the_working_matcher() {
+    use daemon::tests_report_kit::Logged;
+    let good = tempfile::tempdir().unwrap();
+    RgbImage::from_pixel(32, 32, image::Rgb([200, 40, 40]))
+        .save(good.path().join("ana.png"))
+        .unwrap();
+    let startup = Arc::new(PortraitMatcher::load(good.path()));
+    assert!(!startup.is_empty(), "the matcher in use works");
+
+    let broken = tempfile::tempdir().unwrap();
+    let pack = broken.path().join("templates").join("heroes-v2");
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::write(pack.join("ana.png"), b"not a png").unwrap();
+    let real = Env {
+        loaders: REAL,
+        ..env(broken.path())
+    };
+    let live = LivePacks::new();
+    let (mut dump, mut rank) = (None, None);
+    live.mark_installed(HEROES_PORTRAIT_PACK_NAME);
+    let log = Logged::warnings();
+    log.during(|| {
+        step(&live, &real, true, &mut dump, &mut rank);
+        wait_for_load(&live);
+        step(&live, &real, true, &mut dump, &mut rank);
+    });
+
+    assert!(Arc::ptr_eq(&live.portraits(&startup), &startup));
+    assert!(matches!(*live.stage.lock().unwrap(), Stage::Idle));
+    let warned = log.warned("hero portraits: the new pack did not load");
+    assert_eq!(warned.len(), 1, "{:?}", log.all());
+    assert!(warned[0].contains("no hero portrait loaded"), "{warned:?}");
+}

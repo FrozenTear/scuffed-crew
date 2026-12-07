@@ -292,6 +292,12 @@ impl QueueTitleFeed {
         self.fed_at
     }
 
+    /// Hold the frames as if fed `by` earlier (tests of the game window).
+    #[cfg(test)]
+    pub(crate) fn age_frames(&mut self, by: Duration) {
+        self.fed_at = self.fed_at.map(|at| at - by);
+    }
+
     /// The held frames belong to a game first recorded at `started`.
     pub(crate) fn fits(&self, started: DateTime<Utc>) -> bool {
         frames_fit(self.fed_at, started)
