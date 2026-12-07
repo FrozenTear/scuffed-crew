@@ -25,8 +25,12 @@ DST=scuffed-export-drill-dst
 SRC_PORT=18011
 DST_PORT=18012
 
+GUARD_HYPHEN=scuffed-crew-site-server-1
+GUARD_UNDER=scuffed-crew_site-server_1
+ERR_DB=scuffed-import-err
+MISMATCH_DB=scuffed-import-mismatch
 cleanup() {
-    "${RUN[@]}" rm -f "${SRC}" "${DST}" >/dev/null 2>&1 || true
+    "${RUN[@]}" rm -f "${SRC}" "${DST}" "${GUARD_HYPHEN}" "${GUARD_UNDER}" "${ERR_DB}" "${MISMATCH_DB}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -116,4 +120,107 @@ for table, expected in sorted(manifest.items()):
         sys.exit(f"mismatch for {table}")
 print("drill: counts match")
 PY
+
+# --import against the same live server. The password stays in the secrets
+# file and on curl's stdin. These three calls must not report success.
+secrets="${work}/secrets.env"
+cat > "${secrets}" <<'EOF'
+SURREALDB_USER=root
+SURREALDB_PASSWORD=fixture-pass
+SURREALDB_NS=scuffed_crew
+SURREALDB_DB=main
+EOF
+chmod 600 "${secrets}"
+python3 - "${work}/manifest-tables.json" "${work}/manifest.json" <<'PY'
+import json, sys
+tables = json.load(open(sys.argv[1], encoding="utf-8"))
+json.dump({"tables": tables}, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+run_import() {
+    local db="$1"
+    local file="$2"
+    local manifest="$3"
+    local out="$4"
+    set +e
+    SCUFFED_CONTAINER_CLI="${RUN[*]}" \
+        SCUFFED_DB_CONTAINER="${db}" \
+        SCUFFED_SECRETS_FILE="${secrets}" \
+        SCUFFED_MANIFEST="${manifest}" \
+        "${SCRIPT_DIR}/restore.sh" --import-file "${file}" >"${out}" 2>&1
+    local rc=$?
+    set -e
+    printf '%s\n' "${rc}"
+}
+
+echo "== site-server guard matches both container names =="
+"${RUN[@]}" run -d --name "${GUARD_HYPHEN}" "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
+hyphen_rc="$(run_import "${DST}" "${work}/export.surql" "${work}/manifest.json" "${work}/guard-hyphen.out")"
+grep -q 'site-server is running' "${work}/guard-hyphen.out" || {
+    echo "error: hyphen site-server name was not refused" >&2
+    cat "${work}/guard-hyphen.out" >&2
+    exit 1
+}
+[[ "${hyphen_rc}" -ne 0 ]] || { echo "error: hyphen guard exited 0" >&2; exit 1; }
+"${RUN[@]}" rm -f "${GUARD_HYPHEN}" >/dev/null
+"${RUN[@]}" run -d --name "${GUARD_UNDER}" "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
+under_rc="$(run_import "${DST}" "${work}/export.surql" "${work}/manifest.json" "${work}/guard-under.out")"
+grep -q 'site-server is running' "${work}/guard-under.out" || {
+    echo "error: underscore site-server name was not refused" >&2
+    cat "${work}/guard-under.out" >&2
+    exit 1
+}
+[[ "${under_rc}" -ne 0 ]] || { echo "error: underscore guard exited 0" >&2; exit 1; }
+"${RUN[@]}" rm -f "${GUARD_UNDER}" >/dev/null
+echo "drill: both site-server names refused"
+
+echo "== --import refuses a database that already has tables =="
+nonempty_rc="$(run_import "${DST}" "${work}/export.surql" "${work}/manifest.json" "${work}/nonempty.out")"
+grep -q 'refusing to import' "${work}/nonempty.out" || {
+    echo "error: non-empty target was not refused" >&2
+    cat "${work}/nonempty.out" >&2
+    exit 1
+}
+[[ "${nonempty_rc}" -ne 0 ]] || { echo "error: non-empty import exited 0" >&2; exit 1; }
+grep -q 'Import complete' "${work}/nonempty.out" && { echo "error: non-empty import reported success" >&2; exit 1; }
+echo "drill: non-empty target refused"
+
+echo "== an ERR in the import response fails =="
+"${RUN[@]}" run -d --name "${ERR_DB}" -p "127.0.0.1:18013:8000" \
+    "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
+wait_ready 18013
+printf '%s\n' 'OPTION IMPORT;' 'THROW "drill";' > "${work}/err.surql"
+printf '%s\n' '{"tables":{"member":1}}' > "${work}/err-manifest.json"
+err_rc="$(run_import "${ERR_DB}" "${work}/err.surql" "${work}/err-manifest.json" "${work}/err.out")"
+grep -q 'import statement failed' "${work}/err.out" || {
+    echo "error: ERR import was accepted" >&2
+    cat "${work}/err.out" >&2
+    exit 1
+}
+[[ "${err_rc}" -ne 0 ]] || { echo "error: ERR import exited 0" >&2; exit 1; }
+grep -q 'Import complete' "${work}/err.out" && { echo "error: ERR import reported success" >&2; exit 1; }
+echo "drill: ERR fails the import"
+
+echo "== a count mismatch fails =="
+"${RUN[@]}" run -d --name "${MISMATCH_DB}" -p "127.0.0.1:18014:8000" \
+    "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
+wait_ready 18014
+python3 - "${work}/manifest.json" "${work}/bad-manifest.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+doc["tables"]["member"] = 99
+json.dump(doc, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+bad_rc="$(run_import "${MISMATCH_DB}" "${work}/export.surql" "${work}/bad-manifest.json" "${work}/mismatch.out")"
+grep -q 'manifest says 99' "${work}/mismatch.out" || {
+    echo "error: count mismatch was accepted" >&2
+    cat "${work}/mismatch.out" >&2
+    exit 1
+}
+[[ "${bad_rc}" -ne 0 ]] || { echo "error: mismatch import exited 0" >&2; exit 1; }
+grep -q 'Import complete' "${work}/mismatch.out" && { echo "error: mismatch import reported success" >&2; exit 1; }
+echo "drill: count mismatch fails"
+if grep -q 'fixture-pass' "${work}/guard-hyphen.out" "${work}/nonempty.out" "${work}/err.out" "${work}/mismatch.out"; then
+    echo "error: the database password was printed" >&2
+    exit 1
+fi
 rm -rf "${work}"

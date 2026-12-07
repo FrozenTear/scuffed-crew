@@ -1191,11 +1191,13 @@ systemctl start scuffed-backup.timer
 
 `update.sh` runs `git pull --ff-only`, which keeps the local `compose.yml`
 edit unless `main` changed that file. If the `.tar` is unusable, restore the
-restic snapshot (`./scripts/restore.sh`, see [Restore](#restore)) and load the
-logical export into an empty volume on the old version with
-`podman exec ... /surreal import --endpoint http://127.0.0.1:8000 --username root --namespace scuffed_crew --database main /tmp/pre-upgrade.surql`
-(after `podman cp` of the `.surql` into the container). **Do not** start the
-old version on a volume the new one has opened.
+restic snapshot and import with `./scripts/restore.sh --import latest`
+(see [Restore](#restore)). `--import` does not ask before it writes. It
+refuses a database that already has tables, defines the namespace and
+database, fails if any statement returns `ERR`, and compares per-table
+counts with the manifest before it reports success. Do not use
+`surreal import` on SurrealDB 3.2.3: that CLI returns "Method not allowed".
+**Do not** start the old version on a volume the new one has opened.
 
 ## Backups
 
@@ -1339,33 +1341,116 @@ Leave `data/secrets.env` where it is. The restic password file can stay until yo
 
 ## Restore
 
-The manual restore runbook, including `restore.sh --import`, is not in this change. It lands in the follow-up pull request. Until that merges, `scripts/restore.sh` still restores a snapshot to a temp directory and checks `ENCRYPTION_KEY`. The nightly job's proof that a snapshot can be loaded is `scripts/restore-check.sh`, which uses a throwaway database and does not touch the live one.
+The nightly snapshots come from the backup in pull request 1172 (<https://github.com/FrozenTear/scuffed-crew/pull/1172>). This section is the manual restore. `scripts/restore-check.sh` is the throwaway check the timer runs. It does not replace these steps, and it does not touch the live database.
 
-Stop the app first. Restore secrets before starting it. A fresh
-`install.sh` on a rebuilt host generates a new `ENCRYPTION_KEY`, and that key
-cannot decrypt the restored database.
+This is one order. Do not start `site-server` until `./scripts/restore.sh --import` has exited 0. First boot seeds rows, including `bootstrap_lock:setup`, and a SurrealDB 3.2.3 export then fails its plain `INSERT` on those ids. Do not run `scripts/install.sh` here. It generates a new `ENCRYPTION_KEY` and starts the full stack.
 
-On a new host, export `RESTIC_PASSWORD` from the password manager (or recreate
-the mode-600 `RESTIC_PASSWORD_FILE`) and set `RESTIC_REPOSITORY` to the same
-off-host URL:
+The root user is stored in the volume. Start `surrealdb` on an empty volume with the restored `SURREALDB_PASSWORD`, so that password is the one written into the new volume.
 
-```bash
-export RESTIC_REPOSITORY='sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew'
-export RESTIC_PASSWORD='from-the-password-manager'
-./scripts/restore.sh latest
-```
-
-`restore.sh` copies the snapshot's `secrets.env` into `data/secrets.env` when
-the host key is missing or different, then runs `scripts/check-restore-key.sh`.
-That check exits non-zero if `ENCRYPTION_KEY` is missing or its fingerprint
-does not match the snapshot. Do not start the app until it prints
-`encryption key matches`.
-
-Non-interactive install of the backup's secrets file:
+1. Stop the public proxy. Stop `site-server`. Stop `strfry` if it is running. Leave them stopped.
+2. On a new host, before any restic command, create a new key. This step needs FrozenTear's access to Soot. Remove the lost server's public key from `scuffed-backup`'s `authorized_keys` there. That old key can delete the repository.
 
 ```bash
-SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest
+install -d -m 700 /etc/scuffed-crew
+ssh-keygen -t ed25519 -f /etc/scuffed-crew/backup_ed25519 -N ''
+chown root:root /etc/scuffed-crew/backup_ed25519 /etc/scuffed-crew/backup_ed25519.pub
+chmod 600 /etc/scuffed-crew/backup_ed25519
+# On Soot, as FrozenTear: add backup_ed25519.pub to scuffed-backup's
+# authorized_keys and delete the lost server's line from that file.
+ssh-keyscan -t ed25519 soot > /etc/scuffed-crew/backup_known_hosts
+chmod 600 /etc/scuffed-crew/backup_known_hosts
+chown root:root /etc/scuffed-crew/backup_known_hosts
+ssh-keygen -lf /etc/scuffed-crew/backup_known_hosts
+# On Soot: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+# The fingerprints must match before you continue.
 ```
+
+3. Install the snapshot secrets, including `SURREALDB_PASSWORD` and `ENCRYPTION_KEY`, and do not import yet. Everything from the snapshot goes into one directory, `<checkout>/data/restore` (override with `SCUFFED_RESTORE_DIR`). Later steps use that same directory.
+
+```bash
+install -d -m 700 /etc/scuffed-crew
+install -m 600 /dev/null /etc/scuffed-crew/restic-password
+# one line, the password from the password manager
+chown root:root /etc/scuffed-crew/restic-password
+install -m 600 /dev/null /etc/scuffed-crew/backup.env
+chown root:root /etc/scuffed-crew/backup.env
+# Write RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic", the quoted
+# SFTP_COMMAND, and RESTIC_PASSWORD_FILE. Mode stays 600 and the owner stays root.
+# apply_backup_env_file refuses anything else.
+set -a
+. /etc/scuffed-crew/backup.env
+set +a
+SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest </dev/null
+```
+
+That command must print `encryption key matches` and must not import. `surrealdb` is still stopped here.
+4. Clear the database volume and start only `surrealdb`, using `data/secrets.env` from step 3. Do not run `install.sh`. Do not start `site-server` or `strfry`.
+
+```bash
+podman compose --env-file data/secrets.env stop surrealdb
+podman compose --env-file data/secrets.env rm -f surrealdb
+# This host's volume is scuffed-crew_surrealdb-data. Compose v2 may have
+# named it scuffed-crew-surrealdb-data. Remove only the database volume.
+podman volume rm scuffed-crew_surrealdb-data
+podman compose --env-file data/secrets.env up -d --no-deps surrealdb
+podman ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep surrealdb   # exactly one
+DB=<the name printed above>
+podman exec "$DB" /surreal version
+ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$DB" | awk '{print $1}')
+curl -fsS --max-time 20 "http://${ip}:8000/version" && echo ready
+```
+
+If `podman volume rm` reports no such volume, remove `scuffed-crew-surrealdb-data` instead. If two surreal containers are running, stop the new one and see Troubleshooting (duplicate `_` vs `-`) before going on.
+5. Import while `site-server` is still stopped. Compose does not publish port 8000. `--import` posts to the surrealdb container's address on the compose network. The password is read from the installed secrets file and passed to curl on stdin.
+
+```bash
+./scripts/restore.sh --import latest
+```
+
+`--import` refuses a database that already has tables. It runs `DEFINE NAMESPACE` and `DEFINE DATABASE` for the namespace and database named in the secrets file. It fails when any statement in the response has status `ERR`, including when HTTP status is 200. It then runs `SELECT count() FROM <table> GROUP ALL` for every table in `manifest.json` and exits non-zero if a count differs. It prints `Import complete` only after those counts match. Do not start `site-server` when this command fails.
+6. Put `uploads-data`, `reports-data`, and `strfry-data` back from that same restore directory. `site-server` and `strfry` are still stopped. Skip a volume the snapshot does not contain. `hero-icons-data` and `packs-data` are not in the snapshot.
+
+```bash
+restore_volume() {
+  suffix="$1"
+  src="$(find data/restore -type d -path "*/${suffix}/_data" | head -1)"
+  if [ -z "$src" ]; then
+    echo "no ${suffix} in this snapshot"
+    return 0
+  fi
+  dest="$(podman volume inspect "${suffix}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+  if [ -z "$dest" ]; then
+    dest="$(podman volume inspect "scuffed-crew_${suffix}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+  fi
+  if [ -z "$dest" ] || [ ! -d "$dest" ]; then
+    echo "error: no mountpoint for ${suffix}" >&2
+    return 1
+  fi
+  case "$dest" in
+    *"${suffix}"*) ;;
+    *) echo "error: ${dest} is not ${suffix}" >&2; return 1 ;;
+  esac
+  find "$dest" -mindepth 1 -delete
+  cp -a "$src"/. "$dest"/
+  echo "restored ${suffix} from ${src} to ${dest}"
+}
+restore_volume uploads-data
+restore_volume reports-data
+restore_volume strfry-data
+```
+
+7. Start `site-server`. If step 6 restored `strfry-data`, start `strfry` as well. Check the running `ENCRYPTION_KEY` fingerprint against `encryption-key.fingerprint` in the restore directory. Open the public proxy only after the two fingerprints match.
+
+```bash
+podman compose --env-file data/secrets.env up -d --no-deps site-server
+if find data/restore -type d -path '*/strfry-data/_data' | grep -q .; then
+  podman compose --env-file data/secrets.env --profile relay up -d --no-deps strfry
+fi
+```
+
+The fingerprint comparison is the one in `scripts/restore-check.sh`: sha256 of the key, the version, and the previous key, with the same version rules as `scripts/lib/encryption-key.sh` (a blank or non-numeric version is 1, and leading zeros collapse). The container name is `scuffed-crew_site-server_1` or `scuffed-crew-site-server-1`.
+
+`restore.sh` without `--import` never starts a container and never imports. `--import` refuses to run while `site-server` is running, whether the container name uses `_` or `-`, and when the compose service label is `site-server`.
 
 Check an already restored tree yourself:
 
