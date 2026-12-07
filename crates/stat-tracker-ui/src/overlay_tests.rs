@@ -445,7 +445,7 @@ fn every_page_and_the_hold_build_a_view() {
     );
     assert_eq!(
         safe_page_footer_label(&held.pages, overlay_pages::DEFAULT_SAFE_BIND).as_deref(),
-        Some("Safe page with Super+Shift+T")
+        Some("Safe page with Super+Shift+G")
     );
     assert_eq!(
         safe_page_footer_label(&tonight.pages, overlay_pages::DEFAULT_SAFE_BIND),

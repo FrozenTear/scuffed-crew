@@ -373,6 +373,8 @@ pub struct OverlayModel {
     pub hotkey_hint: Option<String>,
     /// The page on show and the safe-page hold (`overlay_pages`).
     pub pages: PageState,
+    /// The safe-page bind shown in the hold footer.
+    pub safe_bind: String,
     /// `live_snapshot.json` is present and did not parse.
     pub list_unreadable: bool,
 }
@@ -437,6 +439,7 @@ pub fn build_model(
         live,
         hotkey_hint: None,
         pages: PageState::default(),
+        safe_bind: overlay_pages::DEFAULT_SAFE_BIND.to_string(),
         list_unreadable: false,
     }
 }
@@ -964,10 +967,7 @@ fn footer_row(model: &OverlayModel) -> Element<'_, OverlayViewMessage> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let safe = crate::overlay_marks::safe_page_footer_label(
-        &model.pages,
-        overlay_pages::DEFAULT_SAFE_BIND,
-    );
+    let safe = crate::overlay_marks::safe_page_footer_label(&model.pages, &model.safe_bind);
     let mut col = column![chips].spacing(6).width(Fill);
     for hint in [model.hotkey_hint.clone(), safe].into_iter().flatten() {
         col = col.push(
@@ -1092,6 +1092,9 @@ impl OverlayApp {
             ),
         );
         model.hotkey_hint = seasons::load_overlay_hotkey(&cli.data_dir).footer_hint();
+        let keys = crate::companion_keys::load_page_keys(&cli.data_dir);
+        model.safe_bind = keys.safe_bind;
+        model.pages = crate::companion_keys::start_companion_pages(&cli.data_dir);
         model.list_unreadable = loaded.unreadable.is_some();
         let surface_height = content_height(&model);
         Self {
@@ -1118,40 +1121,42 @@ impl OverlayApp {
 
     pub(crate) fn refresh(&mut self) {
         let hint = seasons::load_overlay_hotkey(&self.data_dir).footer_hint();
-        if self.fixture.is_some() {
-            self.model.hotkey_hint = hint;
-            return;
+        let keys = crate::companion_keys::load_page_keys(&self.data_dir);
+        if self.fixture.is_none() {
+            let mtime = snapshot::snapshot_mtime(&self.data_dir);
+            if mtime != self.snapshot_mtime {
+                self.snapshot_mtime = mtime;
+                let loaded = snapshot::load_with_status(&self.data_dir);
+                snapshot::log_unreadable_once(
+                    &mut self.list_warn_logged,
+                    loaded.unreadable.as_deref(),
+                );
+                let games = games_from_snapshot(&loaded.snapshot);
+                let seasons = seasons::load_cache(&self.data_dir);
+                let persisted = seasons::load_ui_state(&self.data_dir);
+                let season = seasons::resolve_selection(persisted, &seasons.seasons);
+                self.clock = Utc::now();
+                let config = stat_tracker::config::Config::load().unwrap_or_default();
+                let live = self.process_check.detect(
+                    &self.data_dir,
+                    &config.game_process_names,
+                    false,
+                    DEFAULT_SESSION_WINDOW_SECS,
+                    self.clock,
+                );
+                self.model = build_model(
+                    &games,
+                    &seasons.seasons,
+                    &season,
+                    self.clock,
+                    config.sync.is_some(),
+                    live,
+                );
+                self.model.list_unreadable = loaded.unreadable.is_some();
+            }
         }
-        let mtime = snapshot::snapshot_mtime(&self.data_dir);
-        if mtime != self.snapshot_mtime {
-            self.snapshot_mtime = mtime;
-            let loaded = snapshot::load_with_status(&self.data_dir);
-            snapshot::log_unreadable_once(&mut self.list_warn_logged, loaded.unreadable.as_deref());
-            let games = games_from_snapshot(&loaded.snapshot);
-            let seasons = seasons::load_cache(&self.data_dir);
-            let persisted = seasons::load_ui_state(&self.data_dir);
-            let season = seasons::resolve_selection(persisted, &seasons.seasons);
-            self.clock = Utc::now();
-            let config = stat_tracker::config::Config::load().unwrap_or_default();
-            let pages = self.model.pages;
-            let live = self.process_check.detect(
-                &self.data_dir,
-                &config.game_process_names,
-                false,
-                DEFAULT_SESSION_WINDOW_SECS,
-                self.clock,
-            );
-            self.model = build_model(
-                &games,
-                &seasons.seasons,
-                &season,
-                self.clock,
-                config.sync.is_some(),
-                live,
-            );
-            self.model.pages = pages;
-            self.model.list_unreadable = loaded.unreadable.is_some();
-        }
+        self.model.pages = crate::companion_keys::load_page_state(&self.data_dir);
+        self.model.safe_bind = keys.safe_bind;
         self.model.hotkey_hint = hint;
     }
 }

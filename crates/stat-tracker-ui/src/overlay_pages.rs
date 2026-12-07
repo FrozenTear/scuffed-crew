@@ -29,12 +29,16 @@
 //!   `MapVote { maps_read: true }`, so it is not a stage change and does
 //!   nothing. A cancelled vote that becomes `None` leaves Map vote up.
 //! - `hero_select` / `hero_ban`: [`Stage::MapLocked`]. C3 lock stages
-//!   carry no map name, so a caller that only has that field treats the
-//!   lock itself as `map_read: true`.
+//!   carry no map name. The C3-only caller (`companion_keys`) maps them
+//!   as `map_read: false` until detect produces InGame or another
+//!   match-on signal, so the page does not auto-advance to Bans and picks.
 //! - `in_game`: [`Stage::MatchStart`].
 
+use serde::{Deserialize, Serialize};
+
 /// One companion page. The first four are the in-match pages, in dot order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Page {
     /// The stream page: no picks, bans, hints or death rates.
     #[default]
@@ -74,7 +78,8 @@ impl Page {
 
 /// What the tracker last said about the pre-game stage, as the page rules
 /// see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
     /// No pre-game screen known.
     #[default]
@@ -82,8 +87,9 @@ pub enum Stage {
     /// The map vote. `maps_read`: the three candidate maps were read.
     MapVote { maps_read: bool },
     /// Hero select or hero ban: the map is locked. C3's lock stages carry
-    /// no map name. `map_read` is for a caller that has one; a caller that
-    /// only has the C3 field treats the lock itself as `map_read: true`.
+    /// no map name. `map_read` is for a caller that has one. The C3-only
+    /// caller maps the lock as `map_read: false` until detect produces
+    /// InGame or another match-on signal.
     MapLocked { map_read: bool },
     /// The loading screen or the first live Tab of the match.
     MatchStart,
@@ -95,7 +101,7 @@ pub fn vote_maps_read(maps: &[String]) -> bool {
 }
 
 /// The page on show, the safe-page hold, and whether the match has started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PageState {
     pub page: Page,
     /// The safe-page hold: Tonight stays up and auto-advance is off.
@@ -206,8 +212,9 @@ pub fn safe_page_footer(bind: &str) -> String {
     format!("Safe page with {bind}")
 }
 
-/// The safe-page bind the spec names (Settings can change it).
-pub const DEFAULT_SAFE_BIND: &str = "Super+Shift+T";
+/// The default safe-page bind (Settings can change it). Super+Shift+T
+/// clashes with niri toggle-window-floating on the owner's machine.
+pub const DEFAULT_SAFE_BIND: &str = "Super+Shift+G";
 
 pub fn indicator(state: &PageState) -> Indicator {
     Indicator {
@@ -375,7 +382,7 @@ mod tests {
         assert_eq!(HELD_TAG, "Held on the stream page");
         assert_eq!(
             safe_page_footer(DEFAULT_SAFE_BIND),
-            "Safe page with Super+Shift+T"
+            "Safe page with Super+Shift+G"
         );
     }
 
