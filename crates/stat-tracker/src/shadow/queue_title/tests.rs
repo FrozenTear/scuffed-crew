@@ -38,13 +38,14 @@ fn second_word() -> Vec<[u32; 4]> {
     ]
 }
 
-/// A 2560x1440 frame with title `kind` on `screen`, ink at `level`
+/// A 2560x1440 frame with `rects` on `screen`, ink at `level`
 /// (255 = full), with the pink indicator over the lower left.
-fn frame(kind: u8, screen: Screen, level: u8) -> RgbImage {
+/// Same paint as [`frame`].
+fn paint(rects: impl IntoIterator<Item = [u32; 4]>, screen: Screen, level: u8) -> RgbImage {
     let mut img = RgbImage::from_pixel(2560, 1440, Rgb(BG));
     let (tx, ty) = (46, screen.ref_y() + 8);
     let ink = Rgb([level, level, level.saturating_sub(4)]);
-    for [x, y, w, h] in word(kind).into_iter().chain(second_word()) {
+    for [x, y, w, h] in rects {
         for yy in ty + y..ty + y + h {
             for xx in tx + x..tx + x + w {
                 img.put_pixel(xx, yy, ink);
@@ -59,16 +60,44 @@ fn frame(kind: u8, screen: Screen, level: u8) -> RgbImage {
     img
 }
 
+/// A 2560x1440 frame with title `kind` on `screen`, ink at `level`
+/// (255 = full), with the pink indicator over the lower left.
+fn frame(kind: u8, screen: Screen, level: u8) -> RgbImage {
+    paint(word(kind).into_iter().chain(second_word()), screen, level)
+}
+
+/// Right edge of the painted title, in pixels from the title origin.
+fn ink_right(rects: impl IntoIterator<Item = [u32; 4]>) -> u32 {
+    rects.into_iter().map(|r| r[0] + r[2]).max().unwrap_or(0)
+}
+
+/// A title wider than either known class: stepped blocks that run past
+/// `second_word`, then that shared second word. Stands in for a
+/// "6V6 ROLE QUEUE" line. The pack never learns this shape.
+fn wide_6v6_role_rects() -> Vec<[u32; 4]> {
+    let mut rects: Vec<[u32; 4]> = (0..9).map(|i| [i * 52, (i % 3) * 32, 36, 28]).collect();
+    rects.extend(second_word());
+    rects
+}
+
+fn wide_6v6_role_frame(screen: Screen, level: u8) -> RgbImage {
+    paint(wide_6v6_role_rects(), screen, level)
+}
+
 const NAMES: [&str; 3] = ["ALPHA QUEUE", "BRAVO QUEUE", "CHECK QUEUE"];
 
-fn pack(kinds: &[u8]) -> TemplateSet {
+fn pack_named(kinds: &[u8], names: &[&str]) -> TemplateSet {
     let mut l = Learner::new();
     for &k in kinds {
         for s in [Screen::MapVote, Screen::HeroBan] {
-            assert!(l.add_frame(&frame(k, s, 230), s, NAMES[k as usize]));
+            assert!(l.add_frame(&frame(k, s, 230), s, names[k as usize]));
         }
     }
     l.build()
+}
+
+fn pack(kinds: &[u8]) -> TemplateSet {
+    pack_named(kinds, &NAMES)
 }
 
 #[test]
@@ -113,6 +142,21 @@ fn reads_each_known_title() {
     }
     let read = r.read(&frame(0, Screen::HeroBan, 230), Screen::HeroBan);
     assert_eq!(read.queue_title_recognizer, RECOGNIZER_ID);
+
+    // The same two glyphs, named the way the live pack spells them.
+    let named = Reader::new(pack_named(&[0, 1], &["ROLE QUEUE", "OPEN QUEUE"]));
+    for (k, name) in [(0u8, "ROLE QUEUE"), (1u8, "OPEN QUEUE")] {
+        for s in [Screen::MapVote, Screen::HeroSelect] {
+            let native = frame(k, s, 230);
+            let f = named.read_field(&native, s);
+            assert_eq!(f.value.as_deref(), Some(name), "{name} {s:?} 2560x1440");
+            assert!(f.confidence >= MIN_SCORE, "{name} {s:?} 2560x1440");
+            let small = imageops::resize(&native, 1920, 1080, FilterType::Lanczos3);
+            let f = named.read_field(&small, s);
+            assert_eq!(f.value.as_deref(), Some(name), "{name} {s:?} 1920x1080");
+            assert!(f.confidence >= MIN_SCORE, "{name} {s:?} 1920x1080");
+        }
+    }
 }
 
 #[test]
@@ -120,6 +164,36 @@ fn unknown_title_is_none() {
     let r = Reader::new(pack(&[0, 1]));
     let f = r.read_field(&frame(2, Screen::HeroBan, 230), Screen::HeroBan);
     assert_eq!(f, Field::none());
+
+    // Wider than ROLE QUEUE and OPEN QUEUE, and not either glyph.
+    // "6V6 ROLE QUEUE" painted with the same block helper. Value is None
+    // and confidence is 0: it must not come back as those two classes.
+    let role = ink_right(word(0).into_iter().chain(second_word()));
+    let open = ink_right(word(1).into_iter().chain(second_word()));
+    let wide = wide_6v6_role_rects();
+    let wide_right = ink_right(wide.iter().copied());
+    assert!(
+        wide_right > role && wide_right > open,
+        "{wide_right} {role} {open}"
+    );
+
+    let named = Reader::new(pack_named(&[0, 1], &["ROLE QUEUE", "OPEN QUEUE"]));
+    for s in [Screen::MapVote, Screen::HeroSelect, Screen::HeroBan] {
+        let native = wide_6v6_role_frame(s, 230);
+        let small = imageops::resize(&native, 1920, 1080, FilterType::Lanczos3);
+        for (label, img) in [("2560x1440", &native), ("1920x1080", &small)] {
+            let f = named.read_field(img, s);
+            assert_eq!(
+                f,
+                Field::none(),
+                "{s:?} {label} read {:?} conf {}",
+                f.value,
+                f.confidence
+            );
+            assert_ne!(f.value.as_deref(), Some("ROLE QUEUE"), "{s:?} {label}");
+            assert_ne!(f.value.as_deref(), Some("OPEN QUEUE"), "{s:?} {label}");
+        }
+    }
 }
 
 #[test]
