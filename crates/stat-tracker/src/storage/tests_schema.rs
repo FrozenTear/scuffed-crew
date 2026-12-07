@@ -78,3 +78,39 @@ async fn a_healthy_store_opens_and_reopens() {
     let store = super::tests::reopen_store(dir.path()).await;
     assert!(store.get_all_sessions().await.expect("sessions").is_empty());
 }
+
+#[tokio::test]
+async fn open_fails_on_a_store_the_schema_rejects() {
+    // Pins that `LocalStore::open` runs the checked schema, not only the
+    // helper: duplicate timeline rows with no UNIQUE index yet, as an old
+    // store could hold, must make the open fail.
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let db = raw_engine(dir.path()).await;
+        db.query(
+            "DEFINE TABLE hero_timeline SCHEMALESS; \
+             CREATE hero_timeline SET session_id = 'dup'; \
+             CREATE hero_timeline SET session_id = 'dup';",
+        )
+        .await
+        .expect("seed")
+        .check()
+        .expect("seed rows");
+    }
+    // The engine may hold the directory for a moment after the drop, so
+    // retry until the error is the schema one (not a busy directory).
+    let mut last = String::new();
+    for _ in 0..20 {
+        match LocalStore::open(dir.path()).await {
+            Ok(_) => panic!("open must fail when the UNIQUE timeline index cannot be defined"),
+            Err(err) => {
+                last = err.to_string();
+                if last.contains("idx_timeline_session") {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+    panic!("open failed, but not on the schema: {last}");
+}

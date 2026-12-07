@@ -261,12 +261,18 @@ async fn real_bootstrap_lock_duplicates_are_matched() {
         crate::queries::members::is_bootstrap_lock_taken(&same_slot),
         "{same_slot}"
     );
-    // Anything else is not swallowed.
-    let other = real_error(&db, "THROW 'The table \\'x\\' does not exist'").await;
-    assert!(
-        !crate::queries::members::is_bootstrap_lock_taken(&other),
-        "{other}"
-    );
+    // Text the old "already" / "unique" / "exists" check accepted but that is
+    // not the lock: another table's record, another index's violation.
+    for sql in [
+        "THROW 'Database record `member:x` already exists'",
+        "THROW 'Database index `other_idx` already contains [\\'setup\\'], with record `other:x`'",
+    ] {
+        let other = real_error(&db, sql).await;
+        assert!(
+            !crate::queries::members::is_bootstrap_lock_taken(&other),
+            "{other}"
+        );
+    }
 }
 
 #[tokio::test]

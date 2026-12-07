@@ -106,8 +106,9 @@ pub(crate) const BOOTSTRAP_LOCK_SLOT_INDEX: &str = "bootstrap_lock_slot_idx";
 
 /// True when a sentinel CREATE lost to another migrator: the record
 /// `bootstrap_lock:setup` already exists (typed `AlreadyExists` record, or its
-/// text), or [`BOOTSTRAP_LOCK_SLOT_INDEX`] already holds the slot. A bare
-/// "exists" would also swallow 4.x's "The table 'x' does not exist".
+/// text), or [`BOOTSTRAP_LOCK_SLOT_INDEX`] already holds the slot. The old
+/// check took any "already", "unique" or "exists" text, so another table's
+/// "Database record `member:x` already exists" also passed as the lock.
 pub(crate) fn is_bootstrap_lock_taken(e: &surrealdb::Error) -> bool {
     crate::errors::is_record_exists_in(e, "bootstrap_lock")
         || crate::errors::is_unique_conflict_on(e, BOOTSTRAP_LOCK_SLOT_INDEX)
