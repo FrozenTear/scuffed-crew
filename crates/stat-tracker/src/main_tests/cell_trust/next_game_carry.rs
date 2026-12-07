@@ -235,6 +235,7 @@ async fn a_deferred_board_above_the_next_games_reads_is_not_carried_on_a_poll_op
         }),
         vote,
         true,
+        Some(detect::match_end::OutcomeSource::EndTitle),
     )
     .await;
     let b = game_b_id(&st);
@@ -372,7 +373,16 @@ async fn map_vote(ctx: &DaemonCtx, st: &mut SessionState, at: Instant) -> String
         new_result: None,
     };
     let decision = boundary::PollDecision::Open(open);
-    apply_poll_decision(st, &ctx.store, &ctx.data_dir, decision, at, true).await;
+    apply_poll_decision(
+        st,
+        &ctx.store,
+        &ctx.data_dir,
+        decision,
+        at,
+        true,
+        Some(detect::match_end::OutcomeSource::EndTitle),
+    )
+    .await;
     st.active_game.as_ref().unwrap().session_id.clone()
 }
 
@@ -665,6 +675,7 @@ async fn stored_game_unsure(
         last_capture_at: at,
         capture_count: 1,
         final_outcome: "defeat".into(),
+        outcome_source: None,
     };
     store.create_session(&session).await.unwrap();
     let mut row = test_match(id, "defeat");

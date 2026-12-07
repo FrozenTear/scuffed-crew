@@ -85,6 +85,7 @@ async fn append_capture_keeps_the_newer_session_stamp() {
             last_capture_at: SurrealDatetime::from(current),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         })
         .await
         .unwrap();
@@ -93,6 +94,7 @@ async fn append_capture_keeps_the_newer_session_stamp() {
             "stamp",
             SurrealDatetime::from(current - chrono::Duration::minutes(5)),
             "victory",
+            Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
         )
         .await
         .unwrap();
@@ -145,6 +147,7 @@ async fn end_screen_split_log_uses_the_open_session_at_the_call_site() {
         }),
         now,
         false,
+        Some(detect::match_end::OutcomeSource::EndTitle),
     )
     .await;
     let logged = LAST_END_SCREEN_SPLIT.with(|slot| slot.take()).unwrap();

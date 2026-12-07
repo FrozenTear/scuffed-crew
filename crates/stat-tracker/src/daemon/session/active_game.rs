@@ -25,6 +25,7 @@ impl ActiveGame {
             session_id,
             outcome_recorded_at: (outcome != detect::MatchOutcome::Unknown).then_some(now),
             outcome,
+            outcome_source: None,
             map: None,
             map_source: None,
             map_candidates,
@@ -130,6 +131,39 @@ impl ActiveGame {
         self.outcome_recorded_at = Some(now);
         self.last_activity = now;
         self.outcome_locked = false;
+        // A new result has no read until the caller names one.
+        self.outcome_source = None;
+    }
+
+    /// Name the read behind the outcome just recorded. Empty and `unread`
+    /// are not reads.
+    pub(crate) fn set_outcome_source(&mut self, source: Option<&str>) {
+        self.outcome_source = stat_tracker::model::named_outcome_source(source);
+    }
+
+    /// A decided result with no read takes a later read of the same result
+    /// as its name. A named read, `manual` included, stays. Returns whether
+    /// the read was taken.
+    pub(crate) fn name_unsourced_result(
+        &mut self,
+        outcome: detect::MatchOutcome,
+        source: Option<&str>,
+    ) -> bool {
+        if !self.outcome.is_decided() || self.outcome != outcome || self.outcome_source.is_some() {
+            return false;
+        }
+        let Some(source) = stat_tracker::model::named_outcome_source(source) else {
+            return false;
+        };
+        self.outcome_source = Some(source);
+        true
+    }
+
+    /// A restored pre-PR skeleton: a decided result with no read that this
+    /// run did not record. Its stored win or loss is kept. A result recorded
+    /// in this run with no read is not this: it is stored unread.
+    pub(crate) fn keeps_unsourced_result(&self) -> bool {
+        self.outcome_locked && self.outcome_source.is_none() && self.outcome.is_decided()
     }
 
     /// A result the member set in the app (SetOutcome, EditMatch). A Tab
@@ -139,6 +173,9 @@ impl ActiveGame {
     pub(crate) fn record_member_outcome(&mut self, outcome: detect::MatchOutcome) {
         self.record_outcome(outcome);
         self.outcome_locked = outcome.is_decided();
+        if outcome.is_decided() {
+            self.outcome_source = Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL.to_string());
+        }
     }
 
     /// A pre-game screen (map vote, hero select or ban) opened this game at
@@ -278,6 +315,37 @@ pub(crate) async fn store_match_times(store: &storage::LocalStore, g: &ActiveGam
     }
 }
 
+/// Write a result that just took a later read
+/// ([`ActiveGame::name_unsourced_result`]) onto its session and rows. The
+/// caller persists the game.
+pub(crate) async fn store_named_result(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    g: &ActiveGame,
+) {
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        outcome = %g.outcome,
+        source = g.outcome_source.as_deref(),
+        session_id = %g.session_id,
+        "a later agreeing read named a result that had no read"
+    );
+    if !g.session_created {
+        return;
+    }
+    if let Err(e) = store
+        .set_session_outcome(
+            &g.session_id,
+            &g.outcome.to_string(),
+            g.outcome_source.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to name the session result");
+    }
+    refresh_snapshot_game_finished(store, data_dir).await;
+}
+
 /// After a stored capture: the open game's times on its rows, when the
 /// capture landed on the open game. The run loop and the shutdown drain
 /// both call this.
@@ -313,6 +381,7 @@ pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&Acti
     let persisted = PersistedGame {
         session_id: g.session_id.clone(),
         outcome: g.outcome,
+        outcome_source: g.outcome_source.clone(),
         map: g.map.clone(),
         map_source: g.map_source,
         map_candidates: g.map_candidates.clone(),
@@ -360,6 +429,7 @@ pub(crate) struct StaleHeldBoard {
     pub(crate) map: Option<String>,
     pub(crate) at: Option<chrono::DateTime<Utc>>,
     pub(crate) outcome: detect::MatchOutcome,
+    pub(crate) source: Option<String>,
     pub(crate) imported: bool,
     /// The skeleton's start and end, kept for an imported hold's rows.
     pub(crate) times: stat_tracker::model::MatchTimes,
@@ -373,6 +443,8 @@ pub(crate) struct ArchivedHold {
     pub(crate) hero: Option<String>,
     pub(crate) map: String,
     pub(crate) outcome: String,
+    /// The skeleton's read, when it named one. Absent on a pre-PR game.
+    pub(crate) source: Option<String>,
     pub(crate) at: chrono::DateTime<Utc>,
     /// Times to store on the hold's session. A fresh hold's own session
     /// gets empty times (none seen), so its length warns. An imported hold
@@ -429,6 +501,7 @@ pub(crate) fn admit_persisted_game(data_dir: &std::path::Path) -> ActiveAdmissio
         map: persisted.map.clone(),
         at: persisted.deferred_at,
         outcome: persisted.outcome,
+        source: persisted.outcome_source.clone(),
         imported: persisted.deferred_imported,
         times: persisted.match_times.clone(),
     });
@@ -470,6 +543,7 @@ pub(crate) fn active_game_from_persisted(
         best_guess: p.best_guess,
         session_id: p.session_id,
         outcome: p.outcome,
+        outcome_source: p.outcome_source.clone(),
         map: p.map.clone(),
         map_source: p
             .map_source
@@ -848,11 +922,12 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                 // A fresh hold belongs to the next game. The skeleton map is
                 // the previous game, so keeping it would archive that board
                 // as Busan and a later GUI result would upload it as Busan.
-                let (session_id, map, outcome, times) = if hold.imported {
+                let (session_id, map, outcome, source, times) = if hold.imported {
                     (
                         session_id.clone(),
                         hold.map.unwrap_or_default(),
                         hold.outcome.to_string(),
+                        hold.source.clone(),
                         Some(hold.times),
                     )
                 } else {
@@ -860,6 +935,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                         format!("{:016x}", rand_id()),
                         String::new(),
                         "unknown".into(),
+                        None,
                         Some(stat_tracker::model::MatchTimes::default()),
                     )
                 };
@@ -875,6 +951,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                     hero: hold.hero,
                     map,
                     outcome,
+                    source,
                     at: hold.at.unwrap_or_else(Utc::now),
                     times,
                 }
@@ -907,13 +984,14 @@ pub(crate) async fn archive_stale_hold(
     archive: &ArchivedHold,
 ) {
     let hero = archive.hero.clone().unwrap_or_default();
-    let mut written = store_held_board(
+    let mut written = store_held_board_kept(
         store,
         data_dir,
         &archive.session_id,
         &hero,
         &archive.map,
         &archive.outcome,
+        archive.source.as_deref(),
         archive.counters,
         archive.at,
     )
@@ -1001,14 +1079,18 @@ pub(crate) async fn write_imported_hold(
     let hero = held_board_hero(store, &game.session_id, game.deferred_hero.clone()).await;
     let map_name = game.map.clone().unwrap_or_default();
     let outcome = game.outcome.to_string();
+    let source = game.outcome_source.clone();
     let played_at = game.deferred_at.unwrap_or_else(Utc::now);
-    store_held_board(
+    // Only a restored pre-PR skeleton keeps a win or loss with no read.
+    store_held_board_in(
         store,
         data_dir,
         &game.session_id,
         &hero,
         &map_name,
         &outcome,
+        source.as_deref(),
+        game.keeps_unsourced_result(),
         counters,
         played_at,
     )

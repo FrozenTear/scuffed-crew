@@ -231,6 +231,7 @@ pub(crate) fn stage_capture(
         map_source,
         outcome,
         outcome_label: outcome.to_string(),
+        outcome_source: None,
         gate,
         carried,
         carried_hero: req.carried_deferred_hero.clone(),
@@ -611,7 +612,28 @@ pub(crate) async fn apply_capture_report(
                 && let Some(g) = st.active_game.as_mut().filter(|g| g.session_id == sid)
                 && !g.finished()
             {
+                if stat_tracker::model::named_outcome_source(report.outcome_source.as_deref())
+                    .is_none()
+                {
+                    // A win or loss with no read is not adopted: the game
+                    // goes on, and its stored result is unread (#1009).
+                    tracing::warn!(
+                        target: "scuffed_stat_tracker",
+                        outcome = ?report.outcome,
+                        session_id = %g.session_id,
+                        "rejected capture frame result has no named read: not adopted, stored unread"
+                    );
+                    if g.session_created
+                        && let Err(e) = store
+                            .set_session_outcome(&g.session_id, &report.outcome.to_string(), None)
+                            .await
+                    {
+                        tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to mark the session result unread");
+                    }
+                    return false;
+                }
                 g.record_outcome_at(report.outcome, now);
+                g.set_outcome_source(report.outcome_source.as_deref());
                 // The frame was taken at the press: the end, unless a fresh
                 // mark of this result came first.
                 g.note_match_end(report.outcome, pressed, g.progressed_boards);
@@ -627,7 +649,11 @@ pub(crate) async fn apply_capture_report(
                 );
                 if g.session_created {
                     if let Err(e) = store
-                        .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                        .set_session_outcome(
+                            &g.session_id,
+                            &g.outcome.to_string(),
+                            g.outcome_source.as_deref(),
+                        )
                         .await
                     {
                         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to back-fill session outcome");
@@ -635,6 +661,11 @@ pub(crate) async fn apply_capture_report(
                     store_match_times(store, g).await;
                     refresh_snapshot_game_finished(store, data_dir).await;
                 }
+                persist_active_game(data_dir, Some(g));
+            } else if let Some(g) = st.active_game.as_mut().filter(|g| g.session_id == sid)
+                && g.name_unsourced_result(report.outcome, report.outcome_source.as_deref())
+            {
+                store_named_result(store, data_dir, g).await;
                 persist_active_game(data_dir, Some(g));
             }
             false
@@ -649,6 +680,7 @@ pub(crate) async fn apply_capture_report(
                 let mut g = session_opened_by_split(
                     report.session_id.clone(),
                     report.outcome,
+                    report.outcome_source.as_deref(),
                     report.hero_auth.clone(),
                     report.career_panel,
                     report.gate_state,
@@ -781,6 +813,7 @@ pub(crate) async fn apply_capture_report(
                 }
                 if !g.finished() && !matches!(report.outcome, detect::MatchOutcome::Unknown) {
                     g.record_outcome_at(report.outcome, now);
+                    g.set_outcome_source(report.outcome_source.as_deref());
                     g.note_match_end(report.outcome, pressed, g.progressed_boards);
                     g.note_result(report.outcome, true);
                     g.pending_boundary = false;
@@ -792,7 +825,11 @@ pub(crate) async fn apply_capture_report(
                     );
                     if g.session_created {
                         if let Err(e) = store
-                            .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                            .set_session_outcome(
+                                &g.session_id,
+                                &g.outcome.to_string(),
+                                g.outcome_source.as_deref(),
+                            )
                             .await
                         {
                             tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to back-fill session outcome");
@@ -816,13 +853,30 @@ pub(crate) async fn apply_capture_report(
                         session_id = %g.session_id,
                         "capture finished after the result was decided: re-sealing the session"
                     );
-                    if let Err(e) = store
-                        .set_session_outcome(&g.session_id, &g.outcome.to_string())
+                    // A restored skeleton with no read keeps the result it
+                    // already stored.
+                    if g.keeps_unsourced_result() {
+                        tracing::info!(
+                            target: "scuffed_stat_tracker",
+                            session_id = %g.session_id,
+                            "re-seal left a restored result that has no read"
+                        );
+                    } else if let Err(e) = store
+                        .set_session_outcome(
+                            &g.session_id,
+                            &g.outcome.to_string(),
+                            g.outcome_source.as_deref(),
+                        )
                         .await
                     {
                         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to re-seal session outcome");
                     }
                     refresh_snapshot_game_finished(store, data_dir).await;
+                } else if g.name_unsourced_result(report.outcome, report.outcome_source.as_deref())
+                {
+                    // A later frame of the same result names a result that
+                    // had no read (a restored skeleton).
+                    store_named_result(store, data_dir, g).await;
                 }
                 persist_active_game(data_dir, Some(g));
             }
@@ -837,9 +891,11 @@ pub(crate) async fn apply_capture_report(
 /// `career_ever_ok` is per game. It is set when this capture read the career
 /// panel. A flag carried from the previous game does not. Portrait switch
 /// state does not carry.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn session_opened_by_split(
     session_id: String,
     outcome: detect::MatchOutcome,
+    outcome_source: Option<&str>,
     hero_auth: HeroAuthState,
     career_panel: bool,
     gate: Option<GateState>,
@@ -847,6 +903,9 @@ pub(crate) fn session_opened_by_split(
     now: Instant,
 ) -> ActiveGame {
     let mut g = ActiveGame::open_at(session_id, outcome, Vec::new(), now);
+    if outcome.is_decided() {
+        g.set_outcome_source(outcome_source);
+    }
     g.session_created = true;
     g.map = map;
     g.gate = gate;
