@@ -181,15 +181,17 @@ fn record_key_of(id: &RecordId) -> String {
     crate::record_id_key_to_string(id.key.clone())
 }
 
-/// SurrealDB v3 reports a unique-index violation as `IndexExists` /
-/// "already contains", not the word "unique". Matching only "unique" is what
-/// wedged the old content-dedup index (see the `pm_dedup_idx` comment).
+/// UNIQUE index on `personal_match (member_id, session_id)`.
+pub(crate) const PM_SESSION_INDEX: &str = "pm_session_idx";
+
+/// True for the unique-index rejection on [`PM_SESSION_INDEX`]. SurrealDB
+/// reports it as "Database index `pm_session_idx` already contains ...", not
+/// the word "unique". Matching only "unique" is what wedged the old
+/// content-dedup index (see the `pm_dedup_idx` comment); matching a bare
+/// "already contains" or the index name alone would also take other indexes
+/// or 4.x's `IndexBuildFailed` for this race.
 fn session_index_conflict(err: &surrealdb::Error) -> bool {
-    let msg = err.to_string().to_ascii_lowercase();
-    msg.contains("already contains")
-        || msg.contains("indexexists")
-        || msg.contains("index exists")
-        || msg.contains("pm_session_idx")
+    crate::errors::is_unique_conflict_on(err, PM_SESSION_INDEX)
 }
 
 /// Season window `[starts_at, ends_at)` applied to `played_at`.

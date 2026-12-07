@@ -159,6 +159,8 @@ fn main() -> anyhow::Result<()> {
     daemon::memtune::apply();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // 10 MiB worker stacks for the embedded SurrealDB engine.
+        .thread_stack_size(stat_tracker::storage::ENGINE_STACK_SIZE)
         .build()
         .context("failed to start the async runtime")?;
     let result = runtime.block_on(run(omp));

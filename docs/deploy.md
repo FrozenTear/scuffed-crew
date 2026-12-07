@@ -959,6 +959,12 @@ window: until it is done, `update.sh` refuses (or needs
 `SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1`). Read the release notes of the new
 version for one-way format changes (3.2.5 and later) before you merge.
 
+**4.x upgrade (draft).** The planned 3.2.3 to 4.0.2 upgrade (route A2: cold
+copy, convert the copy to SurrealKV) is drafted in
+[docs/notes/surrealdb-4-upgrade-a2.md](notes/surrealdb-4-upgrade-a2.md). It
+is a draft and does not apply yet: `compose.yml` still pins v3.2.3. PR1
+and the window each need FrozenTear's separate go.
+
 The upgrade from rc.5 has two phases. Do Phase A first and let it run. Do
 Phase B as its own maintenance window.
 
@@ -1015,7 +1021,9 @@ cd /path/to/scuffed-crew
 podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep -E 'surrealdb|site-server|strfry'
 podman volume ls | grep surrealdb-data
 DB=scuffed-crew-surrealdb-1          # the one Up container (see Troubleshooting if there are two)
-APP=scuffed-crew-site-server-1
+APP=scuffed-crew_site-server_1       # underscore (podman-compose 1.5); the DB above is hyphen
+podman ps -a --format '{{.Names}}' | grep -E '^scuffed-crew[-_]site-server([-_][0-9]+)?$'
+                                     # as update.sh finds it: must print $APP; stop if empty
 VOL=scuffed-crew_surrealdb-data
 RELAY=                               # strfry container name, if the relay is deployed
 set -a; . data/secrets.env; set +a

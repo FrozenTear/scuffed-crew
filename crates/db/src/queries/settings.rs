@@ -159,7 +159,9 @@ impl Database {
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM site_settings LIMIT 1")
+                // One row is expected. ORDER BY makes the pick stable if a second
+                // row ever appears (the lowest record key wins, every time).
+                .query("SELECT * FROM site_settings ORDER BY id ASC LIMIT 1")
                 .await?;
             let entries: Vec<DbSiteSettings> = result.take(0)?;
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::{DbError, DbResult};
 
 /// Tries per fatal startup step. Two servers booting against one database at
-/// once can hit "Transaction conflict: Resource busy ... can be retried" on
+/// once can hit a retryable "Transaction conflict: ... can be retried" on
 /// the same rows; each step is idempotent, so it is safe to run it again.
 const MIGRATION_ATTEMPTS: u32 = 4;
 
@@ -21,20 +21,18 @@ pub(crate) const STEP_PERSONAL_MATCH: &str = "personal_match session dedupe/uniq
 pub(crate) const STEP_DB7: &str = "DB7 roster dedupe/unique index";
 pub(crate) const STEP_CROP_KIND: &str = "hero_icon kind backfill";
 
-/// True for SurrealDB's optimistic transaction conflict, which it reports as
-/// retryable. Unique-index rejections and other errors are not retried.
+/// Text fallback for [`is_transaction_conflict`]: "transaction conflict" or
+/// "can be retried" (see [`crate::errors::is_txn_conflict_text`]).
+#[cfg(test)]
 fn text_is_transaction_conflict(text: &str) -> bool {
-    let msg = text.to_ascii_lowercase();
-    msg.contains("transaction conflict")
-        || msg.contains("resource busy")
-        || msg.contains("can be retried")
+    crate::errors::is_txn_conflict_text(text)
 }
 
+/// True for SurrealDB's optimistic transaction conflict, which it reports as
+/// retryable: typed `TransactionConflict` first, then the text. Unique-index
+/// rejections and other errors are not retried.
 fn is_transaction_conflict(err: &DbError) -> bool {
-    match err {
-        DbError::Surreal(e) => text_is_transaction_conflict(&e.to_string()),
-        _ => false,
-    }
+    crate::errors::is_db_txn_conflict(err)
 }
 
 /// Run one fatal startup migration step. A transaction conflict is retried
