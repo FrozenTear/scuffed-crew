@@ -7,7 +7,9 @@ This file is the map for coding agents (Cursor cloud agents, Claude Code, any ha
   `docs/notes/night-shift-backlog.md`. Agent identity scheme (proposal):
   `docs/fleet-agent-ids.md`. This file does not repeat the protocol.
 - Architecture, SurrealDB gotchas, membership policy, brand: `CLAUDE.md`.
-- If the protocol and a brief disagree, follow the protocol and report the conflict.
+- If the protocol and a brief disagree, follow the protocol and report the conflict. One
+  exception: the standing merge go under Conventions narrows the protocol's merge gate
+  for PRs into `wip/*` only.
 
 ## App map
 
@@ -121,24 +123,41 @@ crates; this one covers the three tracker crates only.
 - PRs are drafts with a HOLD-MERGE body: what changed, how it was tested, risks.
 - Approval: only the repo owner's (FrozenTear's) own words approve anything. A teammate's
   stamp, +1 or relayed "he agreed" is never a go.
-- Merges: squash only, with `--match-head-commit` and the full head SHA. Standing go
-  (7 Dec 2026): the Chief of Staff agent may merge a PR once QA has approved it, one
-  stamp from someone who is not the author sits at the exact head SHA, CI is green at
-  that head, and every blocking nit is fixed. Anything short of that needs the owner's
-  go. Other agents never merge.
+- PRs stay drafts with HOLD-MERGE until they are merged.
+- Merges: squash only, with `--match-head-commit` and the full head SHA. Merges into
+  `main` always need the owner's own go for that PR.
+- Standing go (7 Dec 2026, PRs into `wip/*` only): the Chief of Staff agent may merge
+  when all of these hold at the exact current head SHA:
+  - QA has passed at that head;
+  - a second approver stamped at that head, from a seat other than the one that did
+    the work (every commit is authored as `FrozenTear`, so "author" means the seat).
+    Stamp form: `<Seat>: approve at <full sha>`;
+  - CI is green at that head on its own first run (a red job is never rerun to get
+    green; a rerun needs the owner's go);
+  - no changes-requested review is open at that head, and every blocking finding and
+    QA blocker is fixed.
+  Anything short of that needs the owner's go. Other agents never merge. This narrows
+  the per-merge rule in `CLAUDE.md` and `docs/agent-protocol.md` section 4 for `wip/*`
+  PRs only.
 - A new commit voids every older stamp and QA pass. Re-request them at the new head.
-- Deploys, tags, AUR pushes, writes to live data and CI workflow edits always need the
-  owner's explicit go.
-- Blocking review findings are fixed in the same PR. Non-breaking nits go to the weekly
-  Monday nit pass as follow-up issues, linked from the PR.
+- Always the owner's explicit go: deploys, tags, AUR pushes, writes to live data, CI
+  workflow edits, CI reruns, and deleting anything (branches, files, data). The one
+  exception is an agent's own `target/` build output.
+- Review nits on alpha PRs: blockers hold the PR; nits go to one follow-up issue per PR,
+  filed by the reviewer and linked in the PR, and one nit-sweep PR clears them before
+  each alpha tag. On stable PRs, nits are fixed in the same PR. Since 7 Dec 2026, a
+  non-breaking, harmless nit on either may instead go to the weekly Monday nit pass as a
+  follow-up issue. Blocking findings and QA blockers always block.
 - Coding runs: a single-PR job runs on Claude Code on the owner's PC by default. Cloud
   agents are only for parallel work or when that PC is busy (7 Dec 2026, replaces the
   29 Nov rule).
-- Commit and open PRs as the configured `FrozenTear` identity. Do not put personal names
-  in commits, PRs or docs.
+- Commit and open PRs as `FrozenTear <13708282+FrozenTear@users.noreply.github.com>`,
+  with no AI or co-author trailers. Do not put personal names in commits, PRs or docs,
+  and never call the owner "the streamer".
 - Call the game Overwatch. No em dashes in docs, commit messages or PR bodies.
-- Privacy: crops, screenshots and anything under `crates/stat-tracker/test-data/` stay
-  local and are never committed (copyrighted game captures). `.gitignore` ignores `*.png`
+- Privacy: crops and screenshots stay local unless a member opts in, and new captures are
+  never committed (copyrighted game captures). `crates/stat-tracker/test-data/` already
+  tracks a small allowlisted set; do not add to it. `.gitignore` ignores `*.png`
   outside a short allowlist; do not add exceptions for captures.
 - More project rules (SurrealDB binds, auth extractors, toasts, audit log): `CLAUDE.md`.
 
@@ -161,7 +180,8 @@ require a worktree inside a Cursor cloud VM.
 **Do not:**
 
 - start Memtrace or any fleet stack, or commit `test-data/`, crops or screenshots;
-- touch CI workflows (`.github/workflows/`);
+- touch CI (`.github/workflows/` or `.github/actions/`) or rerun a CI job;
+- delete branches, files or data (your own `target/` output is fine);
 - merge, tag, force-push or publish a release;
 - run the full tracker test suite or a release build unless the brief needs it
   (stat-tracker CI is heavy; its Build & Test job allows 105 minutes);

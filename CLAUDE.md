@@ -77,7 +77,8 @@ When working alongside other agents (grok, or any peer) on this repo, the
 binding protocol is **`docs/agent-protocol.md`** (front door: `AGENTS.md`) —
 read it at session start. Host Memtrace ops: `docs/notes/memtrace-ops.md`.
 Headlines: IRON LAW (worktree-only), Evidence Law (no claim without artifact),
-dual-agree before every merge (author never merges own branch), dual-channel
+dual-agree before every merge (author never merges own branch; for `wip/*` PRs the
+standing go in `AGENTS.md` Conventions narrows this), dual-channel
 fleet log, git/gh outranks ydoc after restarts. Queued fleet work:
 `docs/notes/night-shift-backlog.md`. `docs/fleet-protocol.md` is superseded.
 
