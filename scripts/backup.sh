@@ -7,22 +7,24 @@
 #   - the surrealdb-data, uploads-data, reports-data, and strfry-data volumes
 #   - data/secrets.env (ENCRYPTION_KEY) plus encryption-key.fingerprint
 #
-# hero-icons-data stays out until FrozenTear says otherwise.
-# packs-data stays out. The copy of record is the pack build machine.
+# hero-icons-data stays out under the privacy rule. packs-data stays out.
+# The copy of record for packs is the pack build machine.
 #
 # SurrealDB 3.2.3 answers "Method not allowed" for `surreal export` and
 # `surreal is-ready` over HTTP, and it does not export over a websocket.
-# The export and the count queries run inside the site-server container,
-# which has curl and the SURREALDB_* variables. The database password is
-# written to curl's config on stdin (`-K -`). It is not a process argument.
+# The export runs inside the site-server container, which has curl and the
+# SURREALDB_* variables. The database password is written to curl's config
+# on stdin (`-K -`). It is not a process argument. Row counts are counted
+# from that export, not from a second query against the live database.
 #
-# This script never writes to the live database. It GETs /export and POSTs
-# two read-only statements: `INFO FOR DB` and `SELECT count() FROM <table>
-# GROUP ALL`.
+# This script never writes to the live database. It only GETs /export.
 #
-# Repository, password file, backend credentials, and healthchecks URLs
-# come from the environment or from /etc/scuffed-crew/backup.env (mode 600,
-# root). See deploy/backup.env.example. Any restic backend is fine.
+# This script reads /etc/scuffed-crew/backup.env (mode 600) when the
+# variables are not already in the environment. systemd's EnvironmentFile
+# strips quotes. Any restic backend is fine.
+#   SFTP_COMMAND            Optional. When set, every restic call gets
+#                           -o sftp.command=<that value> as one argument.
+#                           Leave it unset for s3, b2, and rest.
 #
 # Retention (applied on Sundays, Europe/Oslo, in this same job):
 #   14 daily, 8 weekly, 6 monthly. `restic forget --prune` is weekly.
@@ -39,12 +41,17 @@
 #     or RESTIC_PASSWORD_FILE
 #                           Root-owned mode 600 file. Not in the snapshot.
 #
+# Environment (required):
+#   HEALTHCHECKS_URL            Ping URL for this backup (no trailing slash).
+#                               The script refuses to run without it.
+#
 # Environment (optional):
-#   HEALTHCHECKS_URL            Ping URL for this backup (no trailing slash)
 #   SCUFFED_DB_CONTAINER        Default: scuffed-crew-surrealdb-1
 #   SCUFFED_SITE_CONTAINER      Default: scuffed-crew_site-server_1
 #   SCUFFED_SECRETS_FILE        Override the secrets.env path (tests)
 #   SCUFFED_BACKUP_ENV_FILE     Override the backup env file (tests)
+#   SCUFFED_BACKUP_STAGE        Fixed staging directory. Default:
+#                               /var/lib/scuffed-crew/backup-stage
 #   SCUFFED_BACKUP_WDAY         1-7, Monday-Sunday. Tests only. Unset on the server.
 #   COMPOSE_FILE                Honoured if a command here calls compose.
 #                               This script does not call compose.
@@ -62,36 +69,131 @@ source "${SCRIPT_DIR}/lib/restic-access.sh"
 
 umask 077
 
-# Fill variables that are still empty from the root-only env file.
-# Caller and systemd EnvironmentFile win. Values are taken literally.
-apply_backup_env_file() {
-    local file="${SCUFFED_BACKUP_ENV_FILE:-/etc/scuffed-crew/backup.env}"
-    local line key val first last
-    [[ -f "${file}" ]] || return 0
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        line="${line%$'\r'}"
-        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-        [[ -z "${line//[[:space:]]/}" ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
-        key="${BASH_REMATCH[1]}"
-        val="${BASH_REMATCH[2]}"
-        val="${val#"${val%%[![:space:]]*}"}"
-        val="${val%"${val##*[![:space:]]}"}"
-        if (( ${#val} >= 2 )); then
-            first="${val:0:1}"
-            last="${val: -1}"
-            if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
-                val="${val:1:${#val}-2}"
-            fi
-        fi
-        if [[ -z "${!key:-}" ]]; then
-            printf -v "${key}" '%s' "${val}"
-            export "${key?}"
-        fi
-    done < "${file}"
+# Reads /etc/scuffed-crew/backup.env when those variables are not already
+# set (systemd EnvironmentFile or the caller wins). See apply_backup_env_file.
+apply_backup_env_file
+
+# Runs inside the site-server container (/bin/sh, not bash). The database
+# password is expanded there from the container environment and passed to
+# curl on stdin. It is not an argument of podman or curl.
+SITE_HTTP_SH=$(cat <<'EOS'
+set -eu
+mode=$1
+query=${2-}
+ns=${SURREALDB_NS:-scuffed_crew}
+db=${SURREALDB_DB:-main}
+if [ -z "${SURREALDB_USER:-}" ] || [ -z "${SURREALDB_PASSWORD:-}" ]; then
+  echo "error: site-server is missing SURREALDB_USER or SURREALDB_PASSWORD" >&2
+  exit 1
+fi
+u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
+p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+auth=$(printf 'user = "%s:%s"\n' "$u" "$p")
+unset u p
+case "$mode" in
+  export)
+    printf '%s\n' "$auth" | curl -sS -f -K - \
+      -H "surreal-ns: $ns" \
+      -H "surreal-db: $db" \
+      -H "Accept: text/plain" \
+      --max-time 600 \
+      "http://surrealdb:8000/export"
+    ;;
+  *)
+    echo "error: refusing query mode ${mode}. The backup only exports." >&2
+    exit 2
+    ;;
+esac
+EOS
+)
+
+run_in_site() {
+    podman exec "${SCUFFED_SITE_CONTAINER}" /bin/sh -c "${SITE_HTTP_SH}" scuffed-http "$@"
 }
 
-apply_backup_env_file
+# A Surreal export starts with a comment or a statement and contains
+# OPTION IMPORT, a DEFINE, or an INSERT. An HTML or JSON error body does not.
+looks_like_surql_export() {
+    local first
+    first="$(grep -a -m1 -v '^[[:space:]]*$' "$1" 2>/dev/null || true)"
+    [[ "${first}" == --* || "${first}" == OPTION* || "${first}" == DEFINE* ]] || return 1
+    grep -a -qE '^(OPTION IMPORT|DEFINE |INSERT )' "$1"
+}
+
+# The ping URL goes to curl's config on stdin, not argv.
+ping_hc() {
+    local suffix="${1:-}"
+    local url esc
+    url="${HEALTHCHECKS_URL}${suffix}"
+    esc="$(printf '%s' "${url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
+}
+
+resolve_volume() {
+    local suffix="$1"
+    local name path
+    case "${suffix}" in
+        hero-icons-data|packs-data)
+            echo "error: ${suffix} is not part of this backup." >&2
+            return 1
+            ;;
+    esac
+    for name in "${suffix}" "scuffed-crew_${suffix}" "${COMPOSE_PROJECT_NAME:-}_${suffix}"; do
+        [[ -z "${name#_}" || "${name}" == "_"* ]] && continue
+        path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+        if [[ -n "${path}" && -d "${path}" ]]; then
+            echo "${path}"
+            return 0
+        fi
+    done
+    while IFS= read -r name; do
+        [[ -z "${name}" ]] && continue
+        case "${name}" in
+            *hero-icons-data|*packs-data) continue ;;
+        esac
+        path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+        if [[ -n "${path}" && -d "${path}" ]]; then
+            echo "${path}"
+            return 0
+        fi
+    done < <(podman volume ls --format '{{.Name}}' 2>/dev/null | grep -E "${suffix}$" || true)
+    return 1
+}
+
+backup_weekday() {
+    if [[ -n "${SCUFFED_BACKUP_WDAY:-}" ]]; then
+        printf '%s\n' "${SCUFFED_BACKUP_WDAY}"
+    else
+        TZ=Europe/Oslo date +%u
+    fi
+}
+
+# Fixed paths so restic forget groups nights together. mktemp paths made
+# every snapshot its own group under the default --group-by host,paths.
+STAGE_ROOT="${SCUFFED_BACKUP_STAGE:-/var/lib/scuffed-crew/backup-stage}"
+EXPORT_DIR=""
+SECRETS_STAGE=""
+hc_failed=0
+cleanup() {
+    [[ -n "${EXPORT_DIR}" ]] && rm -rf "${EXPORT_DIR}"
+    [[ -n "${SECRETS_STAGE}" ]] && rm -rf "${SECRETS_STAGE}"
+    if [[ "${hc_failed}" == 1 ]]; then
+        ping_hc /fail
+    fi
+}
+
+if [[ -z "${HEALTHCHECKS_URL:-}" ]]; then
+    echo "error: HEALTHCHECKS_URL is required so a failed backup can ping /fail." >&2
+    exit 1
+fi
+hc_failed=1
+trap cleanup EXIT
+ping_hc "/start"
+EXPORT_DIR="${STAGE_ROOT}/export"
+SECRETS_STAGE="${STAGE_ROOT}/secrets"
+rm -rf "${EXPORT_DIR}" "${SECRETS_STAGE}"
+mkdir -p "${EXPORT_DIR}" "${SECRETS_STAGE}"
+chmod 700 "${STAGE_ROOT}" "${EXPORT_DIR}" "${SECRETS_STAGE}"
 
 SECRETS_FILE=""
 if [[ -n "${SCUFFED_SECRETS_FILE:-}" ]]; then
@@ -183,138 +285,6 @@ command -v restic >/dev/null 2>&1 || {
     exit 1
 }
 
-# Runs inside the site-server container (/bin/sh, not bash). The database
-# password is expanded there from the container environment and passed to
-# curl on stdin. It is not an argument of podman or curl.
-SITE_HTTP_SH=$(cat <<'EOS'
-set -eu
-mode=$1
-query=${2-}
-ns=${SURREALDB_NS:-scuffed_crew}
-db=${SURREALDB_DB:-main}
-if [ -z "${SURREALDB_USER:-}" ] || [ -z "${SURREALDB_PASSWORD:-}" ]; then
-  echo "error: site-server is missing SURREALDB_USER or SURREALDB_PASSWORD" >&2
-  exit 1
-fi
-u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
-p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
-auth=$(printf 'user = "%s:%s"\n' "$u" "$p")
-unset u p
-case "$mode" in
-  export)
-    printf '%s\n' "$auth" | curl -sS -f -K - \
-      -H "surreal-ns: $ns" \
-      -H "surreal-db: $db" \
-      -H "Accept: text/plain" \
-      --max-time 600 \
-      "http://surrealdb:8000/export"
-    ;;
-  sql)
-    if [ -z "$query" ]; then
-      echo "error: missing query" >&2
-      exit 1
-    fi
-    case "$query" in
-      "INFO FOR DB;"|SELECT\ count\(\)\ FROM\ *\ GROUP\ ALL\;)
-        ;;
-      *)
-        echo "error: refusing a query that is not INFO FOR DB or a count" >&2
-        exit 1
-        ;;
-    esac
-    printf '%s\n' "$auth" | curl -sS -f -K - \
-      -H "surreal-ns: $ns" \
-      -H "surreal-db: $db" \
-      -H "Accept: application/json" \
-      -H "Content-Type: text/plain" \
-      --data-binary "$query" \
-      --max-time 120 \
-      "http://surrealdb:8000/sql"
-    ;;
-  *)
-    echo "error: unknown mode ${mode}" >&2
-    exit 2
-    ;;
-esac
-EOS
-)
-
-run_in_site() {
-    podman exec "${SCUFFED_SITE_CONTAINER}" /bin/sh -c "${SITE_HTTP_SH}" scuffed-http "$@"
-}
-
-# A Surreal export starts with a comment or a statement and contains
-# OPTION IMPORT, a DEFINE, or an INSERT. An HTML or JSON error body does not.
-looks_like_surql_export() {
-    local first
-    first="$(grep -a -m1 -v '^[[:space:]]*$' "$1" 2>/dev/null || true)"
-    [[ "${first}" == --* || "${first}" == OPTION* || "${first}" == DEFINE* ]] || return 1
-    grep -a -qE '^(OPTION IMPORT|DEFINE |INSERT )' "$1"
-}
-
-ping_hc() {
-    if [[ -n "${HEALTHCHECKS_URL}" ]]; then
-        curl -fsS --retry 3 --max-time 10 "${HEALTHCHECKS_URL}${1:-}" >/dev/null 2>&1 || true
-    fi
-}
-
-resolve_volume() {
-    local suffix="$1"
-    local name path
-    case "${suffix}" in
-        hero-icons-data|packs-data)
-            echo "error: ${suffix} is not part of this backup." >&2
-            return 1
-            ;;
-    esac
-    for name in "${suffix}" "scuffed-crew_${suffix}" "${COMPOSE_PROJECT_NAME:-}_${suffix}"; do
-        [[ -z "${name#_}" || "${name}" == "_"* ]] && continue
-        path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-        if [[ -n "${path}" && -d "${path}" ]]; then
-            echo "${path}"
-            return 0
-        fi
-    done
-    while IFS= read -r name; do
-        [[ -z "${name}" ]] && continue
-        case "${name}" in
-            *hero-icons-data|*packs-data) continue ;;
-        esac
-        path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-        if [[ -n "${path}" && -d "${path}" ]]; then
-            echo "${path}"
-            return 0
-        fi
-    done < <(podman volume ls --format '{{.Name}}' 2>/dev/null | grep -E "${suffix}$" || true)
-    return 1
-}
-
-backup_weekday() {
-    if [[ -n "${SCUFFED_BACKUP_WDAY:-}" ]]; then
-        printf '%s\n' "${SCUFFED_BACKUP_WDAY}"
-    else
-        TZ=Europe/Oslo date +%u
-    fi
-}
-
-EXPORT_DIR=""
-SECRETS_STAGE=""
-hc_failed=0
-cleanup() {
-    [[ -n "${EXPORT_DIR}" ]] && rm -rf "${EXPORT_DIR}"
-    [[ -n "${SECRETS_STAGE}" ]] && rm -rf "${SECRETS_STAGE}"
-    if [[ "${hc_failed}" == 1 ]]; then
-        ping_hc /fail
-    fi
-}
-
-EXPORT_DIR="$(mktemp -d)"
-SECRETS_STAGE="$(mktemp -d)"
-chmod 700 "${EXPORT_DIR}" "${SECRETS_STAGE}"
-hc_failed=1
-trap cleanup EXIT
-
-ping_hc "/start"
 echo "$(date -Iseconds) Starting backup..."
 echo "Leaving hero-icons-data out of this snapshot (needs a separate yes from FrozenTear)."
 echo "Leaving packs-data out of this snapshot (the copy of record is the pack build)."
@@ -343,8 +313,9 @@ mv "${EXPORT_TMP}" "${EXPORT_FILE}"
 chmod 600 "${EXPORT_FILE}"
 echo "Export saved ($(wc -c < "${EXPORT_FILE}" | tr -d '[:space:]') bytes)."
 
-# 2. Read-only row counts and the running SurrealDB image.
-echo "Writing row-count manifest..."
+# 2. Row counts come from the export text, so a write after the export
+# cannot disagree with the manifest. The image tag is the running container.
+echo "Writing row-count manifest from the export..."
 IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.ImageName}}' 2>/dev/null || true)"
 if [[ -z "${IMAGE_REF}" || "${IMAGE_REF}" == "<no value>" ]]; then
     IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.Config.Image}}' 2>/dev/null || true)"
@@ -354,98 +325,124 @@ if [[ -z "${IMAGE_REF}" || "${IMAGE_REF}" == "<no value>" ]]; then
     exit 1
 fi
 
-INFO_TMP="${EXPORT_DIR}/.info.json"
-if ! run_in_site sql "INFO FOR DB;" > "${INFO_TMP}"; then
-    rm -f "${INFO_TMP}"
-    echo "error: INFO FOR DB failed." >&2
-    exit 1
-fi
-
-TABLES_TMP="${EXPORT_DIR}/.tables"
-python3 - "${INFO_TMP}" > "${TABLES_TMP}" <<'PY'
-import json, sys
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as fh:
-    data = json.load(fh)
-if isinstance(data, list):
-    if not data or not isinstance(data[0], dict):
-        sys.exit("INFO FOR DB returned an empty response")
-    item = data[0]
-    status = item.get("status", "OK")
-    if status != "OK":
-        sys.exit("INFO FOR DB status " + str(status))
-    data = item.get("result")
-if not isinstance(data, dict) or not isinstance(data.get("tables"), dict):
-    sys.exit("INFO FOR DB did not return a tables object")
-for name in data["tables"]:
-    print(name)
-PY
-
-COUNTS_TMP="${EXPORT_DIR}/.counts"
-: > "${COUNTS_TMP}"
-while IFS= read -r table || [[ -n "${table}" ]]; do
-    [[ -z "${table}" ]] && continue
-    if [[ ! "${table}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-        echo "error: refusing unexpected table name from INFO FOR DB." >&2
-        exit 1
-    fi
-    count_query="SELECT count() FROM ${table} GROUP ALL;"
-    COUNT_JSON="${EXPORT_DIR}/.count.json"
-    if ! run_in_site sql "${count_query}" > "${COUNT_JSON}"; then
-        echo "error: count query failed for ${table}." >&2
-        exit 1
-    fi
-    count_value="$(python3 - "${COUNT_JSON}" <<'PY'
-import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    data = json.load(fh)
-if isinstance(data, list):
-    if not data or not isinstance(data[0], dict):
-        sys.exit("empty count response")
-    item = data[0]
-    if item.get("status", "OK") != "OK":
-        sys.exit("count status " + str(item.get("status")))
-    data = item.get("result")
-if isinstance(data, list):
-    if len(data) != 1 or not isinstance(data[0], dict):
-        sys.exit("expected one count row")
-    data = data[0]
-if not isinstance(data, dict) or "count" not in data:
-    sys.exit("count field missing")
-n = data["count"]
-if isinstance(n, bool):
-    sys.exit("count is not an integer")
-if isinstance(n, float):
-    if not n.is_integer():
-        sys.exit("count is not an integer")
-    n = int(n)
-if not isinstance(n, int) or n < 0:
-    sys.exit("count is not an integer")
-print(n)
-PY
-)"
-    printf '%s\t%s\n' "${table}" "${count_value}" >> "${COUNTS_TMP}"
-    rm -f "${COUNT_JSON}"
-done < "${TABLES_TMP}"
-
 MANIFEST="${EXPORT_DIR}/manifest.json"
 GENERATED_AT="$(date -Iseconds)"
-python3 - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${COUNTS_TMP}" "${MANIFEST}" <<'PY'
-import json, sys
-image, ns, db, generated, counts_path, dest = sys.argv[1:]
+python3 - "${EXPORT_FILE}" "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${MANIFEST}" <<'PY'
+import json, re, sys
+path, image, ns, db, generated, dest = sys.argv[1:]
+text = open(path, "r", encoding="utf-8", errors="replace").read()
+ident = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+tables = {}
+
+def add_table(name):
+    if not ident.match(name):
+        sys.exit("refusing unexpected table name in the export")
+    tables.setdefault(name, 0)
+
+for match in re.finditer(
+    r"(?m)^DEFINE TABLE(?:\s+IF\s+NOT\s+EXISTS|\s+OVERWRITE)?\s+`?([A-Za-z_][A-Za-z0-9_]*)`?",
+    text,
+):
+    add_table(match.group(1))
+
+def skip_ws(i):
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+def scan_value(i, end_chars):
+    """Return the index just after a value that starts at i."""
+    i = skip_ws(i)
+    if i >= len(text):
+        return i
+    ch = text[i]
+    if ch in "{[":
+        return skip_bracket(i)
+    if ch in "'\"`":
+        return skip_string(i)
+    while i < len(text) and text[i] not in end_chars:
+        i += 1
+    return i
+
+def skip_string(i):
+    quote = text[i]
+    i += 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            return i + 1
+        i += 1
+    sys.exit("unterminated string in the export")
+
+def skip_bracket(i):
+    open_ch = text[i]
+    close_ch = "}" if open_ch == "{" else "]"
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "'\"`":
+            i = skip_string(i)
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        elif ch == "{" or ch == "[":
+            i = skip_bracket(i)
+            continue
+        i += 1
+    sys.exit("unterminated bracket in the export")
+
+def count_array(i):
+    """i points at '['. Count top-level objects and values."""
+    if text[i] != "[":
+        sys.exit("expected an insert array")
+    i += 1
+    count = 0
+    while True:
+        i = skip_ws(i)
+        if i >= len(text):
+            sys.exit("unterminated insert array")
+        if text[i] == "]":
+            return count, i + 1
+        count += 1
+        i = scan_value(i, ",]")
+        i = skip_ws(i)
+        if i < len(text) and text[i] == ",":
+            i += 1
+            continue
+        if i < len(text) and text[i] == "]":
+            return count, i + 1
+        sys.exit("bad insert array")
+
+pos = 0
+while True:
+    match = re.search(r"INSERT\s+INTO\s+`?([A-Za-z_][A-Za-z0-9_]*)`?", text[pos:], re.I)
+    if not match:
+        break
+    name = match.group(1)
+    add_table(name)
+    cursor = skip_ws(pos + match.end())
+    if cursor >= len(text):
+        break
+    if text[cursor] == "[":
+        added, pos = count_array(cursor)
+        tables[name] += added
+    elif text[cursor] == "{":
+        tables[name] += 1
+        pos = skip_bracket(cursor)
+    else:
+        sys.exit("refusing an INSERT that is not a record or an array")
+
 tag = ""
 ref = image.split("@", 1)[0]
 leaf = ref.rsplit("/", 1)[-1]
 if ":" in leaf:
     tag = leaf.rsplit(":", 1)[-1]
-tables = {}
-with open(counts_path, "r", encoding="utf-8") as fh:
-    for line in fh:
-        line = line.rstrip("\n")
-        if not line:
-            continue
-        name, raw = line.split("\t", 1)
-        tables[name] = int(raw)
 doc = {
     "surrealdb_image": image,
     "surrealdb_image_tag": tag,
@@ -459,26 +456,30 @@ with open(dest, "w", encoding="utf-8") as fh:
     fh.write("\n")
 PY
 chmod 600 "${MANIFEST}"
-rm -f "${INFO_TMP}" "${TABLES_TMP}" "${COUNTS_TMP}"
 echo "Manifest written ($(wc -l < "${MANIFEST}" | tr -d '[:space:]') lines, image ${IMAGE_REF})."
 
-# 3. Volume mount paths. hero-icons-data and packs-data are not in this list.
+# 3. surrealdb-data, uploads-data, and reports-data are required.
+#    strfry-data is optional. hero-icons-data and packs-data stay out.
+require_volume() {
+    local suffix="$1"
+    local path
+    if ! path="$(resolve_volume "${suffix}")"; then
+        echo "error: required volume ${suffix} was not found. Refusing a partial backup." >&2
+        exit 1
+    fi
+    BACKUP_PATHS+=("${path}")
+    echo "Including ${suffix} from ${path}"
+}
+
 BACKUP_PATHS=("${EXPORT_DIR}")
-if VOLUME_PATH="$(resolve_volume surrealdb-data)"; then
-    BACKUP_PATHS+=("${VOLUME_PATH}")
-    echo "Including Surreal volume data from ${VOLUME_PATH}"
-fi
-if UPLOADS_PATH="$(resolve_volume uploads-data)"; then
-    BACKUP_PATHS+=("${UPLOADS_PATH}")
-    echo "Including uploads volume from ${UPLOADS_PATH}"
-fi
-if REPORTS_PATH="$(resolve_volume reports-data)"; then
-    BACKUP_PATHS+=("${REPORTS_PATH}")
-    echo "Including reports volume from ${REPORTS_PATH}"
-fi
+require_volume surrealdb-data
+require_volume uploads-data
+require_volume reports-data
 if STRFRY_PATH="$(resolve_volume strfry-data)"; then
     BACKUP_PATHS+=("${STRFRY_PATH}")
-    echo "Including strfry volume from ${STRFRY_PATH}"
+    echo "Including strfry-data from ${STRFRY_PATH}"
+else
+    echo "strfry-data is not present. Skipping it."
 fi
 
 echo "Including secrets.env (encryption key) in the restic snapshot"
@@ -493,18 +494,33 @@ unset _backup_path
 
 # 4. Restic backup. Backend credentials are whatever the env file exported
 #    (AWS_*, B2_*, RESTIC_REST_*, ...). This script does not pick a backend.
+# The .surql is the restore source. The volume paths are a hot copy:
+# RocksDB compaction can change files while restic reads them. Exit 3 means
+# restic stored a snapshot but some files were incomplete. That is a warning,
+# not a failed night, because the export file was written before restic ran.
 echo "Running restic backup..."
+set +e
 restic_invoke backup \
     --tag scuffed-crew \
     --tag surrealdb \
     --tag secrets \
     "${BACKUP_PATHS[@]}"
+restic_rc=$?
+set -e
+if [[ "${restic_rc}" -eq 3 ]]; then
+    echo "warning: restic exit 3 (files changed during the read). The volume copies are a hot copy. The .surql export is the restore source." >&2
+elif [[ "${restic_rc}" -ne 0 ]]; then
+    echo "error: restic backup failed (${restic_rc})." >&2
+    exit "${restic_rc}"
+fi
 
-# 5. Weekly prune. Other days keep every snapshot so a missed Sunday is the
-#    only way retention lags, and a weekday run cannot delete history.
+# 5. Weekly prune. --group-by host,tags so a stable tag groups every night.
+#    Paths are also fixed (backup-stage), which keeps the default grouping
+#    from splitting one host into a group per mktemp directory.
 if [[ "$(backup_weekday)" == "7" ]]; then
     echo "Sunday in Europe/Oslo: restic forget --prune (14 daily, 8 weekly, 6 monthly)."
     restic_invoke forget \
+        --group-by host,tags \
         --prune \
         --tag scuffed-crew \
         --keep-daily 14 \

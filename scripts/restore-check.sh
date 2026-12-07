@@ -2,24 +2,25 @@
 # Prove the latest scuffed-crew snapshot can be restored.
 #
 # After each backup this script:
-#   1. Restores the latest snapshot into a temp directory.
+#   1. Restores only the .surql, manifest.json, secrets.env, and
+#      encryption-key.fingerprint from the latest snapshot.
 #   2. Starts a throwaway SurrealDB container on the image recorded in the
 #      snapshot manifest. The port is bound to 127.0.0.1 only. The container
 #      is not attached to the compose network, so it cannot reach the live
 #      database.
 #   3. Imports the .surql over HTTP POST /import.
 #   4. Compares per-table row counts with the manifest.
-#   5. Runs scripts/check-restore-key.sh on the snapshot's secrets.env and
-#      encryption-key.fingerprint.
+#   5. Runs scripts/check-restore-key.sh, then compares that fingerprint with
+#      the key loaded in the running site-server container.
 #   6. On Sundays (Europe/Oslo) runs `restic check --read-data-subset=10%`.
 #
 # The temp directory and the throwaway container are removed on every exit,
 # including failure. Nothing here writes to the live database. The live
 # containers are never stopped, removed, or imported into.
 #
-# Environment: the same /etc/scuffed-crew/backup.env as backup.sh
-# (RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE, backend credentials).
-#   HEALTHCHECKS_RESTORE_URL   Ping URL for this check (no trailing slash)
+# Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
+# SFTP_COMMAND, when set, is passed to every restic call.
+#   HEALTHCHECKS_RESTORE_URL   Required ping URL (no trailing slash)
 #   SCUFFED_BACKUP_WDAY        1-7 test override. Leave unset on the server.
 #
 # `surreal is-ready` over HTTP returns "Method not allowed" on SurrealDB
@@ -37,33 +38,7 @@ source "${SCRIPT_DIR}/lib/restic-access.sh"
 
 umask 077
 
-apply_backup_env_file() {
-    local file="${SCUFFED_BACKUP_ENV_FILE:-/etc/scuffed-crew/backup.env}"
-    local line key val first last
-    [[ -f "${file}" ]] || return 0
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        line="${line%$'\r'}"
-        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-        [[ -z "${line//[[:space:]]/}" ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
-        key="${BASH_REMATCH[1]}"
-        val="${BASH_REMATCH[2]}"
-        val="${val#"${val%%[![:space:]]*}"}"
-        val="${val%"${val##*[![:space:]]}"}"
-        if (( ${#val} >= 2 )); then
-            first="${val:0:1}"
-            last="${val: -1}"
-            if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
-                val="${val:1:${#val}-2}"
-            fi
-        fi
-        if [[ -z "${!key:-}" ]]; then
-            printf -v "${key}" '%s' "${val}"
-            export "${key?}"
-        fi
-    done < "${file}"
-}
-
+# Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
 apply_backup_env_file
 
 if ! load_restic_access; then
@@ -87,12 +62,13 @@ command -v restic >/dev/null 2>&1 || {
     exit 1
 }
 
-HEALTHCHECKS_RESTORE_URL="${HEALTHCHECKS_RESTORE_URL:-}"
-
+# The ping URL goes to curl's config on stdin, not argv.
 ping_hc() {
-    if [[ -n "${HEALTHCHECKS_RESTORE_URL}" ]]; then
-        curl -fsS --retry 3 --max-time 10 "${HEALTHCHECKS_RESTORE_URL}${1:-}" >/dev/null 2>&1 || true
-    fi
+    local suffix="${1:-}"
+    local url esc
+    url="${HEALTHCHECKS_RESTORE_URL}${suffix}"
+    esc="$(printf '%s' "${url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
 }
 
 backup_weekday() {
@@ -179,6 +155,10 @@ print(n)
 PY
 }
 
+if [[ -z "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
+    echo "error: HEALTHCHECKS_RESTORE_URL is required so a failed restore check can ping /fail." >&2
+    exit 1
+fi
 echo "$(date -Iseconds) Starting restore check..."
 hc_failed=1
 trap cleanup EXIT
@@ -191,8 +171,14 @@ DATA_DIR="${WORK}/db"
 mkdir -p "${RESTORE_DIR}" "${DATA_DIR}"
 THROW_NAME="scuffed-restore-check-$$"
 
-echo "Restoring latest snapshot to a temp directory..."
-restic_invoke restore latest --tag scuffed-crew --target "${RESTORE_DIR}"
+# Only the four files this check reads. Do not unpack volume trees onto
+# the live host.
+echo "Restoring the export, manifest, and secrets from the latest snapshot..."
+restic_invoke restore latest --tag scuffed-crew --target "${RESTORE_DIR}" \
+    --include '**/*.surql' \
+    --include '**/manifest.json' \
+    --include '**/secrets.env' \
+    --include '**/encryption-key.fingerprint'
 
 mapfile -t SURQLS < <(find "${RESTORE_DIR}" -name '*.surql' -type f | sort)
 if [[ "${#SURQLS[@]}" -ne 1 ]]; then
@@ -369,6 +355,49 @@ echo "Checking the snapshot encryption-key fingerprint..."
 "${SCRIPT_DIR}/check-restore-key.sh" \
     --secrets "${SECRETS_FILE}" \
     --fingerprint "${FP_FILE}"
+
+# The check above only proves the snapshot agrees with itself. Compare it
+# to the key the running site-server actually loaded. The script prints the
+# fingerprint and not the key.
+SITE_FP_SH=$(cat <<'EOS'
+set -eu
+strip() {
+  s=$1
+  n=${#s}
+  if [ "$n" -ge 2 ]; then
+    first=$(printf '%s' "$s" | cut -c1)
+    last=$(printf '%s' "$s" | cut -c"$n")
+    if [ "$first" = "$last" ] && { [ "$first" = '"' ] || [ "$first" = "'" ]; }; then
+      s=$(printf '%s' "$s" | cut -c2-$((n - 1)))
+    fi
+  fi
+  printf '%s' "$s"
+}
+key=$(strip "${ENCRYPTION_KEY-}")
+if [ -z "$key" ]; then
+  echo "error: running site-server has no ENCRYPTION_KEY" >&2
+  exit 1
+fi
+ver=$(strip "${ENCRYPTION_KEY_VERSION-}")
+prev=$(strip "${ENCRYPTION_KEY_PREVIOUS-}")
+case "$ver" in
+  ''|*[!0-9]*) ver=1 ;;
+esac
+if [ "${#ver}" -gt 10 ]; then
+  ver=1
+fi
+printf '%s\n%s\n%s' "$key" "$ver" "$prev" | sha256sum | awk '{print $1}'
+EOS
+)
+live_fp="$(podman exec "${SCUFFED_SITE_CONTAINER:-scuffed-crew_site-server_1}" /bin/sh -c "${SITE_FP_SH}")"
+snap_fp="$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "${FP_FILE}")"
+if [[ "${live_fp}" != "${snap_fp}" ]]; then
+    echo "error: the running site-server encryption key does not match this snapshot." >&2
+    echo "  snapshot fingerprint: ${snap_fp}" >&2
+    echo "  running fingerprint:  ${live_fp}" >&2
+    exit 1
+fi
+echo "running site-server key matches this snapshot"
 
 if [[ "$(backup_weekday)" == "7" ]]; then
     echo "Sunday in Europe/Oslo: restic check --read-data-subset=10%."

@@ -47,6 +47,7 @@ chmod 600 "${BASE}/restic-password"
 
 printf '%s\n' "${SECRET}" > "${STATE}/container-pass"
 printf '%s\n' 'root' > "${STATE}/container-user"
+printf '%s\n' 'abc123key' > "${STATE}/container-key"
 chmod 600 "${STATE}/container-pass"
 
 cat > "${STATE}/export.surql" <<'EOF'
@@ -54,6 +55,11 @@ cat > "${STATE}/export.surql" <<'EOF'
 OPTION IMPORT
 DEFINE TABLE member SCHEMALESS;
 DEFINE TABLE team SCHEMALESS;
+INSERT INTO member [
+{ id: member:1, note: "a } b" },
+{ id: member:2, nested: { ok: true } }
+];
+INSERT INTO team { id: team:1 };
 EOF
 
 cat > "${STATE}/info.json" <<'EOF'
@@ -104,8 +110,12 @@ while [[ ${i} -lt ${#args[@]} ]]; do
 done
 
 if [[ "${kdash}" == 1 ]]; then
-    cat >> "${state}/curl-stdin"
+    cat > "${state}/curl-stdin.last"
+    cat "${state}/curl-stdin.last" >> "${state}/curl-stdin"
     printf '\n' >> "${state}/curl-stdin"
+fi
+if [[ -z "${url}" && -f "${state}/curl-stdin.last" ]]; then
+    url="$(sed -n 's/^url = "\(.*\)"/\1/p' "${state}/curl-stdin.last" | tail -1)"
 fi
 printf '%s\n' "${url}" >> "${state}/curl-urls"
 
@@ -143,6 +153,9 @@ case "${url}" in
     */version)
         printf 'surrealdb-3.2.3\n'
         ;;
+    *healthchecks.example*)
+        exit 0
+        ;;
     *)
         echo "curl stub: unexpected url ${url}" >&2
         exit 2
@@ -162,8 +175,31 @@ shift
 case "${cmd}" in
     volume)
         sub="${1:-}"
+        shift || true
         if [[ "${sub}" == inspect ]]; then
-            exit 1
+            name=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --format|-f) shift 2 ;;
+                    *) name="$1"; shift ;;
+                esac
+            done
+            if [[ -f "${state}/miss-volume" ]]; then
+                while IFS= read -r suffix; do
+                    [[ -z "${suffix}" ]] && continue
+                    case "${name}" in
+                        "${suffix}"|*"_${suffix}") exit 1 ;;
+                    esac
+                done < "${state}/miss-volume"
+            fi
+            case "${name}" in
+                *strfry-data*|*hero-icons-data*|*packs-data*) exit 1 ;;
+            esac
+            dir="${state}/vols/${name}"
+            mkdir -p "${dir}"
+            printf 'x\n' > "${dir}/keep"
+            printf '%s\n' "${dir}"
+            exit 0
         fi
         exit 0
         ;;
@@ -187,6 +223,10 @@ case "${cmd}" in
             printf '%s\n' 'false'
             exit 0
         fi
+        if [[ "${fmt}" == *IPAddress* ]]; then
+            printf '%s\n' '10.89.0.5'
+            exit 0
+        fi
         echo "podman stub: unexpected inspect ${fmt}" >&2
         exit 2
         ;;
@@ -204,10 +244,13 @@ case "${cmd}" in
         # files, not from the host process, and not from -e flags.
         shift
         unset SURREALDB_PASSWORD SURREALDB_USER SURREALDB_ROOT_PASSWORD SURREAL_PASS \
-            ENCRYPTION_KEY ENCRYPTION_KEY_PREVIOUS EK_KEY || true
+            ENCRYPTION_KEY ENCRYPTION_KEY_PREVIOUS ENCRYPTION_KEY_VERSION EK_KEY || true
         SURREALDB_USER="$(cat "${state}/container-user")"
         SURREALDB_PASSWORD="$(cat "${state}/container-pass")"
-        export SURREALDB_USER SURREALDB_PASSWORD
+        ENCRYPTION_KEY="$(cat "${state}/container-key")"
+        export SURREALDB_USER SURREALDB_PASSWORD ENCRYPTION_KEY
+        export ENCRYPTION_KEY_VERSION=1
+        export ENCRYPTION_KEY_PREVIOUS=
         export SURREALDB_NS=scuffed_crew
         export SURREALDB_DB=main
         exec "$@"
@@ -264,6 +307,9 @@ cmd="${1:?}"
 shift
 case "${cmd}" in
     backup)
+        if [[ -f "${state}/restic-backup-rc" ]]; then
+            exit "$(cat "${state}/restic-backup-rc")"
+        fi
         mkdir -p "${state}/snap"
         for arg in "$@"; do
             if [[ -d "${arg}" ]]; then
@@ -304,7 +350,10 @@ export SCUFFED_DB_CONTAINER=scuffed-crew-surrealdb-1
 export SCUFFED_SITE_CONTAINER=scuffed-crew_site-server_1
 export RESTIC_REPOSITORY='sftp:backup@backup.example:/srv/restic/scuffed-crew'
 export RESTIC_PASSWORD_FILE="${BASE}/restic-password"
-unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO HEALTHCHECKS_URL HEALTHCHECKS_RESTORE_URL SFTP_COMMAND || true
+unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO SFTP_COMMAND || true
+export HEALTHCHECKS_URL=http://healthchecks.example/backup
+export HEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore
+export SCUFFED_BACKUP_STAGE="${BASE}/stage"
 export SCUFFED_BACKUP_WDAY=1
 
 reset_logs() {
@@ -314,7 +363,8 @@ reset_logs() {
     : > "${STATE}/podman-argv"
     : > "${STATE}/podman-rm"
     : > "${STATE}/restic-argv"
-    rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail"
+    rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail" \
+        "${STATE}/miss-volume" "${STATE}/restic-backup-rc" "${STATE}/curl-stdin.last"
 }
 
 assert_no_secret_argv() {
@@ -362,6 +412,8 @@ grep -q 'hero-icons-data' "${STATE}/restic-argv" && fail "restic argv includes h
 grep -q 'packs-data' "${STATE}/restic-argv" && fail "restic argv includes packs-data"
 grep -q 'forget' "${STATE}/restic-argv" && fail "forget ran on a non-Sunday"
 grep -q 'sftp.command' "${STATE}/restic-argv" && fail "sftp.command was passed while SFTP_COMMAND was unset"
+grep -q 'healthchecks.example' "${STATE}/curl-argv" && fail "healthchecks URL was in curl argv"
+grep -q 'url = "http://healthchecks.example/backup/start"' "${STATE}/curl-stdin" || fail "backup did not ping /start on stdin"
 assert_clean_tmp
 # The staged snapshot must still be there (the stub copy, not the temp dir).
 [[ -f "${STATE}/snap/secrets.env" ]] || fail "secrets.env missing from snapshot"
@@ -377,6 +429,8 @@ grep -q -- '--keep-weekly 8' "${STATE}/restic-argv" || fail "keep-weekly 8 missi
 grep -q -- '--keep-monthly 6' "${STATE}/restic-argv" || fail "keep-monthly 6 missing"
 grep -q -- '--prune' "${STATE}/restic-argv" || fail "prune missing"
 grep -q -- '--keep-yearly' "${STATE}/restic-argv" && fail "keep-yearly was set"
+grep -F -q -- '--group-by' "${STATE}/restic-argv" || fail "forget is missing --group-by"
+grep -F -q 'host\,tags' "${STATE}/restic-argv" || fail "forget is not grouped by host,tags"
 grep -q 'sftp.command' "${STATE}/restic-argv" && fail "Sunday prune passed sftp.command while SFTP_COMMAND was unset"
 assert_no_secret_argv "sunday backup"
 export SCUFFED_BACKUP_WDAY=1
@@ -422,6 +476,12 @@ printf '%s\n' "${check_out}" | grep -q 'row counts match the manifest' || fail "
 printf '%s\n' "${check_out}" | grep -q 'encryption key matches' || fail "success path did not check the key"
 printf '%s\n' "${check_out}" | grep -q 'restic check --read-data-subset=10%' || fail "Sunday did not run restic check"
 grep -q -- '--read-data-subset=10%' "${STATE}/restic-argv" || fail "restic check args missing"
+grep -F -q -- '--include' "${STATE}/restic-argv" || fail "restore did not pass --include"
+grep -F -q 'surql' "${STATE}/restic-argv" || fail "restore include missed the surql"
+grep -F -q 'manifest.json' "${STATE}/restic-argv" || fail "restore include missed the manifest"
+grep -F -q 'secrets.env' "${STATE}/restic-argv" || fail "restore include missed secrets.env"
+grep -F -q 'encryption-key.fingerprint' "${STATE}/restic-argv" || fail "restore include missed the fingerprint"
+printf '%s\n' "${check_out}" | grep -q 'running site-server key matches' || fail "did not compare the running site-server key"
 grep -q 'sftp.command' "${STATE}/restic-argv" && fail "restore check passed sftp.command while SFTP_COMMAND was unset"
 grep -q 'http://surrealdb:8000' "${STATE}/curl-urls" && fail "restore check called the live database"
 grep -q 'http://127.0.0.1:18080/import' "${STATE}/curl-urls" || fail "import was not against localhost"
@@ -531,5 +591,61 @@ for required in ("backup", "forget", "restore", "check"):
         sys.exit("missing restic " + required + " while SFTP_COMMAND is set: " + ",".join(sorted(seen)))
 PY
 unset SFTP_COMMAND
+
+echo "== missing uploads volume fails the backup =="
+reset_logs
+printf 'uploads-data\n' > "${STATE}/miss-volume"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/vol.out" 2>"${STATE}/vol.err"; then
+    fail "missing uploads-data was accepted"
+fi
+grep -q 'required volume uploads-data' "${STATE}/vol.err" || fail "missing volume error text: $(cat "${STATE}/vol.err")"
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" || fail "missing volume did not ping /fail"
+if [[ -s "${STATE}/restic-argv" ]] && grep -q ' backup ' "${STATE}/restic-argv"; then
+    fail "missing volume still ran restic backup"
+fi
+
+echo "== restic exit 3 is a warning, the export is the restore source =="
+reset_logs
+printf '3\n' > "${STATE}/restic-backup-rc"
+"${SCRIPT_DIR}/backup.sh" >"${STATE}/rc3.out" 2>"${STATE}/rc3.err"
+grep -q 'exit 3' "${STATE}/rc3.err" || fail "exit 3 was not reported: $(cat "${STATE}/rc3.err")"
+grep -q '.surql export is the restore source' "${STATE}/rc3.err" || fail "exit 3 did not name the export as the restore source"
+
+echo "== backup env file mode and sourced example =="
+# shellcheck source=lib/restic-access.sh
+source "${SCRIPT_DIR}/lib/restic-access.sh"
+loose="${BASE}/loose.env"
+printf 'RESTIC_REPOSITORY=sftp:backup@backup.example:/srv/restic/scuffed-crew\n' > "${loose}"
+chmod 644 "${loose}"
+if SCUFFED_BACKUP_ENV_FILE="${loose}" apply_backup_env_file >/dev/null 2>&1; then
+    fail "mode 644 backup env file was accepted"
+fi
+tight="${BASE}/tight.env"
+printf 'SCUFFED_BACKUP_WDAY=1\n' > "${tight}"
+chmod 600 "${tight}"
+SCUFFED_BACKUP_ENV_FILE="${tight}" apply_backup_env_file
+example="${BASE}/example.env"
+sed -E \
+    -e 's/^# (RESTIC_REPOSITORY="sftp:scuffed-backup@soot:\/restic")/\1/' \
+    -e 's/^# (SFTP_COMMAND="ssh -i)/\1/' \
+    "${SCRIPT_DIR}/../deploy/backup.env.example" > "${example}"
+sourced="$(bash -c 'set -a; source "$1"; set +a; printf "%s\n%s\n" "$RESTIC_REPOSITORY" "$SFTP_COMMAND"' bash "${example}" 2>"${BASE}/source.err")"
+[[ ! -s "${BASE}/source.err" ]] || fail "sourcing the example env printed: $(cat "${BASE}/source.err")"
+repo_line="$(printf '%s\n' "${sourced}" | head -1)"
+cmd_line="$(printf '%s\n' "${sourced}" | tail -1)"
+[[ "${repo_line}" == "sftp:scuffed-backup@soot:/restic" ]] || fail "sourced repository was ${repo_line}"
+[[ "${cmd_line}" == ssh\ -i\ /etc/scuffed-crew/backup_ed25519\ *scuffed-backup@soot\ -s\ sftp ]] || fail "sourced SFTP_COMMAND was split: ${cmd_line}"
+[[ "${cmd_line}" == *StrictHostKeyChecking=yes* ]] || fail "SFTP_COMMAND is missing StrictHostKeyChecking"
+[[ "${cmd_line}" == *ConnectTimeout=30* ]] || fail "SFTP_COMMAND is missing ConnectTimeout"
+[[ "${cmd_line}" == *ServerAliveInterval=15* ]] || fail "SFTP_COMMAND is missing ServerAliveInterval"
+
+echo "== running site-server key mismatch fails the restore check =="
+reset_logs
+printf 'other-key\n' > "${STATE}/container-key"
+if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/key.out" 2>"${STATE}/key.err"; then
+    fail "a different running key was accepted"
+fi
+grep -q 'running site-server encryption key does not match' "${STATE}/key.err" || fail "key mismatch text missing: $(cat "${STATE}/key.err")"
+printf 'abc123key\n' > "${STATE}/container-key"
 
 echo "ok: backup and restore-check"

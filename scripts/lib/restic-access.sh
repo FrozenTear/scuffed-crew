@@ -182,3 +182,51 @@ restic_invoke() {
         restic "$@"
     fi
 }
+
+# Fill still-empty variables from the backup env file. Caller and systemd
+# EnvironmentFile win. The file holds SFTP_COMMAND, which this process runs
+# as root, so it must be mode 600 and owned by root when we are root.
+# A missing file is not an error: systemd may already have loaded it.
+apply_backup_env_file() {
+    local file="${SCUFFED_BACKUP_ENV_FILE:-/etc/scuffed-crew/backup.env}"
+    local line key val first last mode owner euid oct
+    [[ -f "${file}" ]] || return 0
+    mode="$(stat -c '%a' "${file}")"
+    owner="$(stat -c '%u' "${file}")"
+    euid="$(id -u)"
+    oct=$((8#${mode}))
+    if (( (oct & 077) != 0 )); then
+        echo "error: backup env file must be mode 600 (no group or world access): ${file} is ${mode}" >&2
+        return 1
+    fi
+    if [[ "${euid}" == "0" ]]; then
+        if [[ "${owner}" != "0" ]]; then
+            echo "error: backup env file must be owned by root when the backup runs as root: ${file}" >&2
+            return 1
+        fi
+    elif [[ "${owner}" != "${euid}" ]]; then
+        echo "error: backup env file must be owned by the user running the backup: ${file}" >&2
+        return 1
+    fi
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%$'\r'}"
+        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+        [[ -z "${line//[[:space:]]/}" ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        if (( ${#val} >= 2 )); then
+            first="${val:0:1}"
+            last="${val: -1}"
+            if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
+                val="${val:1:${#val}-2}"
+            fi
+        fi
+        if [[ -z "${!key:-}" ]]; then
+            printf -v "${key}" '%s' "${val}"
+            export "${key?}"
+        fi
+    done < "${file}"
+}

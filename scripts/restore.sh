@@ -9,13 +9,19 @@
 # Usage:
 #   ./scripts/restore.sh [snapshot-id]
 #
+# Reads /etc/scuffed-crew/backup.env when the variables below are not already
+# set. SFTP_COMMAND, when set, is passed to every restic call as one
+# -o sftp.command= argument. Leave it unset for s3, b2, and rest.
+#
 # Environment (required):
 #   RESTIC_REPOSITORY       Off-host restic repo (local paths need BACKUP_ALLOW_LOCAL_REPO=1)
 #   RESTIC_PASSWORD         or RESTIC_PASSWORD_FILE (mode 600, outside the repo)
+#   SFTP_COMMAND            Optional ssh command for an sftp: repository
 #
 # The timer keeps RESTIC_PASSWORD on the host. Recovery after the host is gone
 # uses the off-host repository plus the password-manager copies of
-# RESTIC_PASSWORD and ENCRYPTION_KEY.
+# RESTIC_PASSWORD and ENCRYPTION_KEY. A new host also needs a new SFTP key
+# authorized on Soot before restic can open the repository.
 #
 # Environment (optional):
 #   SCUFFED_SECRETS_FILE
@@ -35,34 +41,7 @@ source "${SCRIPT_DIR}/lib/encryption-key.sh"
 # shellcheck source=lib/restic-access.sh
 source "${SCRIPT_DIR}/lib/restic-access.sh"
 
-# Same root-only env file as backup.sh. Values already in the environment win.
-apply_backup_env_file() {
-    local file="${SCUFFED_BACKUP_ENV_FILE:-/etc/scuffed-crew/backup.env}"
-    local line key val first last
-    [[ -f "${file}" ]] || return 0
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        line="${line%$'\r'}"
-        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-        [[ -z "${line//[[:space:]]/}" ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
-        key="${BASH_REMATCH[1]}"
-        val="${BASH_REMATCH[2]}"
-        val="${val#"${val%%[![:space:]]*}"}"
-        val="${val%"${val##*[![:space:]]}"}"
-        if (( ${#val} >= 2 )); then
-            first="${val:0:1}"
-            last="${val: -1}"
-            if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
-                val="${val:1:${#val}-2}"
-            fi
-        fi
-        if [[ -z "${!key:-}" ]]; then
-            printf -v "${key}" '%s' "${val}"
-            export "${key?}"
-        fi
-    done < "${file}"
-}
-
+# Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
 apply_backup_env_file
 load_restic_access
 
@@ -85,7 +64,12 @@ fi
 RESTORE_DIR="$(mktemp -d)"
 echo "Restoring snapshot '${SNAPSHOT}' to ${RESTORE_DIR}..."
 
-restic_invoke restore "${SNAPSHOT}" --target "${RESTORE_DIR}"
+# latest without --tag would restore some other repository snapshot.
+if [[ "${SNAPSHOT}" == "latest" ]]; then
+    restic_invoke restore latest --tag scuffed-crew --target "${RESTORE_DIR}"
+else
+    restic_invoke restore "${SNAPSHOT}" --tag scuffed-crew --target "${RESTORE_DIR}"
+fi
 
 echo
 echo "Restored files:"
@@ -220,9 +204,16 @@ import_via_http() {
         return 0
     fi
 
-    local root_pass u p
+    local db_name ip root_pass u p
+    db_name="${SCUFFED_DB_CONTAINER:-scuffed-crew-surrealdb-1}"
     echo "Site-server container ${site} is not running."
-    echo "Importing with HTTP POST /import at ${SURREAL_URL}."
+    echo "Posting the import from this host to ${db_name} on the compose network."
+    echo "Compose does not publish port 8000, so this does not use 127.0.0.1:8000."
+    ip="$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${db_name}" 2>/dev/null | awk '{print $1}')" || true
+    if [[ -z "${ip}" ]]; then
+        echo "error: ${db_name} has no address. Start surrealdb, then start site-server, and import through site-server." >&2
+        return 1
+    fi
     read -rsp "SurrealDB root password: " root_pass
     echo
     u="$(printf '%s' "${ROOT_USER}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
@@ -235,8 +226,8 @@ import_via_http() {
         -H "Content-Type: application/octet-stream" \
         --data-binary @"${file}" \
         --max-time 600 \
-        "${SURREAL_URL}/import"
-    unset u p
+        "http://${ip}:8000/import"
+    unset u p ip
 }
 
 # Check for logical export. Skip the prompt when stdin is not a terminal so a
@@ -245,19 +236,13 @@ EXPORT_FILE=$(find "${RESTORE_DIR}" -name '*.surql' -type f | head -1 || true)
 if [[ -n "${EXPORT_FILE}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"
     echo
-    if [[ ! -t 0 ]]; then
+        if [[ ! -t 0 ]]; then
         echo "Not a terminal. Skipping SurrealDB import."
-        echo "Import ${EXPORT_FILE} yourself before starting the app."
-        echo "Use HTTP POST /import. The surreal import CLI returns Method not allowed on SurrealDB 3.2.3."
+        echo "Start surrealdb and site-server, keep the public proxy stopped, then re-run this on a terminal to import through site-server."
+        echo "Use HTTP POST /import. Do not use 127.0.0.1:8000. Compose does not publish that port."
     else
-        read -rp "Import into the live SurrealDB? This writes to the live database. (y/N): " CONFIRM
+        read -rp "Import into the database through site-server? This writes to that database. (y/N): " CONFIRM
         if [[ "${CONFIRM}" =~ ^[Yy]$ ]]; then
-            SURREAL_URL="${SURREALDB_URL:-http://127.0.0.1:8000}"
-            if [[ "${SURREAL_URL}" == ws://* ]]; then
-                SURREAL_URL="http://${SURREAL_URL#ws://}"
-            elif [[ "${SURREAL_URL}" == wss://* ]]; then
-                SURREAL_URL="https://${SURREAL_URL#wss://}"
-            fi
             ROOT_USER="${SURREALDB_ROOT_USER:-${SURREALDB_USER:-root}}"
             SURREAL_NS="${SURREALDB_NS:-scuffed_crew}"
             SURREAL_DB="${SURREALDB_DB:-main}"
