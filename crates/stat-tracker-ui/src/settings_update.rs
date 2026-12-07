@@ -1324,7 +1324,7 @@ mod tests {
         app.toast = None;
         let _ = app.update(page(Msg::PageBindDraft(
             PageBind::Prev,
-            "Super+Shift+T".into(),
+            "Super+Shift+G".into(),
         )));
         let _ = app.update(page(Msg::PageBindCommit(PageBind::Prev)));
         assert_eq!(app.page_keys.prev_bind, DEFAULT_PREV_BIND);

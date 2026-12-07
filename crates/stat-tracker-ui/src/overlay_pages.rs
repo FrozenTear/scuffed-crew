@@ -212,8 +212,9 @@ pub fn safe_page_footer(bind: &str) -> String {
     format!("Safe page with {bind}")
 }
 
-/// The safe-page bind the spec names (Settings can change it).
-pub const DEFAULT_SAFE_BIND: &str = "Super+Shift+T";
+/// The default safe-page bind (Settings can change it). Super+Shift+T
+/// clashes with niri toggle-window-floating on the owner's machine (#1173).
+pub const DEFAULT_SAFE_BIND: &str = "Super+Shift+G";
 
 pub fn indicator(state: &PageState) -> Indicator {
     Indicator {
@@ -381,7 +382,7 @@ mod tests {
         assert_eq!(HELD_TAG, "Held on the stream page");
         assert_eq!(
             safe_page_footer(DEFAULT_SAFE_BIND),
-            "Safe page with Super+Shift+T"
+            "Safe page with Super+Shift+G"
         );
     }
 

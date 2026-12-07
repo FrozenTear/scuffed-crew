@@ -74,7 +74,7 @@ struct UiStateFile {
     /// Companion previous-page bind. Missing -> Super+Shift+B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     companion_prev_bind: Option<String>,
-    /// Companion safe-page bind. Missing -> Super+Shift+T.
+    /// Companion safe-page bind. Missing -> Super+Shift+G.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     companion_safe_bind: Option<String>,
     /// "Hold the stream page". Missing -> off (auto-advance on).

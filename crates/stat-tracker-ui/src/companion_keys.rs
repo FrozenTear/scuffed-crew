@@ -21,10 +21,11 @@ use crate::hotkey::{self, HotkeyAction};
 use crate::overlay_pages::{self, PageState, Stage, vote_maps_read};
 use crate::seasons;
 
-/// Q6 choice: the spec names Super+Shift+T for safe-page, but not next or
-/// previous. N and B parse with the existing bind parser, do not reuse C
-/// (hide) or T (safe-page), and are not stock niri default binds. Super+Shift+P
-/// is niri's power-off-monitors.
+/// Q6 choice: next and previous are Super+Shift+N and Super+Shift+B, which
+/// parse with the existing bind parser and are not stock niri default binds.
+/// Safe-page is Super+Shift+G, not Super+Shift+T: T is toggle-window-floating
+/// in the owner's niri config (#1173). Super+Shift+C is the hide bind and
+/// is in use. Super+Shift+P is niri's power-off-monitors.
 pub const DEFAULT_NEXT_BIND: &str = "Super+Shift+N";
 pub const DEFAULT_PREV_BIND: &str = "Super+Shift+B";
 /// The safe-page bind the spec names.
@@ -437,7 +438,7 @@ mod tests {
     fn default_binds_parse_and_normalize() {
         assert_eq!(parse_ok(DEFAULT_NEXT_BIND), "Super+Shift+N");
         assert_eq!(parse_ok(DEFAULT_PREV_BIND), "Super+Shift+B");
-        assert_eq!(parse_ok(DEFAULT_SAFE_BIND), "Super+Shift+T");
+        assert_eq!(parse_ok(DEFAULT_SAFE_BIND), "Super+Shift+G");
         let keys = PageKeys::normalized(" super+shift+n ", "", "nope", true);
         assert_eq!(keys.next_bind, "Super+Shift+N");
         assert_eq!(keys.prev_bind, DEFAULT_PREV_BIND);
@@ -460,7 +461,8 @@ mod tests {
             "That shortcut is already the hide bind."
         );
         assert_eq!(
-            commit_page_bind(&keys, PageBind::Prev, "Super+Shift+T", "Super+Shift+C").unwrap_err(),
+            commit_page_bind(&keys, PageBind::Prev, DEFAULT_SAFE_BIND, "Super+Shift+C")
+                .unwrap_err(),
             "That shortcut is already used by another page key."
         );
         let saved =
