@@ -847,7 +847,12 @@ fn bar_button(
     enabled: bool,
     ring: bool,
 ) -> Element<'static, Message> {
-    let b = button(text(label).size(SIZE_META).font(FONT_BOLD).color(TEXT))
+    let ink = if accent && enabled {
+        theme::ON_ACCENT
+    } else {
+        TEXT
+    };
+    let b = button(text(label).size(SIZE_META).font(FONT_BOLD).color(ink))
         .padding(Padding::from([9, 18]))
         .style(button_style(accent, enabled, ring));
     if enabled {

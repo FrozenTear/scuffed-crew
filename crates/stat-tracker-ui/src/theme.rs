@@ -60,6 +60,13 @@ pub const BORDER: Color = Color::from_rgb(
     0x2a as f32 / 255.0,
     0x36 as f32 / 255.0,
 );
+/// Resting edge of a text field. The site's `--border-strong` (`#72727f`),
+/// 3.57:1 on [`SURFACE`]. [`BORDER`] is 1.19:1 there, under 3:1 for a control.
+pub const BORDER_STRONG: Color = Color::from_rgb(
+    0x72 as f32 / 255.0,
+    0x72 as f32 / 255.0,
+    0x7f as f32 / 255.0,
+);
 pub const TEXT: Color = Color::from_rgb(
     0xf2 as f32 / 255.0,
     0xf2 as f32 / 255.0,
@@ -80,6 +87,10 @@ pub const ACCENT: Color = Color::from_rgb(
     0x73 as f32 / 255.0,
     0xff as f32 / 255.0,
 );
+/// Ink for text on an [`ACCENT`] fill, and on the role fills that share that
+/// selected treatment. [`TEXT`] on [`ACCENT`] is 3.10:1; this is [`BG`],
+/// 5.39:1, which clears 4.5:1 for 14 px semibold.
+pub const ON_ACCENT: Color = BG;
 pub const OK: Color = Color::from_rgb(
     0x46 as f32 / 255.0,
     0xd8 as f32 / 255.0,
@@ -312,7 +323,7 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
         if selected {
             button::Style {
                 background: Some(Background::Color(ACCENT)),
-                text_color: TEXT,
+                text_color: ON_ACCENT,
                 border: Border {
                     color: ACCENT,
                     width: 1.0,
@@ -340,8 +351,8 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
 /// Header filter segment inside a season or role tray.
 ///
 /// Selected treatment is the same shape for every group: a filled pill,
-/// semibold light text. `accent` is the brand accent for season and the
-/// role colour for role. Unselected segments are flat text in the tray,
+/// semibold [`ON_ACCENT`] text. `accent` is the brand accent for season and
+/// the role colour for role. Unselected segments are flat text in the tray,
 /// not a second bordered pill.
 pub fn filter_segment(
     accent: Color,
@@ -352,7 +363,7 @@ pub fn filter_segment(
         if selected {
             button::Style {
                 background: Some(Background::Color(accent)),
-                text_color: TEXT,
+                text_color: ON_ACCENT,
                 border: Border {
                     color: accent,
                     width: 0.0,
@@ -411,7 +422,7 @@ pub fn nav_btn(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
         if selected {
             button::Style {
                 background: Some(Background::Color(ACCENT)),
-                text_color: TEXT,
+                text_color: ON_ACCENT,
                 border: Border {
                     color: ACCENT,
                     width: 1.0,
@@ -493,20 +504,53 @@ pub fn danger_btn(armed: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
 
 pub fn text_input_style(
     _theme: &Theme,
-    _status: iced::widget::text_input::Status,
+    status: iced::widget::text_input::Status,
 ) -> iced::widget::text_input::Style {
+    use iced::widget::text_input::Status;
+    // Focus is 2 px. A 1 px accent edge on the strong resting edge is
+    // 1.37:1, so hue alone does not show the focus. The border is drawn
+    // inside the field, so the extra pixel does not move the text.
+    // A disabled field keeps the quiet [`BORDER`], or a locked, demo or
+    // sending field would look ready to type.
+    let (color, width) = match status {
+        Status::Focused { .. } => (ACCENT, 2.0),
+        Status::Disabled => (BORDER, 1.0),
+        Status::Active | Status::Hovered => (BORDER_STRONG, 1.0),
+    };
     iced::widget::text_input::Style {
         background: Background::Color(BG),
         border: Border {
-            color: BORDER,
-            width: 1.0,
+            color,
+            width,
             radius: inner_radius(),
         },
         icon: TEXT_3,
         placeholder: TEXT_3,
         value: TEXT,
-        selection: ACCENT,
+        // Selected text sits on this wash over the field, not on solid accent.
+        selection: Color { a: 0.4, ..ACCENT },
     }
+}
+
+/// WCAG contrast of two opaque colours. Test-only so the UI checks share
+/// one formula ([`crate::bans_picks_setting`] uses it too).
+#[cfg(test)]
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn lum(c: Color) -> f32 {
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let (hi, lo) = {
+        let (la, lb) = (lum(a), lum(b));
+        if la > lb { (la, lb) } else { (lb, la) }
+    };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 #[cfg(test)]
@@ -522,8 +566,8 @@ mod tests {
     fn header_filters_share_one_selected_treatment() {
         let season = segment(ACCENT, true, button::Status::Active);
         let role = segment(ROLE_TANK, true, button::Status::Active);
-        assert_eq!(season.text_color, TEXT);
-        assert_eq!(role.text_color, TEXT);
+        assert_eq!(season.text_color, ON_ACCENT);
+        assert_eq!(role.text_color, ON_ACCENT);
         assert_eq!(season.border.radius, role.border.radius);
         assert_eq!(season.border.width, role.border.width);
         assert_eq!(season.background, Some(Background::Color(ACCENT)));
@@ -578,5 +622,96 @@ mod tests {
         assert_eq!(on.text_color, Some(TEXT));
         assert_eq!(off.text_color, Some(TEXT_2));
         assert!(on.border_radius.is_none(), "switch track stays round");
+    }
+
+    fn near(ratio: f32, expected: f32) {
+        assert!(
+            (ratio - expected).abs() < 0.02,
+            "{ratio:.3}:1, expected {expected:.2}:1"
+        );
+    }
+
+    #[test]
+    fn on_accent_clears_body_text_on_accent_and_role_fills() {
+        // The pairs the 0.7 review measured, checked here rather than copied.
+        near(contrast(TEXT, ACCENT), 3.10);
+        assert!(contrast(TEXT, ACCENT) < 4.5);
+        assert_eq!(ON_ACCENT, BG);
+        near(contrast(ON_ACCENT, ACCENT), 5.39);
+        assert!(contrast(ON_ACCENT, ACCENT) >= 4.5);
+        for fill in [ACCENT, ROLE_TANK, ROLE_DAMAGE, ROLE_SUPPORT] {
+            let ratio = contrast(ON_ACCENT, fill);
+            assert!(ratio >= 4.5, "{ratio:.3}:1 on {fill:?}");
+        }
+
+        let active = button::Status::Active;
+        assert_eq!(chip(true)(&iced_theme(), active).text_color, ON_ACCENT);
+        assert_eq!(chip(false)(&iced_theme(), active).text_color, TEXT_2);
+        assert_eq!(nav_btn(true)(&iced_theme(), active).text_color, ON_ACCENT);
+        assert_eq!(nav_btn(false)(&iced_theme(), active).text_color, TEXT_2);
+        assert_eq!(
+            filter_segment(ACCENT, true)(&iced_theme(), active).text_color,
+            ON_ACCENT
+        );
+        let primary = crate::settings_page::primary_btn(true)(&iced_theme(), active);
+        assert_eq!(primary.text_color, ON_ACCENT);
+        assert!(contrast(primary.text_color, ACCENT) >= 4.5);
+        let disabled = crate::settings_page::primary_btn(false)(&iced_theme(), active);
+        assert_eq!(disabled.text_color, Color { a: 0.45, ..TEXT });
+        let hover = crate::settings_page::primary_btn(true)(&iced_theme(), button::Status::Hovered);
+        let Some(Background::Color(fill)) = hover.background else {
+            panic!("primary hover has a fill");
+        };
+        let over_surface = composite(fill, SURFACE);
+        let hover_ratio = contrast(ON_ACCENT, over_surface);
+        assert!(
+            hover_ratio >= 4.5,
+            "ON_ACCENT on a hovered primary is {hover_ratio:.3}:1"
+        );
+    }
+
+    fn composite(fg: Color, bg: Color) -> Color {
+        let mix = |f: f32, b: f32| f * fg.a + b * (1.0 - fg.a);
+        Color {
+            r: mix(fg.r, bg.r),
+            g: mix(fg.g, bg.g),
+            b: mix(fg.b, bg.b),
+            a: 1.0,
+        }
+    }
+
+    #[test]
+    fn text_fields_show_a_focus_edge_and_a_strong_resting_edge() {
+        use iced::widget::text_input::Status;
+
+        near(contrast(BORDER, SURFACE), 1.19);
+        assert!(contrast(BORDER, SURFACE) < 3.0);
+        near(contrast(BORDER_STRONG, SURFACE), 3.57);
+        assert!(contrast(BORDER_STRONG, SURFACE) >= 3.0);
+        assert!(contrast(BORDER_STRONG, BG) >= 3.0);
+        near(contrast(ACCENT, BG), 5.39);
+        assert!(contrast(ACCENT, BG) >= 3.0);
+
+        let theme = iced_theme();
+        let edge = |status| text_input_style(&theme, status).border;
+        let resting = edge(Status::Active);
+        assert_eq!(resting.color, BORDER_STRONG);
+        assert!((resting.width - 1.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Hovered).color, BORDER_STRONG);
+        assert!((edge(Status::Hovered).width - 1.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Disabled).color, BORDER);
+        assert!((edge(Status::Disabled).width - 1.0).abs() < f32::EPSILON);
+        let focused = edge(Status::Focused { is_hovered: false });
+        assert_eq!(focused.color, ACCENT);
+        assert!((focused.width - 2.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Focused { is_hovered: true }).color, ACCENT);
+        let selection = text_input_style(&theme, Status::Active).selection;
+        assert!((selection.a - 0.4).abs() < f32::EPSILON);
+        let wash = composite(selection, BG);
+        assert!(
+            contrast(TEXT, wash) >= 4.5,
+            "selected text on the field is {:.3}:1",
+            contrast(TEXT, wash)
+        );
     }
 }

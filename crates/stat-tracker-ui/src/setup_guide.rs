@@ -1827,7 +1827,7 @@ fn guide_button(
     primary: bool,
     msg: Option<Message>,
 ) -> Element<'static, Message> {
-    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT);
+    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD);
     if primary {
         let mut btn = button(label)
             .padding(Padding::from([8, 16]))

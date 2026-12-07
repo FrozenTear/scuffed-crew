@@ -441,10 +441,16 @@ pub(crate) fn website_connection(app: &TrackerApp, demo: bool) -> Element<'_, Me
             locked,
         ),
     );
-    let mut apply_btn = button(text("Apply").size(SIZE_META).font(FONT_BOLD).color(TEXT))
-        .padding(Padding::from([7, 16]))
-        .style(crate::settings_page::primary_btn(typed_differs && !locked));
-    if typed_differs && !locked {
+    let can_apply = typed_differs && !locked;
+    let mut apply_btn = button(
+        text("Apply")
+            .size(SIZE_META)
+            .font(FONT_BOLD)
+            .color(if can_apply { theme::ON_ACCENT } else { TEXT }),
+    )
+    .padding(Padding::from([7, 16]))
+    .style(crate::settings_page::primary_btn(can_apply));
+    if can_apply {
         apply_btn = apply_btn.on_press(Message::SettingsPage(Msg::Commit(Commit::Sync)));
     }
     let footer = Row::new()

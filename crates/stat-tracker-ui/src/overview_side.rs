@@ -380,7 +380,7 @@ fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
                     text("Review games")
                         .size(SIZE_META)
                         .font(FONT_BOLD)
-                        .color(TEXT),
+                        .color(theme::ON_ACCENT),
                 )
                 .center_x(Fill),
             )

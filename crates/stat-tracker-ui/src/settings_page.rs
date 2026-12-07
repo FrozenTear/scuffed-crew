@@ -106,13 +106,18 @@ fn faded(c: Color, enabled: bool) -> Color {
 /// Filled accent button, dimmed while it cannot be pressed.
 pub(crate) fn primary_btn(enabled: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
+        // 0.90 keeps ON_ACCENT at 4.5:1 or better over SURFACE.
         let fill = match status {
-            button::Status::Hovered | button::Status::Pressed => Color { a: 0.85, ..ACCENT },
+            button::Status::Hovered | button::Status::Pressed => Color { a: 0.90, ..ACCENT },
             _ => ACCENT,
         };
         button::Style {
             background: Some(Background::Color(faded(fill, enabled))),
-            text_color: faded(TEXT, enabled),
+            text_color: if enabled {
+                theme::ON_ACCENT
+            } else {
+                faded(TEXT, false)
+            },
             border: Border {
                 color: faded(ACCENT, enabled),
                 width: 1.0,
