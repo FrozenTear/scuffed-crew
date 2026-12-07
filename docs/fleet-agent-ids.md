@@ -136,8 +136,11 @@ once used in audit history (retire, don't recycle).
 
 ## Rules that do not change
 
-- Cross-review remains symmetric and exception-free; author never merges own
-  branch. Ordinals of the same name may review each other **only for
+- Cross-review remains symmetric. Author never merges own branch, except that
+  under the standing go in `AGENTS.md` the Chief of Staff may merge a PR into
+  `wip/*` it wrote or co-wrote, once QA and a seat that did not write or
+  co-write the work have both approved at the head; merges into `main` need
+  the owner's own go. Ordinals of the same name may review each other **only for
   low-stakes changes** — same-model review is measurably weaker (correlated
   blind spots; judges favor similar models), so anything high-stakes gets
   cross-model review (`grok`) or USER.
