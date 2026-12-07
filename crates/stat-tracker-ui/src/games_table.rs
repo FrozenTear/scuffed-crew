@@ -659,7 +659,7 @@ fn role_letter(role: Role) -> &'static str {
 const CHEVRON: f32 = 14.0;
 
 /// One game row; the open one has an accent outline and a down chevron.
-fn game_row(
+pub(crate) fn game_row(
     g: &Game,
     cols: &[(Col, Width)],
     state: TabState,
@@ -744,7 +744,7 @@ fn game_row(
                 Some(len) => text(len).size(SIZE_META).color(TEXT_2).into(),
                 None => text("-").size(SIZE_META).color(TEXT_3).into(),
             },
-            Col::Rank => crate::games_rank::cell(g),
+            Col::Rank => crate::games_rank::cell(g, in_progress),
             // Not recorded by the tracker (the Sort note says so).
             Col::Crew => text("-").size(SIZE_META).color(TEXT_3).into(),
             Col::Time => {

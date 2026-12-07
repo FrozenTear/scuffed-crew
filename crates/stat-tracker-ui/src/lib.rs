@@ -49,6 +49,7 @@ mod games_panel;
 mod games_picker;
 mod games_queue;
 mod games_rank;
+mod games_rank_gap;
 mod games_retry;
 mod games_rows;
 mod games_sessions;
