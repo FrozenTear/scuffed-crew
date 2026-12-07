@@ -177,6 +177,7 @@ pub(crate) async fn run_loop(
     // Set when the post-game saves bring the next poll tick forward: the
     // regular tick it comes before ([`tick_brought_forward_too_soon`]).
     let mut post_regular_tick: Option<tokio::time::Instant> = None;
+    let mut rank_fast = daemon::rank_fast::RankFastPoll::default();
 
     // GUI command queue (manual outcome edits, session deletion), checked on
     // its own timer so edits apply even while no game is running.
@@ -484,9 +485,7 @@ pub(crate) async fn run_loop(
                 .await
                 {
                     tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: another window is focused");
-                    if let Some(dump) = pregame_dump.as_mut() {
-                        dump.note_focus_pause(Instant::now());
-                    }
+                    daemon::pregame_dump::PregameDump::note_focus_pause_of(pregame_dump.as_mut(), Instant::now());
                     continue;
                 }
                 if unfocused_pregame
@@ -563,9 +562,7 @@ pub(crate) async fn run_loop(
                                 daemon::focus::GateDecision::Pause,
                                 &mut st,
                             );
-                            if let Some(dump) = pregame_dump.as_mut() {
-                                dump.note_focus_pause(Instant::now());
-                            }
+                            daemon::pregame_dump::PregameDump::note_focus_pause_of(pregame_dump.as_mut(), Instant::now());
                             tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: fallback frame while another window is focused");
                             continue;
                         }
@@ -584,6 +581,7 @@ pub(crate) async fn run_loop(
                             seen_stream,
                         ) {
                             log_reused_frame_skip();
+                            rank_fast.retry_after_skip(&st, &mut poll_timer, &mut post_regular_tick, ticked, poll_interval);
                             continue;
                         }
                         // Recorded only once this frame is read: a poll that
@@ -1009,6 +1007,7 @@ pub(crate) async fn run_loop(
                             poll_interval,
                             || poll_divisor(&st, Instant::now(), capture::shot_route(), poll_interval) == 1,
                         );
+                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (signal.map(|(_, source)| source), captured.stream.is_some())), ticked, poll_interval, sooner);
                         if let Some(next) = sooner {
                             poll_timer.reset_after(next);
                             post_regular_tick = Some(ticked + poll_interval);

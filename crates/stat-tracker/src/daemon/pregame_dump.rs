@@ -1272,6 +1272,13 @@ impl PregameDump {
         self.trail.focus_paused(in_pregame);
     }
 
+    /// [`Self::note_focus_pause`] when a pre-game dump is open.
+    pub(crate) fn note_focus_pause_of(dump: Option<&mut Self>, now: Instant) {
+        if let Some(dump) = dump {
+            dump.note_focus_pause(now);
+        }
+    }
+
     /// The game closed or capture stopped: write what is owed and hold no
     /// frame. The post-game saves end only when the game closed
     /// ([`Self::game_closed`]): a failed capture may be one poll, and the
