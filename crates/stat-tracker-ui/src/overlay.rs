@@ -623,21 +623,30 @@ fn status_dot<'a>(live: bool) -> Element<'a, OverlayViewMessage> {
         .into()
 }
 
+/// Copy and ink for the empty last-game card. An unreadable list is the
+/// warning color. A list that read and is empty stays quiet.
+fn empty_card(list_unreadable: bool) -> (&'static str, iced::Color) {
+    if list_unreadable {
+        (crate::snapshot_notice::GAMES_LIST_WARNING, theme::WARN)
+    } else {
+        (
+            "No games yet tonight. Press Tab in-game to capture the scoreboard.",
+            TEXT_3,
+        )
+    }
+}
+
 fn last_game_card(
     game: Option<&OverlayLastGame>,
     list_unreadable: bool,
 ) -> Element<'_, OverlayViewMessage> {
     let Some(game) = game else {
-        let copy = if list_unreadable {
-            crate::snapshot_notice::GAMES_LIST_WARNING
-        } else {
-            "No games yet tonight. Press Tab in-game to capture the scoreboard."
-        };
+        let (copy, ink) = empty_card(list_unreadable);
         return container(
             text(copy)
                 .size(SIZE_BODY)
                 .font(FONT_MEDIUM)
-                .color(if list_unreadable { theme::WARN } else { TEXT_3 })
+                .color(ink)
                 .width(Fill)
                 .wrapping(iced::widget::text::Wrapping::Word),
         )
@@ -1364,12 +1373,15 @@ mod tests {
 
     #[test]
     fn an_unreadable_list_uses_warn_and_an_empty_list_stays_quiet() {
-        let src = include_str!("overlay.rs");
-        assert!(
-            src.contains(".color(if list_unreadable { theme::WARN } else { TEXT_3 })"),
-            "the empty card must use WARN only when the list cannot be read"
+        let (copy, ink) = super::empty_card(true);
+        assert_eq!(copy, crate::snapshot_notice::GAMES_LIST_WARNING);
+        assert_eq!(ink, crate::theme::WARN);
+        let (copy, ink) = super::empty_card(false);
+        assert_eq!(
+            copy,
+            "No games yet tonight. Press Tab in-game to capture the scoreboard."
         );
-        assert_ne!(crate::theme::WARN, crate::theme::TEXT_3);
+        assert_eq!(ink, crate::theme::TEXT_3);
     }
 
     #[test]
