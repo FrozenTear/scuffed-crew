@@ -9,7 +9,9 @@
 //! changes in the upload.
 //!
 //! Games the readers did not touch (no queue title, a mode that is not
-//! Competitive, the rank reader off) keep the plain "-".
+//! Competitive, the rank reader off) keep the plain "-". A game that is
+//! still being played also keeps "-", because the rank only arrives after
+//! the game ends.
 
 use iced::Element;
 use iced::widget::text;
@@ -24,15 +26,23 @@ use crate::theme::{SIZE_META, TEXT_3};
 pub const NOT_READ: &str = "Rank not read";
 
 /// True for a Competitive game ([`Game::rank_slot`] is set) with no rank
-/// screen field the upload keeps and no rank value the cell can show.
-pub fn rank_not_read(g: &Game) -> bool {
-    g.rank_slot.is_some_and(|slot| !slot.rank_read) && RankShown::from_game(g).is_none()
+/// screen field the upload keeps and no rank value the cell can show, once
+/// that game has ended. A game still being played is not a gap yet: the
+/// rank only arrives after the game.
+pub fn rank_not_read(g: &Game, in_progress: bool) -> bool {
+    !in_progress
+        && g.rank_slot.is_some_and(|slot| !slot.rank_read)
+        && RankShown::from_game(g).is_none()
 }
 
 /// The cell for a game with no rank to show: the note when [`rank_not_read`],
 /// else the plain "-".
-pub fn empty_cell(g: &Game) -> Element<'static, Message> {
-    let shown = if rank_not_read(g) { NOT_READ } else { "-" };
+pub fn empty_cell(g: &Game, in_progress: bool) -> Element<'static, Message> {
+    let shown = if rank_not_read(g, in_progress) {
+        NOT_READ
+    } else {
+        "-"
+    };
     text(shown)
         .size(SIZE_META)
         .color(TEXT_3)

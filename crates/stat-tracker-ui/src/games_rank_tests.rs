@@ -596,7 +596,7 @@ fn every_rank_line_fits_the_rank_column() {
                 let g = with_rank(r);
                 let lines = cell_lines(&g);
                 assert_eq!(lines.len(), 2, "{lines:?}");
-                let w = natural_width(&renderer, cell(&g));
+                let w = natural_width(&renderer, cell(&g, false));
                 if w > widest.0 {
                     widest = (w, lines.join(" / "));
                 }

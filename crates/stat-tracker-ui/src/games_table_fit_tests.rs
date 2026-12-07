@@ -71,7 +71,7 @@ fn the_row_fits_with_the_wider_rank_column() {
     let mut g = widest_rank_game();
     let lines = crate::games_rank::RankShown::from_game(&g).unwrap().lines();
     assert_eq!(lines, ["Grandmaster 5", "+100% this game"]);
-    let rank_need = natural_width(&renderer, crate::games_rank::cell(&g));
+    let rank_need = natural_width(&renderer, crate::games_rank::cell(&g, false));
     // The widest hero cell: every hero name, with the unsure sign.
     let (hero_need, hero) = scuffed_types::HERO_NAMES
         .iter()
