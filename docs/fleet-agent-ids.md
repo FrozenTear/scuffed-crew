@@ -108,20 +108,19 @@ than they land in shell word-initial position. `#` has no meaning in git refs.
 | `fleet_publish_intent`, `fleet_acquire_lease`, edit locks | full ref with incarnation | `claude-1#a3f2` |
 | Presence intent at session start | full ref + assignment sentence | `claude-1#a3f2 taking NS2-5` |
 | Worktree path | name-ordinal + topic | `.claude/worktrees/claude-1-ns2-5` |
-| Git commit trailer | model identity, unchanged | `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>` |
+| Git commit trailer | none: no AI or co-author trailers (`AGENTS.md`) | no trailer |
 | PR author / review pairing | name (+ ordinal) | "claude-0 authors, claude-1 reviews" |
 | Audit / docs / memory references | name only | "claude reviewed PR #20" |
 
-Git trailers stay on **model** identity, not fleet names: provenance metadata
-documents which model drafted the code; accountability rides on the human's
-own committer identity (per current IETF direction — trailers are
-documentation, not attestation). Fleet names never appear in git history.
+Commits carry no AI or co-author trailers; `AGENTS.md` wins over any older
+guidance here. Commits are authored and committed as `FrozenTear`, and fleet names
+never appear in git history.
 
 ## Registry
 
 | Name | Vendor / model | Harness | Notes |
 |---|---|---|---|
-| `claude` | Anthropic (Claude Code sessions; model per trailer) | Claude Code CLI | may run ordinals 0..N |
+| `claude` | Anthropic (Claude Code sessions; model per session) | Claude Code CLI | may run ordinals 0..N |
 | `grok` | xAI grok-4.5 | Grok Build | single-session to date |
 
 Reserved, never valid as agent names: `user`, `human`, `system`, `admin`,

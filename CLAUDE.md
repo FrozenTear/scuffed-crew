@@ -77,10 +77,17 @@ When working alongside other agents (grok, or any peer) on this repo, the
 binding protocol is **`docs/agent-protocol.md`** (front door: `AGENTS.md`) —
 read it at session start. Host Memtrace ops: `docs/notes/memtrace-ops.md`.
 Headlines: IRON LAW (worktree-only), Evidence Law (no claim without artifact),
-dual-agree before every merge (author never merges own branch; for `wip/*` PRs the
-standing go in `AGENTS.md` Conventions narrows this), dual-channel
-fleet log, git/gh outranks ydoc after restarts. Queued fleet work:
+dual-agree before every merge (author never merges own branch, except as below),
+dual-channel fleet log, git/gh outranks ydoc after restarts. Queued fleet work:
 `docs/notes/night-shift-backlog.md`. `docs/fleet-protocol.md` is superseded.
+
+Standing go (7 Dec 2026, `AGENTS.md` Conventions): for PRs into `wip/*` only, it narrows
+the human merge call. The Chief of Staff may merge a PR into `wip/*`, including one it
+wrote or co-wrote, once QA and a seat that is not the author have both approved at the
+exact head (plus the other conditions in `AGENTS.md`). Marking the draft ready is part of
+that merge step. Other agents still never merge their own branch or any branch. Merges
+into `main`, including a PR from a `wip/*` branch into `main`, always need the owner's own
+go for that PR.
 
 ## Research Strategy: Wave-Based Multi-Agent
 

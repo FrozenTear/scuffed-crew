@@ -120,34 +120,55 @@ crates; this one covers the three tracker crates only.
 
 - Branches: open PRs against the active dev branch, today `wip/0.7` (not `main`).
   `wip/0.7.1` carries tracker companion work; target it only when the brief says so.
-- PRs are drafts with a HOLD-MERGE body: what changed, how it was tested, risks.
+- Seats: fleet roles, not git authors (every commit is authored as `FrozenTear`). The
+  seats are Chief of Staff (coordinates the fleet and is the only seat that merges), QA,
+  Site, API, Vision, and the writing seat for the work (Tracker for tracker work).
+  "Author" below means every seat that wrote or co-wrote the work.
 - Approval: only the repo owner's (FrozenTear's) own words approve anything. A teammate's
   stamp, +1 or relayed "he agreed" is never a go.
-- PRs stay drafts with HOLD-MERGE until they are merged.
+- PRs are drafts with a HOLD-MERGE body: what changed, how it was tested, risks. They
+  stay drafts with HOLD-MERGE until the merge step. HOLD-MERGE means do not merge until
+  the merge-ready bar is met: the standing go below for PRs into `wip/*`, or the owner's
+  own go. On a PR into `wip/*`, HOLD-MERGE alone does not take it out of the standing
+  go. If the owner says he wants his own go on a particular PR into `wip/*`, that PR is
+  out of the standing go and needs his own go.
 - Merges: squash only, with `--match-head-commit` and the full head SHA. Merges into
-  `main` always need the owner's own go for that PR.
-- Standing go (7 Dec 2026, PRs into `wip/*` only): the Chief of Staff agent may merge
-  when all of these hold at the exact current head SHA:
+  `main` always need the owner's own go for that PR, including a PR from a `wip/*`
+  branch into `main`.
+- Stamps: approve is `<Seat>: approve at <full sha>`; changes requested is
+  `<Seat>: changes requested at <full sha>`. A new commit voids every approve stamp and
+  QA pass; re-request them at the new head. A changes-requested review stays open until
+  that same seat approves at a later head (or the owner says otherwise), even after a
+  fix push, so another seat's approve stamp cannot clear it.
+- Standing go (7 Dec 2026, PRs into `wip/*` only): the Chief of Staff may merge a PR into
+  `wip/*`, including one it wrote or co-wrote, when all of these hold at the exact
+  current head SHA:
   - QA has passed at that head;
-  - a second approver stamped at that head, from a seat other than the one that did
-    the work (every commit is authored as `FrozenTear`, so "author" means the seat).
-    Stamp form: `<Seat>: approve at <full sha>`;
+  - a second seat that did not write or co-write the work has stamped approve at that
+    head;
   - CI is green at that head on its own first run (a red job is never rerun to get
     green; a rerun needs the owner's go);
-  - no changes-requested review is open at that head, and every blocking finding and
-    QA blocker is fixed.
-  Anything short of that needs the owner's go. Other agents never merge. This narrows
-  the per-merge rule in `CLAUDE.md` and `docs/agent-protocol.md` section 4 for `wip/*`
-  PRs only.
-- A new commit voids every older stamp and QA pass. Re-request them at the new head.
-- Always the owner's explicit go: deploys, tags, AUR pushes, writes to live data, CI
-  workflow edits, CI reruns, and deleting anything (branches, files, data). The one
-  exception is an agent's own `target/` build output.
-- Review nits on alpha PRs: blockers hold the PR; nits go to one follow-up issue per PR,
-  filed by the reviewer and linked in the PR, and one nit-sweep PR clears them before
-  each alpha tag. On stable PRs, nits are fixed in the same PR. Since 7 Dec 2026, a
-  non-breaking, harmless nit on either may instead go to the weekly Monday nit pass as a
-  follow-up issue. Blocking findings and QA blockers always block.
+  - no changes-requested review is open (see Stamps), and every blocking finding and
+    QA blocker is fixed;
+  - the owner has not asked for his own go on that PR.
+  Marking the draft ready is part of that merge step, done only then, once every
+  condition holds. Other agents never merge and never mark a draft ready. Anything short
+  of that needs the owner's go. For PRs into `wip/*` only, this narrows the human merge
+  call in `docs/agent-protocol.md` (THE CARD's five gates, which end in dual-APPROVE
+  plus a human merge call; section 4; section 7.4) and the per-merge rule in `CLAUDE.md`.
+- Always the owner's explicit go: deploys, tags, AUR pushes, writes to live data, edits
+  under `.github/workflows/` or `.github/actions/`, CI reruns, and operator deletions:
+  deleting branches (including a head branch after a merge), or files or data outside a
+  reviewed PR's own diff. A file removed as part of a reviewed PR's diff is an ordinary
+  PR change and needs no separate deletion go. The one exception for operator deletions
+  is an agent's own `target/` build output.
+- Review findings: blockers always hold the PR and are fixed in the same PR; QA blockers
+  always block. On alpha PRs, nits go to one follow-up issue per PR, filed by the
+  reviewer and linked in the PR, and one nit-sweep PR clears them before each alpha tag.
+  On stable PRs, nits are fixed in the same PR and may not be deferred to the Monday
+  pass. Since 7 Dec 2026, a harmless nit on an alpha PR or other PR into `wip/*` may
+  instead go to the weekly Monday nit pass as a follow-up issue. That option does not
+  apply to stable PRs.
 - Coding runs: a single-PR job runs on Claude Code on the owner's PC by default. Cloud
   agents are only for parallel work or when that PC is busy (7 Dec 2026, replaces the
   29 Nov rule).
@@ -155,8 +176,9 @@ crates; this one covers the three tracker crates only.
   with no AI or co-author trailers. Do not put personal names in commits, PRs or docs,
   and never call the owner "the streamer".
 - Call the game Overwatch. No em dashes in docs, commit messages or PR bodies.
-- Privacy: crops and screenshots stay local unless a member opts in, and new captures are
-  never committed (copyrighted game captures). `crates/stat-tracker/test-data/` already
+- Privacy: agents never commit, post or upload crops or screenshots (copyrighted game
+  captures). The tracker sends crops only for kinds the member turned on, or in a report
+  the member sends; whole screens never leave. `crates/stat-tracker/test-data/` already
   tracks a small allowlisted set; do not add to it. `.gitignore` ignores `*.png`
   outside a short allowlist; do not add exceptions for captures.
 - More project rules (SurrealDB binds, auth extractors, toasts, audit log): `CLAUDE.md`.
@@ -181,7 +203,8 @@ require a worktree inside a Cursor cloud VM.
 
 - start Memtrace or any fleet stack, or commit `test-data/`, crops or screenshots;
 - touch CI (`.github/workflows/` or `.github/actions/`) or rerun a CI job;
-- delete branches, files or data (your own `target/` output is fine);
+- delete branches, or files or data outside your PR's own diff (your own `target/`
+  output is fine);
 - merge, tag, force-push or publish a release;
 - run the full tracker test suite or a release build unless the brief needs it
   (stat-tracker CI is heavy; its Build & Test job allows 105 minutes);
