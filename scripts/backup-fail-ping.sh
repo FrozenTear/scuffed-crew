@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# systemd OnFailure= target. Pings /fail for the backup and the restore
-# check. The URLs go to curl on stdin, not argv. A missing URL is skipped.
+# systemd OnFailure= target. Ping /fail on one URL.
+# backup.sh writes SCUFFED_BACKUP_OK (default /run/scuffed-crew/backup.ok)
+# only after the backup itself succeeded. A later restore-check failure must
+# not flip the backup healthcheck.
 set -u
 set +x
 
@@ -12,9 +14,11 @@ ping_one() {
     printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
 }
 
-if [[ -n "${HEALTHCHECKS_URL:-}" ]]; then
+ok_marker="${SCUFFED_BACKUP_OK:-/run/scuffed-crew/backup.ok}"
+if [[ -f "${ok_marker}" ]]; then
+    if [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
+        ping_one "${HEALTHCHECKS_RESTORE_URL}/fail"
+    fi
+elif [[ -n "${HEALTHCHECKS_URL:-}" ]]; then
     ping_one "${HEALTHCHECKS_URL}/fail"
-fi
-if [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
-    ping_one "${HEALTHCHECKS_RESTORE_URL}/fail"
 fi

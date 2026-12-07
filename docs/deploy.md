@@ -1227,7 +1227,7 @@ The timer reads `/etc/scuffed-crew/backup.env` (not `data/secrets.env`). A copy 
 RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
 ```
 
-`SFTP_COMMAND` is passed to every restic call as one `-o sftp.command=` argument when it is set. Quote it. `set -a; . /etc/scuffed-crew/backup.env` and systemd's `EnvironmentFile` both strip that one layer of quotes. Leave `SFTP_COMMAND` unset for B2, S3-compatible storage, or a rest server. `RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Keep a copy of that password in FrozenTear's password manager. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them. `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` are required ping URLs with no trailing slash. The scripts refuse to start without them. Each gets `/start` at the beginning, an empty suffix on success, and `/fail` on failure. The URL is passed to curl on stdin, not as an argument. `OnFailure=scuffed-backup-fail.service` pings `/fail` again if the service exits before that trap.
+`SFTP_COMMAND` is passed to every restic call as one `-o sftp.command=` argument when it is set. Quote it. `set -a; . /etc/scuffed-crew/backup.env` and systemd's `EnvironmentFile` both strip that one layer of quotes. Do not put backslashes in the value: systemd treats them as escapes inside double quotes, and `apply_backup_env_file` does not. Leave `SFTP_COMMAND` unset for B2, S3-compatible storage, or a rest server. `RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Keep a copy of that password in FrozenTear's password manager. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them. `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` are required ping URLs with no trailing slash. The scripts refuse to start without them. Each gets `/start` at the beginning, an empty suffix on success, and `/fail` on failure. The URL is passed to curl on stdin, not as an argument. `OnFailure=scuffed-backup-fail.service` pings `/fail` again if the service exits before that trap.
 
 Soot is on-site-adjacent (the PC is on the same side of the network as the operator, reached over Tailscale). It is not a true off-site copy. A later off-site target is recommended. Adding one does not require a code change.
 
@@ -1255,7 +1255,7 @@ Match User scuffed-backup
     PasswordAuthentication no
 ```
 
-Soot must be powered on at 03:00 Europe/Oslo or the night is missed until the next boot (`Persistent=true` runs it then, if Soot is up). The server key can write and delete the repository. That is what `restic forget --prune` needs. Do not reuse the key for anything else.
+Soot must be powered on at 03:00 Europe/Oslo. If the server is up and Soot is off, that night's run fails and pings `/fail`. `Persistent=true` does not retry it later the same night. The next attempt is the next 03:00. The server key can write and delete the repository. That is what `restic forget --prune` needs. Do not reuse the key for anything else.
 3. On the server, as root, create a dedicated ed25519 key used only for this backup. Mode 600, root only. Install the public key in `scuffed-backup`'s `authorized_keys` on Soot and nowhere else. Pin Soot's host key into a root-only known_hosts file (Tailscale name `soot`, no raw address in the repo):
 
 ```bash
@@ -1317,7 +1317,7 @@ else
 fi
 ```
 
-`systemctl start` runs `scripts/backup.sh` and, only if that exits 0, `scripts/restore-check.sh`. Both must succeed. `restic snapshots` must show a snapshot from this run. The restore check must print `row counts match the manifest`, `encryption key matches`, and `running site-server key matches this snapshot` in the journal (`journalctl -u scuffed-backup.service`). Both healthchecks should show a success. `surrealdb-data`, `uploads-data`, and `reports-data` are required. A night that cannot find one of them fails. `strfry-data` is optional. The `.surql` is the restore source. The volume files are a hot copy, and restic exit 3 (a file changed while it was read) is a warning, not a failed night.
+`systemctl start` runs `scripts/backup.sh` and, only if that exits 0, `scripts/restore-check.sh`. Both must succeed. `restic snapshots` must show a snapshot from this run. The restore check must print `row counts match the manifest`, `encryption key matches`, and `running site-server key matches this snapshot` in the journal (`journalctl -u scuffed-backup.service`). Both healthchecks should show a success. `surrealdb-data`, `uploads-data`, and `reports-data` are required. A night that cannot find one of them fails. `strfry-data` is optional. The `.surql` is the restore source for the database. The surrealdb volume is a hot copy. Restic exit 3 is accepted only when every unreadable path is under that volume. An unreadable uploads or reports file fails the night.
 
 `BACKUP_ALLOW_LOCAL_REPO=1` is only for a deliberate same-host drill. Leave it unset on the timer. `SCUFFED_BACKUP_WDAY` is a test hook. Leave it unset on the server.
 
@@ -1339,21 +1339,18 @@ Leave `data/secrets.env` where it is. The restic password file can stay until yo
 
 ## Restore
 
-Stop public traffic first (Caddy, or whatever publishes the site). Do not stop `site-server` before the import: the import runs inside that container, and compose does not publish SurrealDB port 8000, so `127.0.0.1:8000` is not a path. A fresh `install.sh` on a rebuilt host generates a new `ENCRYPTION_KEY`, and that key cannot decrypt the restored database.
+This is one order. Do not start `site-server` until the import has finished. First boot seeds rows, including `bootstrap_lock:setup`, and a SurrealDB 3.2.3 export then fails its plain `INSERT` on those ids. A fresh `install.sh` generates a new `ENCRYPTION_KEY`. The restored `secrets.env` has to be in place before `surrealdb` starts, because that process keeps the root password it was given at start.
 
-Into an empty database:
-
-1. Stop the public proxy.
-2. Start `surrealdb` on the empty volume, then start `site-server` so it can reach `http://surrealdb:8000` on the compose network. The app process is up. Users cannot reach it while the proxy is stopped.
-3. On a new host, create a new dedicated key before any restic command. The key that lived on the lost server is gone.
+1. Stop the public proxy and stop `site-server`. Leave them stopped.
+2. On a new host, before any restic command, create a new key. This step needs FrozenTear's access to Soot. Remove the lost server's public key from `scuffed-backup`'s `authorized_keys` there. That old key can delete the repository.
 
 ```bash
 install -d -m 700 /etc/scuffed-crew
 ssh-keygen -t ed25519 -f /etc/scuffed-crew/backup_ed25519 -N ''
 chown root:root /etc/scuffed-crew/backup_ed25519 /etc/scuffed-crew/backup_ed25519.pub
 chmod 600 /etc/scuffed-crew/backup_ed25519
-# Append backup_ed25519.pub to scuffed-backup's authorized_keys on Soot.
-# Do not give that key to any other user.
+# On Soot, as FrozenTear: add backup_ed25519.pub to scuffed-backup's
+# authorized_keys and delete the lost server's line from that file.
 ssh-keyscan -t ed25519 soot > /etc/scuffed-crew/backup_known_hosts
 chmod 600 /etc/scuffed-crew/backup_known_hosts
 chown root:root /etc/scuffed-crew/backup_known_hosts
@@ -1362,24 +1359,36 @@ ssh-keygen -lf /etc/scuffed-crew/backup_known_hosts
 # The fingerprints must match before you continue.
 ```
 
-4. Put the restic password from the password manager in `/etc/scuffed-crew/restic-password` (mode 600, root) and write `/etc/scuffed-crew/backup.env` with the quoted `SFTP_COMMAND` and `RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic"`.
-5. Run `./scripts/restore.sh latest` on a terminal. It passes `SFTP_COMMAND` through to restic, including `restic restore latest --tag scuffed-crew`. It installs `secrets.env` when the host key does not match, then asks before it imports. The import is `POST /import` through the running site-server container. If site-server is not running, it posts from this host to the surrealdb container's compose-network address. It does not use `127.0.0.1:8000`.
-6. Do not start the public proxy until the script prints `encryption key matches` and the import has finished.
+3. Install the snapshot secrets, including `SURREALDB_PASSWORD` and `ENCRYPTION_KEY`, and do not import yet:
 
 ```bash
+install -d -m 700 /etc/scuffed-crew
+install -m 600 /dev/null /etc/scuffed-crew/restic-password
+# one line, the password from the password manager
+chown root:root /etc/scuffed-crew/restic-password
+install -m 600 /dev/null /etc/scuffed-crew/backup.env
+chown root:root /etc/scuffed-crew/backup.env
+# Write RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic", the quoted
+# SFTP_COMMAND, and RESTIC_PASSWORD_FILE. Mode stays 600 and the owner stays root.
+# apply_backup_env_file refuses anything else.
 set -a
 . /etc/scuffed-crew/backup.env
 set +a
-./scripts/restore.sh latest
+SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest </dev/null
 ```
 
-`restore.sh` copies the snapshot's `secrets.env` into `data/secrets.env` when the host key is missing or different, then runs the same check as `scripts/check-restore-key.sh`. That check exits non-zero if `ENCRYPTION_KEY` is missing or its fingerprint does not match the snapshot. Do not start the app until it prints `encryption key matches`.
-
-Non-interactive install of the backup's secrets file:
+That command must print `encryption key matches` and must not import. `surrealdb` is still stopped here.
+4. Start only `surrealdb`, on an empty volume, with `data/secrets.env` from step 3. Do not start `site-server`.
+5. Import while `site-server` is still stopped. `restore.sh --import` posts to the surrealdb container's address on the compose network, using the restored root password. Compose does not publish port 8000.
 
 ```bash
-SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest
+./scripts/restore.sh --import latest
 ```
+
+6. Start `site-server`. Check per-table counts against `manifest.json`, and check that the running `ENCRYPTION_KEY` fingerprint matches the snapshot. The nightly `scripts/restore-check.sh` does that comparison on a throwaway database. On a real restore, query the counts yourself and confirm the site-server log or `restore-check` output before the next step.
+7. Open the public proxy only after those checks pass.
+
+`restore.sh` without `--import` never starts a container and never imports. `--import` refuses to run while `site-server` is running.
 
 Check an already restored tree yourself:
 
@@ -1388,12 +1397,6 @@ Check an already restored tree yourself:
   --secrets data/secrets.env \
   --fingerprint /path/to/restored/encryption-key.fingerprint
 ```
-
-### Import the logical export
-
-`restore.sh` asks before it imports, and only when stdin is a terminal. Answering yes writes to the database site-server is pointed at. Answering no leaves the restored files in the temp directory. The import is HTTP `POST /import` through the site-server container when that container is running, with the container's own `SURREALDB_USER` and `SURREALDB_PASSWORD` passed to curl on stdin. If site-server is not running, the script asks for the root password and posts to the surrealdb container's address on the compose network. `surreal import` is not used. On SurrealDB 3.2.3 that CLI returns "Method not allowed". There is no `127.0.0.1:8000` fallback.
-
-The nightly restore check does not call this import. It loads the `.surql` only into a throwaway container.
 
 ### Restore drill on a throwaway stack
 

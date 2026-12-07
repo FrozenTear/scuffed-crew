@@ -46,7 +46,20 @@ apply_backup_env_file
 load_restic_access
 
 SECRETS_DEST="${SCUFFED_SECRETS_FILE:-${ROOT}/data/secrets.env}"
-SNAPSHOT="${1:-}"
+DO_IMPORT=0
+SNAPSHOT=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --import)
+            DO_IMPORT=1
+            shift
+            ;;
+        *)
+            SNAPSHOT="$1"
+            shift
+            ;;
+    esac
+done
 
 if [[ -z "${SNAPSHOT}" ]]; then
     echo "Available snapshots:"
@@ -155,70 +168,69 @@ fi
 
 echo
 echo "Encryption key matches. Secrets are in ${SECRETS_DEST}."
-echo "Import the database next if you need to. Start the app only after that, using this secrets file."
+echo "Do not start site-server until the import below has finished."
+echo "First boot seeds rows such as bootstrap_lock:setup, and the export's INSERT then fails on those ids."
 
-# Manual import into the live database. SurrealDB 3.2.3 rejects `surreal import`
-# over HTTP ("Method not allowed"), so this uses POST /import. The nightly
-# restore check does not call this function. It imports only into a throwaway
-# container (scripts/restore-check.sh).
-# Runs inside the site-server container. The password is expanded there.
-SITE_IMPORT_SH=$(cat <<'EOS'
-set -eu
-remote=$1
-ns=${SURREALDB_NS:-scuffed_crew}
-db=${SURREALDB_DB:-main}
-trap 'rm -f "$remote"' EXIT
-if [ -z "${SURREALDB_USER:-}" ] || [ -z "${SURREALDB_PASSWORD:-}" ]; then
-  echo "error: site-server is missing SURREALDB_USER or SURREALDB_PASSWORD" >&2
-  exit 1
-fi
-u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
-p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
-printf 'user = "%s:%s"\n' "$u" "$p" | curl -sS -f -K - \
-  -H "surreal-ns: $ns" \
-  -H "surreal-db: $db" \
-  -H "Accept: application/json" \
-  -H "Content-Type: application/octet-stream" \
-  --data-binary @"$remote" \
-  --max-time 600 \
-  "http://surrealdb:8000/import"
-unset u p
-EOS
-)
+# Read one assignment from an env file. No shell execution. Quotes are stripped.
+read_env_assignment() {
+    local file="$1"
+    local key="$2"
+    local line val
+    [[ -f "${file}" ]] || return 1
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%$'\r'}"
+        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+        if [[ "${line}" =~ ^[[:space:]]*${key}=(.*)$ ]]; then
+            val="${BASH_REMATCH[1]}"
+            val="${val#"${val%%[![:space:]]*}"}"
+            val="${val%"${val##*[![:space:]]}"}"
+            if (( ${#val} >= 2 )); then
+                local first="${val:0:1}" last="${val: -1}"
+                if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
+                    val="${val:1:${#val}-2}"
+                fi
+            fi
+            printf '%s' "${val}"
+            return 0
+        fi
+    done < "${file}"
+    return 1
+}
 
-import_via_http() {
+# Import only while site-server is stopped, into the surrealdb container on
+# the compose network. The root password is the one just installed from the
+# snapshot. It is passed to curl on stdin.
+import_via_compose_network() {
     local file="$1"
     local site="${SCUFFED_SITE_CONTAINER:-scuffed-crew_site-server_1}"
-    local running remote
+    local db_name="${SCUFFED_DB_CONTAINER:-scuffed-crew-surrealdb-1}"
+    local running ip user pass u p
     running="$(podman inspect -f '{{.State.Running}}' "${site}" 2>/dev/null || true)"
     if [[ "${running}" == "true" ]]; then
-        remote="/tmp/scuffed-restore-import-$$.surql"
-        echo "Importing through ${site} over HTTP POST /import."
-        echo "Database credentials stay in that container. They are not command arguments."
-        podman cp "${file}" "${site}:${remote}"
-        if ! podman exec "${site}" /bin/sh -c "${SITE_IMPORT_SH}" sh "${remote}"; then
-            podman exec "${site}" rm -f "${remote}" >/dev/null 2>&1 || true
-            echo "error: HTTP import through ${site} failed." >&2
-            return 1
-        fi
-        return 0
-    fi
-
-    local db_name ip root_pass u p
-    db_name="${SCUFFED_DB_CONTAINER:-scuffed-crew-surrealdb-1}"
-    echo "Site-server container ${site} is not running."
-    echo "Posting the import from this host to ${db_name} on the compose network."
-    echo "Compose does not publish port 8000, so this does not use 127.0.0.1:8000."
-    ip="$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${db_name}" 2>/dev/null | awk '{print $1}')" || true
-    if [[ -z "${ip}" ]]; then
-        echo "error: ${db_name} has no address. Start surrealdb, then start site-server, and import through site-server." >&2
+        echo "error: ${site} is running. Stop site-server before the import." >&2
+        echo "  Leave surrealdb running. Do not import through site-server." >&2
         return 1
     fi
-    read -rsp "SurrealDB root password: " root_pass
-    echo
-    u="$(printf '%s' "${ROOT_USER}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    p="$(printf '%s' "${root_pass}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    unset root_pass
+    ip="$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${db_name}" 2>/dev/null | awk '{print $1}')" || true
+    if [[ -z "${ip}" ]]; then
+        echo "error: ${db_name} has no compose-network address. Start only surrealdb, on an empty volume, with the restored secrets." >&2
+        return 1
+    fi
+    user="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_USER || true)"
+    pass="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_PASSWORD || true)"
+    [[ -n "${user}" ]] || user="${SURREALDB_USER:-root}"
+    if [[ -z "${pass}" ]]; then
+        echo "error: ${SECRETS_DEST} has no SURREALDB_PASSWORD. Install the snapshot secrets before starting surrealdb." >&2
+        return 1
+    fi
+    SURREAL_NS="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_NS || true)"
+    SURREAL_DB="$(read_env_assignment "${SECRETS_DEST}" SURREALDB_DB || true)"
+    [[ -n "${SURREAL_NS}" ]] || SURREAL_NS="${SURREALDB_NS:-scuffed_crew}"
+    [[ -n "${SURREAL_DB}" ]] || SURREAL_DB="${SURREALDB_DB:-main}"
+    echo "Importing ${file} into ${db_name} at ${ip}:8000. site-server is stopped."
+    u="$(printf '%s' "${user}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    p="$(printf '%s' "${pass}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    unset pass
     printf 'user = "%s:%s"\n' "${u}" "${p}" | curl -sS -f -K - \
         -H "surreal-ns: ${SURREAL_NS}" \
         -H "surreal-db: ${SURREAL_DB}" \
@@ -227,35 +239,27 @@ import_via_http() {
         --data-binary @"${file}" \
         --max-time 600 \
         "http://${ip}:8000/import"
-    unset u p ip
+    unset u p
 }
 
-# Check for logical export. Skip the prompt when stdin is not a terminal so a
-# non-interactive restore can exit 0 after the key check.
 EXPORT_FILE=$(find "${RESTORE_DIR}" -name '*.surql' -type f | head -1 || true)
 if [[ -n "${EXPORT_FILE}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"
-    echo
-        if [[ ! -t 0 ]]; then
-        echo "Not a terminal. Skipping SurrealDB import."
-        echo "Start surrealdb and site-server, keep the public proxy stopped, then re-run this on a terminal to import through site-server."
-        echo "Use HTTP POST /import. Do not use 127.0.0.1:8000. Compose does not publish that port."
-    else
-        read -rp "Import into the database through site-server? This writes to that database. (y/N): " CONFIRM
-        if [[ "${CONFIRM}" =~ ^[Yy]$ ]]; then
-            ROOT_USER="${SURREALDB_ROOT_USER:-${SURREALDB_USER:-root}}"
-            SURREAL_NS="${SURREALDB_NS:-scuffed_crew}"
-            SURREAL_DB="${SURREALDB_DB:-main}"
-
-            echo "Importing into ${SURREAL_NS}/${SURREAL_DB}..."
-            import_via_http "${EXPORT_FILE}"
-            unset ROOT_PASS SURREALDB_PASSWORD SURREAL_PASS || true
-            echo "Import complete."
-        fi
+fi
+if [[ "${DO_IMPORT}" -eq 1 ]]; then
+    if [[ -z "${EXPORT_FILE}" ]]; then
+        echo "error: the snapshot has no .surql to import." >&2
+        exit 1
     fi
+    import_via_compose_network "${EXPORT_FILE}"
+    echo "Import complete. Start site-server next, check the manifest counts and the running encryption key, then open the proxy."
+else
+    echo "Secrets are installed. site-server must stay stopped."
+    echo "Next: start only surrealdb on an empty volume using ${SECRETS_DEST}, then:"
+    echo "  ./scripts/restore.sh --import ${SNAPSHOT:-latest}"
+    echo "After the import, start site-server, check counts and the running key, then open the proxy."
 fi
 
 echo
 echo "Restore directory: ${RESTORE_DIR}"
 echo "Review the restored data, then clean up with: rm -rf ${RESTORE_DIR}"
-echo "Do not start the app unless the encryption-key check above succeeded."

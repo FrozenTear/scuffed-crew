@@ -79,7 +79,6 @@ apply_backup_env_file
 SITE_HTTP_SH=$(cat <<'EOS'
 set -eu
 mode=$1
-query=${2-}
 ns=${SURREALDB_NS:-scuffed_crew}
 db=${SURREALDB_DB:-main}
 if [ -z "${SURREALDB_USER:-}" ] || [ -z "${SURREALDB_PASSWORD:-}" ]; then
@@ -129,35 +128,53 @@ ping_hc() {
     printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
 }
 
-resolve_volume() {
-    local suffix="$1"
-    local name path
-    case "${suffix}" in
-        hero-icons-data|packs-data)
-            echo "error: ${suffix} is not part of this backup." >&2
+# The running container's mount is the volume. A stale volume with a similar
+# name is not used. Two mounts at the same destination is an error.
+resolve_mounted_volume() {
+    local container="$1"
+    local dest="$2"
+    local label="$3"
+    local name dest_found got path
+    got=""
+    while IFS='|' read -r name dest_found; do
+        [[ -n "${name}" ]] || continue
+        [[ "${dest_found}" == "${dest}" ]] || continue
+        if [[ -n "${got}" ]]; then
+            echo "error: ${label} is mounted more than once on ${container} (${got} and ${name})." >&2
             return 1
-            ;;
-    esac
-    for name in "${suffix}" "scuffed-crew_${suffix}" "${COMPOSE_PROJECT_NAME:-}_${suffix}"; do
-        [[ -z "${name#_}" || "${name}" == "_"* ]] && continue
+        fi
+        got="${name}"
+    done < <(podman inspect "${container}" --format '{{range .Mounts}}{{.Name}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null || true)
+    if [[ -z "${got}" ]]; then
+        echo "error: ${container} has no mount at ${dest} (${label})." >&2
+        return 1
+    fi
+    path="$(podman volume inspect "${got}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+    if [[ -z "${path}" || ! -d "${path}" ]]; then
+        echo "error: volume ${got} for ${label} has no mountpoint." >&2
+        return 1
+    fi
+    printf '%s\n' "${path}"
+}
+
+# Optional volume. Only the exact name, or the project-prefixed exact name.
+# Both existing is ambiguous and is refused. No suffix search.
+resolve_exact_volume() {
+    local suffix="$1"
+    local name path found_path="" found_name=""
+    for name in "${suffix}" "scuffed-crew_${suffix}"; do
         path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
         if [[ -n "${path}" && -d "${path}" ]]; then
-            echo "${path}"
-            return 0
+            if [[ -n "${found_path}" ]]; then
+                echo "error: ${suffix} matches both ${found_name} and ${name}." >&2
+                return 2
+            fi
+            found_path="${path}"
+            found_name="${name}"
         fi
     done
-    while IFS= read -r name; do
-        [[ -z "${name}" ]] && continue
-        case "${name}" in
-            *hero-icons-data|*packs-data) continue ;;
-        esac
-        path="$(podman volume inspect "${name}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
-        if [[ -n "${path}" && -d "${path}" ]]; then
-            echo "${path}"
-            return 0
-        fi
-    done < <(podman volume ls --format '{{.Name}}' 2>/dev/null | grep -E "${suffix}$" || true)
-    return 1
+    [[ -n "${found_path}" ]] || return 1
+    printf '%s\n' "${found_path}"
 }
 
 backup_weekday() {
@@ -189,6 +206,15 @@ fi
 hc_failed=1
 trap cleanup EXIT
 ping_hc "/start"
+# One backup at a time. The lock is outside the stage directory so a second
+# run cannot delete this run's export while restic is reading it.
+LOCK_FILE="${SCUFFED_BACKUP_LOCK:-${STAGE_ROOT}.lock}"
+mkdir -p "$(dirname "${LOCK_FILE}")"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+    echo "error: another backup holds ${LOCK_FILE}." >&2
+    exit 1
+fi
 EXPORT_DIR="${STAGE_ROOT}/export"
 SECRETS_STAGE="${STAGE_ROOT}/secrets"
 rm -rf "${EXPORT_DIR}" "${SECRETS_STAGE}"
@@ -327,117 +353,10 @@ fi
 
 MANIFEST="${EXPORT_DIR}/manifest.json"
 GENERATED_AT="$(date -Iseconds)"
-python3 - "${EXPORT_FILE}" "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${MANIFEST}" <<'PY'
-import json, re, sys
-path, image, ns, db, generated, dest = sys.argv[1:]
-text = open(path, "r", encoding="utf-8", errors="replace").read()
-ident = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-tables = {}
-
-def add_table(name):
-    if not ident.match(name):
-        sys.exit("refusing unexpected table name in the export")
-    tables.setdefault(name, 0)
-
-for match in re.finditer(
-    r"(?m)^DEFINE TABLE(?:\s+IF\s+NOT\s+EXISTS|\s+OVERWRITE)?\s+`?([A-Za-z_][A-Za-z0-9_]*)`?",
-    text,
-):
-    add_table(match.group(1))
-
-def skip_ws(i):
-    while i < len(text) and text[i].isspace():
-        i += 1
-    return i
-
-def scan_value(i, end_chars):
-    """Return the index just after a value that starts at i."""
-    i = skip_ws(i)
-    if i >= len(text):
-        return i
-    ch = text[i]
-    if ch in "{[":
-        return skip_bracket(i)
-    if ch in "'\"`":
-        return skip_string(i)
-    while i < len(text) and text[i] not in end_chars:
-        i += 1
-    return i
-
-def skip_string(i):
-    quote = text[i]
-    i += 1
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-            continue
-        if text[i] == quote:
-            return i + 1
-        i += 1
-    sys.exit("unterminated string in the export")
-
-def skip_bracket(i):
-    open_ch = text[i]
-    close_ch = "}" if open_ch == "{" else "]"
-    depth = 0
-    while i < len(text):
-        ch = text[i]
-        if ch in "'\"`":
-            i = skip_string(i)
-            continue
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        elif ch == "{" or ch == "[":
-            i = skip_bracket(i)
-            continue
-        i += 1
-    sys.exit("unterminated bracket in the export")
-
-def count_array(i):
-    """i points at '['. Count top-level objects and values."""
-    if text[i] != "[":
-        sys.exit("expected an insert array")
-    i += 1
-    count = 0
-    while True:
-        i = skip_ws(i)
-        if i >= len(text):
-            sys.exit("unterminated insert array")
-        if text[i] == "]":
-            return count, i + 1
-        count += 1
-        i = scan_value(i, ",]")
-        i = skip_ws(i)
-        if i < len(text) and text[i] == ",":
-            i += 1
-            continue
-        if i < len(text) and text[i] == "]":
-            return count, i + 1
-        sys.exit("bad insert array")
-
-pos = 0
-while True:
-    match = re.search(r"INSERT\s+INTO\s+`?([A-Za-z_][A-Za-z0-9_]*)`?", text[pos:], re.I)
-    if not match:
-        break
-    name = match.group(1)
-    add_table(name)
-    cursor = skip_ws(pos + match.end())
-    if cursor >= len(text):
-        break
-    if text[cursor] == "[":
-        added, pos = count_array(cursor)
-        tables[name] += added
-    elif text[cursor] == "{":
-        tables[name] += 1
-        pos = skip_bracket(cursor)
-    else:
-        sys.exit("refusing an INSERT that is not a record or an array")
-
+tables_json="$(python3 "${SCRIPT_DIR}/lib/surql-counts.py" "${EXPORT_FILE}")"
+python3 - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${tables_json}" "${MANIFEST}" <<'PY'
+import json, sys
+image, ns, db, generated, tables_json, dest = sys.argv[1:]
 tag = ""
 ref = image.split("@", 1)[0]
 leaf = ref.rsplit("/", 1)[-1]
@@ -449,7 +368,7 @@ doc = {
     "namespace": ns,
     "database": db,
     "generated_at": generated,
-    "tables": tables,
+    "tables": json.loads(tables_json),
 }
 with open(dest, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2, sort_keys=True)
@@ -460,24 +379,37 @@ echo "Manifest written ($(wc -l < "${MANIFEST}" | tr -d '[:space:]') lines, imag
 
 # 3. surrealdb-data, uploads-data, and reports-data are required.
 #    strfry-data is optional. hero-icons-data and packs-data stay out.
-require_volume() {
-    local suffix="$1"
+require_mounted() {
+    local label="$1"
+    local container="$2"
+    local dest="$3"
     local path
-    if ! path="$(resolve_volume "${suffix}")"; then
-        echo "error: required volume ${suffix} was not found. Refusing a partial backup." >&2
+    if ! path="$(resolve_mounted_volume "${container}" "${dest}" "${label}")"; then
+        echo "error: required volume ${label} was not found. Refusing a partial backup." >&2
         exit 1
     fi
-    BACKUP_PATHS+=("${path}")
-    echo "Including ${suffix} from ${path}"
+    printf '%s\n' "${path}"
 }
 
 BACKUP_PATHS=("${EXPORT_DIR}")
-require_volume surrealdb-data
-require_volume uploads-data
-require_volume reports-data
-if STRFRY_PATH="$(resolve_volume strfry-data)"; then
+SURREAL_VOL="$(require_mounted surrealdb-data "${SCUFFED_DB_CONTAINER}" /data)"
+BACKUP_PATHS+=("${SURREAL_VOL}")
+echo "Including surrealdb-data from ${SURREAL_VOL}"
+UPLOADS_VOL="$(require_mounted uploads-data "${SCUFFED_SITE_CONTAINER}" /app/data/uploads)"
+BACKUP_PATHS+=("${UPLOADS_VOL}")
+echo "Including uploads-data from ${UPLOADS_VOL}"
+REPORTS_VOL="$(require_mounted reports-data "${SCUFFED_SITE_CONTAINER}" /app/data/reports)"
+BACKUP_PATHS+=("${REPORTS_VOL}")
+echo "Including reports-data from ${REPORTS_VOL}"
+OTHER_VOLS=("${UPLOADS_VOL}" "${REPORTS_VOL}")
+strfry_rc=0
+STRFRY_PATH="$(resolve_exact_volume strfry-data)" || strfry_rc=$?
+if [[ "${strfry_rc}" -eq 0 ]]; then
     BACKUP_PATHS+=("${STRFRY_PATH}")
+    OTHER_VOLS+=("${STRFRY_PATH}")
     echo "Including strfry-data from ${STRFRY_PATH}"
+elif [[ "${strfry_rc}" -eq 2 ]]; then
+    exit 1
 else
     echo "strfry-data is not present. Skipping it."
 fi
@@ -499,20 +431,57 @@ unset _backup_path
 # restic stored a snapshot but some files were incomplete. That is a warning,
 # not a failed night, because the export file was written before restic ran.
 echo "Running restic backup..."
+RESTIC_LOG="$(mktemp)"
 set +e
 restic_invoke backup \
     --tag scuffed-crew \
     --tag surrealdb \
     --tag secrets \
-    "${BACKUP_PATHS[@]}"
+    "${BACKUP_PATHS[@]}" 2>"${RESTIC_LOG}"
 restic_rc=$?
 set -e
+if [[ -s "${RESTIC_LOG}" ]]; then
+    cat "${RESTIC_LOG}" >&2
+fi
+# Exit 3 means at least one file could not be read. Accept that only when
+# every reported path is under the surrealdb-data mount. An unreadable
+# uploads or reports file fails the night. The .surql is the restore source
+# for the database. It does not replace uploads or reports.
 if [[ "${restic_rc}" -eq 3 ]]; then
-    echo "warning: restic exit 3 (files changed during the read). The volume copies are a hot copy. The .surql export is the restore source." >&2
+    python3 - "${RESTIC_LOG}" "${SURREAL_VOL}" "${OTHER_VOLS[@]}" <<'PY'
+import sys
+log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+surreal = sys.argv[2].rstrip("/")
+others = [p.rstrip("/") for p in sys.argv[3:]]
+paths = []
+token = ""
+for ch in log:
+    if ch.isspace() or ch in "\"'":
+        if token.startswith("/"):
+            paths.append(token.rstrip(":,)"))
+        token = ""
+    else:
+        token += ch
+if token.startswith("/"):
+    paths.append(token.rstrip(":,)"))
+saw_surreal = False
+for path in paths:
+    if path == surreal or path.startswith(surreal + "/"):
+        saw_surreal = True
+        continue
+    for other in others:
+        if path == other or path.startswith(other + "/"):
+            sys.exit("restic could not read " + path + ", which is not under surrealdb-data")
+if not saw_surreal:
+    sys.exit("restic exit 3 did not name a surrealdb-data path")
+PY
+    echo "warning: restic exit 3 while reading surrealdb-data. That volume is a hot copy. The .surql export is the restore source for the database." >&2
 elif [[ "${restic_rc}" -ne 0 ]]; then
+    rm -f "${RESTIC_LOG}"
     echo "error: restic backup failed (${restic_rc})." >&2
     exit "${restic_rc}"
 fi
+rm -f "${RESTIC_LOG}"
 
 # 5. Weekly prune. --group-by host,tags so a stable tag groups every night.
 #    Paths are also fixed (backup-stage), which keeps the default grouping
@@ -530,6 +499,9 @@ else
     echo "Skipping restic forget --prune until Sunday (Europe/Oslo)."
 fi
 
+ok_marker="${SCUFFED_BACKUP_OK:-/run/scuffed-crew/backup.ok}"
+mkdir -p "$(dirname "${ok_marker}")"
+: > "${ok_marker}"
 echo "$(date -Iseconds) Backup complete."
 hc_failed=0
 ping_hc

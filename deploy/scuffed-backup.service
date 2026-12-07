@@ -2,6 +2,8 @@
 Description=Scuffed Crew off-host backup and restore check
 After=network-online.target
 Wants=network-online.target
+# OnFailure is a unit key. systemd ignores it under [Service].
+OnFailure=scuffed-backup-fail.service
 
 [Service]
 Type=oneshot
@@ -16,9 +18,6 @@ EnvironmentFile=/etc/scuffed-crew/backup.env
 # Point WorkingDirectory and ExecStart at that tree before enabling.
 WorkingDirectory=/opt/scuffed-crew
 # Stop after a failed backup. Do not start the restore check.
-# OnFailure still runs if this process exits non-zero, including before
-# the script's own trap.
-OnFailure=scuffed-backup-fail.service
 ExecStart=/bin/bash -c 'set -euo pipefail; /opt/scuffed-crew/scripts/backup.sh && /opt/scuffed-crew/scripts/restore-check.sh'
 TimeoutStartSec=6h
 UMask=0077

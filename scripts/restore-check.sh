@@ -38,30 +38,6 @@ source "${SCRIPT_DIR}/lib/restic-access.sh"
 
 umask 077
 
-# Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
-apply_backup_env_file
-
-if ! load_restic_access; then
-    exit 1
-fi
-
-command -v python3 >/dev/null 2>&1 || {
-    echo "error: python3 is required on the host for the restore check." >&2
-    exit 1
-}
-command -v podman >/dev/null 2>&1 || {
-    echo "error: podman is required." >&2
-    exit 1
-}
-command -v curl >/dev/null 2>&1 || {
-    echo "error: curl is required." >&2
-    exit 1
-}
-command -v restic >/dev/null 2>&1 || {
-    echo "error: restic is required." >&2
-    exit 1
-}
-
 # The ping URL goes to curl's config on stdin, not argv.
 ping_hc() {
     local suffix="${1:-}"
@@ -155,14 +131,45 @@ print(n)
 PY
 }
 
+# Arm the trap before the env-file, restic, and tool checks when the ping URL
+# is already in the environment, so those failures ping /fail.
+armed=0
+if [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
+    hc_failed=1
+    trap cleanup EXIT
+    ping_hc "/start"
+    armed=1
+fi
+apply_backup_env_file
 if [[ -z "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
     echo "error: HEALTHCHECKS_RESTORE_URL is required so a failed restore check can ping /fail." >&2
     exit 1
 fi
+if [[ "${armed}" -ne 1 ]]; then
+    hc_failed=1
+    trap cleanup EXIT
+    ping_hc "/start"
+fi
+if ! load_restic_access; then
+    exit 1
+fi
+command -v python3 >/dev/null 2>&1 || {
+    echo "error: python3 is required on the host for the restore check." >&2
+    exit 1
+}
+command -v podman >/dev/null 2>&1 || {
+    echo "error: podman is required." >&2
+    exit 1
+}
+command -v curl >/dev/null 2>&1 || {
+    echo "error: curl is required." >&2
+    exit 1
+}
+command -v restic >/dev/null 2>&1 || {
+    echo "error: restic is required." >&2
+    exit 1
+}
 echo "$(date -Iseconds) Starting restore check..."
-hc_failed=1
-trap cleanup EXIT
-ping_hc "/start"
 
 WORK="$(mktemp -d)"
 chmod 700 "${WORK}"
@@ -380,12 +387,22 @@ if [ -z "$key" ]; then
 fi
 ver=$(strip "${ENCRYPTION_KEY_VERSION-}")
 prev=$(strip "${ENCRYPTION_KEY_PREVIOUS-}")
+# Same rule as encryption-key.sh: blank or non-numeric becomes 1, leading
+# zeros collapse (01 is 1), and a value above 2^32-1 becomes 1.
 case "$ver" in
   ''|*[!0-9]*) ver=1 ;;
+  *)
+    if [ "${#ver}" -gt 10 ]; then
+      ver=1
+    else
+      ver=$(printf '%s' "$ver" | sed 's/^0*//')
+      [ -n "$ver" ] || ver=0
+      if [ "$ver" -gt 4294967295 ]; then
+        ver=1
+      fi
+    fi
+    ;;
 esac
-if [ "${#ver}" -gt 10 ]; then
-  ver=1
-fi
 printf '%s\n%s\n%s' "$key" "$ver" "$prev" | sha256sum | awk '{print $1}'
 EOS
 )

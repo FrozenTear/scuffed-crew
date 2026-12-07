@@ -50,24 +50,15 @@ printf '%s\n' 'root' > "${STATE}/container-user"
 printf '%s\n' 'abc123key' > "${STATE}/container-key"
 chmod 600 "${STATE}/container-pass"
 
-cat > "${STATE}/export.surql" <<'EOF'
--- export
-OPTION IMPORT
-DEFINE TABLE member SCHEMALESS;
-DEFINE TABLE team SCHEMALESS;
-INSERT INTO member [
-{ id: member:1, note: "a } b" },
-{ id: member:2, nested: { ok: true } }
-];
-INSERT INTO team { id: team:1 };
-EOF
+cp "${SCRIPT_DIR}/testdata/surreal-3.2.3-export.surql" "${STATE}/export.surql"
 
 cat > "${STATE}/info.json" <<'EOF'
-[{"status":"OK","time":"1s","result":{"tables":{"member":"DEFINE TABLE member","team":"DEFINE TABLE team"}}}]
+[{"status":"OK","time":"1s","result":{"tables":{"member":"DEFINE TABLE member","member_of":"DEFINE TABLE member_of","team":"DEFINE TABLE team"}}}]
 EOF
 
-printf 'member\t2\nteam\t1\n' > "${STATE}/backup-counts"
-printf 'member\t2\nteam\t1\n' > "${STATE}/restore-counts"
+printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/backup-counts"
+printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/restore-counts"
+printf '01\n' > "${STATE}/container-key-version"
 
 cat > "${BIN}/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -205,12 +196,32 @@ case "${cmd}" in
         ;;
     inspect)
         fmt=""
+        target=""
         while [[ $# -gt 0 ]]; do
             case "$1" in
                 --format|-f) fmt="$2"; shift 2 ;;
-                *) shift ;;
+                *) target="$1"; shift ;;
             esac
         done
+        if [[ "${fmt}" == *Mounts* ]]; then
+            case "${target}" in
+                *surrealdb*)
+                    if [[ -f "${state}/ambiguous-db" ]]; then
+                        printf 'surrealdb-data|/data\nscuffed-crew_surrealdb-data|/data\n'
+                    else
+                        printf 'surrealdb-data|/data\n'
+                    fi
+                    ;;
+                *)
+                    if [[ -f "${state}/miss-volume" ]] && grep -qx 'uploads-data' "${state}/miss-volume"; then
+                        printf 'reports-data|/app/data/reports\n'
+                    else
+                        printf 'uploads-data|/app/data/uploads\nreports-data|/app/data/reports\n'
+                    fi
+                    ;;
+            esac
+            exit 0
+        fi
         if [[ "${fmt}" == *ImageName* || "${fmt}" == *Config.Image* ]]; then
             printf '%s\n' 'docker.io/surrealdb/surrealdb:v3.2.3'
             exit 0
@@ -249,7 +260,12 @@ case "${cmd}" in
         SURREALDB_PASSWORD="$(cat "${state}/container-pass")"
         ENCRYPTION_KEY="$(cat "${state}/container-key")"
         export SURREALDB_USER SURREALDB_PASSWORD ENCRYPTION_KEY
-        export ENCRYPTION_KEY_VERSION=1
+        if [[ -f "${state}/container-key-version" ]]; then
+            ENCRYPTION_KEY_VERSION="$(cat "${state}/container-key-version")"
+        else
+            ENCRYPTION_KEY_VERSION=1
+        fi
+        export ENCRYPTION_KEY_VERSION
         export ENCRYPTION_KEY_PREVIOUS=
         export SURREALDB_NS=scuffed_crew
         export SURREALDB_DB=main
@@ -307,6 +323,9 @@ cmd="${1:?}"
 shift
 case "${cmd}" in
     backup)
+        if [[ -f "${state}/restic-backup-err" ]]; then
+            cat "${state}/restic-backup-err" >&2
+        fi
         if [[ -f "${state}/restic-backup-rc" ]]; then
             exit "$(cat "${state}/restic-backup-rc")"
         fi
@@ -354,6 +373,7 @@ unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO SFTP_COMMAND || true
 export HEALTHCHECKS_URL=http://healthchecks.example/backup
 export HEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore
 export SCUFFED_BACKUP_STAGE="${BASE}/stage"
+export SCUFFED_BACKUP_OK="${BASE}/backup.ok"
 export SCUFFED_BACKUP_WDAY=1
 
 reset_logs() {
@@ -364,7 +384,8 @@ reset_logs() {
     : > "${STATE}/podman-rm"
     : > "${STATE}/restic-argv"
     rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail" \
-        "${STATE}/miss-volume" "${STATE}/restic-backup-rc" "${STATE}/curl-stdin.last"
+        "${STATE}/miss-volume" "${STATE}/restic-backup-rc" "${STATE}/restic-backup-err" \
+        "${STATE}/ambiguous-db" "${STATE}/curl-stdin.last"
 }
 
 assert_no_secret_argv() {
@@ -398,7 +419,7 @@ printf '%s\n' "${out}" | grep -q 'Skipping restic forget' || fail "weekday run p
 python3 - "${STATE}/snap/manifest.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
-assert doc["tables"] == {"member": 2, "team": 1}, doc["tables"]
+assert doc["tables"] == {"member": 2, "member_of": 1, "team": 1}, doc["tables"]
 assert doc["surrealdb_image"] == "docker.io/surrealdb/surrealdb:v3.2.3", doc["surrealdb_image"]
 assert doc["surrealdb_image_tag"] == "v3.2.3", doc["surrealdb_image_tag"]
 assert doc["namespace"] == "scuffed_crew"
@@ -464,7 +485,7 @@ doc = {
     "namespace": "scuffed_crew",
     "database": "main",
     "generated_at": "2026-12-07T03:00:00+01:00",
-    "tables": {"member": 2, "team": 1},
+    "tables": {"member": 2, "member_of": 1, "team": 1},
 }
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     json.dump(doc, fh)
@@ -499,7 +520,7 @@ export SCUFFED_BACKUP_WDAY=1
 
 echo "== row-count mismatch fails the restore check =="
 reset_logs
-printf 'member\t4\nteam\t1\n' > "${STATE}/restore-counts"
+printf 'member\t4\nmember_of\t1\nteam\t1\n' > "${STATE}/restore-counts"
 if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/mis.out" 2>"${STATE}/mis.err"; then
     fail "row-count mismatch was accepted"
 fi
@@ -521,7 +542,7 @@ PY
 
 echo "== cleanup on import error =="
 reset_logs
-printf 'member\t2\nteam\t1\n' > "${STATE}/restore-counts"
+printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/restore-counts"
 touch "${STATE}/import_fail"
 if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/imp.out" 2>"${STATE}/imp.err"; then
     fail "failed import was accepted"
@@ -604,12 +625,20 @@ if [[ -s "${STATE}/restic-argv" ]] && grep -q ' backup ' "${STATE}/restic-argv";
     fail "missing volume still ran restic backup"
 fi
 
-echo "== restic exit 3 is a warning, the export is the restore source =="
+echo "== restic exit 3 is accepted only for surrealdb-data =="
 reset_logs
 printf '3\n' > "${STATE}/restic-backup-rc"
+printf 'error: read %s/sst: input/output error\n' "${STATE}/vols/surrealdb-data" > "${STATE}/restic-backup-err"
 "${SCRIPT_DIR}/backup.sh" >"${STATE}/rc3.out" 2>"${STATE}/rc3.err"
 grep -q 'exit 3' "${STATE}/rc3.err" || fail "exit 3 was not reported: $(cat "${STATE}/rc3.err")"
-grep -q '.surql export is the restore source' "${STATE}/rc3.err" || fail "exit 3 did not name the export as the restore source"
+grep -q 'surrealdb-data' "${STATE}/rc3.err" || fail "exit 3 did not name surrealdb-data"
+reset_logs
+printf '3\n' > "${STATE}/restic-backup-rc"
+printf 'error: read %s/file: input/output error\n' "${STATE}/vols/uploads-data" > "${STATE}/restic-backup-err"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/rc3b.out" 2>"${STATE}/rc3b.err"; then
+    fail "exit 3 on uploads-data was accepted"
+fi
+grep -q 'uploads-data' "${STATE}/rc3b.err" || fail "uploads exit 3 text missing: $(cat "${STATE}/rc3b.err")"
 
 echo "== backup env file mode and sourced example =="
 # shellcheck source=lib/restic-access.sh
@@ -647,5 +676,32 @@ if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/key.out" 2>"${STATE}/key.err"; th
 fi
 grep -q 'running site-server encryption key does not match' "${STATE}/key.err" || fail "key mismatch text missing: $(cat "${STATE}/key.err")"
 printf 'abc123key\n' > "${STATE}/container-key"
+
+echo "== ambiguous database mount is refused =="
+reset_logs
+touch "${STATE}/ambiguous-db"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/amb.out" 2>"${STATE}/amb.err"; then
+    fail "two surrealdb mounts were accepted"
+fi
+grep -q 'mounted more than once' "${STATE}/amb.err" || fail "ambiguous mount text missing: $(cat "${STATE}/amb.err")"
+rm -f "${STATE}/ambiguous-db"
+
+echo "== failure ping uses only the check that failed =="
+reset_logs
+rm -f "${BASE}/backup.ok"
+SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+    HEALTHCHECKS_URL=http://healthchecks.example/backup \
+    HEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore \
+    "${SCRIPT_DIR}/backup-fail-ping.sh"
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" || fail "backup failure did not ping the backup URL"
+grep -q 'url = "http://healthchecks.example/restore/fail"' "${STATE}/curl-stdin" && fail "backup failure also pinged the restore URL"
+reset_logs
+: > "${BASE}/backup.ok"
+SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+    HEALTHCHECKS_URL=http://healthchecks.example/backup \
+    HEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore \
+    "${SCRIPT_DIR}/backup-fail-ping.sh"
+grep -q 'url = "http://healthchecks.example/restore/fail"' "${STATE}/curl-stdin" || fail "restore failure did not ping the restore URL"
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" && fail "restore failure also pinged the backup URL"
 
 echo "ok: backup and restore-check"
