@@ -530,8 +530,9 @@ mod tests {
             0,
             "one game, no strip"
         );
-        assert!(
-            spark_bars(&renderer, session_of(2)) >= 2,
+        assert_eq!(
+            spark_bars(&renderer, session_of(2)),
+            4,
             "two games still draw the strip"
         );
     }

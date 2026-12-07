@@ -2418,7 +2418,7 @@ impl TrackerApp {
             return self.toggle_overlay();
         }
 
-        let _ = self.apply_overlay_policy();
+        self.apply_overlay_policy();
         let want_overlay = self.overlay_showing();
         if let Some(err) = overlay::reconcile_companion(
             &mut self.overlay_child,
@@ -2543,7 +2543,6 @@ impl TrackerApp {
         {
             tracing::warn!(error = %e, "failed to persist overlay hold");
         }
-        self.game_running = key.is_some();
         let want_overlay = self.overlay_showing();
         if let Some(err) = overlay::reconcile_companion(
             &mut self.overlay_child,

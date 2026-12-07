@@ -867,7 +867,7 @@ fn action_row(
             })
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if confirm_delete { TEXT } else { theme::DANGER }),
+            .color(theme::danger_ink(confirm_delete)),
         )
         .padding(Padding::from([6, 14]))
         .style(theme::danger_btn(confirm_delete))
@@ -921,12 +921,13 @@ fn segment_list(game: &Game) -> Element<'static, Message> {
                         step: crate::commands::SegmentStep::Confirm,
                     },
                 ),
-                button(
-                    text("Dismiss")
-                        .size(SIZE_META)
-                        .font(FONT_SEMIBOLD)
-                        .color(TEXT),
-                )
+                button(text("Dismiss").size(SIZE_META).font(FONT_SEMIBOLD).color(
+                    if seg.dismissed {
+                        theme::danger_ink(true)
+                    } else {
+                        TEXT
+                    }
+                ),)
                 .padding(Padding::from([6, 14]))
                 .style(theme::danger_btn(seg.dismissed))
                 .on_press(Message::ResolveSegment {

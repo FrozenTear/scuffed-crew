@@ -122,8 +122,9 @@ pub enum Msg {
     /// The focus count for one Tab. `seq` drops a count a press already
     /// cancelled. A focused field is left, and keys that were waiting
     /// then run, so a second Tab lands. With nothing focused, the pill
-    /// takes the Tab unless a search is open or the row wants it by
-    /// then, and waiting keys run after that. An open row does not use
+    /// takes the Tab unless a search is open, the row wants it by
+    /// then, or a confirm is already open, and waiting keys run after
+    /// that. An open row does not use
     /// this count: its Tab is handled when the key arrives, and no
     /// count is started.
     TabFocus {
@@ -529,8 +530,10 @@ fn tab_count(app: &TrackerApp) -> Task<Message> {
 /// One owner for this Tab. A focused field is left, and keys that were
 /// waiting run after that leave. An open search with no caret keeps the
 /// Tab. If the row wants the Tab by the time the count returns, the pill
-/// does not take it. Otherwise the pill takes it, then the waiting keys.
-/// A stale `seq` is a count a press already cancelled.
+/// does not take it. Otherwise the pill takes it, then the waiting keys,
+/// unless a confirm is already open. That confirm already has the keys,
+/// so this count must not take the Tab as well. A stale `seq` is a count
+/// a press already cancelled.
 fn on_tab_focus(
     app: &mut TrackerApp,
     count: iced::advanced::widget::operation::focusable::Count,
@@ -965,7 +968,7 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     .style(with_ring(theme::ghost_btn(), !confirm.on_action))
     .on_press(Message::Pill(Msg::Keep));
     let go_ink = if confirm.verb == DaemonVerb::Stop {
-        TEXT
+        theme::danger_ink(true)
     } else {
         theme::ON_ACCENT
     };
@@ -975,16 +978,11 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
             .font(FONT_SEMIBOLD)
             .color(go_ink),
     )
-    .padding(Padding::from([9, 18]));
-    let go = if confirm.verb == DaemonVerb::Stop {
-        go.style(with_ring(theme::danger_btn(true), confirm.on_action))
-    } else {
-        go.style(ringed(
-            crate::settings_page::primary_btn(true),
-            confirm.on_action,
-            TEXT,
-        ))
-    };
+    .padding(Padding::from([9, 18]))
+    .style(go_style(
+        confirm.verb == DaemonVerb::Stop,
+        confirm.on_action,
+    ));
     let card = container(
         column![
             text(title)
@@ -1021,6 +1019,19 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     .on_press(Message::Pill(Msg::Keep));
     let card = container(opaque(card)).padding(28).center(Fill);
     Some(stack![scrim, card].width(Fill).height(Fill).into())
+}
+
+/// Stop and Restart share this. Stop is the danger fill. Restart is the
+/// accent fill. Both rings are [`TEXT`], because an accent ring on the
+/// accent fill does not show.
+fn go_style(stop: bool, ring: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme_, status| {
+        if stop {
+            ringed(theme::danger_btn(true), ring, TEXT)(theme_, status)
+        } else {
+            ringed(crate::settings_page::primary_btn(true), ring, TEXT)(theme_, status)
+        }
+    }
 }
 
 /// `style` with a 2 px ACCENT ring when the button has the keyboard.

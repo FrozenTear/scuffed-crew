@@ -318,6 +318,12 @@ pub fn stat_box(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Ink on a [`chip`] fill: dark on the accent chip, body text when the
+/// chip cannot be pressed.
+pub fn chip_ink(on: bool) -> Color {
+    if on { ON_ACCENT } else { TEXT }
+}
+
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, _status| {
         if selected {
@@ -488,10 +494,17 @@ pub fn quiet_btn(radius: f32) -> impl Fn(&Theme, button::Status) -> button::Styl
     }
 }
 
+/// Ink on a [`danger_btn`]. Armed text sits on the danger fill, so it
+/// uses [`ON_ACCENT`] (about 6:1). A quiet danger button keeps [`DANGER`]
+/// on the surface.
+pub fn danger_ink(armed: bool) -> Color {
+    if armed { ON_ACCENT } else { DANGER }
+}
+
 pub fn danger_btn(armed: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, _status| button::Style {
         background: Some(Background::Color(if armed { DANGER } else { SURFACE })),
-        text_color: if armed { TEXT } else { DANGER },
+        text_color: danger_ink(armed),
         border: Border {
             color: DANGER,
             width: 1.0,
@@ -658,6 +671,22 @@ mod tests {
         assert!(contrast(primary.text_color, ACCENT) >= 4.5);
         let disabled = crate::settings_page::primary_btn(false)(&iced_theme(), active);
         assert_eq!(disabled.text_color, Color { a: 0.45, ..TEXT });
+        assert_eq!(crate::settings_page::primary_ink(true), ON_ACCENT);
+        assert_eq!(
+            crate::settings_page::primary_ink(false),
+            Color { a: 0.45, ..TEXT }
+        );
+        assert_eq!(chip_ink(true), ON_ACCENT);
+        assert_eq!(chip_ink(false), TEXT);
+        let armed = danger_btn(true)(&iced_theme(), active);
+        assert_eq!(armed.text_color, ON_ACCENT);
+        assert_eq!(danger_ink(true), ON_ACCENT);
+        let danger_ratio = contrast(armed.text_color, DANGER);
+        assert!(
+            danger_ratio >= 4.5,
+            "armed danger ink is {danger_ratio:.3}:1"
+        );
+        assert_eq!(danger_btn(false)(&iced_theme(), active).text_color, DANGER);
         let hover = crate::settings_page::primary_btn(true)(&iced_theme(), button::Status::Hovered);
         let Some(Background::Color(fill)) = hover.background else {
             panic!("primary hover has a fill");

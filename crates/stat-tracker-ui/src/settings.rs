@@ -1696,7 +1696,7 @@ pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                         text("Yes, delete everything")
                             .size(SIZE_META)
                             .font(FONT_SEMIBOLD)
-                            .color(TEXT),
+                            .color(theme::danger_ink(true)),
                     )
                     .padding(Padding::from([8, 16]))
                     .style(theme::danger_btn(true))

@@ -90,33 +90,70 @@ pub struct SystemInfo {
 }
 
 /// A damaged game list is not in `daemon.log`. The report says so in
-/// `log.txt` so "Report a problem" carries the parse error.
-fn with_snapshot_note(log_dir: &std::path::Path, log_text: String) -> String {
-    match crate::storage::read_snapshot(log_dir) {
-        Err(crate::storage::SnapshotReadError::Unreadable(message)) => {
-            format!("{message}\n{log_text}")
-        }
-        _ => log_text,
+/// `log.txt` so "Report a problem" carries the parse error. The note is
+/// scrubbed, and it follows the host line when that line is already first
+/// (`SystemInfo.host` stays line 1).
+fn with_snapshot_note(ctx: &ScrubContext, log_dir: &std::path::Path, log_text: String) -> String {
+    let Err(crate::storage::SnapshotReadError::Unreadable(message)) =
+        crate::storage::read_snapshot(log_dir)
+    else {
+        return log_text;
+    };
+    let note = scrub::scrub_text(ctx, &message.replace(['\n', '\r', '\0'], " "));
+    if let Some((first, tail)) = log_text.split_once('\n')
+        && first.starts_with("host ")
+    {
+        format!("{first}\n{note}\n{tail}")
+    } else {
+        format!("{note}\n{log_text}")
     }
 }
 
 #[cfg(test)]
 mod snapshot_note_tests {
     use super::with_snapshot_note;
+    use crate::report::scrub::ScrubContext;
+
+    fn scrub() -> ScrubContext {
+        ScrubContext {
+            sync_token: None,
+            server_url: None,
+            home_dir: None,
+            account_name: None,
+            hostname: None,
+            player_name: None,
+            names: Vec::new(),
+        }
+    }
 
     #[test]
     fn an_unreadable_game_list_is_named_in_the_report_log() {
         let broken = tempfile::tempdir().unwrap();
         std::fs::write(broken.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
-        let text = with_snapshot_note(broken.path(), "log\n".into());
+        let text = with_snapshot_note(&scrub(), broken.path(), "log\n".into());
         assert!(
             text.starts_with("could not parse live_snapshot.json"),
             "{text}"
         );
         assert!(text.ends_with("log\n"), "{text}");
 
+        let named = tempfile::tempdir().unwrap();
+        std::fs::write(
+            named.path().join("live_snapshot.json"),
+            br#"{"matches":"Player#1234"}"#,
+        )
+        .unwrap();
+        let text = with_snapshot_note(&scrub(), named.path(), "host desktop=KDE\nlog\n".into());
+        assert!(text.starts_with("host desktop=KDE\n"), "{text}");
+        assert!(text.contains("[battletag]"), "{text}");
+        assert!(!text.contains("Player#1234"), "{text}");
+        assert!(text.ends_with("log\n"), "{text}");
+
         let missing = tempfile::tempdir().unwrap();
-        assert_eq!(with_snapshot_note(missing.path(), "log\n".into()), "log\n");
+        assert_eq!(
+            with_snapshot_note(&scrub(), missing.path(), "log\n".into()),
+            "log\n"
+        );
     }
 }
 
@@ -381,7 +418,12 @@ pub fn build_log_report(input: &LogReportInput) -> Result<ReportZip, ReportError
         scrub::scrub_log(&input.scrub, &input.window, &raw_log)
     };
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
-    let log_text = with_snapshot_note(&input.log_dir, log_text);
+    // A Performance report carries the performance log and nothing else.
+    let log_text = if input.category == LogOnlyCategory::Performance {
+        log_text
+    } else {
+        with_snapshot_note(&input.scrub, &input.log_dir, log_text)
+    };
     let reason_text = scrub_reason_text(&input.scrub, &input.text);
 
     let files = vec![ReportFile {
@@ -650,7 +692,7 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
         scrub::read_daemon_logs_since(&input.log_dir, input.window.start(), input.window.end());
     let log_text = scrub::scrub_log(&input.scrub, &input.window, &raw_log);
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
-    let log_text = with_snapshot_note(&input.log_dir, log_text);
+    let log_text = with_snapshot_note(&input.scrub, &input.log_dir, log_text);
     let reason_text = scrub_reason_text(&input.scrub, &input.text);
 
     let mut images = Vec::new();

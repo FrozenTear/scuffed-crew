@@ -485,9 +485,7 @@ pub(crate) async fn run_loop(
                 .await
                 {
                     tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: another window is focused");
-                    if let Some(dump) = pregame_dump.as_mut() {
-                        dump.note_focus_pause(Instant::now());
-                    }
+                    daemon::pregame_dump::PregameDump::note_focus_pause_of(pregame_dump.as_mut(), Instant::now());
                     continue;
                 }
                 if unfocused_pregame
@@ -564,6 +562,7 @@ pub(crate) async fn run_loop(
                                 daemon::focus::GateDecision::Pause,
                                 &mut st,
                             );
+                            daemon::pregame_dump::PregameDump::note_focus_pause_of(pregame_dump.as_mut(), Instant::now());
                             tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: fallback frame while another window is focused");
                             continue;
                         }

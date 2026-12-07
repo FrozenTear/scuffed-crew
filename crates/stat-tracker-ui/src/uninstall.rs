@@ -1280,7 +1280,7 @@ fn confirm_card<'a>(
         text(if busy { "Uninstalling..." } else { "Uninstall" })
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(TEXT),
+            .color(theme::danger_ink(true)),
     )
     .padding(Padding::from([8, 16]))
     .style(theme::danger_btn(true));
