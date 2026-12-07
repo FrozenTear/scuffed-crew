@@ -373,6 +373,39 @@ impl BansPicksFeed {
         !self.done && self.frames.any()
     }
 
+    /// Frames are held that a game starting now would still take
+    /// ([`frames_fit`]).
+    pub(crate) fn holds_frames(&self) -> bool {
+        self.has_frames() && self.fits(Utc::now())
+    }
+
+    /// The feed's pack loader, for a load off the poll loop.
+    pub(crate) fn loader(&self) -> Loader {
+        Arc::clone(&self.loader)
+    }
+
+    /// The reader in use (tests of a newer pack).
+    #[cfg(test)]
+    pub(crate) fn engine(&self) -> Option<Arc<dyn Engine>> {
+        self.engine.clone()
+    }
+
+    /// Take a newer pack's reader ([`super::pack_reload`]): held frames
+    /// stay and are read with it.
+    pub(crate) fn set_engine(&mut self, engine: Arc<dyn Engine>) {
+        self.engine = Some(engine);
+    }
+
+    /// Show a pack that did not load in the app's Tracker health, the way a
+    /// read with no pack does.
+    pub(crate) fn publish_load_failure(&self, failure: &LoadFailure) {
+        let notice = match failure {
+            LoadFailure::NotInstalled => missing_notice(self.linked),
+            LoadFailure::Failed(error) => load_notice(error),
+        };
+        stat_tracker::ocr_status::publish_bans_picks_notice(&self.data_dir, &notice);
+    }
+
     /// Show "Bans and picks were not read: `why`." in the app's Tracker
     /// health, for a game that is recorded without them.
     pub(crate) fn publish_not_read(&self, why: &str) {

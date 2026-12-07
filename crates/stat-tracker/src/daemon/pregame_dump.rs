@@ -1266,6 +1266,29 @@ impl PregameDump {
         self.tracker.in_pregame(now)
     }
 
+    /// A reader holds frames a game starting now would still take: the
+    /// bans and picks screens, or the queue title screens.
+    pub(crate) fn holds_reader_frames(&self) -> bool {
+        self.bans
+            .as_ref()
+            .is_some_and(super::bans_picks::BansPicksFeed::holds_frames)
+            || self
+                .queue
+                .as_ref()
+                .is_some_and(super::queue_title::QueueTitleFeed::holds_frames)
+    }
+
+    /// The bans and picks feed, `None` with the reader off.
+    pub(crate) fn bans_feed(&self) -> Option<&super::bans_picks::BansPicksFeed> {
+        self.bans.as_ref()
+    }
+
+    /// The bans and picks feed, for a newer pack
+    /// ([`super::pack_reload`]).
+    pub(crate) fn bans_feed_mut(&mut self) -> Option<&mut super::bans_picks::BansPicksFeed> {
+        self.bans.as_mut()
+    }
+
     /// The focus gate skipped a poll tick at `now`, for the summary.
     pub(crate) fn note_focus_pause(&mut self, now: Instant) {
         let in_pregame = self.in_pregame(now);
