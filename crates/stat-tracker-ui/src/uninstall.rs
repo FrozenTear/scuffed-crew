@@ -1,31 +1,28 @@
 //! Uninstall the tracker from this computer.
 //!
-//! The path list is `crates/stat-tracker/dist/install-paths.sh`. The installer
-//! writes a manifest of the files it installed. This module removes exactly
-//! those entries, and only when each one resolves under the home folder or
-//! the install folder. An older install with no manifest falls back to that
-//! list and shows the files that are still there.
-//!
-//! A system package is whoever owns the running program. The folder is not
-//! consulted. An AppImage is removed like any other copy, including the
-//! AppImage file. The dialog shows `sudo pacman -R <pkg>` or
-//! `sudo apt remove <pkg>` when a package owns the program.
+//! Removes manifest entries under the home folder or the install folder,
+//! plus the load-check stage and the hidden previous binaries. A package
+//! owned copy is left for its package command. No manifest uses the path list.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use iced::widget::{button, checkbox, column, container, opaque, row, scrollable, text};
+use iced::widget::{button, checkbox, column, container, opaque, row, text};
 use iced::{Alignment, Element, Fill, Length, Padding};
 
 use crate::app::Message;
+use crate::scroll_gutter::{guttered_area, wrap_text};
 use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_FEATURED,
     SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 
 pub(crate) use crate::uninstall_names::is_tracker_data_name;
+
+#[path = "uninstall_leftovers.rs"]
+mod leftovers;
 
 /// Shell source of the install path list. Parsed, not executed.
 pub const INSTALL_PATHS_SH: &str = include_str!("../../stat-tracker/dist/install-paths.sh");
@@ -723,6 +720,10 @@ fn apply_with_tracker_check(
     if !skipped.is_empty() {
         return Err(partial_message(&removed, &skipped));
     }
+    if let Err(still) = leftovers::remove_updater_leftovers(&req.home, &req.prefix) {
+        left.push(still);
+        return Err(partial_message(&removed, &left));
+    }
     if let Some(lib_dir) = lib_dir(&req.home, &req.prefix) {
         rmdir_empty_tree(&lib_dir);
     }
@@ -1256,7 +1257,7 @@ fn confirm_card<'a>(
             .style(checkbox_style),
     );
     body = body.push(
-        text(format!(
+        wrap_text(format!(
             "{}\nSaved games, debug images, and logs.\n{}\nSettings, including the sync token.",
             data_dir.display(),
             config.display()
@@ -1289,7 +1290,7 @@ fn confirm_card<'a>(
 
     body = body.push(row![cancel, confirm].spacing(8).align_y(Alignment::Center));
 
-    dialog_shell(scrollable(body).height(Fill).width(Fill).into())
+    dialog_shell(guttered_area(body, Fill))
 }
 
 fn manual_card<'a>(
@@ -1309,7 +1310,7 @@ fn manual_card<'a>(
 
     for path in paths {
         body = body.push(
-            text(path.display().to_string())
+            wrap_text(path.display().to_string())
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -1318,7 +1319,7 @@ fn manual_card<'a>(
 
     if let Some(command) = command {
         body = body.push(
-            text(command)
+            wrap_text(command)
                 .size(SIZE_BODY)
                 .font(FONT_SEMIBOLD)
                 .color(theme::ACCENT),
@@ -1336,7 +1337,7 @@ fn manual_card<'a>(
             text("Close")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))
@@ -1346,13 +1347,7 @@ fn manual_card<'a>(
 }
 
 fn group_block(group: &PreviewGroup) -> Element<'static, Message> {
-    let heading = group.heading;
-    let note = group.note;
-    let paths: Vec<String> = group
-        .paths
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
+    let (heading, note, paths) = (group.heading, group.note, &group.paths);
     let mut col = column![text(heading).size(SIZE_TITLE).font(FONT_BOLD).color(TEXT)]
         .spacing(4)
         .width(Fill);
@@ -1360,7 +1355,12 @@ fn group_block(group: &PreviewGroup) -> Element<'static, Message> {
         col = col.push(text(note).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_3));
     }
     for path in paths {
-        col = col.push(text(path).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_2));
+        col = col.push(
+            wrap_text(path.display().to_string())
+                .size(SIZE_LABEL)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+        );
     }
     col.into()
 }

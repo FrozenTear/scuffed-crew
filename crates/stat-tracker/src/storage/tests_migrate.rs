@@ -56,6 +56,7 @@ async fn pack_key_migration_rewrites_heroes_once_and_skips_unchanged_uploads() {
             last_capture_at: SurrealDatetime::from(Utc::now()),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         })
         .await
         .unwrap();
@@ -69,6 +70,7 @@ async fn pack_key_migration_rewrites_heroes_once_and_skips_unchanged_uploads() {
             last_capture_at: SurrealDatetime::from(Utc::now()),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         })
         .await
         .unwrap();

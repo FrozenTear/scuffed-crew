@@ -19,10 +19,25 @@ pub struct GameProcessGate {
     /// Lowercased, comm-truncated process names to look for. Empty = gate disabled.
     targets: Vec<String>,
     cached: Option<(Instant, bool)>,
+    /// The desktop app logs the on-change line at debug. The daemon logs it
+    /// at info. A fresh gate has no cache, so the line would fire on every
+    /// call if the caller built a new gate each time.
+    log_debug: bool,
 }
 
 impl GameProcessGate {
     pub fn new(names: &[String]) -> Self {
+        Self::build(names, false)
+    }
+
+    /// GUI gate. Same cache and the same on-change words as [`new`], logged
+    /// at debug so a default info filter (the desktop app's) stays quiet.
+    /// The daemon keeps [`new`], which logs that line at info.
+    pub fn for_gui(names: &[String]) -> Self {
+        Self::build(names, true)
+    }
+
+    fn build(names: &[String], log_debug: bool) -> Self {
         let targets = names
             .iter()
             .map(|n| n.to_lowercase().chars().take(COMM_LEN).collect())
@@ -30,11 +45,19 @@ impl GameProcessGate {
         Self {
             targets,
             cached: None,
+            log_debug,
         }
     }
 
     pub fn is_enabled(&self) -> bool {
         !self.targets.is_empty()
+    }
+
+    /// The scan this gate is holding: when it ran, and whether the process
+    /// was running. `None` before the first scan. A later check served from
+    /// the cache returns the same value.
+    pub fn cached_scan(&self) -> Option<(Instant, bool)> {
+        self.cached
     }
 
     /// Whether the game process is currently running. Always true when the gate
@@ -52,17 +75,28 @@ impl GameProcessGate {
         let running = scan_proc(&self.targets);
         let prev = self.cached.map(|(_, r)| r);
         if prev != Some(running) {
-            if running {
-                tracing::info!("game process detected: captures active");
-            } else {
-                tracing::info!(
-                    looking_for = ?self.targets,
-                    "game process not found: captures paused until it starts"
-                );
-            }
+            self.log_transition(running);
         }
         self.cached = Some((Instant::now(), running));
         running
+    }
+
+    fn log_transition(&self, running: bool) {
+        if self.log_debug && running {
+            tracing::debug!("game process detected: captures active");
+        } else if self.log_debug {
+            tracing::debug!(
+                looking_for = ?self.targets,
+                "game process not found: captures paused until it starts"
+            );
+        } else if running {
+            tracing::info!("game process detected: captures active");
+        } else {
+            tracing::info!(
+                looking_for = ?self.targets,
+                "game process not found: captures paused until it starts"
+            );
+        }
     }
 }
 
@@ -127,5 +161,75 @@ mod tests {
         assert!(comm_matches("Overwatch.exe", &gate.targets));
         assert!(comm_matches("overwatch.exe", &gate.targets));
         assert!(!comm_matches("OverwatchLaunch", &gate.targets));
+    }
+
+    /// A second check inside the cache window must not scan again and must
+    /// not log again. The daemon gate logs the change at info. The GUI gate
+    /// logs the same change at debug.
+    #[test]
+    fn repeated_checks_keep_the_cache_and_log_once() {
+        let names = ["no-such-process-zzz.exe".to_string()];
+        let log = capture_log(|| {
+            let mut daemon = GameProcessGate::new(&names);
+            assert!(!daemon.is_running());
+            let cached = daemon.cached;
+            assert!(cached.is_some());
+            assert!(!daemon.is_running());
+            assert_eq!(daemon.cached, cached, "daemon gate reused its cache");
+
+            let mut gui = GameProcessGate::for_gui(&names);
+            assert!(!gui.is_running());
+            let cached = gui.cached;
+            assert!(cached.is_some());
+            assert!(!gui.is_running());
+            assert_eq!(gui.cached, cached, "gui gate reused its cache");
+        });
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("game process"))
+            .collect();
+        assert_eq!(lines.len(), 2, "each gate logs the change once: {log}");
+        assert_eq!(
+            lines.iter().filter(|line| line.contains("INFO")).count(),
+            1,
+            "daemon line stays at info: {log}"
+        );
+        assert_eq!(
+            lines.iter().filter(|line| line.contains("DEBUG")).count(),
+            1,
+            "gui line is debug: {log}"
+        );
+    }
+
+    fn capture_log(f: impl FnOnce()) -> String {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || {
+                struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+                impl std::io::Write for Buf {
+                    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                        self.0.lock().unwrap().extend_from_slice(data);
+                        Ok(data.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+                Buf(writer.clone())
+            })
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        // A second dispatcher stays alive so a callsite is not frozen off by
+        // a thread that logged with no subscriber. See `Logged::during`.
+        static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        KEEP_TWO
+            .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            f();
+        });
+        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
     }
 }

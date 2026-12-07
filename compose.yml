@@ -37,14 +37,18 @@ services:
     networks:
       - internal
     # Minimal image: no curl or shell. `is-ready` asks the running server, so
-    # this checks the database and not only the binary. The surreal CLI waits
-    # about 5s on exit after it has answered (measured on 3.0.5, with `version`
-    # too; the exit wait is not re-measured on 3.2.3, where `is-ready` still
-    # exists). An older 5s timeout therefore failed every check and the
-    # container sat at "unhealthy" while the database was fine. That is also why
-    # `is-ready` once looked unreliable. Keep the timeout well above 5s.
+    # this checks the database and not only the binary. On SurrealDB 3.2.3,
+    # is-ready over http fails every check with
+    # "ERROR surrealdb_server::cli: Method not allowed". The same command
+    # with a ws:// endpoint returns OK (read-only check on the live server,
+    # 2026-12-07). The surreal CLI waits about 5s on exit after it has
+    # answered (measured on 3.0.5, with `version` too; the exit wait is not
+    # re-measured on 3.2.3, where `is-ready` still exists). An older 5s
+    # timeout therefore failed every check and the container sat at
+    # "unhealthy" while the database was fine. That is also why `is-ready`
+    # once looked unreliable. Keep the timeout well above 5s.
     healthcheck:
-      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "ws://127.0.0.1:8000"]
       interval: 30s
       timeout: 20s
       retries: 3
