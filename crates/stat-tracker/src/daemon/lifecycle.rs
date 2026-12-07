@@ -503,6 +503,11 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             reload_names_after_install(&names_on_install, installed);
             daemon::pack_reload::LIVE_PACKS.mark_installed(installed.name);
         });
+        // Once settled, the keeper checks for newer packs about hourly,
+        // never while a game is in progress.
+        keeper.check_for_updates(stat_tracker::packs::Recheck::hourly(|| {
+            daemon::pack_reload::LIVE_PACKS.game_on()
+        }));
         extra_packs = Some(keeper);
     }
 
@@ -587,7 +592,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             let mut sigterm =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             // The job's `run` returns only when every pack is settled, which
-            // can be hours: the wait is on its first try, not on the task.
+            // can be hours, and with its check for newer packs never: the
+            // wait is on its first try, not on the task.
             let first = extras.first_try_done();
             tokio::spawn(extras.run());
             let stopped = stopped_while_waiting(

@@ -190,6 +190,7 @@ fn no_swap_while_a_game_is_in_progress_it_waits_until_the_game_ends() {
 
     // a game is on: nothing is loaded, the mark waits
     step(&live, &env(dir), false, &mut dump, &mut rank);
+    assert!(live.game_on(), "the keeper's check waits too");
     assert!(matches!(*live.stage.lock().unwrap(), Stage::Idle));
     assert_eq!(live.changed.load(Ordering::SeqCst), RANK);
     assert_eq!(rank_of(&rank), 1);
@@ -206,6 +207,7 @@ fn no_swap_while_a_game_is_in_progress_it_waits_until_the_game_ends() {
     // the game ended: the first tick between games takes it
     step(&live, &env(dir), true, &mut dump, &mut rank);
     assert_eq!(rank_of(&rank), 2);
+    assert!(!live.game_on());
 }
 
 #[test]

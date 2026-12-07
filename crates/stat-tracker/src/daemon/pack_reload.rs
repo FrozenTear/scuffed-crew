@@ -64,6 +64,9 @@ pub(crate) static LIVE_PACKS: LivePacks = LivePacks::new();
 pub(crate) struct LivePacks {
     /// Groups installed since the last load started.
     changed: AtomicU8,
+    /// Not between games at the last command tick: the keeper's check for
+    /// newer packs waits ([`stat_tracker::packs::Recheck`]).
+    game_on: AtomicBool,
     /// Config `rank_reader`, for a rank or queue title feed made after
     /// start because its pack came later.
     rank_reader: AtomicBool,
@@ -138,6 +141,7 @@ impl LivePacks {
     pub(crate) const fn new() -> Self {
         Self {
             changed: AtomicU8::new(0),
+            game_on: AtomicBool::new(false),
             rank_reader: AtomicBool::new(false),
             portraits: RwLock::new(None),
             stage: Mutex::new(Stage::Idle),
@@ -153,6 +157,12 @@ impl LivePacks {
         if group != 0 {
             self.changed.fetch_or(group, Ordering::SeqCst);
         }
+    }
+
+    /// A game is in progress (or a reader holds its screens), as the last
+    /// command tick saw it: the keeper holds a check for newer packs.
+    pub(crate) fn game_on(&self) -> bool {
+        self.game_on.load(Ordering::Relaxed)
     }
 
     /// Config `rank_reader`, set once at start.
@@ -243,6 +253,7 @@ fn step(
     pregame_dump: &mut Option<PregameDump>,
     rank_feed: &mut Option<RankFeed>,
 ) {
+    live.game_on.store(!idle, Ordering::Relaxed);
     let mut stage = live.stage.lock().unwrap_or_else(|e| e.into_inner());
     if matches!(&*stage, Stage::Loading(load) if load.is_finished())
         && let Stage::Loading(load) = std::mem::replace(&mut *stage, Stage::Idle)
