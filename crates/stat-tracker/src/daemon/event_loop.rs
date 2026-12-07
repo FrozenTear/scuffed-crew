@@ -582,7 +582,7 @@ pub(crate) async fn run_loop(
                             seen_stream,
                         ) {
                             log_reused_frame_skip();
-                            rank_fast.retry_after_skip(&st, &mut poll_timer, ticked, poll_interval);
+                            rank_fast.retry_after_skip(&st, &mut poll_timer, &mut post_regular_tick, ticked, poll_interval);
                             continue;
                         }
                         // Recorded only once this frame is read: a poll that
@@ -1008,7 +1008,7 @@ pub(crate) async fn run_loop(
                             poll_interval,
                             || poll_divisor(&st, Instant::now(), capture::shot_route(), poll_interval) == 1,
                         );
-                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), signal.map(|(_, source)| source), ticked, poll_interval, sooner);
+                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (signal.map(|(_, source)| source), captured.stream.is_some())), ticked, poll_interval, sooner);
                         if let Some(next) = sooner {
                             poll_timer.reset_after(next);
                             post_regular_tick = Some(ticked + poll_interval);

@@ -15,25 +15,41 @@
 //! The accolade screen (the poll's `OutcomeSource::ResultWord`) comes
 //! first, and the rank screen follows it mostly 2 to 16 s after its last saved
 //! frame (14 games of 5 and 6 Dec 2026 that kept a rank screen frame: 2, 3,
-//! 3, 3, 5, 5, 6, 6, 7, 8, 12, 12, 16 and 45 s). So once a tick read the
-//! accolade screen and a later tick did not, ticks come about every
-//! [`RANK_FAST_POLL`] until [`RANK_FAST_AFTER`] after the last accolade
-//! read. The accolade screen itself, which lasts up to about 19 s, keeps
-//! the regular pace. The settle rule, the stability wait and the held reads
-//! are untouched: two agreeing reads are still needed, and a single read
-//! still settles nothing.
+//! 3, 3, 5, 5, 6, 6, 7, 8, 12, 12, 16 and 45 s; of the 130 games of Scuffed
+//! Vision's sidecars with no sampling hole over 3.5 s, 126 are within 12 s,
+//! median 4 s). So once a tick read the accolade screen and a later tick
+//! did not, ticks come about every [`RANK_FAST_POLL`] until
+//! [`RANK_FAST_AFTER`] after the last accolade read, which is a little
+//! earlier than the last saved accolade frame those figures count from. The
+//! accolade screen itself, which lasts up to about 19 s, keeps the regular
+//! pace. The settle rule, the stability wait and the held reads are
+//! untouched: two agreeing reads are still needed, and a single read still
+//! settles nothing. The miss count that ends a rank screen is also a wall
+//! time here ([`super::rank::RANK_SETTLE_GAP`]), so a gap inside one screen
+//! costs the same at either pace.
 //!
 //! The window:
 //! - opens only after an accolade read, and a game that never reads one
 //!   (a skipped accolade screen) gets none;
 //! - closes [`RANK_FAST_AFTER`] after the last accolade read, or sooner
-//!   when a rank screen the feed held has settled;
-//! - speeds up only a route that polls every tick and takes a grab for a
-//!   few milliseconds: the screencast, wayshot and X11. A per-grab
-//!   screenshot route (KDE direct, the portal) keeps its pace, each grab
-//!   there being a compositor render;
+//!   when the store took a rank (a screen that settled with no rank
+//!   stored, or none yet, keeps the window);
+//! - speeds up only a route that polls every tick: the screencast, wayshot
+//!   and X11, and only for a tick whose frame came from that route. A
+//!   per-grab screenshot route (KDE direct, the portal) keeps its pace, each
+//!   grab there being a compositor render, and so does a screencast that
+//!   fell back to a screenshot for the tick. A stream that pauses between
+//!   grabs (niri, KWin 6.1+) may wait up to about a second for the frame a
+//!   resume brings, so a tick there can run longer than [`RANK_FAST_POLL`],
+//!   and the next one then comes after [`RANK_FAST_FLOOR`] at the least;
 //! - is never slower than the regular tick, so a configured poll interval
-//!   of [`RANK_FAST_POLL`] or less changes nothing.
+//!   of [`RANK_FAST_POLL`] or less changes nothing;
+//! - sees only ticks whose analysis ran: a failed one neither opens, moves
+//!   nor closes it, and keeps the regular tick.
+//!
+//! It opens after every accolade read, Quick Play and Arcade too, as the
+//! daemon does not know the mode then (the queue title read comes later):
+//! those games get about 16 extra grabs that read no rank screen.
 //!
 //! Nothing here reads, keeps or writes a frame, and the state is two small
 //! fields, so memory stays flat. The ticks are ordinary polls: a Tab press,
@@ -62,21 +78,21 @@ pub(crate) struct RankFastPoll {
     /// The newest tick that read the accolade screen, while its window may
     /// still be open.
     last_accolade: Option<Instant>,
-    /// The feed held a rank screen on the newest tick that ran.
-    held: bool,
+    /// [`RankFeed::stored_count`] on the newest tick that ran.
+    stored: u32,
 }
 
 impl RankFastPoll {
     /// One analyzed poll tick at `now`. `accolade` is whether it read the
-    /// accolade screen, `holds_screen` whether the feed holds a rank
-    /// screen. Returns whether the window is open after this tick.
-    pub(crate) fn step(&mut self, now: Instant, accolade: bool, holds_screen: bool) -> bool {
-        let settled = std::mem::replace(&mut self.held, holds_screen) && !holds_screen;
+    /// accolade screen, `stored` the feed's [`RankFeed::stored_count`]
+    /// after the tick. Returns whether the window is open after this tick.
+    pub(crate) fn step(&mut self, now: Instant, accolade: bool, stored: u32) -> bool {
+        let took_rank = std::mem::replace(&mut self.stored, stored) != stored;
         if accolade {
             self.last_accolade = Some(now);
             return false;
         }
-        if settled {
+        if took_rank {
             self.last_accolade = None;
         }
         match self.last_accolade {
@@ -89,15 +105,16 @@ impl RankFastPoll {
     }
 
     /// The next tick of a poll loop that just ran a tick, given what the
-    /// post-game saves ask for (`other`): the sooner of the two. `source`
-    /// is the tick's outcome source, `ticked` when the tick started,
-    /// `regular` the poll interval. With no `feed` (rank reader off) the
-    /// window is dropped and `other` stays.
+    /// post-game saves ask for (`other`): the sooner of the two. `seen` is
+    /// the tick's outcome source and whether its frame came from the stream,
+    /// or `None` for a tick whose analysis failed (it changes nothing here).
+    /// `ticked` is when the tick started, `regular` the poll interval. With
+    /// no `feed` (rank reader off) the window is dropped and `other` stays.
     pub(crate) fn sooner(
         &mut self,
         st: &SessionState,
         feed: Option<&RankFeed>,
-        source: Option<detect::match_end::OutcomeSource>,
+        seen: Option<(Option<detect::match_end::OutcomeSource>, bool)>,
         ticked: tokio::time::Instant,
         regular: Duration,
         other: Option<Duration>,
@@ -106,10 +123,13 @@ impl RankFastPoll {
             *self = Self::default();
             return other;
         };
+        let Some((source, from_stream)) = seen else {
+            return other;
+        };
         let now = Instant::now();
         let accolade = source == Some(detect::match_end::OutcomeSource::ResultWord);
-        let open = self.step(now, accolade, feed.holds_screen());
-        let fast = (open && paces_fast(st, now, regular))
+        let open = self.step(now, accolade, feed.stored_count());
+        let fast = (open && paces_fast(st, now, regular, from_stream))
             .then(|| fast_tick(ticked.elapsed(), regular))
             .flatten();
         sooner_of(fast, other)
@@ -119,10 +139,14 @@ impl RankFastPoll {
     /// before [`Self::sooner`] runs, so the regular tick would follow. While
     /// the window is open (by the clock, as nothing was read) the next tick
     /// comes at the fast pace instead, and the window's end is not moved.
+    /// Like any tick brought forward, it sets `post_regular` to the regular
+    /// tick it comes before ([`tick_brought_forward_too_soon`]). A reused
+    /// frame is a stream frame.
     pub(crate) fn retry_after_skip(
         &self,
         st: &SessionState,
         timer: &mut tokio::time::Interval,
+        post_regular: &mut Option<tokio::time::Instant>,
         ticked: tokio::time::Instant,
         regular: Duration,
     ) {
@@ -130,20 +154,44 @@ impl RankFastPoll {
         if self
             .last_accolade
             .is_some_and(|at| now < at + RANK_FAST_AFTER)
-            && paces_fast(st, now, regular)
+            && paces_fast(st, now, regular, true)
             && let Some(next) = fast_tick(ticked.elapsed(), regular)
         {
             timer.reset_after(next);
+            *post_regular = Some(ticked + regular);
         }
     }
 }
 
 /// Whether the route can poll at the fast pace now: it polls every tick
 /// (not slowed mid-match, not floored out of a match as a per-grab
-/// screenshot route is) and is not one of those per-grab routes.
-fn paces_fast(st: &SessionState, now: Instant, regular: Duration) -> bool {
-    let route = capture::shot_route();
-    !route.polls_less_out_of_a_match() && poll_divisor(st, now, route, regular) == 1
+/// screenshot route is), is not one of those per-grab routes, and the
+/// tick's frame was not a screenshot taken instead of the stream's.
+fn paces_fast(st: &SessionState, now: Instant, regular: Duration, from_stream: bool) -> bool {
+    paces_fast_on(
+        capture::shot_route(),
+        capture::stream_route_active(),
+        from_stream,
+        st,
+        now,
+        regular,
+    )
+}
+
+/// [`paces_fast`] for a given `route`, with `stream_route` whether the
+/// process captures through the stream, and `from_stream` whether this
+/// tick's frame came from it.
+pub(crate) fn paces_fast_on(
+    route: capture::ShotRoute,
+    stream_route: bool,
+    from_stream: bool,
+    st: &SessionState,
+    now: Instant,
+    regular: Duration,
+) -> bool {
+    !route.polls_less_out_of_a_match()
+        && (from_stream || !stream_route)
+        && poll_divisor(st, now, route, regular) == 1
 }
 
 /// How soon the next tick should come in an open window, `since_tick` after

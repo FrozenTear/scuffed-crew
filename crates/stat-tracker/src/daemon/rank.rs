@@ -24,7 +24,9 @@
 //! a screen, not even when the tick ends a held screen because the open
 //! game changed ([`RankFeed::observe_tick`]). Focus-paused ticks read nothing
 //! and reach none of this. The screen is gone after [`RANK_SETTLE_MISSES`]
-//! analyzed ticks in a row miss it, when another game's screen starts or
+//! analyzed ticks in a row miss it and [`RANK_SETTLE_GAP`] has passed since
+//! its newest read (the ticks alone would mean a shorter wait when the poll
+//! is faster, [`super::rank_fast`]), when another game's screen starts or
 //! the open game changes or closes, when the game process stops
 //! ([`close`]), or when the tracker shuts down ([`finish_on_shutdown`]).
 //! Then [`settle`] keeps each field only when the newest read
@@ -46,6 +48,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use image::RgbImage;
@@ -67,6 +70,17 @@ pub(crate) const RANK_HELD_READS: usize = 16;
 /// held reads settle. One miss (a misread word, a header change during a
 /// rank-up) is a break between reads, not the end of the screen.
 pub(crate) const RANK_SETTLE_MISSES: u8 = 2;
+
+/// How long after the newest read of a rank screen the misses may settle
+/// its held reads: the wall time the miss count alone meant at the regular
+/// 1.5 s poll, where the second miss comes 3 s after the last read, less a
+/// margin for the jitter of tick times. A faster poll (the post-accolade
+/// window, [`super::rank_fast`]) gets its second miss after 1 s, which would
+/// settle the reads from before a dark or misread gap of 0.5 to 2 s inside
+/// one screen, and the store keeps the first rank of a game, so the reads
+/// after the gap would be refused. Both must hold: at a poll of 1.25 s or
+/// slower the count is the later one and nothing changes.
+pub(crate) const RANK_SETTLE_GAP: Duration = Duration::from_millis(2_500);
 
 /// On how many ticks in all a settled update the store refused is tried:
 /// the tick it settled on and the ticks after it.
@@ -103,6 +117,19 @@ struct Held {
 }
 
 impl Held {
+    /// The screen has been gone for [`RANK_SETTLE_MISSES`] ticks and
+    /// [`RANK_SETTLE_GAP`]. A clock that went back settles by the count
+    /// alone, as before the gap existed.
+    fn gone(&self, now: DateTime<Utc>) -> bool {
+        if self.missed < RANK_SETTLE_MISSES {
+            return false;
+        }
+        match now.signed_duration_since(self.at).to_std() {
+            Ok(quiet) => quiet >= RANK_SETTLE_GAP,
+            Err(_) => true,
+        }
+    }
+
     fn push(&mut self, read: Option<RankUpdate>) {
         while self.reads.len() >= RANK_HELD_READS {
             self.reads.pop_front();
@@ -125,6 +152,8 @@ pub(crate) struct RankFeed {
     held: Option<Held>,
     /// A settled update the store did not take, and the tries left.
     pub(crate) unsaved: Option<(Settled, u8)>,
+    /// Updates the store has taken since the feed was made.
+    stored: u32,
 }
 
 impl RankFeed {
@@ -170,7 +199,14 @@ impl RankFeed {
             read,
             held: None,
             unsaved: None,
+            stored: 0,
         }
+    }
+
+    /// How many rank updates the store has taken so far: a change between
+    /// two ticks is a rank stored on one of them.
+    pub(crate) fn stored_count(&self) -> u32 {
+        self.stored
     }
 
     /// The read function, for the poll's analysis thread.
@@ -190,9 +226,10 @@ impl RankFeed {
     /// screen. `game` is the game the rank screen belongs to (the open game,
     /// when it was active recently). A read is held for `game`. A tick that
     /// misses the screen is a break between reads; the held reads settle
-    /// ([`settle`]) after [`RANK_SETTLE_MISSES`] such ticks in a row, or
-    /// at once when `game` is `None` or another game. The result is returned
-    /// when it holds any field.
+    /// ([`settle`]) after [`RANK_SETTLE_MISSES`] such ticks in a row that
+    /// span [`RANK_SETTLE_GAP`] since the newest read, or at once when
+    /// `game` is `None` or another game. The result is returned when it
+    /// holds any field.
     pub(crate) fn observe(
         &mut self,
         seen: Option<Option<RankUpdate>>,
@@ -209,7 +246,7 @@ impl RankFeed {
         let Some(read) = seen else {
             if let Some(h) = self.held.as_mut() {
                 h.missed = h.missed.saturating_add(1);
-                if h.missed >= RANK_SETTLE_MISSES {
+                if h.gone(now) {
                     return self.finish();
                 }
             }
@@ -568,6 +605,7 @@ async fn store_rank(feed: &mut RankFeed, store: &impl RankStore, s: Settled, tri
     match store.attach_rank_update(&s.session, &s.rank).await {
         Ok(true) => {
             tracing::info!(target: "scuffed_stat_tracker", session = %s.session, "rank update stored");
+            feed.stored = feed.stored.wrapping_add(1);
             true
         }
         Ok(false) => {
