@@ -1,8 +1,12 @@
 use iced::Color;
+use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::text::Wrapping;
 use iced::widget::{
-    Row, button, column, container, mouse_area, row, space, text, text_input, toggler,
+    Row, button, column, container, mouse_area, row, scrollable, space, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Padding};
+
+use crate::layout::SCROLLBAR_WIDTH;
 
 use crate::aggregate::{HeroAgg, MapAgg, Record};
 use crate::app::{Message, TrackerApp};
@@ -87,7 +91,11 @@ pub fn sidebar(current: Screen) -> Element<'static, Message> {
                 text(screen.label())
                     .size(SIZE_BODY)
                     .font(FONT_SEMIBOLD)
-                    .color(if screen == current { TEXT } else { TEXT_2 }),
+                    .color(if screen == current {
+                        theme::ON_ACCENT
+                    } else {
+                        TEXT_2
+                    }),
             )
             .padding(Padding::from([10, 14]))
             .width(Fill)
@@ -189,7 +197,7 @@ fn segment_chip(
         text(label)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if selected { TEXT } else { TEXT_2 }),
+            .color(if selected { theme::ON_ACCENT } else { TEXT_2 }),
     )
     .padding(Padding::from([5, 12]))
     .style(theme::filter_segment(accent, selected))
@@ -254,13 +262,47 @@ pub fn status_stub<'a>(
     .into()
 }
 
+/// One meta-size line in the toast, including the font's line box
+/// (`SIZE_META` * 1.3, rounded up).
+pub(crate) const TOAST_LINE: f32 = 17.0;
+/// How many lines of toast text stay visible; longer messages scroll
+/// inside the toast so the reserved page inset can stay fixed.
+pub(crate) const TOAST_LINES: f32 = 4.0;
+const TOAST_PAD_Y: f32 = 8.0;
+const TOAST_BORDER: f32 = 1.0;
+/// Tallest the toast bar gets: padding, border, and [`TOAST_LINES`].
+pub(crate) const TOAST_MAX: f32 = TOAST_BORDER * 2.0 + TOAST_PAD_Y * 2.0 + TOAST_LINE * TOAST_LINES;
+
 pub fn toast_bar(msg: &str, action: Option<Message>) -> Element<'static, Message> {
+    // Right padding keeps glyphs out from under the bar: iced draws the
+    // scrollbar over the last SCROLLBAR_WIDTH px of the scrollable.
+    let body = scrollable(
+        container(
+            text(msg.to_string())
+                .size(SIZE_META)
+                .font(FONT_SEMIBOLD)
+                .color(TEXT)
+                .width(Fill)
+                .wrapping(Wrapping::WordOrGlyph),
+        )
+        .padding(Padding {
+            top: 0.0,
+            right: SCROLLBAR_WIDTH,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .width(Fill),
+    )
+    .direction(Direction::Vertical(
+        Scrollbar::new()
+            .width(SCROLLBAR_WIDTH)
+            .scroller_width(SCROLLBAR_WIDTH),
+    ))
+    .width(Fill);
     let mut line = row![
-        text(msg.to_string())
-            .size(SIZE_META)
-            .font(FONT_SEMIBOLD)
-            .color(TEXT)
+        container(body)
             .width(Fill)
+            .max_height(TOAST_LINE * TOAST_LINES)
     ];
     if let Some(action) = action {
         line = line.push(
@@ -268,7 +310,7 @@ pub fn toast_bar(msg: &str, action: Option<Message>) -> Element<'static, Message
                 text("Send this fix to help training")
                     .size(SIZE_META)
                     .font(FONT_SEMIBOLD)
-                    .color(TEXT),
+                    .color(theme::ON_ACCENT),
             )
             .padding(Padding::from([4, 10]))
             .style(theme::chip(true))
@@ -287,11 +329,12 @@ pub fn toast_bar(msg: &str, action: Option<Message>) -> Element<'static, Message
             .style(theme::ghost_btn())
             .on_press(Message::DismissToast),
         )
-        .align_y(Alignment::Center)
+        .align_y(Alignment::Start)
         .spacing(12),
     )
-    .padding(Padding::from([8, 14]))
+    .padding(Padding::from([TOAST_PAD_Y, 14.0]))
     .width(Fill)
+    .max_height(TOAST_MAX)
     .style(|_t| container::Style {
         background: Some(iced::Background::Color(theme::SURFACE)),
         border: iced::Border {
@@ -477,7 +520,10 @@ pub fn season_panel(
     .into()
 }
 
-pub fn maps_panel(maps: &[MapAgg]) -> Element<'static, Message> {
+pub fn maps_panel(maps: &[MapAgg], show_empty: bool) -> Element<'static, Message> {
+    if maps.is_empty() && !show_empty {
+        return column![].into();
+    }
     let mut col = column![label_text("Maps")].spacing(10);
     if maps.is_empty() {
         col = col.push(
@@ -656,7 +702,7 @@ pub fn filter_chip(label: String, selected: bool, msg: Message) -> Element<'stat
         text(label)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if selected { TEXT } else { TEXT_2 }),
+            .color(if selected { theme::ON_ACCENT } else { TEXT_2 }),
     )
     .padding(Padding::from([6, 14]))
     .style(theme::chip(selected))
@@ -923,7 +969,7 @@ pub(crate) fn edit_form<'a>(form: &'a EditForm, _sid: &str) -> Element<'a, Messa
             text("Save corrections")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))
@@ -933,11 +979,31 @@ pub(crate) fn edit_form<'a>(form: &'a EditForm, _sid: &str) -> Element<'a, Messa
     .into()
 }
 
+fn edit_input_id(field: EditField) -> iced::widget::Id {
+    iced::widget::Id::new(match field {
+        EditField::Hero => "edit-hero",
+        EditField::Role => "edit-role",
+        EditField::Map => "edit-map",
+        EditField::Elims => "edit-elims",
+        EditField::Deaths => "edit-deaths",
+        EditField::Assists => "edit-assists",
+        EditField::Damage => "edit-damage",
+        EditField::Healing => "edit-healing",
+        EditField::Mitigation => "edit-mitigation",
+    })
+}
+
 fn field_input<'a>(label: &'static str, value: &'a str, field: EditField) -> Element<'a, Message> {
+    // Enter stays in the field, so the status button does not see it.
+    // EditSubmit carries no text: a character and Enter in one frame must
+    // not put back the value from when this view was built. It does not
+    // save and does not close the form.
     column![
         label_text(label),
         text_input(label, value)
+            .id(edit_input_id(field))
             .on_input(move |v| Message::EditField(field, v))
+            .on_submit(Message::Games(crate::games_table::Msg::EditSubmit))
             .padding(Padding::from([8, 10]))
             .size(SIZE_BODY)
             .style(theme::text_input_style)

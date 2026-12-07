@@ -29,15 +29,20 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         &tonight,
         tonight_compact_columns(content_width),
         app.live_game_session.as_deref(),
+        app.games_list_unreadable(),
     );
-    let heroes_shelf = heroes_shelf(&stats, heroes_columns(content_width));
+    let heroes_shelf = heroes_shelf(
+        &stats,
+        heroes_columns(content_width),
+        app.games_list_unreadable(),
+    );
     let bottom = row![
         widgets::season_panel(
             &stats.record,
             &all_time.record,
             !matches!(app.season, SeasonSel::AllTime),
         ),
-        widgets::maps_panel(&stats.maps),
+        widgets::maps_panel(&stats.maps, !app.games_list_unreadable()),
         widgets::health_panel(
             &app.health_status,
             app.hero_pack_hint(),
@@ -70,6 +75,7 @@ fn tonight_shelf(
     games: &[&Game],
     compact_cols: usize,
     live: Option<&str>,
+    list_unreadable: bool,
 ) -> Element<'static, Message> {
     let in_progress = |g: &Game| game_card_in_progress(&g.session_id, g.outcome, live);
     let cols = compact_cols.max(1);
@@ -77,6 +83,9 @@ fn tonight_shelf(
         .spacing(GRID_GAP)
         .width(Fill);
     if games.is_empty() {
+        if list_unreadable {
+            return column![].into();
+        }
         col = col.push(widgets::empty_surface(TONIGHT_EMPTY));
         return col.into();
     }
@@ -97,7 +106,11 @@ fn tonight_shelf(
     col.into()
 }
 
-fn heroes_shelf(stats: &crate::aggregate::Aggregates, cols: usize) -> Element<'static, Message> {
+fn heroes_shelf(
+    stats: &crate::aggregate::Aggregates,
+    cols: usize,
+    list_unreadable: bool,
+) -> Element<'static, Message> {
     let header = row![
         widgets::label_text("Heroes"),
         space().width(Fill),
@@ -117,6 +130,9 @@ fn heroes_shelf(stats: &crate::aggregate::Aggregates, cols: usize) -> Element<'s
         .on_press(Message::Navigate(Screen::Heroes)),
     ]
     .align_y(Alignment::Center);
+    if stats.heroes.is_empty() && list_unreadable {
+        return column![].into();
+    }
     let mut col = column![header].spacing(GRID_GAP).width(Fill);
     if stats.heroes.is_empty() {
         col = col.push(widgets::empty_surface("No heroes in this window"));

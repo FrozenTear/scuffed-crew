@@ -171,7 +171,6 @@ impl<T: Send + 'static> Operation<T> for RevealRow {
 mod tests {
     use super::*;
     use crate::theme;
-    use iced::Color;
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rectangle {
         Rectangle {
@@ -314,33 +313,13 @@ mod tests {
         assert!(!mark.is_on(t0));
     }
 
-    fn lin(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn luminance(c: Color) -> f32 {
-        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-    }
-
-    fn contrast(a: Color, b: Color) -> f32 {
-        let (hi, lo) = {
-            let (la, lb) = (luminance(a), luminance(b));
-            if la > lb { (la, lb) } else { (lb, la) }
-        };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     #[test]
     fn the_accent_outline_meets_three_to_one_on_the_surface() {
         // The row sits on SURFACE (the Capture and reading card). ACCENT
         // at #8f73ff against SURFACE at #1c1c25 is about 4.88:1.
-        let ratio = contrast(theme::ACCENT, theme::SURFACE);
+        let ratio = theme::contrast(theme::ACCENT, theme::SURFACE);
         assert!(ratio >= 3.0, "accent on surface is {ratio:.3}:1, need 3:1");
-        let on_inner = contrast(theme::ACCENT, theme::SURFACE_2);
+        let on_inner = theme::contrast(theme::ACCENT, theme::SURFACE_2);
         assert!(
             on_inner >= 3.0,
             "accent on surface 2 is {on_inner:.3}:1, need 3:1"

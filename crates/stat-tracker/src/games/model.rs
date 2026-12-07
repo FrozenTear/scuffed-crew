@@ -233,6 +233,28 @@ pub struct Game {
     /// read was weak ([`crate::model::QueueTitle::warning`]). `None` with
     /// the queue title reader off.
     pub queue_title: Option<crate::model::QueueTitle>,
+    /// The rank update screen read after this game
+    /// ([`PersonalMatch::rank_update`]). `None` with the rank reader off, when
+    /// the screen was not read, and on games recorded before it existed.
+    #[serde(default)]
+    pub rank_update: Option<crate::model::RankUpdate>,
+    /// Where this game's rank belongs: the queue and role the upload sends
+    /// as `rank.queue` and `rank.role` (`sync::rank_slot`), derived from
+    /// the stored title, team size and rank screen read, never stored.
+    /// `None` when the upload sends no `rank` object (no Competitive
+    /// evidence, a title naming a mode that is not Competitive, or the
+    /// readers off). Group or compare ranks only within one slot
+    /// ([`crate::rank_queue::RankSlot::same_slot`], [`super::rank_slots::latest_rank_per_slot`]),
+    /// so a 6v6 role queue rank never mixes with a 5v5 role queue or open
+    /// queue rank.
+    #[serde(default)]
+    pub rank_slot: Option<crate::rank_queue::RankSlot>,
+    /// Players per team on the game's board, 5 or 6, as the upload's queue
+    /// rule reads it (`PersonalMatch::team_size`). `None` when no Tab board
+    /// gave a size. Games names it beside an unknown queue ("6V6 queue
+    /// unknown"); the queue itself is only ever [`Self::rank_slot`].
+    #[serde(default)]
+    pub team_size: Option<u8>,
     /// The game's real start and end ([`crate::model::MatchTimes`]). `None`
     /// on a game recorded before the tracker stored them.
     #[serde(default)]
@@ -304,6 +326,9 @@ impl Game {
             bans_picks: m.bans_picks.clone(),
             bans_picks_status: m.bans_picks_status.clone(),
             queue_title: m.queue_title.clone(),
+            rank_update: m.rank_update.clone(),
+            rank_slot: crate::sync::rank_slot(m),
+            team_size: m.team_size.filter(|n| matches!(n, 5 | 6)),
             match_times: m.match_times.as_ref().map(GameTimes::from_stored),
         }
     }
@@ -402,7 +427,8 @@ impl Game {
     /// without a result. `in_progress` is true for the open session
     /// ([`game_card_in_progress`]), whose result is not in yet. Fields the
     /// reader marked unsure do not count: their "unsure" marks are enough.
-    /// The top bar count, its Games filter and the card mark all use this.
+    /// The card mark calls this. The top bar count and the Games filter use
+    /// the same predicate through the UI look-reason split.
     pub fn needs_look(&self, in_progress: bool) -> bool {
         (self.outcome == Outcome::Unknown && !in_progress) || self.needs_review()
     }
@@ -573,6 +599,42 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_outcome_needs_a_look_once_the_game_has_closed() {
+        let row: super::PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z",
+                "outcome_source": "unread"
+            }"#,
+        )
+        .unwrap();
+        let game = super::Game::from_match(&row);
+        assert_eq!(game.outcome, super::Outcome::Unknown);
+        assert!(game.needs_look(false), "closed unread result needs a look");
+        assert!(!game.needs_look(true), "the open game is still in progress");
+    }
+
+    #[test]
+    fn an_older_game_without_a_source_still_shows_its_result() {
+        let row: super::PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        let game = super::Game::from_match(&row);
+        assert_eq!(game.outcome, super::Outcome::Win);
+        assert!(!game.needs_look(false));
+    }
+
+    #[test]
     fn in_progress_card_is_only_the_open_unknown_session() {
         use super::{IN_PROGRESS_LABEL, NOT_FINAL_NOTE, Outcome, game_card_in_progress};
 
@@ -624,6 +686,9 @@ mod tests {
             bans_picks: None,
             bans_picks_status: None,
             queue_title: None,
+            rank_update: None,
+            rank_slot: None,
+            team_size: None,
             match_times: None,
         };
         assert!(game.field_unsure("dmg"));
@@ -661,6 +726,9 @@ mod tests {
             bans_picks: None,
             bans_picks_status: None,
             queue_title: None,
+            rank_update: None,
+            rank_slot: None,
+            team_size: None,
             match_times: None,
         };
         for field in [
@@ -701,6 +769,9 @@ mod review_tests {
             bans_picks: None,
             bans_picks_status: None,
             queue_title: None,
+            rank_update: None,
+            rank_slot: None,
+            team_size: None,
             match_times: None,
         }
     }

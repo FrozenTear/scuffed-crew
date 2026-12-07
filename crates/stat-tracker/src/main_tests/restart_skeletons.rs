@@ -43,6 +43,7 @@ pub(crate) fn persisted_with_hold(
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        outcome_source: None,
     }
 }
 

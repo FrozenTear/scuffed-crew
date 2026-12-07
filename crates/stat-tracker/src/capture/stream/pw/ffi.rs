@@ -16,6 +16,7 @@ pub(super) const PW_STREAM_STATE_CONNECTING: i32 = 1;
 pub(super) const PW_STREAM_STATE_PAUSED: i32 = 2;
 pub(super) const PW_STREAM_STATE_STREAMING: i32 = 3;
 pub(super) const SPA_META_HEADER: u32 = 1;
+pub(super) const SPA_META_VIDEO_CROP: u32 = 2;
 
 pub(super) const SPA_DATA_MEM_PTR: u32 = 1;
 pub(super) const SPA_DATA_MEM_FD: u32 = 2;
