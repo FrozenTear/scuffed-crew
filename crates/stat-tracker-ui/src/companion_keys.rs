@@ -24,7 +24,7 @@ use crate::seasons;
 /// Q6 choice: next and previous are Super+Shift+N and Super+Shift+B, which
 /// parse with the existing bind parser and are not stock niri default binds.
 /// Safe-page is Super+Shift+G, not Super+Shift+T: T is toggle-window-floating
-/// in the owner's niri config (#1173). Super+Shift+C is the hide bind and
+/// in the owner's niri config. Super+Shift+C is the hide bind and
 /// is in use. Super+Shift+P is niri's power-off-monitors.
 pub const DEFAULT_NEXT_BIND: &str = "Super+Shift+N";
 pub const DEFAULT_PREV_BIND: &str = "Super+Shift+B";

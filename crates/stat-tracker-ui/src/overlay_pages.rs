@@ -213,7 +213,7 @@ pub fn safe_page_footer(bind: &str) -> String {
 }
 
 /// The default safe-page bind (Settings can change it). Super+Shift+T
-/// clashes with niri toggle-window-floating on the owner's machine (#1173).
+/// clashes with niri toggle-window-floating on the owner's machine.
 pub const DEFAULT_SAFE_BIND: &str = "Super+Shift+G";
 
 pub fn indicator(state: &PageState) -> Indicator {
