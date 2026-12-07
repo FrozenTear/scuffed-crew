@@ -162,6 +162,44 @@ fn lock_store_dir(
     }
 }
 
+/// The store schema, run on every open. Idempotent (`IF NOT EXISTS`).
+const STORE_SCHEMA: &str = "
+            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
+            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
+            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
+            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
+            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
+            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
+            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
+            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
+            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
+";
+
+/// Run a schema query and fail on the first statement error. Without
+/// `.check()` a failing statement only sits in the response, so a schema
+/// error went unnoticed and the store opened half defined.
+async fn apply_store_schema(
+    db: &Surreal<surrealdb::engine::local::Db>,
+    schema: &str,
+) -> Result<(), surrealdb::Error> {
+    db.query(schema).await?.check()?;
+    Ok(())
+}
+
+/// Stack size for any thread that runs the embedded SurrealDB engine: 10 MiB.
+/// SurrealDB 4.x recurses on the native stack (it dropped `reblessive`), and
+/// its docs ask embedding programs for `thread_stack_size(10 * 1024 * 1024)`.
+/// The daemon's runtime, the `dumpdb` example and the GUI's store jobs use
+/// it; tests get the same size from `RUST_MIN_STACK` in `.cargo/config.toml`.
+pub const ENGINE_STACK_SIZE: usize = 10 * 1024 * 1024;
+
 impl LocalStore {
     pub async fn open(data_dir: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::open_inner(data_dir, true).await
@@ -184,27 +222,7 @@ impl LocalStore {
                 .await?;
         db.use_ns("stat_tracker").use_db("local").await?;
 
-        db.query(
-            "
-            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
-            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
-            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
-            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
-            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
-            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
-            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
-            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
-            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
-            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
-        ",
-        )
-        .await?;
+        apply_store_schema(&db, STORE_SCHEMA).await?;
 
         tracing::info!(path = %db_path.display(), "local store opened");
         let store = Self {
@@ -381,3 +399,6 @@ mod tests_export;
 
 #[cfg(test)]
 mod tests_timeline;
+
+#[cfg(test)]
+mod tests_schema;
