@@ -828,8 +828,7 @@ fn le32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-/// Walk the central directory by hand and check each header field the
-/// spec fixes. Returns the entry names in zip order.
+/// Walk the central directory by hand and check each header the spec fixes; names in zip order.
 fn raw_zip_entries(b: &[u8]) -> Vec<String> {
     let eocd = (0..=b.len() - 22)
         .rev()
@@ -1406,48 +1405,15 @@ pub(super) mod game {
             "the kit still holds the Tab read"
         );
 
+        let played = crate::storage::PersonalMatch {
+            recognizer: "cv-v7".into(),
+            ..serde_json::from_str(
+                r#"{"hero":"Ana","map_name":"Ilios","game_mode":"Control","role":"Support","outcome":"defeat","elims":7,"deaths":3,"assists":4,"damage":1000,"healing":2000,"mitigation":0,"played_at":"2026-10-09T12:05:00Z","session_id":"sess-1"}"#,
+            )
+            .unwrap()
+        };
         let snapshot = crate::storage::Snapshot {
-            matches: vec![crate::storage::PersonalMatch {
-                id: None,
-                hero: "Ana".into(),
-                map_name: "Ilios".into(),
-                game_mode: "Control".into(),
-                role: "Support".into(),
-                outcome: "defeat".into(),
-                elims: 7,
-                deaths: 3,
-                assists: 4,
-                damage: 1000,
-                healing: 2000,
-                mitigation: 0,
-                played_at: surrealdb_types::Datetime::from(t("2026-10-09T12:05:00Z")),
-                synced: false,
-                sync_rev: 0,
-                upload_reject: None,
-                session_id: "sess-1".into(),
-                corrected_hero: None,
-                corrected_role: None,
-                corrected_map_name: None,
-                corrected_outcome: None,
-                corrected_elims: None,
-                corrected_deaths: None,
-                corrected_assists: None,
-                corrected_damage: None,
-                corrected_healing: None,
-                corrected_mitigation: None,
-                edited_fields: Vec::new(),
-                edited_at: None,
-                heroes_played: Vec::new(),
-                segment_resolutions: Vec::new(),
-                recognizer: "cv-v7".into(),
-                suspect_fields: Vec::new(),
-                name_recognizer: None,
-                bans_picks: None,
-                bans_picks_status: None,
-                queue_title: None,
-                rank_update: None,
-                match_times: None,
-            }],
+            matches: vec![played],
             ..crate::storage::Snapshot::default()
         };
         std::fs::write(

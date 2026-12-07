@@ -8,18 +8,87 @@ use crate::fixtures;
 #[cfg(test)]
 use crate::model::Game;
 
-/// Read the daemon snapshot via the existing lib API. Missing / unreadable → empty.
-/// Games the player deleted are left out, so every tab and total skips
-/// them: a `DeleteSession` still queued in `commands/` (the tracker may be
-/// stopped, and the GUI never applies commands itself). The tracker
-/// removes the rows when it applies the delete. A pending tombstone alone
-/// hides nothing (the store keeps some for games it keeps); it only feeds
-/// the "next sync" line, as does a queued delete. A queued Edit (from the
-/// edit form or a Set map or Set hero pick) and a queued upload retry
-/// show the same way ([`overlay_queued`]), so a reload brings back
-/// neither Needs a look nor Upload rejected while they wait.
+/// A game list read for the GUI.
+#[derive(Debug, Clone)]
+pub struct LoadedSnapshot {
+    pub snapshot: Snapshot,
+    /// Set when `live_snapshot.json` is present but could not be parsed.
+    /// The string is the parser's error, for one warning in the log.
+    /// `None` when the file is missing (first run) or valid.
+    pub unreadable: Option<String>,
+}
+
+/// Read the daemon snapshot via the existing lib API.
+///
+/// A missing file is an empty list (first run). A file that does not parse
+/// is an empty list with [`LoadedSnapshot::unreadable`] set: that is not a
+/// healthy empty store. Games the player deleted are left out of a list
+/// that did parse, so every tab and total skips them: a `DeleteSession`
+/// still queued in `commands/` (the tracker may be stopped, and the GUI
+/// never applies commands itself). The tracker removes the rows when it
+/// applies the delete. A pending tombstone alone hides nothing (the store
+/// keeps some for games it keeps); it only feeds the "next sync" line, as
+/// does a queued delete. A queued Edit (from the edit form or a Set map or
+/// Set hero pick) and a queued upload retry show the same way
+/// ([`overlay_queued`]), so a reload brings back neither Needs a look nor
+/// Upload rejected while they wait. Queued commands are not applied onto a
+/// list that did not parse.
+pub fn load_with_status(data_dir: &Path) -> LoadedSnapshot {
+    match storage::read_snapshot(data_dir) {
+        Ok(mut snap) => {
+            apply_queued(data_dir, &mut snap);
+            LoadedSnapshot {
+                snapshot: snap,
+                unreadable: None,
+            }
+        }
+        Err(storage::SnapshotReadError::Missing) => {
+            let mut snap = Snapshot::default();
+            apply_queued(data_dir, &mut snap);
+            LoadedSnapshot {
+                snapshot: snap,
+                unreadable: None,
+            }
+        }
+        Err(storage::SnapshotReadError::Unreadable(error)) => LoadedSnapshot {
+            snapshot: Snapshot::default(),
+            unreadable: Some(error),
+        },
+    }
+}
+
+/// [`load_with_status`], dropping a parse error. Prefer
+/// [`load_with_status`] when the caller can show that error.
 pub fn load_snapshot(data_dir: &Path) -> Snapshot {
-    let mut snap = storage::read_snapshot(data_dir).unwrap_or_default();
+    load_with_status(data_dir).snapshot
+}
+
+/// Read the game list for a window start. The mtime is taken before the
+/// read on a live dir, so a write that lands during the read is seen again
+/// on the next poll instead of being stored as the new mtime of the old
+/// bytes. A fixture writes its file first, then the mtime is taken.
+pub fn open_games(
+    data_dir: &Path,
+    fixture: Option<crate::cli::FixtureKind>,
+) -> (Option<SystemTime>, LoadedSnapshot) {
+    if let Some(kind) = fixture {
+        let loaded = match install_fixture(data_dir, kind) {
+            Ok(snapshot) => LoadedSnapshot {
+                snapshot,
+                unreadable: None,
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "fixture install failed");
+                load_with_status(data_dir)
+            }
+        };
+        return (snapshot_mtime(data_dir), loaded);
+    }
+    let mtime = snapshot_mtime(data_dir);
+    (mtime, load_with_status(data_dir))
+}
+
+fn apply_queued(data_dir: &Path, snap: &mut Snapshot) {
     let cmds = queued_commands(data_dir);
     let queued: Vec<String> = cmds
         .iter()
@@ -33,10 +102,23 @@ pub fn load_snapshot(data_dir: &Path) -> Snapshot {
             snap.pending_deletes.push(sid.clone());
         }
     }
-    drop_sessions(&mut snap, &queued);
-    overlay_queued(&mut snap, &cmds);
-    crate::unsure_reads::apply(data_dir, &mut snap);
-    snap
+    drop_sessions(snap, &queued);
+    overlay_queued(snap, &cmds);
+    crate::unsure_reads::apply(data_dir, snap);
+}
+
+/// Log `error` at WARN until the list reads again. `logged` is the message
+/// already written. The same message on a later poll does not log. A
+/// different error does.
+pub fn log_unreadable_once(logged: &mut Option<String>, error: Option<&str>) {
+    match error {
+        Some(message) if logged.as_deref() != Some(message) => {
+            tracing::warn!(error = %message, "could not read the game list");
+            *logged = Some(message.to_string());
+        }
+        Some(_) => {}
+        None => *logged = None,
+    }
 }
 
 pub use stat_tracker::games::rows::{
@@ -97,6 +179,74 @@ pub use stat_tracker::games::rows::games_from_snapshot;
 mod tests {
     use super::*;
     use crate::cli::FixtureKind;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn a_truncated_file_is_an_error_not_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let loaded = load_with_status(dir.path());
+        let message = loaded.unreadable.expect("parse error kept");
+        assert!(message.contains("could not parse"), "{message}");
+        assert!(loaded.snapshot.matches.is_empty());
+    }
+
+    #[test]
+    fn a_missing_file_is_the_normal_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = load_with_status(dir.path());
+        assert!(loaded.unreadable.is_none());
+        assert!(loaded.snapshot.matches.is_empty());
+        assert!(loaded.snapshot.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_valid_file_reads_its_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = install_fixture(dir.path(), FixtureKind::Sample).expect("install");
+        assert!(!snap.matches.is_empty());
+        let loaded = load_with_status(dir.path());
+        assert!(loaded.unreadable.is_none());
+        assert_eq!(loaded.snapshot.matches.len(), snap.matches.len());
+    }
+
+    #[test]
+    fn the_same_parse_error_is_logged_once() {
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(WarnCount(count.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            let mut logged = None;
+            let same = "could not parse live_snapshot.json: eof";
+            log_unreadable_once(&mut logged, Some(same));
+            log_unreadable_once(&mut logged, Some(same));
+            assert_eq!(logged.as_deref(), Some(same));
+            log_unreadable_once(
+                &mut logged,
+                Some("could not read live_snapshot.json: denied"),
+            );
+            log_unreadable_once(&mut logged, None);
+            assert!(logged.is_none());
+            log_unreadable_once(&mut logged, Some(same));
+        });
+        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 3);
+    }
+
+    struct WarnCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S> tracing_subscriber::Layer<S> for WarnCount
+    where
+        S: tracing::Subscriber,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
 
     #[test]
     fn sample_fixture_roundtrips_through_read_snapshot() {

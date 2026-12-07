@@ -176,6 +176,8 @@ fn row(game: usize, capture: usize) -> PersonalMatch {
         queue_title: None,
         rank_update: None,
         match_times: None,
+        team_size: None,
+        outcome_source: None,
     }
 }
 
@@ -198,6 +200,7 @@ async fn the_snapshot_write_does_not_hold_the_whole_table() {
                 last_capture_at: row(game, ROWS_PER_GAME - 1).played_at,
                 capture_count: ROWS_PER_GAME as u32,
                 final_outcome: "victory".into(),
+                outcome_source: None,
             })
             .await
             .unwrap();

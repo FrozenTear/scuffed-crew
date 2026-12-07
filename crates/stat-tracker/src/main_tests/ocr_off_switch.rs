@@ -91,6 +91,8 @@ async fn an_unread_board_is_held_and_leaves_the_open_game_as_it_was() {
     let ctx = o8_ctx(dir.path(), true).await;
     let mut now = test_now();
     let mut active = game(detect::MatchOutcome::Victory, Some(5), now);
+    // The open game's Victory is a result the poller already read.
+    active.outcome_source = Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE.to_string());
     active.session_id = "s1".into();
     active.map = Some("Busan".into());
     active.map_source = Some(boundary::MapSource::TopBar);
@@ -851,7 +853,11 @@ async fn a_result_set_by_the_member_during_the_probe_is_kept() {
         .unwrap()
         .record_member_outcome(detect::MatchOutcome::Victory);
     ctx.store
-        .set_session_outcome("live", "victory")
+        .set_session_outcome(
+            "live",
+            "victory",
+            Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL),
+        )
         .await
         .unwrap();
     *INJECTED_CAPTURE.lock().unwrap() = Some(r9_frame(r9_counters(10, 9, 4600), "Busan"));
@@ -1061,7 +1067,11 @@ async fn a_result_the_member_set_is_never_cleared_by_a_tab() {
     g.outcome_recorded_at = Some(t0 + Duration::from_secs(80));
     assert!(g.outcome_locked);
     ctx.store
-        .set_session_outcome("live", "victory")
+        .set_session_outcome(
+            "live",
+            "victory",
+            Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL),
+        )
         .await
         .unwrap();
     // A rising board inside the edit's grace window, then past it.
@@ -1154,6 +1164,7 @@ async fn a_refused_board_without_an_outcome_still_outranks_an_unsure_victory() {
     let refused = || FrameAnalysisOutcome::Analyzed(Box::new(o8_analysis(None, None)));
     let unsure_victory = || FrameAnalysisOutcome::TeamSizeUncertain {
         outcome: detect::MatchOutcome::Victory,
+        source: None,
         frame: image::DynamicImage::new_rgb8(4, 4),
         scan: detect::hero_portrait::RowScan {
             dip_count: 0,

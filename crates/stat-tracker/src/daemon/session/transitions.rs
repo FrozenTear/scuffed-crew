@@ -278,6 +278,8 @@ pub(crate) fn begin_retire(
         let outcome = boundary::outcome_sealed_on_close(g.outcome, seal);
         if let Some(outcome) = outcome {
             g.record_outcome(outcome);
+            // The seal is the end-screen word the boundary already required.
+            g.set_outcome_source(Some(stat_tracker::model::OUTCOME_SOURCE_OUTCOME_SCREEN));
             g.note_sealed_end(outcome);
             tracing::info!(
                 target: "scuffed_stat_tracker",
@@ -306,7 +308,11 @@ pub(crate) async fn commit_retired_game(
     let sealed = g.session_created && g.finished() && !had_outcome;
     if sealed
         && let Err(e) = store
-            .set_session_outcome(&g.session_id, &g.outcome.to_string())
+            .set_session_outcome(
+                &g.session_id,
+                &g.outcome.to_string(),
+                g.outcome_source.as_deref(),
+            )
             .await
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to seal session outcome");
@@ -563,6 +569,33 @@ pub(crate) fn finished_game_tab_probe(game: Option<&ActiveGame>, now: Instant) -
         && should_start_fresh_session(game, now)
 }
 
+/// Whether the frame of a Tab past the grace window of a finished game
+/// ([`finished_game_tab_probe`]) was a result screen and not a board
+/// (#810): the capture took no board and gave no verdict, and a result word
+/// or the end title was read on the frame.
+///
+/// That is the finished game's own rank or end screen. The probe only runs
+/// within [`FINISHED_GAME_TAB_MAX_GAP`] of that game's last board, and no
+/// other game can have ended since. So the game stays open and no session
+/// is opened ([`settle_tab_probe`]): a rank or end screen alone starts no
+/// game. On 2026-11-21 such a Tab, 93 s after a Defeat, closed the game and
+/// opened an empty session, which took the frame's Defeat and then the
+/// rank screen's crops as a report kit of its own.
+///
+/// A rejected frame with no result on it (a menu, a Tab released early in
+/// the next game) still opens the fresh session, as before.
+///
+/// The `finished_game_tab.is_none()` check cannot be false at the one
+/// caller today, the `None` arm of [`settle_tab_probe`]. It stays so the
+/// predicate means what its name says on its own: a report that compared a
+/// board with the finished game's ([`boundary::FinishedGameTab`]) showed a
+/// board, not a result screen, whatever its outcome field holds.
+pub(crate) fn probe_tab_shows_result_screen(result: &Result<CaptureReport, String>) -> bool {
+    result.as_ref().is_ok_and(|report| {
+        report.finished_game_tab.is_none() && !report.board_taken() && report.outcome.is_decided()
+    })
+}
+
 pub(crate) fn known_label(s: Option<&str>) -> Option<&str> {
     s.map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
@@ -723,16 +756,28 @@ pub(crate) fn open_detected_game(
 /// without the bound, an outcome from hours ago could stamp a future game.
 pub(crate) const PENDING_OUTCOME_TTL: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// A result the poller confirmed while no game was open, and the read behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingOutcome {
+    pub outcome: detect::MatchOutcome,
+    pub seen_at: Instant,
+    pub source: Option<String>,
+}
+
 /// Take the pending outcome if it is still fresh; stale ones are discarded.
 pub(crate) fn take_fresh_pending(
-    pending: &mut Option<(detect::MatchOutcome, Instant)>,
+    pending: &mut Option<PendingOutcome>,
     now: Instant,
-) -> Option<detect::MatchOutcome> {
-    let (outcome, seen_at) = pending.take()?;
-    if now.duration_since(seen_at) <= PENDING_OUTCOME_TTL {
-        Some(outcome)
+) -> Option<PendingOutcome> {
+    let parked = pending.take()?;
+    if now.saturating_duration_since(parked.seen_at) <= PENDING_OUTCOME_TTL {
+        Some(parked)
     } else {
-        tracing::debug!(target: "scuffed_stat_tracker", ?outcome, "discarding stale pending outcome");
+        tracing::debug!(
+            target: "scuffed_stat_tracker",
+            outcome = ?parked.outcome,
+            "discarding stale pending outcome"
+        );
         None
     }
 }

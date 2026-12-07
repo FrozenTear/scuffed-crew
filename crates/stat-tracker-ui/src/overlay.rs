@@ -202,28 +202,81 @@ pub fn active_game_session_id(data_dir: &Path) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// Process scan using the daemon's gate, but **empty names mean not running**.
-/// (The daemon treats empty as "gate off / always capture"; the overlay must
-/// not stay up all day when no process names are configured.)
+/// One game-process gate for a GUI process. The main window polls about once
+/// a second, and the companion refreshes when the snapshot changes. A new
+/// gate on each call has no cache, so the on-change line fires every time.
+/// Rebuild this only when the configured names change.
+///
+/// The line is debug ([`GameProcessGate::for_gui`]). The daemon's own gate
+/// stays at info. Empty names are not running: the daemon treats empty as
+/// "gate off, always capture", and the overlay must not stay up all day.
+pub struct ProcessCheck {
+    names: Vec<String>,
+    gate: GameProcessGate,
+}
+
+impl ProcessCheck {
+    pub fn new(names: &[String]) -> Self {
+        Self {
+            names: names.to_vec(),
+            gate: GameProcessGate::for_gui(names),
+        }
+    }
+
+    /// Whether a configured process is running. Empty `names` is false.
+    pub fn is_running(&mut self, names: &[String]) -> bool {
+        if self.names != names {
+            self.names = names.to_vec();
+            self.gate = GameProcessGate::for_gui(names);
+        }
+        if self.names.is_empty() {
+            return false;
+        }
+        self.gate.is_running()
+    }
+
+    /// Live game from this gate. Fixture mode does not scan.
+    pub fn detect(
+        &mut self,
+        data_dir: &Path,
+        names: &[String],
+        fixture: bool,
+        window_secs: u64,
+        now: DateTime<Utc>,
+    ) -> bool {
+        resolve_live_session_key(
+            data_dir,
+            fixture,
+            window_secs,
+            now,
+            fixture || self.is_running(names),
+        )
+        .is_some()
+    }
+}
+
+/// One-shot process scan. Empty names mean not running.
+///
+/// A poll must keep a [`ProcessCheck`] and call it again. This builds a
+/// fresh debug gate, so it logs the change every time it is called.
 pub fn process_is_running(names: &[String]) -> bool {
     if names.is_empty() {
         return false;
     }
-    let mut gate = GameProcessGate::new(names);
-    gate.is_running()
+    GameProcessGate::for_gui(names).is_running()
 }
 
 /// Fixture mode pretends the game is running so the toggle can open the
 /// overlay for layout shots. Live mode is the configured process scan only;
 /// a leftover `active_game.json` does not count.
 pub fn detect_game_running(data_dir: &Path, process_names: &[String], fixture: bool) -> bool {
-    live_session_key(
+    ProcessCheck::new(process_names).detect(
         data_dir,
         process_names,
         fixture,
         DEFAULT_SESSION_WINDOW_SECS,
+        Utc::now(),
     )
-    .is_some()
 }
 
 /// Layer-shell numbers the runner applies. Kept free of Wayland types so
@@ -320,6 +373,8 @@ pub struct OverlayModel {
     pub hotkey_hint: Option<String>,
     /// The page on show and the safe-page hold (`overlay_pages`).
     pub pages: PageState,
+    /// `live_snapshot.json` is present and did not parse.
+    pub list_unreadable: bool,
 }
 
 impl OverlayModel {
@@ -382,6 +437,7 @@ pub fn build_model(
         live,
         hotkey_hint: None,
         pages: PageState::default(),
+        list_unreadable: false,
     }
 }
 
@@ -576,9 +632,12 @@ pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
     // and the footer. Nothing hint-related is ever drawn on Tonight.
     if model.pages.page == Page::Tonight {
         body = body.push(header_row(model));
-        body = body.push(last_game_card(model.last_game.as_ref()));
+        body = body.push(last_game_card(
+            model.last_game.as_ref(),
+            model.list_unreadable,
+        ));
         body = body.push(tonight_strip(&model.tonight_outcomes));
-        body = body.push(heroes_block(&model.top_heroes));
+        body = body.push(heroes_block(&model.top_heroes, model.list_unreadable));
     }
     body = body.push(footer_row(model));
 
@@ -619,10 +678,18 @@ fn status_dot<'a>(live: bool) -> Element<'a, OverlayViewMessage> {
         .into()
 }
 
-fn last_game_card(game: Option<&OverlayLastGame>) -> Element<'_, OverlayViewMessage> {
+fn last_game_card(
+    game: Option<&OverlayLastGame>,
+    list_unreadable: bool,
+) -> Element<'_, OverlayViewMessage> {
     let Some(game) = game else {
+        let copy = if list_unreadable {
+            crate::snapshot_notice::GAMES_LIST_WARNING
+        } else {
+            "No games yet tonight. Press Tab in-game to capture the scoreboard."
+        };
         return container(
-            text("No games yet tonight. Press Tab in-game to capture the scoreboard.")
+            text(copy)
                 .size(SIZE_BODY)
                 .font(FONT_MEDIUM)
                 .color(TEXT_3)
@@ -838,7 +905,13 @@ fn page_dot(lit: bool) -> Element<'static, OverlayViewMessage> {
         .into()
 }
 
-fn heroes_block(heroes: &[OverlayHero]) -> Element<'static, OverlayViewMessage> {
+fn heroes_block(
+    heroes: &[OverlayHero],
+    list_unreadable: bool,
+) -> Element<'static, OverlayViewMessage> {
+    if heroes.is_empty() && list_unreadable {
+        return column![].into();
+    }
     let mut col = column![label("Top heroes tonight")].spacing(8).width(Fill);
     if heroes.is_empty() {
         col = col.push(
@@ -983,6 +1056,8 @@ pub(crate) struct OverlayApp {
     snapshot_mtime: Option<SystemTime>,
     clock: DateTime<Utc>,
     surface_height: u32,
+    list_warn_logged: Option<String>,
+    process_check: ProcessCheck,
 }
 
 impl OverlayApp {
@@ -990,35 +1065,44 @@ impl OverlayApp {
         if let Some(kind) = cli.fixture {
             let _ = snapshot::install_fixture(&cli.data_dir, kind);
         }
-        let snap = snapshot::load_snapshot(&cli.data_dir);
-        let games = games_from_snapshot(&snap);
+        let mtime = snapshot::snapshot_mtime(&cli.data_dir);
+        let loaded = snapshot::load_with_status(&cli.data_dir);
+        let mut list_warn_logged = None;
+        snapshot::log_unreadable_once(&mut list_warn_logged, loaded.unreadable.as_deref());
+        let games = games_from_snapshot(&loaded.snapshot);
         let seasons = seasons::load_cache(&cli.data_dir);
         let persisted = seasons::load_ui_state(&cli.data_dir);
         let season = seasons::resolve_selection(persisted, &seasons.seasons);
         let clock = crate::fixtures::clock(cli.fixture, &games);
         let config = stat_tracker::config::Config::load().unwrap_or_default();
         let sync_on = config.sync.is_some();
+        let mut process_check = ProcessCheck::new(&config.game_process_names);
         let mut model = build_model(
             &games,
             &seasons.seasons,
             &season,
             clock,
             sync_on,
-            detect_game_running(
+            process_check.detect(
                 &cli.data_dir,
                 &config.game_process_names,
                 cli.fixture.is_some(),
+                DEFAULT_SESSION_WINDOW_SECS,
+                clock,
             ),
         );
         model.hotkey_hint = seasons::load_overlay_hotkey(&cli.data_dir).footer_hint();
+        model.list_unreadable = loaded.unreadable.is_some();
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
             fixture: cli.fixture,
             model,
-            snapshot_mtime: snapshot::snapshot_mtime(&cli.data_dir),
+            snapshot_mtime: mtime,
             clock,
             surface_height,
+            list_warn_logged,
+            process_check,
         }
     }
 
@@ -1041,23 +1125,32 @@ impl OverlayApp {
         let mtime = snapshot::snapshot_mtime(&self.data_dir);
         if mtime != self.snapshot_mtime {
             self.snapshot_mtime = mtime;
-            let snap = snapshot::load_snapshot(&self.data_dir);
-            let games = games_from_snapshot(&snap);
+            let loaded = snapshot::load_with_status(&self.data_dir);
+            snapshot::log_unreadable_once(&mut self.list_warn_logged, loaded.unreadable.as_deref());
+            let games = games_from_snapshot(&loaded.snapshot);
             let seasons = seasons::load_cache(&self.data_dir);
             let persisted = seasons::load_ui_state(&self.data_dir);
             let season = seasons::resolve_selection(persisted, &seasons.seasons);
             self.clock = Utc::now();
             let config = stat_tracker::config::Config::load().unwrap_or_default();
             let pages = self.model.pages;
+            let live = self.process_check.detect(
+                &self.data_dir,
+                &config.game_process_names,
+                false,
+                DEFAULT_SESSION_WINDOW_SECS,
+                self.clock,
+            );
             self.model = build_model(
                 &games,
                 &seasons.seasons,
                 &season,
                 self.clock,
                 config.sync.is_some(),
-                detect_game_running(&self.data_dir, &config.game_process_names, false),
+                live,
             );
             self.model.pages = pages;
+            self.model.list_unreadable = loaded.unreadable.is_some();
         }
         self.model.hotkey_hint = hint;
     }
@@ -1165,6 +1258,76 @@ mod tests {
     fn empty_process_names_are_not_running() {
         assert!(!process_is_running(&[]));
         assert!(!process_is_running(&["no-such-process-zzz.exe".into()]));
+    }
+
+    /// The window keeps one gate. A second check with the same names must
+    /// reuse it: the cache stamp holds and the change is logged once, at
+    /// debug. A new name list builds a new gate and logs once more.
+    #[test]
+    fn repeated_checks_reuse_the_gate_and_log_debug_once() {
+        let names = vec!["no-such-process-zzz.exe".to_string()];
+        let mut check = ProcessCheck::new(&names);
+        let log = capture_log(|| {
+            assert!(!check.is_running(&names));
+            let cached = check.gate.cached_scan().expect("first scan is cached");
+            assert!(!cached.1);
+            assert!(!check.is_running(&names));
+            assert_eq!(
+                check.gate.cached_scan(),
+                Some(cached),
+                "same names reuse the gate and its cache"
+            );
+            assert!(!check.is_running(&[]));
+            assert!(
+                check.gate.cached_scan().is_none(),
+                "empty names do not scan"
+            );
+            let renamed = vec!["also-missing-process-zzz.exe".to_string()];
+            assert!(!check.is_running(&renamed));
+            let again = check.gate.cached_scan().expect("rebuilt gate scanned");
+            assert_ne!(again.0, cached.0, "a new name list rebuilds the gate");
+        });
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("game process"))
+            .collect();
+        assert_eq!(lines.len(), 2, "one line per gate, not per check: {log}");
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("DEBUG") && !line.contains("INFO")),
+            "gui check logs at debug: {log}"
+        );
+    }
+
+    fn capture_log(f: impl FnOnce()) -> String {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || {
+                struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+                impl std::io::Write for Buf {
+                    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                        self.0.lock().unwrap().extend_from_slice(data);
+                        Ok(data.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+                Buf(writer.clone())
+            })
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        KEEP_TWO
+            .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            f();
+        });
+        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
     }
 
     #[test]

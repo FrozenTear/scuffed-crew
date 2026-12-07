@@ -62,7 +62,11 @@ async fn a_stat_reset_on_untrusted_guillard_stays_unknown_and_does_not_upload_as
     assert!(snaps.iter().all(|row| row.game_mode.is_empty()));
     night
         .store
-        .set_session_outcome(&opened, "victory")
+        .set_session_outcome(
+            &opened,
+            "victory",
+            Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+        )
         .await
         .unwrap();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
