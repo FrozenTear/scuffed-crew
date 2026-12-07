@@ -30,9 +30,9 @@ impl GameProcessGate {
         Self::build(names, false)
     }
 
-    /// GUI gate. Same cache and the same on-change words as [`new`], logged
+    /// GUI gate. Same cache and the same on-change words as [`Self::new`], logged
     /// at debug so a default info filter (the desktop app's) stays quiet.
-    /// The daemon keeps [`new`], which logs that line at info.
+    /// The daemon keeps [`Self::new`], which logs that line at info.
     pub fn for_gui(names: &[String]) -> Self {
         Self::build(names, true)
     }

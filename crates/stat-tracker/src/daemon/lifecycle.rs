@@ -1268,6 +1268,7 @@ pub(crate) async fn log_selected_output(backend: capture::CaptureBackend, config
         // must not panic the daemon at startup.
         let selected = capture::selected_output_log(
             config.capture_mode,
+            capture::stream_route_active(),
             config.capture_output.as_deref(),
             outputs.first().map(String::as_str),
         );

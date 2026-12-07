@@ -77,7 +77,7 @@ pub fn overlay_visible(hold: &OverlayHold, game_running: bool) -> bool {
     game_running && matches!(hold, OverlayHold::Auto)
 }
 
-/// Bind / release a session hide. `key` is [`live_session_key`].
+/// Bind / release a session hide. `key` is [`resolve_live_session_key`].
 ///
 /// Hide sticks until the **process** ends (`key` is `None`). A new match id
 /// or a `process` ↔ `session_id` swap while Overwatch is still up keeps the
@@ -104,26 +104,11 @@ pub fn toggle_hold(hold: OverlayHold, key: Option<&str>) -> OverlayHold {
 
 /// Identity of the live game, if any.
 ///
-/// **Process-first:** `active_game.json` never opens the gate, the daemon
-/// leaves that file on disk after a match (FrozenTear's last-night Defeat). Empty
-/// process names are not running. While the process is live the file may
-/// supply a `session_id` only for an *unfinished* game inside `window_secs`;
-/// otherwise the key is `process` (hide-before-first-Tab).
-pub fn live_session_key(
-    data_dir: &Path,
-    process_names: &[String],
-    fixture: bool,
-    window_secs: u64,
-) -> Option<String> {
-    resolve_live_session_key(
-        data_dir,
-        fixture,
-        window_secs,
-        Utc::now(),
-        fixture || process_is_running(process_names),
-    )
-}
-
+/// Process-first: `active_game.json` never opens the gate. The daemon
+/// leaves that file on disk after a match. Empty process names are not
+/// running. While the process is live the file may supply a `session_id`
+/// only for an unfinished game inside `window_secs`; otherwise the key
+/// is `process` (hide before the first Tab).
 pub fn resolve_live_session_key(
     data_dir: &Path,
     fixture: bool,
@@ -204,7 +189,9 @@ pub fn active_game_session_id(data_dir: &Path) -> Option<String> {
 /// One game-process gate for a GUI process. The main window polls about once
 /// a second, and the companion refreshes when the snapshot changes. A new
 /// gate on each call has no cache, so the on-change line fires every time.
-/// Rebuild this only when the configured names change.
+/// Rebuild this only when the configured names change. The scan itself is
+/// cached for about 5 seconds, so a start or an exit can show up that late,
+/// plus the 1 second tick.
 ///
 /// The line is debug ([`GameProcessGate::for_gui`]). The daemon's own gate
 /// stays at info. Empty names are not running: the daemon treats empty as
@@ -263,19 +250,6 @@ pub fn process_is_running(names: &[String]) -> bool {
         return false;
     }
     GameProcessGate::for_gui(names).is_running()
-}
-
-/// Fixture mode pretends the game is running so the toggle can open the
-/// overlay for layout shots. Live mode is the configured process scan only;
-/// a leftover `active_game.json` does not count.
-pub fn detect_game_running(data_dir: &Path, process_names: &[String], fixture: bool) -> bool {
-    ProcessCheck::new(process_names).detect(
-        data_dir,
-        process_names,
-        fixture,
-        DEFAULT_SESSION_WINDOW_SECS,
-        Utc::now(),
-    )
 }
 
 /// Layer-shell numbers the runner applies. Kept free of Wayland types so
@@ -1178,6 +1152,8 @@ mod tests {
             .with_ansi(false)
             .with_max_level(tracing::Level::DEBUG)
             .finish();
+        // A second dispatcher stays alive so a callsite is not frozen off by
+        // a thread that logged with no subscriber. See `Logged::during`.
         static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         KEEP_TWO
             .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
@@ -1198,8 +1174,9 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(detect_game_running(&dir, &[], true));
-        assert!(!detect_game_running(&dir, &[], false));
+        let now = chrono::Utc::now();
+        assert!(ProcessCheck::new(&[]).detect(&dir, &[], true, DEFAULT_SESSION_WINDOW_SECS, now));
+        assert!(!ProcessCheck::new(&[]).detect(&dir, &[], false, DEFAULT_SESSION_WINDOW_SECS, now));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

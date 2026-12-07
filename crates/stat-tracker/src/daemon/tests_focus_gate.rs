@@ -431,13 +431,13 @@ fn the_fallback_is_regated_after_the_grab() {
     let poll = include_str!("event_loop.rs");
     let grab_at = poll.find("capture::poll_grab(").expect("poll grab");
     let again = poll[grab_at..]
-        .find("skip_fallback(")
+        .find("skip_fallback(captured.stream.is_some())")
         .expect("re-gate after the grab");
     assert!(again > 0);
     let tab = include_str!("tab/grab.rs");
     let attempt = tab.find("grab_tab_attempt(backend").expect("tab grab");
     assert!(
-        tab[attempt..].contains("skip_fallback("),
+        tab[attempt..].contains("skip_fallback(captured.stream.is_some())"),
         "a tab fallback is gated after the grab"
     );
 }

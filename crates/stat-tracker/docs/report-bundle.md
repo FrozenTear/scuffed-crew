@@ -442,6 +442,8 @@ Host line (tracker 0.5.0-rc.7 and later): the app puts one line before the log l
 
 `desktop` is `XDG_CURRENT_DESKTOP` (letters, digits and `:_.-` only), `session` is `system.session_type`. `drm_output_cards` names the cards with a connected output (`none` when no card has one). `nvidia_drm_modeset` is `/sys/module/nvidia_drm/parameters/modeset`, or `na` when it cannot be read. `drm` lists each card under `/sys/class/drm` with its kernel driver (the `device/driver` link name, `?` when unreadable) and each connector with its `status`. The line is at most 2048 bytes; `drm` is last, so a cut at that cap only shortens the card list. It is in `log.txt` and not in `system`, because `system` rejects unknown keys and a site from before this revision would refuse the report. It holds no serial, no path, and no display name.
 
+When `live_snapshot.json` is present and cannot be parsed, a crash report, an other report, and a game report add one scrubbed line after the host line (or as the first line when there is no host line) with that parse error. The line uses the same scrub as the log, so a name quoted in the error does not stay in the zip. A Performance report does not add it. It carries the performance log and nothing else.
+
 Reading the `perf.log` sample lines in a Performance report (tracker 0.5.0-rc.7 and later):
 
 - Compare only lines with `window_s` close to 60. A window closes on the first `perf::record` (capture, poll analysis or Tab analysis) after a minute, so a line after an idle stretch (`window_s=900`) averages over that stretch.

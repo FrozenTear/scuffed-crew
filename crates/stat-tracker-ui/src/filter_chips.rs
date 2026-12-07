@@ -17,7 +17,9 @@ use iced::{Alignment, Background, Border, Element, Padding, Theme};
 
 use crate::app::{Message, TrackerApp};
 use crate::model::{Outcome, Role, RoleFilter, SeasonSel};
-use crate::theme::{self, ACCENT, BORDER, FONT_SEMIBOLD, SIZE_META, SURFACE, TEXT, TEXT_2, TEXT_3};
+use crate::theme::{
+    self, ACCENT, BORDER, BORDER_STRONG, FONT_SEMIBOLD, SIZE_META, SURFACE, TEXT, TEXT_2, TEXT_3,
+};
 
 /// A season the Season dropdown offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +294,7 @@ where
             background: Background::Color(SURFACE),
             border: Border {
                 color: match status {
-                    iced::widget::pick_list::Status::Active => BORDER,
+                    iced::widget::pick_list::Status::Active => BORDER_STRONG,
                     _ => ACCENT,
                 },
                 width: 1.0,

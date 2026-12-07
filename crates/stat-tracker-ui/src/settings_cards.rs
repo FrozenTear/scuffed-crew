@@ -446,7 +446,7 @@ pub(crate) fn website_connection(app: &TrackerApp, demo: bool) -> Element<'_, Me
         text("Apply")
             .size(SIZE_META)
             .font(FONT_BOLD)
-            .color(if can_apply { theme::ON_ACCENT } else { TEXT }),
+            .color(crate::settings_page::primary_ink(can_apply)),
     )
     .padding(Padding::from([7, 16]))
     .style(crate::settings_page::primary_btn(can_apply));

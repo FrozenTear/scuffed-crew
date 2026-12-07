@@ -1609,12 +1609,12 @@ pub fn banner<'a>(
                 .color(theme::ACCENT),
         );
     }
-
     let mut actions = row![].spacing(8);
     if let Some((label, on_press)) = model.primary {
-        #[rustfmt::skip]
-        let mut update_btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(if on_press.is_some() { theme::ON_ACCENT } else { TEXT }))
-            .padding(Padding::from([8, 16])).style(theme::chip(on_press.is_some()));
+        let ink = theme::chip_ink(on_press.is_some());
+        let mut update_btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(ink))
+            .padding(Padding::from([8, 16]))
+            .style(theme::chip(on_press.is_some()));
         if let Some(message) = on_press {
             update_btn = update_btn.on_press(message);
         }

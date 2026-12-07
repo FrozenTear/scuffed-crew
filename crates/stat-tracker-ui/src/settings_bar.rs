@@ -847,8 +847,8 @@ fn bar_button(
     enabled: bool,
     ring: bool,
 ) -> Element<'static, Message> {
-    let ink = if accent && enabled {
-        theme::ON_ACCENT
+    let ink = if accent {
+        crate::settings_page::primary_ink(enabled)
     } else {
         TEXT
     };

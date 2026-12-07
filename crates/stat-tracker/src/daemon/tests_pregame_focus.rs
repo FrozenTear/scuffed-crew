@@ -3,7 +3,7 @@
 
 use super::focus::{drops_before_unfocused, reading_unfocused_pregame};
 use super::pregame_dump::{PregamePhase, PregameTracker, PregameWant, Seen, classify_checked};
-use super::pregame_focus::{phase_history_after_unfocused, unfocused_poll_with};
+use super::pregame_focus::{phase_history_after_unfocused, unfocused_analyze, unfocused_poll_with};
 use super::tests_report_kit::Logged;
 use crate::main_tests::source_text::fn_source;
 use image::{DynamicImage, RgbImage};
@@ -257,6 +257,23 @@ fn a_frame_that_fails_the_phase_gates_is_not_read_as_text() {
     assert_eq!(OCR_CALLS.with(Cell::get), 0);
 }
 
+/// The tuple's save and text fields stay empty. Changing one of them to a
+/// real value used to leave every source pin green.
+#[test]
+fn unfocused_analyze_keeps_the_save_and_text_fields_empty() {
+    let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 0])));
+    let got = unfocused_analyze(img, FrameStability::default(), None, false);
+    assert!(got.0.is_none());
+    assert!(got.2.is_none());
+    assert!(!got.3);
+    assert!(!got.4);
+    assert!(got.6.is_none());
+    assert!(got.7.is_none());
+    assert!(got.8.is_none());
+    assert!(!got.9);
+    assert!(got.11.is_none());
+}
+
 /// The closure does nothing before the tabbed-out branch except start the
 /// timer, and the branch's only call is `unfocused_analyze`, which only
 /// calls `unfocused_poll`.
@@ -332,7 +349,7 @@ fn a_tabbed_out_pregame_screen_share_stream_frame_is_classified() {
     );
     let loop_src = include_str!("event_loop.rs");
     let gate = loop_src
-        .find("if daemon::focus::skip_fallback(")
+        .find("if daemon::focus::skip_fallback(captured.stream.is_some())")
         .expect("post-grab gate");
     let analyze = loop_src.find("unfocused_analyze(").expect("classifier");
     assert!(
@@ -417,6 +434,12 @@ fn calls_in(src: &str) -> Vec<String> {
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
+            if j < bytes.len() && bytes[j] == b'!' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+            }
             if j < bytes.len()
                 && bytes[j] == b'('
                 && !matches!(&src[start..i], "return" | "if" | "while" | "for" | "match")
@@ -428,6 +451,12 @@ fn calls_in(src: &str) -> Vec<String> {
         }
     }
     calls
+}
+
+#[test]
+fn calls_in_counts_a_macro_invocation() {
+    let calls = calls_in("tracing::info!(\"x\");\nfoo(1);\n");
+    assert_eq!(calls, vec!["info".to_string(), "foo".to_string()]);
 }
 
 fn log_of(level: tracing::Level, f: impl FnOnce()) -> String {

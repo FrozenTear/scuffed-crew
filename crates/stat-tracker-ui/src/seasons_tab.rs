@@ -1189,26 +1189,6 @@ mod tests {
         let _ = crate::maps_tab::view(&app, 976.0);
     }
 
-    fn lin(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn luminance(c: iced::Color) -> f32 {
-        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-    }
-
-    fn contrast(a: iced::Color, b: iced::Color) -> f32 {
-        let (hi, lo) = {
-            let (la, lb) = (luminance(a), luminance(b));
-            if la > lb { (la, lb) } else { (lb, la) }
-        };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     /// ACCENT_SOFT is the accent at 16% over the seasons table, which sits
     /// on SURFACE.
     fn accent_soft_on_surface() -> iced::Color {
@@ -1225,7 +1205,7 @@ mod tests {
 
     #[test]
     fn the_now_badge_text_meets_contrast_on_the_soft_fill() {
-        let ratio = contrast(super::NOW_CHIP_TEXT, accent_soft_on_surface());
+        let ratio = crate::theme::contrast(super::NOW_CHIP_TEXT, accent_soft_on_surface());
         assert!(
             ratio >= 4.5,
             "Now badge text on ACCENT_SOFT over SURFACE is {ratio:.3}:1, need 4.5:1"
