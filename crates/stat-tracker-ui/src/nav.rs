@@ -4,7 +4,7 @@
 //! swapped in for 0.7 without touching the screens. `SCUFFED_TRACKER_LAYOUT=classic`
 //! keeps the 0.5 sidebar and the old Settings page as a fallback.
 //!
-//! The tab model ([`tabs`], [`needs_look_count`], [`bar_status`]) is pure
+//! The tab model ([`tabs`], [`needs_look_count`], [`look_reason`], [`bar_status`]) is pure
 //! so it can be tested without a window; how the bar fits a width is in
 //! [`crate::nav_fit`]. The "need a look" chip sends [`Msg::ShowNeedsLook`],
 //! handled here by [`update`].
@@ -18,15 +18,15 @@ use iced::{
 
 use crate::app::{Message, TrackerApp};
 use crate::icons::{self, Icon};
-use crate::model::{Game, RoleFilter, Screen, SeasonSel, game_card_in_progress};
+use crate::model::{Game, Outcome, RoleFilter, Screen, SeasonSel, game_card_in_progress};
 use crate::nav_fit::{
-    BADGE_PAD_X, CHEVRON, CHIP_GAP, CHIP_GLYPH_GAP, CHIP_PAD_X, DOT, DOT_GAP, ICON, ICON_GAP,
-    MIN_GAP, QUESTION_BUTTON, SIZE_BADGE, SIZE_BRAND, SIZE_CHIP, SIZE_STATUS, SIZE_TAB, StatusForm,
-    TAB_PAD, TAB_PAD_PLAIN, TAB_SPACING, TIME_GAP, TITLE_GAP, TITLE_GAP_WIDE, WARN_ICON,
+    BADGE_PAD_X, CHEVRON, CHIP_GAP, CHIP_GLYPH_GAP, CHIP_PAD_X, DOT, ICON, ICON_GAP, MIN_GAP,
+    SIZE_BADGE, SIZE_BRAND, SIZE_CHIP, SIZE_STATUS, SIZE_TAB, StatusForm, TAB_PAD, TAB_PAD_PLAIN,
+    TAB_SPACING, TITLE_GAP, TITLE_GAP_WIDE, WARN_ICON,
 };
 use crate::theme::{
     self, ACCENT, BORDER, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_TITLE, TEXT,
-    TEXT_2, TEXT_3, WARN,
+    TEXT_2, WARN,
 };
 use crate::tracker_status::{self, HeaderStatus};
 
@@ -248,11 +248,13 @@ pub fn tabs(current: Screen, needs_look: usize) -> Vec<Tab> {
         .collect()
 }
 
-/// Whether `game` counts in the chip and shows under its filter: the rule
-/// is [`Game::needs_look`], with the open session (`live`) not counted for
-/// its missing result.
+/// Whether `game` counts in the chip and shows under its filter.
+/// [`look_reason`] is that check. It matches
+/// `Game::needs_look(game_card_in_progress(..))`, so the open session's
+/// (`live`) missing result is not counted. The card
+/// mark calls [`Game::needs_look`] on its own.
 pub fn counts_as_needs_look(game: &Game, live: Option<&str>) -> bool {
-    game.needs_look(game_card_in_progress(&game.session_id, game.outcome, live))
+    look_reason(game, live).is_some()
 }
 
 /// Games that need a look across all seasons and roles (the chip's count).
@@ -261,6 +263,62 @@ pub fn needs_look_count(games: &[Game], live: Option<&str>) -> usize {
         .iter()
         .filter(|g| counts_as_needs_look(g, live))
         .count()
+}
+
+/// Why one game needs a look. A game has one reason, so Seasons and
+/// Overview add up to [`needs_look_count`]. A closed game with no result
+/// is no outcome, even when the map or hero is also missing. An unknown
+/// hero comes next, even when the map is also missing. Only the map is
+/// what is left. That game has a known hero, and it is not filed under
+/// no outcome. An open game with a known hero and a missing map stays in
+/// this bucket: its result is not in yet. An open game with no map and an
+/// unknown hero is an unknown hero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookReason {
+    NoOutcome,
+    UnknownHero,
+    NoMap,
+}
+
+impl LookReason {
+    /// The Seasons card's short label: "only the map".
+    pub fn seasons_why(self) -> &'static str {
+        match self {
+            Self::NoOutcome => "no outcome",
+            Self::UnknownHero => "unknown hero",
+            Self::NoMap => "only the map",
+        }
+    }
+
+    /// Overview's phrase, after the count: "12 missing only a map".
+    /// The hero phrase is "with an unknown hero". Overview puts "more"
+    /// in front of it only when a no-outcome part comes first, so it does
+    /// not claim the Heroes chip's full unknown-hero count.
+    pub fn overview_phrase(self) -> &'static str {
+        match self {
+            Self::NoOutcome => "without an outcome",
+            Self::UnknownHero => "with an unknown hero",
+            Self::NoMap => "missing only a map",
+        }
+    }
+}
+
+/// The one reason `game` needs a look, or `None` when it does not.
+/// Seasons and Overview both use this, so their no-map counts agree.
+/// Reads the open session and the review fields once.
+pub fn look_reason(game: &Game, live: Option<&str>) -> Option<LookReason> {
+    let playing = game_card_in_progress(&game.session_id, game.outcome, live);
+    if game.outcome == Outcome::Unknown && !playing {
+        return Some(LookReason::NoOutcome);
+    }
+    let fields = game.review_fields();
+    if fields.contains(&"hero") {
+        return Some(LookReason::UnknownHero);
+    }
+    if !fields.is_empty() {
+        return Some(LookReason::NoMap);
+    }
+    None
 }
 
 /// Copy for the header chip.
@@ -345,10 +403,14 @@ pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
-    let (label, time) = bar_status(status, last_game.as_deref(), fit.status);
-
     let mut right = Row::new().spacing(CHIP_GAP).align_y(Alignment::Center);
-    right = right.push(status_slot(status, fit.status, label, time));
+    right = right.push(status_element(
+        app,
+        width,
+        status,
+        fit,
+        last_game.as_deref(),
+    ));
     if count > 0 {
         right = right.push(needs_look_chip(count, fit.compact_chip));
     }
@@ -418,33 +480,26 @@ pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// The status slot: the words with their dot (or the pause ring), the
-/// unreadable pill or its "?" button, and the detail as a tooltip where
-/// the state has one. iced has no accessibility API, so the words and the
-/// tooltip are the whole message: colour is never the only cue.
-fn status_slot(
+/// The status slot: the status pill ([`crate::status_pill::pill`]) with
+/// its tooltip ([`pill_tip`]). iced has no accessibility API, so the words
+/// and the tooltip are the whole message: colour is never the only cue.
+fn status_slot<'a>(
+    app: &'a TrackerApp,
     status: HeaderStatus,
     form: StatusForm,
     label: String,
     time: Option<String>,
-) -> Element<'static, Message> {
-    let color = tracker_status::header_status_color(status);
-    let body = match status {
-        HeaderStatus::FocusUnknown => unreadable_button(form, label),
-        HeaderStatus::Paused => bar_status_line_with(ring(color), label, time),
-        _ => bar_status_line(label, time, color),
-    };
-    let Some(detail) = tracker_status::detail(status) else {
+    chevron: bool,
+    tip: Vec<(String, Color)>,
+) -> Element<'a, Message> {
+    let body = crate::status_pill::pill(app, status, form, label, time, chevron);
+    // An empty tip (the menu is open) must not draw a box over the menu.
+    if tip.is_empty() {
         return body;
-    };
-    let mut lines = column![].spacing(2);
-    // Under 1100px the "?" hides the words: the tooltip leads with them.
-    if status == HeaderStatus::FocusUnknown && form == StatusForm::Short {
-        lines = lines.push(tooltip_line(crate::focus_status::UNREADABLE_LONG, TEXT));
     }
-    lines = lines.push(tooltip_line(detail, TEXT_2));
-    if status == HeaderStatus::FocusUnknown {
-        lines = lines.push(tooltip_line(crate::focus_status::UNREADABLE_ACTION, TEXT_2));
+    let mut lines = column![].spacing(2);
+    for (words, color) in tip {
+        lines = lines.push(text(words).size(SIZE_STATUS).font(FONT_MEDIUM).color(color));
     }
     let tip = container(lines)
         .padding(Padding::from([8, 12]))
@@ -463,118 +518,87 @@ fn status_slot(
         .into()
 }
 
-fn tooltip_line(words: &'static str, color: Color) -> Element<'static, Message> {
-    text(words)
-        .size(SIZE_STATUS)
-        .font(FONT_MEDIUM)
-        .color(color)
-        .into()
+/// The status slot [`top_bar`] pushes. `status`, `fit` and `last_game`
+/// are the values the bar already computed, so the games list is walked
+/// once per frame.
+fn status_element<'a>(
+    app: &'a TrackerApp,
+    width: f32,
+    status: HeaderStatus,
+    fit: crate::nav_fit::BarLayout,
+    last_game: Option<&str>,
+) -> Element<'a, Message> {
+    let (label, time) = bar_status(status, last_game, fit.status);
+    let tip = pill_tip(app, status, fit.status, last_game);
+    let chevron = crate::nav_fit::pill_chevron(status, fit.status, width);
+    status_slot(app, status, fit.status, label, time, chevron, tip)
 }
 
-/// The unreadable state: an amber outline pill with a dot, the words and a
-/// chevron, or under 1100px a round "?" button. Both open the setting
-/// ([`Msg::ShowFocusSetting`]).
-fn unreadable_button(form: StatusForm, label: String) -> Element<'static, Message> {
-    if form == StatusForm::Short {
-        let mark = text(label)
-            .size(SIZE_CHIP)
-            .font(FONT_BOLD)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center);
-        return button(container(mark).center_x(Fill).center_y(Fill))
-            .width(QUESTION_BUTTON)
-            .height(QUESTION_BUTTON)
-            .padding(0)
-            .style(pill_style)
-            .on_press(Message::Nav(Msg::ShowFocusSetting))
-            .into();
+/// Whether the status slot is wrapped in its tooltip. The rest of the bar
+/// is not looked at.
+#[cfg(test)]
+pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
+    use iced::advanced::widget::Tree;
+    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
+    let status = tracker_status::header_status_for(app);
+    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
+    let slot = status_element(app, width, status, fit, last_game.as_deref());
+    let sample: Element<'_, Message> = iced::widget::tooltip(
+        iced::widget::text(""),
+        iced::widget::text(""),
+        iced::widget::tooltip::Position::Top,
+    )
+    .into();
+    let tag = Tree::new(&sample).tag;
+    fn has(tree: &Tree, tag: &iced::advanced::widget::tree::Tag) -> bool {
+        tree.tag == *tag || tree.children.iter().any(|child| has(child, tag))
     }
-    let content = row![
-        dot(WARN),
-        text(label)
-            .size(SIZE_STATUS)
-            .font(FONT_MEDIUM)
-            .color(TEXT)
-            .wrapping(Wrapping::None),
-        text(CHEVRON)
-            .size(SIZE_STATUS)
-            .font(FONT_BOLD)
-            .color(TEXT_2),
-    ]
-    .spacing(CHIP_GLYPH_GAP)
-    .align_y(Alignment::Center);
-    button(content)
-        .padding(Padding {
-            top: 5.0,
-            bottom: 5.0,
-            left: CHIP_PAD_X,
-            right: CHIP_PAD_X,
-        })
-        .style(pill_style)
-        .on_press(Message::Nav(Msg::ShowFocusSetting))
-        .into()
+    has(&Tree::new(&slot), &tag)
 }
 
-/// Calm amber outline (`WARN_LINE`), never a fill; a light tint on hover.
-fn pill_style(_theme: &Theme, status: button::Status) -> button::Style {
-    let tint = match status {
-        button::Status::Hovered => 0.10,
-        button::Status::Pressed => 0.16,
-        button::Status::Active | button::Status::Disabled => 0.0,
+/// The pill's tooltip lines (spec 1.6): the long words with the time, the
+/// detail where the state has one, what the unreadable pill does, the
+/// reason a start failed, and the menu line when a click opens the menu.
+pub fn pill_tip(
+    app: &TrackerApp,
+    status: HeaderStatus,
+    form: StatusForm,
+    last_game: Option<&str>,
+) -> Vec<(String, Color)> {
+    // The drawn menu sits under the pill. The tooltip would cover its
+    // first item. A menu mark with no items draws nothing, so the tooltip
+    // stays.
+    if crate::status_pill::menu_is_drawn(app) {
+        return Vec::new();
+    }
+    let (long, time) = bar_status(status, last_game, StatusForm::Long);
+    let first = match time {
+        Some(time) => format!("{long} {time}"),
+        None => long,
     };
-    button::Style {
-        background: (tint > 0.0).then_some(Background::Color(Color { a: tint, ..WARN })),
-        text_color: TEXT,
-        border: Border {
-            color: theme::WARN_LINE,
-            width: 1.0,
-            radius: theme::RADIUS_CHIP.into(),
-        },
-        shadow: Shadow::default(),
-        snap: false,
+    let mut lines = vec![(first, TEXT)];
+    if let Some(detail) = tracker_status::detail(status) {
+        lines.push((detail.to_string(), TEXT_2));
     }
-}
-
-/// Dot, the status words in TEXT_3, and the time brighter in its own span.
-fn bar_status_line(
-    label: String,
-    time: Option<String>,
-    dot_color: Color,
-) -> Element<'static, Message> {
-    bar_status_line_with(dot(dot_color), label, time)
-}
-
-/// [`bar_status_line`] with any mark in front (the dot, or the pause ring).
-fn bar_status_line_with(
-    mark: Element<'static, Message>,
-    label: String,
-    time: Option<String>,
-) -> Element<'static, Message> {
-    let mut words = Row::new().spacing(TIME_GAP).align_y(Alignment::Center);
-    words = words.push(
-        text(label)
-            .size(SIZE_STATUS)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3)
-            .wrapping(Wrapping::None),
-    );
-    if let Some(time) = time {
-        words = words.push(
-            text(time)
-                .size(SIZE_STATUS)
-                .font(FONT_SEMIBOLD)
-                .color(TEXT_2)
-                .wrapping(Wrapping::None),
-        );
+    let question = status == HeaderStatus::FocusUnknown && form == StatusForm::Short;
+    if status == HeaderStatus::FocusUnknown {
+        let action = crate::focus_status::UNREADABLE_ACTION;
+        lines.push((action.to_string(), TEXT_2));
     }
-    row![mark, words]
-        .spacing(DOT_GAP)
-        .align_y(Alignment::Center)
-        .into()
+    if status == HeaderStatus::StartFailed
+        && let Some(failure) = &app.pill.failure
+    {
+        lines.push((failure.reason.clone(), TEXT_2));
+    }
+    if !question && !crate::status_pill::items(app).is_empty() {
+        lines.push((crate::status_pill::MENU_HINT.to_string(), TEXT_2));
+    }
+    lines
 }
 
 /// The pause mark: a grey ring the size of the dot, no fill.
-fn ring(color: Color) -> Element<'static, Message> {
+pub(crate) fn ring(color: Color) -> Element<'static, Message> {
     container(space().width(DOT).height(DOT))
         .width(DOT)
         .height(DOT)
@@ -590,7 +614,7 @@ fn ring(color: Color) -> Element<'static, Message> {
         .into()
 }
 
-fn dot(color: Color) -> Element<'static, Message> {
+pub(crate) fn dot(color: Color) -> Element<'static, Message> {
     container(space().width(DOT).height(DOT))
         .width(DOT)
         .height(DOT)
@@ -815,6 +839,9 @@ mod tests {
             bans_picks: None,
             bans_picks_status: None,
             queue_title: None,
+            rank_update: None,
+            rank_slot: None,
+            team_size: None,
             match_times: None,
         }
     }
@@ -928,6 +955,135 @@ mod tests {
         assert_eq!(needs_look_count(&all, None), 4);
         assert_eq!(needs_look_count(&[ready], None), 0);
         assert_eq!(needs_look_count(&[], None), 0);
+    }
+
+    /// Seasons and Overview must name the same no-map count. A closed game
+    /// missing both an outcome and a map is "no outcome" only. An open game
+    /// with a known hero and no map is in the no-map bucket: its result is
+    /// not in yet. A finished game missing both a hero and a map is an
+    /// unknown hero.
+    #[test]
+    fn seasons_and_overview_agree_on_the_no_map_count() {
+        let mut no_map = game("Ana", "");
+        no_map.session_id = "map".into();
+        let mut both = game("Ana", "Ilio5");
+        both.session_id = "both".into();
+        both.outcome = Outcome::Unknown;
+        let mut hero_and_map = game("Unknown", "");
+        hero_and_map.session_id = "hero-map".into();
+        hero_and_map.outcome = Outcome::Loss;
+        let mut no_outcome = game("Kiriko", "Busan");
+        no_outcome.session_id = "result".into();
+        no_outcome.outcome = Outcome::Unknown;
+        let mut ready = game("Mercy", "Ilios");
+        ready.session_id = "ready".into();
+        let mut open_map = game("Ana", "");
+        open_map.session_id = "open-map".into();
+        open_map.outcome = Outcome::Unknown;
+        assert_eq!(
+            look_reason(&open_map, Some("open-map")),
+            Some(LookReason::NoMap),
+            "an open game with a known hero and no map stays in the no-map bucket"
+        );
+
+        let games = vec![no_map, both, hero_and_map, no_outcome, ready, open_map];
+        let open = Some("open-map");
+        let lines = crate::seasons_tab::needs_lines(&games, &[], open);
+        let seasons_no_map: usize = lines
+            .iter()
+            .filter(|n| n.why == LookReason::NoMap.seasons_why())
+            .map(|n| n.count)
+            .sum();
+        let (_dir, mut app) = app();
+        app.games = games.clone();
+        app.live_game_session = Some("open-map".into());
+        let sentence = crate::overview_side::needs_look_parts(&app);
+
+        assert_eq!(seasons_no_map, 2, "lines: {lines:?}");
+        assert_eq!(
+            sentence,
+            "2 without an outcome, 1 more with an unknown hero, 2 missing only a map"
+        );
+        let overview_sum: usize = sentence
+            .split(", ")
+            .map(|part| {
+                part.split_whitespace()
+                    .next()
+                    .expect("a count")
+                    .parse::<usize>()
+                    .expect("the count is a number")
+            })
+            .sum();
+        let total = needs_look_count(&games, open);
+        assert_eq!(overview_sum, total);
+        let seasons_sum: usize = lines.iter().map(|n| n.count).sum();
+        assert_eq!(seasons_sum, total);
+    }
+
+    /// "more" belongs only after a no-outcome part. With every game
+    /// decided, the hero line is just "with an unknown hero".
+    #[test]
+    fn overview_omits_more_when_every_game_has_a_result() {
+        let mut hero = game("Unknown", "Busan");
+        hero.session_id = "hero".into();
+        let mut map = game("Ana", "");
+        map.session_id = "map".into();
+        let mut ready = game("Mercy", "Ilios");
+        ready.session_id = "ready".into();
+        let (_dir, mut app) = app();
+        app.games = vec![hero, map, ready];
+        app.live_game_session = None;
+        assert_eq!(
+            crate::overview_side::needs_look_parts(&app),
+            "1 with an unknown hero, 1 missing only a map"
+        );
+    }
+
+    /// The card mark calls [`Game::needs_look`]. The chip and the Games
+    /// filter use [`look_reason`]. Those stay the same predicate.
+    #[test]
+    fn look_reason_matches_needs_look() {
+        let mut rows = Vec::new();
+        let mut push = |id: &str, hero: &str, map: &str, outcome: Outcome| {
+            let mut g = game(hero, map);
+            g.session_id = id.into();
+            g.outcome = outcome;
+            rows.push(g);
+        };
+        push("ready", "Ana", "Busan", Outcome::Win);
+        push("map", "Ana", "", Outcome::Win);
+        push("hero", "Unknown", "Busan", Outcome::Win);
+        push("hero-map", "Unknown", "", Outcome::Loss);
+        push("result", "Kiriko", "Busan", Outcome::Unknown);
+        push("result-map", "Ana", "", Outcome::Unknown);
+        push("result-both", "Unknown", "", Outcome::Unknown);
+        push("open-map", "Ana", "", Outcome::Unknown);
+        push("open-hero", "Unknown", "", Outcome::Unknown);
+        push("open-ready", "Lucio", "Nepal", Outcome::Unknown);
+        let mut unsure = game("Kiriko", "Ilios");
+        unsure.session_id = "unsure".into();
+        unsure.suspect_fields = vec!["dmg".into()];
+        rows.push(unsure);
+
+        for g in &rows {
+            let live = match g.session_id.as_str() {
+                "open-map" | "open-hero" | "open-ready" => Some(g.session_id.as_str()),
+                _ => None,
+            };
+            let playing = game_card_in_progress(&g.session_id, g.outcome, live);
+            assert_eq!(
+                look_reason(g, live).is_some(),
+                g.needs_look(playing),
+                "{}",
+                g.session_id
+            );
+        }
+        let open_hero = rows.iter().find(|g| g.session_id == "open-hero").unwrap();
+        assert_eq!(
+            look_reason(open_hero, Some("open-hero")),
+            Some(LookReason::UnknownHero),
+            "an open game with no map and an unknown hero is an unknown hero"
+        );
     }
 
     #[test]

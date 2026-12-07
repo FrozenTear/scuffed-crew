@@ -18,9 +18,11 @@ mod poll;
 pub(crate) mod postgame_dump;
 pub(crate) mod pregame_ban_title;
 pub(crate) mod pregame_dump;
+mod pregame_focus;
 pub(crate) mod query_server;
 pub(crate) mod queue_title;
 pub(crate) mod rank;
+mod rank_fast;
 mod rank_training;
 mod session;
 mod shutdown;
@@ -53,6 +55,8 @@ mod tests_loading_stand_ins;
 #[cfg(test)]
 mod tests_memtune;
 #[cfg(test)]
+mod tests_orphan_kit;
+#[cfg(test)]
 mod tests_postgame_dump;
 #[cfg(test)]
 mod tests_postgame_round;
@@ -60,6 +64,8 @@ mod tests_postgame_round;
 mod tests_pregame_ban_title;
 #[cfg(test)]
 mod tests_pregame_dump;
+#[cfg(test)]
+mod tests_pregame_focus;
 #[cfg(test)]
 mod tests_pregame_one_tick;
 #[cfg(test)]
@@ -76,6 +82,8 @@ mod tests_pregame_tick;
 mod tests_query_server;
 #[cfg(test)]
 mod tests_rank_training;
+#[cfg(test)]
+mod tests_report_kit;
 #[cfg(test)]
 mod tests_roster_cadence;
 #[cfg(test)]

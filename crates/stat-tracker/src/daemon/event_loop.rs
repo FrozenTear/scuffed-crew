@@ -39,6 +39,8 @@ pub(crate) async fn run_loop(
     let mut game_was_running = false;
     // The poll's own focus pause edge (`daemon::focus::poll_pause`).
     let mut focus_paused = false;
+    // One pre-game read line per stretch of another window being focused.
+    let mut pregame_unfocused_logged = false;
     // The GUI's Stop button (and systemd) send SIGTERM, shut down as
     // gracefully as Ctrl+C, with a final sync.
     // `early_sigterm` is the same handler, registered before startup's wait
@@ -175,6 +177,7 @@ pub(crate) async fn run_loop(
     // Set when the post-game saves bring the next poll tick forward: the
     // regular tick it comes before ([`tick_brought_forward_too_soon`]).
     let mut post_regular_tick: Option<tokio::time::Instant> = None;
+    let mut rank_fast = daemon::rank_fast::RankFastPoll::default();
 
     // GUI command queue (manual outcome edits, session deletion), checked on
     // its own timer so edits apply even while no game is running.
@@ -272,6 +275,7 @@ pub(crate) async fn run_loop(
                             capture::stream_route_active(),
                             game_was_running,
                             running,
+                            capture::window_capture_on(),
                             || capture::share_restorable(data_dir),
                         ) {
                             capture::close_if_open().await;
@@ -284,7 +288,11 @@ pub(crate) async fn run_loop(
                         // Focus gate: ignored like a closed game, nothing
                         // in the session changes. Unreadable reads on.
                         if daemon::focus::tab_skip(Instant::now()).await {
-                            tracing::debug!(target: "scuffed_stat_tracker", "Tab ignored: another window is focused");
+                            if daemon::focus::tab_ignored_is_info() {
+                                tracing::info!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
+                            } else {
+                                tracing::debug!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
+                            }
                             continue;
                         }
 
@@ -430,6 +438,7 @@ pub(crate) async fn run_loop(
                     capture::stream_route_active(),
                     game_was_running,
                     running,
+                    capture::window_capture_on(),
                     || capture::share_restorable(data_dir),
                 ) {
                     capture::close_if_open().await;
@@ -450,18 +459,41 @@ pub(crate) async fn run_loop(
                     }
                     continue;
                 }
-                // Focus gate: a pause skips this read only (see
-                // `daemon::focus::poll_pause`).
-                // The pre-game flag is for the focus log lines only.
-                daemon::focus::note_pregame(
-                    pregame_dump.as_ref().is_some_and(|d| d.in_pregame(Instant::now())),
-                );
-                if daemon::focus::poll_skip(&mut focus_paused, &mut st, Instant::now()).await {
+                // Focus gate: a pause skips this read only, except during the
+                // pre-game, when the poll still reads and the classifier
+                // keeps an Overwatch pre-game screen (`daemon::focus`).
+                let pregame_now = pregame_dump
+                    .as_ref()
+                    .is_some_and(|d| d.in_pregame(Instant::now()));
+                // The flag is the previous tick's. A game reopened or a
+                // scoreboard stored on this tick is seen on the next one.
+                // A frame is still dropped unless the classifier keeps it.
+                daemon::focus::note_pregame(pregame_now);
+                let mut unfocused_pregame = false;
+                // Only the screencast reads during the pre-game. A screenshot
+                // route pauses. A screencast miss skips the screenshot fallback.
+                let screencast = capture::stream_route_active();
+                if daemon::focus::poll_skip(
+                    &mut focus_paused,
+                    &mut st,
+                    Instant::now(),
+                    pregame_now,
+                    screencast,
+                    &mut pregame_unfocused_logged,
+                    &mut unfocused_pregame,
+                )
+                .await
+                {
                     tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: another window is focused");
                     if let Some(dump) = pregame_dump.as_mut() {
                         dump.note_focus_pause(Instant::now());
                     }
                     continue;
+                }
+                if unfocused_pregame
+                    && let Some(dump) = pregame_dump.as_mut()
+                {
+                    dump.note_focus_pause(Instant::now());
                 }
 
                 // PR-B: adaptive cadence, mid-match, pay the screencopy only
@@ -476,17 +508,14 @@ pub(crate) async fn run_loop(
                     continue;
                 }
 
-                // A Tab press preempts the poll's grab and analysis: the poll
-                // is dropped (the next tick polls again) and the press is
-                // kept for the keyboard arm, never lost. A release does not
-                // preempt (`next_press` records it), so the outcome-only
-                // poll in the ~3 s end-reel window survives letting go of Tab.
-                // On a screenshot route the end-reel outcome-only poll waits
-                // up to OUTCOME_POLL_LOCK_WAIT for a Tab grab's shot lock;
-                // an ordinary poll that finds it held is skipped at once.
+                // A Tab press preempts this grab. While the pre-game bypass is
+                // active the grab skips every screenshot fallback.
                 let mut bridge = None;
                 let grabbed = match stop_for_shutdown_or_key(
-                    capture::poll_grab(backend, capture_output, outcome_only),
+                    capture::scope_pregame_no_shot(
+                        unfocused_pregame,
+                        capture::poll_grab(backend, capture_output, outcome_only),
+                    ),
                     stat_tracker::replace::shutdown_notified(),
                     with_bridge_hold(
                         stat_tracker::tab_retry::next_press(&mut kbd, &mut tabs),
@@ -527,6 +556,17 @@ pub(crate) async fn run_loop(
                         return Ok(());
                     }
                     Ok(Ok(captured)) => {
+                        // The focus exception is for a window-stream frame.
+                        // A fallback shot is decided here, after the grab.
+                        if daemon::focus::skip_fallback(captured.stream.is_some()) {
+                            daemon::focus::poll_pause(
+                                &mut focus_paused,
+                                daemon::focus::GateDecision::Pause,
+                                &mut st,
+                            );
+                            tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: fallback frame while another window is focused");
+                            continue;
+                        }
                         if let Some((failed, over)) = poll_failures.recovered(Instant::now()) {
                             tracing::info!(
                                 target: "scuffed_stat_tracker",
@@ -542,6 +582,7 @@ pub(crate) async fn run_loop(
                             seen_stream,
                         ) {
                             log_reused_frame_skip();
+                            rank_fast.retry_after_skip(&st, &mut poll_timer, &mut post_regular_tick, ticked, poll_interval);
                             continue;
                         }
                         // Recorded only once this frame is read: a poll that
@@ -585,6 +626,16 @@ pub(crate) async fn run_loop(
                         let analyzed = stop_for_shutdown_or_key(
                             tokio::task::spawn_blocking(move || {
                             let analyze_started = Instant::now();
+                            if unfocused_pregame {
+                                // Phase and classifier only. No text read, no save.
+                                return daemon::pregame_focus::unfocused_analyze(
+                                    img,
+                                    stability,
+                                    pregame_want,
+                                    use_new_reader,
+                                );
+                                // end tabbed-out pre-game poll
+                            }
                             if let Some(dir) = &dump_dir {
                                 save_frame_ring(dir, "poll", &img, POLL_DUMP_KEEP);
                             }
@@ -790,19 +841,14 @@ pub(crate) async fn run_loop(
                             .await;
                             return Ok(());
                         }
-                        if let Some(pngs) = rank_pngs
-                            && let Some(game) = st.active_game.as_ref()
-                            // the rank screen follows the game it belongs
-                            // to: a game quiet for longer gets no outcome crop
-                            && game.last_activity.elapsed() <= RANK_OUTCOME_MAX_IDLE
-                            && let Err(e) = stat_tracker::report::kit::record_rank_screen_pngs(
-                                data_dir,
-                                &game.session_id,
-                                &pngs,
-                            )
-                        {
-                            tracing::debug!(target: "scuffed_stat_tracker", error = %e, "report kit: rank screen crops not written");
-                        }
+                        st.ocr_stability = if unfocused_pregame {
+                            daemon::pregame_focus::phase_history_after_unfocused(stability)
+                        } else {
+                            stability
+                        };
+                        // Report kit: this tick's rank screen crops, for the
+                        // open game when it was active within the idle limit.
+                        record_rank_crops(data_dir, st.active_game.as_ref(), rank_pngs.as_ref());
                         // Reader on: hold this tick's rank screen read for the
                         // open game (same idle rule as the outcome crop), or
                         // settle and store the held ones once the screen is gone.
@@ -827,7 +873,6 @@ pub(crate) async fn run_loop(
                             // tab sees it on its next snapshot
                             refresh_snapshot(store, data_dir).await;
                         }
-                        st.ocr_stability = stability;
                         if let Some(dump) = pregame_dump.as_mut()
                             && (signal.is_some() || end_reel || end_title_seen)
                         {
@@ -965,6 +1010,7 @@ pub(crate) async fn run_loop(
                             poll_interval,
                             || poll_divisor(&st, Instant::now(), capture::shot_route(), poll_interval) == 1,
                         );
+                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (signal.map(|(_, source)| source), captured.stream.is_some())), ticked, poll_interval, sooner);
                         if let Some(next) = sooner {
                             poll_timer.reset_after(next);
                             post_regular_tick = Some(ticked + poll_interval);
@@ -1016,6 +1062,7 @@ pub(crate) async fn run_loop(
                     capture::stream_route_active(),
                     game_was_running,
                     running,
+                    capture::window_capture_on(),
                     || capture::share_restorable(data_dir),
                 ) {
                     capture::close_if_open().await;
@@ -1197,7 +1244,11 @@ pub(crate) async fn apply_queued_commands(
             }
             storage::StoreCommand::DeleteSession { session_id } => {
                 // A deleted game's report kit goes too (QC1-6).
-                stat_tracker::report::kit::remove(data_dir, session_id);
+                stat_tracker::report::kit::remove(
+                    data_dir,
+                    session_id,
+                    stat_tracker::report::kit::KitRemoval::GameDeleted,
+                );
                 if st
                     .active_game
                     .as_ref()

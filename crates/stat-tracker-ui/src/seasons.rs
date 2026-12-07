@@ -482,6 +482,9 @@ mod tests {
             bans_picks: None,
             bans_picks_status: None,
             queue_title: None,
+            rank_update: None,
+            rank_slot: None,
+            team_size: None,
             match_times: None,
         }
     }

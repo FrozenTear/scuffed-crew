@@ -13,7 +13,9 @@ name: Stat Tracker Release
 # - The daemon links a pinned Tesseract 5.5.3 built on this runner (OpenMP
 #   on, no -march=native, no libcurl, no libarchive, SONAME
 #   libtesseract.so.5). Leptonica stays Ubuntu 22.04's 1.82. The koverwatch
-#   model is still trained with the distro Tesseract 4.1.1 tools.
+#   model is the pinned v1 file (crates/stat-tracker/tessdata/koverwatch.sha256).
+#   This job downloads the public stat-tracker-v0.6.1 tarball and checks the
+#   pin. Dev builds can still train with --generate-tessdata.
 # - tesseract/leptonica sonames are fragmented across distros (Ubuntu ships
 #   liblept.so.5, Arch libleptonica.so.6), so the OCR library closure is
 #   BUNDLED into lib/scuffed-stat-tracker/ocr (daemon RUNPATH
@@ -90,14 +92,14 @@ jobs:
           sudo timeout 600 apt-get "${APT_OPTS[@]}" install -y --no-install-recommends \
             libwayland-dev libxkbcommon-dev \
             libegl-dev libgbm-dev \
-            tesseract-ocr tesseract-ocr-eng libleptonica-dev libtiff-dev \
+            libleptonica-dev libtiff-dev \
             build-essential cmake \
             libevdev-dev libudev-dev \
-            fontconfig unzip \
             pkg-config patchelf ca-certificates curl
-          # libtesseract-dev is the 4.1.1 headers. Do not install it: the
-          # daemon links the pinned 5.5.3 prefix. tesseract-ocr stays so
-          # training can keep using the 4.1.1 tools.
+          # libtesseract-dev is the distro 4.1.1 headers. Do not install it:
+          # the daemon links the pinned 5.5.3 prefix. The distro tesseract
+          # package, its eng data, fontconfig, and unzip were only here for
+          # training. This job fetches the pinned model instead.
 
       - name: Cache pinned Tesseract 5.5.3
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -176,44 +178,89 @@ jobs:
           patchelf --set-rpath '$ORIGIN/../lib/scuffed-stat-tracker/ocr' \
             out/bin/scuffed-stat-tracker
 
-      - name: Train koverwatch OCR model (production code path)
+      - name: Fetch pinned koverwatch model
+        env:
+          # Public stat-tracker-v0.6.1 release asset. Checked against the pin
+          # after extract. A failed fetch prints only the release name.
+          KOVERWATCH_TARBALL_URL: https://github.com/FrozenTear/scuffed-crew/releases/download/stat-tracker-v0.6.1/scuffed-stat-tracker-linux-x86_64.tar.gz
+          KOVERWATCH_MEMBER: scuffed-stat-tracker-linux-x86_64/tessdata/koverwatch.traineddata
         run: |
           set -euo pipefail
-          # Runs setup::ensure_koverwatch_tessdata via the staged release
-          # binary (RPATH already points at the bundled libtesseract.so.5).
-          # The training tools themselves stay Ubuntu 22.04's Tesseract 4.1.1:
-          # the 5.5.3 prefix is not on PATH. Must happen on THIS runner (22.04
-          # pango works; pango >= 1.56 hosts hang/segfault text2image) and
-          # BEFORE the clean-room step below uninstalls the training tools.
-          unset LD_LIBRARY_PATH
-          tess_bin="$(command -v tesseract)"
-          echo "training tesseract: ${tess_bin}"
-          case "${tess_bin}" in
-            "${TESSERACT_PREFIX}"/*)
-              echo "training picked the Tesseract 5 prefix binary; PATH must stay on the Ubuntu 4.1.1 tools" >&2
+          PIN="crates/stat-tracker/tessdata/koverwatch.sha256"
+          [ -f "$PIN" ] || { echo "missing pin ${PIN}" >&2; exit 1; }
+          EXPECTED_SHA="$(awk '$1 == "sha256" { print $2 }' "$PIN")"
+          EXPECTED_SIZE="$(awk '$1 == "size" { print $2 }' "$PIN")"
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "pin sha256 is missing or not 64 hex chars" >&2; exit 1; }
+          [[ "$EXPECTED_SIZE" =~ ^[0-9]+$ ]] \
+            || { echo "pin size is missing" >&2; exit 1; }
+          case "${KOVERWATCH_TARBALL_URL}" in
+            https://*) ;;
+            *)
+              echo "failed to fetch the stat-tracker-v0.6.1 release tarball" >&2
               exit 1
               ;;
           esac
-          tesseract --version >tesseract-train-version.txt 2>&1 || true
-          cat tesseract-train-version.txt
-          grep -q 'tesseract 4.1.1' tesseract-train-version.txt \
-            || { echo "training must use Ubuntu tesseract 4.1.1" >&2; exit 1; }
-          ./out/bin/scuffed-stat-tracker --generate-tessdata 2>&1 | tee train.log
-          # ensure_koverwatch_tessdata tolerates skipped pages; a release model
-          # must not silently train on a subset — fail on any page skip.
-          if grep -qE 'text2image (failed|timed out)|produced no output|lstm\.train failed' train.log; then
-            echo "training skipped one or more pages — refusing to ship a partial model" >&2
+          TARBALL="$(mktemp)"
+          # HTTPS and TLS 1.2 or newer. Curl's own errors name the URL, so
+          # they are discarded and the job prints a fixed line.
+          if ! curl --proto '=https' --tlsv1.2 \
+            -fsSL --retry 3 --connect-timeout 30 --max-time 300 \
+            -o "$TARBALL" \
+            "${KOVERWATCH_TARBALL_URL}" >/dev/null 2>&1; then
+            echo "failed to fetch the stat-tracker-v0.6.1 release tarball" >&2
             exit 1
           fi
-          MODEL="$HOME/.local/share/scuffed-stat-tracker/tessdata/koverwatch.traineddata"
-          [ -f "$MODEL" ] || { echo "koverwatch.traineddata not produced" >&2; exit 1; }
-          SIZE=$(stat -c%s "$MODEL")
-          # LSTM fine-tune of the ~15MB float eng model; a tiny file means a
-          # broken download or legacy-pipeline fallback output.
-          [ "$SIZE" -ge 10000000 ] || { echo "koverwatch.traineddata too small: ${SIZE} bytes" >&2; exit 1; }
-          mkdir -p out/tessdata
-          cp "$MODEL" out/tessdata/
-          echo "koverwatch.traineddata trained: ${SIZE} bytes"
+          [ -s "$TARBALL" ] || { echo "failed to fetch the stat-tracker-v0.6.1 release tarball" >&2; exit 1; }
+          MODEL="$(mktemp)"
+          if ! tar -xOzf "$TARBALL" "${KOVERWATCH_MEMBER}" > "$MODEL"; then
+            echo "tarball has no ${KOVERWATCH_MEMBER}" >&2
+            exit 1
+          fi
+          rm -f "$TARBALL"
+          [ -s "$MODEL" ] || { echo "koverwatch.traineddata was not extracted" >&2; exit 1; }
+          ACTUAL_SHA="$(sha256sum "$MODEL" | awk '{ print $1 }')"
+          ACTUAL_SIZE="$(stat -c%s "$MODEL")"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "koverwatch sha256 mismatch: got ${ACTUAL_SHA}, want ${EXPECTED_SHA}" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_SIZE" != "$EXPECTED_SIZE" ]; then
+            echo "koverwatch size mismatch: got ${ACTUAL_SIZE}, want ${EXPECTED_SIZE}" >&2
+            exit 1
+          fi
+          # LSTM fine-tune of the ~15MB float eng model. A tiny file means a
+          # broken download. The pin size is checked above; this floor stays
+          # so a pin edit cannot ship a stub.
+          [ "$ACTUAL_SIZE" -ge 10000000 ] \
+            || { echo "koverwatch.traineddata too small: ${ACTUAL_SIZE} bytes" >&2; exit 1; }
+          DEST="${HOME}/.local/share/scuffed-stat-tracker/tessdata"
+          mkdir -p "$DEST" out/tessdata
+          cp "$MODEL" "${DEST}/koverwatch.traineddata"
+          cp "$MODEL" out/tessdata/koverwatch.traineddata
+          rm -f "$MODEL"
+          [ -f "${DEST}/koverwatch.traineddata" ] \
+            || { echo "koverwatch.traineddata missing after install" >&2; exit 1; }
+          [ -f out/tessdata/koverwatch.traineddata ] \
+            || { echo "koverwatch.traineddata missing from the daemon artifact" >&2; exit 1; }
+          echo "koverwatch.traineddata pinned: ${ACTUAL_SIZE} bytes"
+
+      - name: OCR gate for the pinned koverwatch model
+        working-directory: crates/stat-tracker
+        run: |
+          set -euo pipefail
+          pkg-config --modversion tesseract | grep -qx '5.5.3'
+          MODEL="${HOME}/.local/share/scuffed-stat-tracker/tessdata/koverwatch.traineddata"
+          [ -f "$MODEL" ] || { echo "koverwatch.traineddata missing before the OCR gate" >&2; exit 1; }
+          # Same library the daemon linked. The test binary has no RPATH, so
+          # the prefix has to be on the loader path. Leptonica is still the
+          # system 1.82; the clean-room step below removes it after this gate.
+          LD_LIBRARY_PATH="${TESSERACT_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+            cargo test --release --locked --test integration \
+              koverwatch_pin::pinned_model_reads_fixture_crops -- --ignored --exact \
+            | tee ocr-gate.log
+          grep -q "test result: ok. 1 passed" ocr-gate.log \
+            || { echo "OCR gate did not pass exactly one test" >&2; exit 1; }
 
       - name: Clean-room smoke test (no system OCR libs)
         run: |
@@ -481,10 +528,24 @@ jobs:
           curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 \
             https://github.com/tesseract-ocr/tessdata_fast/raw/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata \
             -o "${STAGE}/tessdata/eng.traineddata"
-          # Game-font model trained in the daemon job (see "Train koverwatch
-          # OCR model"). Required: end-user machines cannot train it themselves
-          # (text2image is broken on pango >= 1.56 hosts).
+          # Game-font model fetched and checked in the daemon job (see
+          # "Fetch pinned koverwatch model"). Required: end-user machines
+          # cannot train it themselves (text2image is broken on pango >= 1.56
+          # hosts). Check the pin again on the bytes that go into the tarball.
           cp daemon/tessdata/koverwatch.traineddata "${STAGE}/tessdata/"
+          PIN="crates/stat-tracker/tessdata/koverwatch.sha256"
+          EXPECTED_SHA="$(awk '$1 == "sha256" { print $2 }' "$PIN")"
+          EXPECTED_SIZE="$(awk '$1 == "size" { print $2 }' "$PIN")"
+          PACKED="${STAGE}/tessdata/koverwatch.traineddata"
+          [ -f "$PACKED" ] || { echo "release stage is missing koverwatch.traineddata" >&2; exit 1; }
+          ACTUAL_SHA="$(sha256sum "$PACKED" | awk '{ print $1 }')"
+          ACTUAL_SIZE="$(stat -c%s "$PACKED")"
+          [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ] \
+            || { echo "packed koverwatch sha256 mismatch: got ${ACTUAL_SHA}, want ${EXPECTED_SHA}" >&2; exit 1; }
+          [ "$ACTUAL_SIZE" = "$EXPECTED_SIZE" ] \
+            || { echo "packed koverwatch size mismatch: got ${ACTUAL_SIZE}, want ${EXPECTED_SIZE}" >&2; exit 1; }
+          [ "$ACTUAL_SIZE" -ge 10000000 ] \
+            || { echo "koverwatch.traineddata too small: ${ACTUAL_SIZE} bytes" >&2; exit 1; }
           chmod +x "${STAGE}/install.sh" "${STAGE}/uninstall.sh" \
             "${STAGE}/import-session-env.sh" "${STAGE}"/bin/*
           echo "${VERSION}" > "${STAGE}/VERSION"
