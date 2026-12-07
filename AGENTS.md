@@ -4,7 +4,8 @@ This file is the map for coding agents (Cursor cloud agents, Claude Code, any ha
 
 - Binding fleet protocol: `docs/agent-protocol.md` (IRON LAW, Evidence Law, review and
   merge gates). Host Memtrace ops: `docs/notes/memtrace-ops.md`. Open fleet work:
-  `docs/notes/night-shift-backlog.md`. This file does not repeat the protocol.
+  `docs/notes/night-shift-backlog.md`. Agent identity scheme (proposal):
+  `docs/fleet-agent-ids.md`. This file does not repeat the protocol.
 - Architecture, SurrealDB gotchas, membership policy, brand: `CLAUDE.md`.
 - If the protocol and a brief disagree, follow the protocol and report the conflict.
 
@@ -118,8 +119,21 @@ crates; this one covers the three tracker crates only.
 - Branches: open PRs against the active dev branch, today `wip/0.7` (not `main`).
   `wip/0.7.1` carries tracker companion work; target it only when the brief says so.
 - PRs are drafts with a HOLD-MERGE body: what changed, how it was tested, risks.
-- Merges are squash merges, done only with the repo owner's go. Agents never merge.
-- Fix review nits in the same PR, not in a follow-up PR.
+- Approval: only the repo owner's (FrozenTear's) own words approve anything. A teammate's
+  stamp, +1 or relayed "he agreed" is never a go.
+- Merges: squash only, with `--match-head-commit` and the full head SHA. Standing go
+  (7 Dec 2026): the Chief of Staff agent may merge a PR once QA has approved it, one
+  stamp from someone who is not the author sits at the exact head SHA, CI is green at
+  that head, and every blocking nit is fixed. Anything short of that needs the owner's
+  go. Other agents never merge.
+- A new commit voids every older stamp and QA pass. Re-request them at the new head.
+- Deploys, tags, AUR pushes, writes to live data and CI workflow edits always need the
+  owner's explicit go.
+- Blocking review findings are fixed in the same PR. Non-breaking nits go to the weekly
+  Monday nit pass as follow-up issues, linked from the PR.
+- Coding runs: a single-PR job runs on Claude Code on the owner's PC by default. Cloud
+  agents are only for parallel work or when that PC is busy (7 Dec 2026, replaces the
+  29 Nov rule).
 - Commit and open PRs as the configured `FrozenTear` identity. Do not put personal names
   in commits, PRs or docs.
 - Call the game Overwatch. No em dashes in docs, commit messages or PR bodies.
@@ -147,7 +161,7 @@ require a worktree inside a Cursor cloud VM.
 **Do not:**
 
 - start Memtrace or any fleet stack, or commit `test-data/`, crops or screenshots;
-- edit `.github/workflows/` unless the brief says to;
+- touch CI workflows (`.github/workflows/`);
 - merge, tag, force-push or publish a release;
 - run the full tracker test suite or a release build unless the brief needs it
   (stat-tracker CI is heavy; its Build & Test job allows 105 minutes);
