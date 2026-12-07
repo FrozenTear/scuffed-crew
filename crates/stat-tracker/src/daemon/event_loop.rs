@@ -919,6 +919,7 @@ pub(crate) async fn run_loop(
                             accolade_map,
                         );
 
+                        daemon::companion_stage::publish(data_dir, &phase);
                         // Boundaries live in `boundary::decide_poll`. A map vote
                         // or a hero ban after a board-followed hint splits and
                         // seals it. A hero select only arms. A confirmed word
