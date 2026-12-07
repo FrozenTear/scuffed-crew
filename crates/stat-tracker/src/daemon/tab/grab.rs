@@ -155,7 +155,8 @@ pub(crate) async fn handle_capture(
             |outcome| tab_outcome_rank(outcome, use_new_reader),
             |outcome| tab_retry_reason(outcome, use_new_reader),
             |attempt| {
-                let matcher = Arc::clone(&ctx.portrait_matcher);
+                // The matcher taken last ([`daemon::pack_reload`]).
+                let matcher = daemon::pack_reload::portrait_matcher(&ctx.portrait_matcher);
                 // Clone the names so the blocking closure can own them.
                 let own_names_owned = own_names.to_vec();
                 let flags = FrameFlags {

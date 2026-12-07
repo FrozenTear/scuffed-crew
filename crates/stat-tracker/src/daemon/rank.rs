@@ -147,6 +147,24 @@ pub(crate) struct Settled {
     pub(crate) at: DateTime<Utc>,
 }
 
+/// The pack in `data_dir` as the feed's read function: 2560x1440 frames
+/// only, with one log line per run for another size.
+pub(crate) fn load_read(
+    data_dir: &Path,
+) -> Result<RankReadFn, stat_tracker::shadow::rank::TemplateError> {
+    // One flag for every pack loaded this run, so a newer pack does not
+    // log the size again.
+    static SIZE_LOGGED: AtomicBool = AtomicBool::new(false);
+    let read = load_for_game(data_dir)?;
+    Ok(Arc::new(move |img| {
+        let (width, height) = img.dimensions();
+        if (width, height) != (FRAME_W, FRAME_H) && !SIZE_LOGGED.swap(true, Ordering::Relaxed) {
+            tracing::info!(target: "scuffed_stat_tracker", width, height, "rank update: only 2560x1440 frames are read, this frame size gives no rank (logged once per run)");
+        }
+        read(img)
+    }))
+}
+
 pub(crate) struct RankFeed {
     read: RankReadFn,
     held: Option<Held>,
@@ -159,7 +177,8 @@ pub(crate) struct RankFeed {
 impl RankFeed {
     /// The live feed: `None`, nothing read, unless config `rank_reader` or
     /// the env override ([`RankSetting::for_config`]) is on and the pack
-    /// loads. Read once at start: a change applies after a restart.
+    /// loads. A config change applies after a restart; a newer pack the
+    /// keeper installs is taken between games ([`super::pack_reload`]).
     pub(crate) fn for_config(rank_reader: bool, data_dir: &Path) -> Option<Self> {
         let env = RankSetting::env_override();
         let setting = RankSetting::for_config(rank_reader, env);
@@ -173,25 +192,22 @@ impl RankFeed {
         if !setting.is_on() {
             return None;
         }
-        match load_for_game(data_dir) {
+        match load_read(data_dir) {
             Ok(read) => {
                 tracing::info!(target: "scuffed_stat_tracker", "rank update: reader on");
-                let size_logged = AtomicBool::new(false);
-                Some(Self::with_read(Arc::new(move |img| {
-                    let (width, height) = img.dimensions();
-                    if (width, height) != (FRAME_W, FRAME_H)
-                        && !size_logged.swap(true, Ordering::Relaxed)
-                    {
-                        tracing::info!(target: "scuffed_stat_tracker", width, height, "rank update: only 2560x1440 frames are read, this frame size gives no rank (logged once per run)");
-                    }
-                    read(img)
-                })))
+                Some(Self::with_read(read))
             }
             Err(e) => {
                 tracing::warn!(target: "scuffed_stat_tracker", "rank update reader on but not loaded, games record without a rank: {e}");
                 None
             }
         }
+    }
+
+    /// Take a newer pack's read function: the held screen, the unsaved
+    /// update and the stored count stay ([`super::pack_reload`]).
+    pub(crate) fn set_read(&mut self, read: RankReadFn) {
+        self.read = read;
     }
 
     pub(crate) fn with_read(read: RankReadFn) -> Self {

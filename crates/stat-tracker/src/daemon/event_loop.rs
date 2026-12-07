@@ -1065,6 +1065,7 @@ pub(crate) async fn run_loop(
                     capture::close_if_open().await;
                 }
                 game_was_running = running;
+                daemon::pack_reload::between_games(&ctx, &st, running, pregame_dump, rank_feed);
                 if binary_checked.elapsed() >= std::time::Duration::from_secs(60) {
                     binary_checked = tokio::time::Instant::now();
                     if let Some(path) = stat_tracker::replace::replaced_binary_path() {

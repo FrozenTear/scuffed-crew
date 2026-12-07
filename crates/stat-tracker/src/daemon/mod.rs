@@ -13,6 +13,7 @@ pub(crate) mod gui_presence;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;
+pub(crate) mod pack_reload;
 mod poll;
 pub(crate) mod postgame_dump;
 pub(crate) mod pregame_ban_title;
