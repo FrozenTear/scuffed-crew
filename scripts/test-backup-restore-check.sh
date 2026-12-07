@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# Local checks for the nightly backup and the restore check.
+# Stubs on PATH stand in for curl, podman, and restic. No database, no network.
+#
+# A green run means: the manifest is written, an empty export fails and is
+# not snapshotted, a row-count mismatch fails the restore check, a failed
+# import still deletes the temp dir and removes only the throwaway container,
+# and the database password never appears in curl, podman, or restic argv.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/encryption-key.sh
+source "${SCRIPT_DIR}/lib/encryption-key.sh"
+# shellcheck source=lib/restic-access.sh
+source "${SCRIPT_DIR}/lib/restic-access.sh"
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+BASE="$(mktemp -d)"
+trap 'rm -rf "${BASE}"' EXIT
+STATE="${BASE}/state"
+BIN="${BASE}/bin"
+TMPDIR_TEST="${BASE}/tmp"
+mkdir -p "${STATE}" "${BIN}" "${TMPDIR_TEST}"
+
+SECRET='s3cret-db'
+KEYMAT='abc123key'
+RESTIC_PW='restic-pw-value'
+
+cat > "${BASE}/secrets.env" <<EOF
+# fixture, not a live secret
+SURREALDB_USER=root
+SURREALDB_PASSWORD=${SECRET}
+SURREALDB_NS=scuffed_crew
+SURREALDB_DB=main
+ENCRYPTION_KEY=${KEYMAT}
+ENCRYPTION_KEY_VERSION=1
+EOF
+chmod 600 "${BASE}/secrets.env"
+
+printf '%s\n' "${RESTIC_PW}" > "${BASE}/restic-password"
+chmod 600 "${BASE}/restic-password"
+
+printf '%s\n' "${SECRET}" > "${STATE}/container-pass"
+printf '%s\n' 'root' > "${STATE}/container-user"
+chmod 600 "${STATE}/container-pass"
+
+cat > "${STATE}/export.surql" <<'EOF'
+-- export
+OPTION IMPORT
+DEFINE TABLE member SCHEMALESS;
+DEFINE TABLE team SCHEMALESS;
+EOF
+
+cat > "${STATE}/info.json" <<'EOF'
+[{"status":"OK","time":"1s","result":{"tables":{"member":"DEFINE TABLE member","team":"DEFINE TABLE team"}}}]
+EOF
+
+printf 'member\t2\nteam\t1\n' > "${STATE}/backup-counts"
+printf 'member\t2\nteam\t1\n' > "${STATE}/restore-counts"
+
+cat > "${BIN}/curl" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${SCUFFED_STUB_STATE:?}"
+printf '%q ' curl "$@" >> "${state}/curl-argv"
+echo >> "${state}/curl-argv"
+
+args=("$@")
+url=""
+data=""
+kdash=0
+i=0
+while [[ ${i} -lt ${#args[@]} ]]; do
+    a="${args[$i]}"
+    case "${a}" in
+        -K)
+            i=$((i + 1))
+            if [[ "${args[$i]:-}" == "-" ]]; then
+                kdash=1
+            fi
+            ;;
+        -o|--output|--data|--data-binary|--data-raw|--max-time|--connect-timeout|--retry|-H|--header|-X|--request)
+            i=$((i + 1))
+            case "${a}" in
+                --data|--data-binary|--data-raw) data="${args[$i]}" ;;
+            esac
+            ;;
+        -s|-S|-sS|-f|-fsS|-sf|--fail|--silent|--show-error|--retry-all-errors)
+            ;;
+        http://*|https://*)
+            url="${a}"
+            ;;
+        *)
+            echo "curl stub: unexpected argument ${a}" >&2
+            exit 2
+            ;;
+    esac
+    i=$((i + 1))
+done
+
+if [[ "${kdash}" == 1 ]]; then
+    cat >> "${state}/curl-stdin"
+    printf '\n' >> "${state}/curl-stdin"
+fi
+printf '%s\n' "${url}" >> "${state}/curl-urls"
+
+case "${url}" in
+    */export)
+        if [[ -f "${state}/export_empty" ]]; then
+            exit 0
+        fi
+        cat "${state}/export.surql"
+        ;;
+    */import)
+        if [[ -f "${state}/import_fail" ]]; then
+            echo "curl stub: import rejected" >&2
+            exit 22
+        fi
+        printf '{}\n'
+        ;;
+    */sql)
+        if [[ "${data}" == "INFO FOR DB;" ]]; then
+            cat "${state}/info.json"
+        elif [[ "${data}" == SELECT\ count\(\)\ FROM\ * ]]; then
+            table="$(printf '%s' "${data}" | sed -n 's/.*FROM \([A-Za-z0-9_]*\).*/\1/p')"
+            counts="${state}/backup-counts"
+            case "${url}" in
+                http://127.0.0.1:*|http://localhost:*) counts="${state}/restore-counts" ;;
+            esac
+            n="$(awk -v t="${table}" '$1==t { print $2 }' "${counts}")"
+            [[ -n "${n}" ]] || { echo "curl stub: no count for ${table}" >&2; exit 2; }
+            printf '[{"result":[{"count":%s}],"status":"OK","time":"1s"}]\n' "${n}"
+        else
+            echo "curl stub: unexpected sql" >&2
+            exit 2
+        fi
+        ;;
+    */version)
+        printf 'surrealdb-3.2.3\n'
+        ;;
+    *)
+        echo "curl stub: unexpected url ${url}" >&2
+        exit 2
+        ;;
+esac
+STUB
+
+cat > "${BIN}/podman" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${SCUFFED_STUB_STATE:?}"
+printf '%q ' podman "$@" >> "${state}/podman-argv"
+echo >> "${state}/podman-argv"
+
+cmd="${1:?}"
+shift
+case "${cmd}" in
+    volume)
+        sub="${1:-}"
+        if [[ "${sub}" == inspect ]]; then
+            exit 1
+        fi
+        exit 0
+        ;;
+    inspect)
+        fmt=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --format|-f) fmt="$2"; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        if [[ "${fmt}" == *ImageName* || "${fmt}" == *Config.Image* ]]; then
+            printf '%s\n' 'docker.io/surrealdb/surrealdb:v3.2.3'
+            exit 0
+        fi
+        if [[ "${fmt}" == *HostPort* ]]; then
+            printf '%s\n' '18080'
+            exit 0
+        fi
+        if [[ "${fmt}" == *State.Running* ]]; then
+            printf '%s\n' 'false'
+            exit 0
+        fi
+        echo "podman stub: unexpected inspect ${fmt}" >&2
+        exit 2
+        ;;
+    exec)
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -i|-t|-d) shift ;;
+                -e|-u|--user|--workdir) shift 2 ;;
+                --) shift; break ;;
+                -*) echo "podman stub: unexpected exec flag $1" >&2; exit 2 ;;
+                *) break ;;
+            esac
+        done
+        # Drop the container name. Inject the container environment from
+        # files, not from the host process, and not from -e flags.
+        shift
+        unset SURREALDB_PASSWORD SURREALDB_USER SURREALDB_ROOT_PASSWORD SURREAL_PASS \
+            ENCRYPTION_KEY ENCRYPTION_KEY_PREVIOUS EK_KEY || true
+        SURREALDB_USER="$(cat "${state}/container-user")"
+        SURREALDB_PASSWORD="$(cat "${state}/container-pass")"
+        export SURREALDB_USER SURREALDB_PASSWORD
+        export SURREALDB_NS=scuffed_crew
+        export SURREALDB_DB=main
+        exec "$@"
+        ;;
+    run)
+        prev=""
+        for arg in "$@"; do
+            if [[ "${prev}" == --env-file || "${prev}" == --env-file=* ]]; then
+                :
+            fi
+            if [[ "${prev}" == --env-file ]]; then
+                cp "${arg}" "${state}/throwaway.env.copy"
+                chmod 600 "${state}/throwaway.env.copy"
+            fi
+            prev="${arg}"
+        done
+        printf 'fakeid\n'
+        ;;
+    rm)
+        printf '%q ' podman rm "$@" >> "${state}/podman-rm"
+        echo >> "${state}/podman-rm"
+        ;;
+    cp)
+        exit 0
+        ;;
+    *)
+        echo "podman stub: unexpected command ${cmd}" >&2
+        exit 2
+        ;;
+esac
+STUB
+
+cat > "${BIN}/restic" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${SCUFFED_STUB_STATE:?}"
+printf '%q ' restic "$@" >> "${state}/restic-argv"
+echo >> "${state}/restic-argv"
+cmd="${1:?}"
+shift
+case "${cmd}" in
+    backup)
+        mkdir -p "${state}/snap"
+        for arg in "$@"; do
+            if [[ -d "${arg}" ]]; then
+                cp -a "${arg}/." "${state}/snap/"
+            fi
+        done
+        ;;
+    restore)
+        target=""
+        prev=""
+        for arg in "$@"; do
+            if [[ "${prev}" == --target ]]; then
+                target="${arg}"
+            fi
+            prev="${arg}"
+        done
+        [[ -n "${target}" ]] || { echo "restic stub: no --target" >&2; exit 2; }
+        mkdir -p "${target}"
+        cp -a "${state}/snap/." "${target}/"
+        ;;
+    forget|check|snapshots)
+        ;;
+    *)
+        echo "restic stub: unexpected command ${cmd}" >&2
+        exit 2
+        ;;
+esac
+STUB
+
+chmod +x "${BIN}/curl" "${BIN}/podman" "${BIN}/restic"
+
+export PATH="${BIN}:${PATH}"
+export TMPDIR="${TMPDIR_TEST}"
+export SCUFFED_STUB_STATE="${STATE}"
+export SCUFFED_SECRETS_FILE="${BASE}/secrets.env"
+export SCUFFED_BACKUP_ENV_FILE="${BASE}/no-such-backup.env"
+export SCUFFED_DB_CONTAINER=scuffed-crew-surrealdb-1
+export SCUFFED_SITE_CONTAINER=scuffed-crew_site-server_1
+export RESTIC_REPOSITORY='sftp:backup@backup.example:/srv/restic/scuffed-crew'
+export RESTIC_PASSWORD_FILE="${BASE}/restic-password"
+unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO HEALTHCHECKS_URL HEALTHCHECKS_RESTORE_URL || true
+export SCUFFED_BACKUP_WDAY=1
+
+reset_logs() {
+    : > "${STATE}/curl-argv"
+    : > "${STATE}/curl-stdin"
+    : > "${STATE}/curl-urls"
+    : > "${STATE}/podman-argv"
+    : > "${STATE}/podman-rm"
+    : > "${STATE}/restic-argv"
+    rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail"
+}
+
+assert_no_secret_argv() {
+    local label="$1"
+    python3 - "${STATE}" "${SECRET}" "${KEYMAT}" "${RESTIC_PW}" "${label}" <<'PY'
+import pathlib, sys
+state, secret, keymat, restic_pw, label = sys.argv[1:]
+needles = [secret.encode(), keymat.encode(), restic_pw.encode()]
+for name in ("podman-argv", "curl-argv", "restic-argv"):
+    data = pathlib.Path(state, name).read_bytes()
+    for needle in needles:
+        if needle in data:
+            sys.exit(f"{label}: {needle!r} found in {name}")
+PY
+}
+
+assert_clean_tmp() {
+    local left
+    left="$(find "${TMPDIR_TEST}" -mindepth 1 -print)"
+    [[ -z "${left}" ]] || fail "temp files left behind: ${left}"
+}
+
+echo "== manifest, argv, empty volumes excluded =="
+reset_logs
+out="$("${SCRIPT_DIR}/backup.sh")"
+printf '%s\n' "${out}" | grep -q 'hero-icons-data' || fail "backup did not mention hero-icons-data"
+printf '%s\n' "${out}" | grep -q 'packs-data' || fail "backup did not mention packs-data"
+printf '%s\n' "${out}" | grep -q 'Skipping restic forget' || fail "weekday run pruned"
+[[ -f "${STATE}/snap/manifest.json" ]] || fail "manifest was not written into the snapshot"
+[[ -f "${STATE}/snap/scuffed_crew_main.surql" ]] || fail "surql was not written into the snapshot"
+python3 - "${STATE}/snap/manifest.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["tables"] == {"member": 2, "team": 1}, doc["tables"]
+assert doc["surrealdb_image"] == "docker.io/surrealdb/surrealdb:v3.2.3", doc["surrealdb_image"]
+assert doc["surrealdb_image_tag"] == "v3.2.3", doc["surrealdb_image_tag"]
+assert doc["namespace"] == "scuffed_crew"
+assert doc["database"] == "main"
+PY
+grep -q 'http://surrealdb:8000/export' "${STATE}/curl-urls" || fail "export did not use /export"
+grep -q 'http://surrealdb:8000/import' "${STATE}/curl-urls" && fail "backup called /import"
+grep -q 'user = "root:'"${SECRET}"'"' "${STATE}/curl-stdin" || fail "curl did not read credentials on stdin"
+assert_no_secret_argv "backup"
+grep -q 'hero-icons-data' "${STATE}/restic-argv" && fail "restic argv includes hero-icons-data"
+grep -q 'packs-data' "${STATE}/restic-argv" && fail "restic argv includes packs-data"
+grep -q 'forget' "${STATE}/restic-argv" && fail "forget ran on a non-Sunday"
+assert_clean_tmp
+# The staged snapshot must still be there (the stub copy, not the temp dir).
+[[ -f "${STATE}/snap/secrets.env" ]] || fail "secrets.env missing from snapshot"
+[[ -f "${STATE}/snap/encryption-key.fingerprint" ]] || fail "fingerprint missing from snapshot"
+
+echo "== Sunday prune keeps 14 daily, 8 weekly, 6 monthly =="
+reset_logs
+# Keep the snap contents. reset_logs does not delete snap.
+export SCUFFED_BACKUP_WDAY=7
+"${SCRIPT_DIR}/backup.sh" >/dev/null
+grep -q -- '--keep-daily 14' "${STATE}/restic-argv" || fail "keep-daily 14 missing"
+grep -q -- '--keep-weekly 8' "${STATE}/restic-argv" || fail "keep-weekly 8 missing"
+grep -q -- '--keep-monthly 6' "${STATE}/restic-argv" || fail "keep-monthly 6 missing"
+grep -q -- '--prune' "${STATE}/restic-argv" || fail "prune missing"
+grep -q -- '--keep-yearly' "${STATE}/restic-argv" && fail "keep-yearly was set"
+assert_no_secret_argv "sunday backup"
+export SCUFFED_BACKUP_WDAY=1
+
+echo "== empty export fails and does not snapshot =="
+reset_logs
+rm -rf "${STATE}/snap"
+mkdir -p "${STATE}/snap"
+touch "${STATE}/export_empty"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/empty.out" 2>"${STATE}/empty.err"; then
+    fail "empty export was accepted"
+fi
+grep -q 'empty (0 bytes)' "${STATE}/empty.err" || fail "empty export error text missing: $(cat "${STATE}/empty.err")"
+grep -q 'backup' "${STATE}/restic-argv" && fail "empty export still ran restic backup"
+assert_clean_tmp
+assert_no_secret_argv "empty export"
+rm -f "${STATE}/export_empty"
+
+echo "== restore check success, localhost only, weekly data check =="
+reset_logs
+export SCUFFED_BACKUP_WDAY=7
+# Rebuild a snapshot the restore stub can copy, including secrets.
+rm -rf "${STATE}/snap"
+mkdir -p "${STATE}/snap"
+cp "${STATE}/export.surql" "${STATE}/snap/scuffed_crew_main.surql"
+python3 - "${STATE}/snap/manifest.json" <<'PY'
+import json, sys
+doc = {
+    "surrealdb_image": "docker.io/surrealdb/surrealdb:v3.2.3",
+    "surrealdb_image_tag": "v3.2.3",
+    "namespace": "scuffed_crew",
+    "database": "main",
+    "generated_at": "2026-12-07T03:00:00+01:00",
+    "tables": {"member": 2, "team": 1},
+}
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(doc, fh)
+    fh.write("\n")
+PY
+stage_secrets_for_backup "${STATE}/snap" "${BASE}/secrets.env"
+check_out="$("${SCRIPT_DIR}/restore-check.sh")"
+printf '%s\n' "${check_out}" | grep -q 'row counts match the manifest' || fail "success path did not match counts"
+printf '%s\n' "${check_out}" | grep -q 'encryption key matches' || fail "success path did not check the key"
+printf '%s\n' "${check_out}" | grep -q 'restic check --read-data-subset=10%' || fail "Sunday did not run restic check"
+grep -q -- '--read-data-subset=10%' "${STATE}/restic-argv" || fail "restic check args missing"
+grep -q 'http://surrealdb:8000' "${STATE}/curl-urls" && fail "restore check called the live database"
+grep -q 'http://127.0.0.1:18080/import' "${STATE}/curl-urls" || fail "import was not against localhost"
+grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "throwaway container was not removed on success"
+grep -q 'scuffed-crew-surrealdb-1' "${STATE}/podman-rm" && fail "restore check removed the live database"
+grep -q 'scuffed-crew_site-server_1' "${STATE}/podman-rm" && fail "restore check removed site-server"
+grep -q '127.0.0.1::8000' "${STATE}/podman-argv" || fail "throwaway port is not bound to localhost"
+grep -q 'scuffed-crew_internal' "${STATE}/podman-argv" && fail "throwaway joined the compose network"
+grep -q 'scuffed-crew-internal' "${STATE}/podman-argv" && fail "throwaway joined the compose network"
+[[ -f "${STATE}/throwaway.env.copy" ]] || fail "throwaway env file was not passed to podman"
+grep -q "${SECRET}" "${STATE}/throwaway.env.copy" && fail "throwaway container received the live database password"
+assert_no_secret_argv "restore success"
+assert_clean_tmp
+export SCUFFED_BACKUP_WDAY=1
+
+echo "== row-count mismatch fails the restore check =="
+reset_logs
+printf 'member\t4\nteam\t1\n' > "${STATE}/restore-counts"
+if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/mis.out" 2>"${STATE}/mis.err"; then
+    fail "row-count mismatch was accepted"
+fi
+grep -q 'row count mismatch for member: manifest 2, restored 4' "${STATE}/mis.err" || fail "mismatch text missing: $(cat "${STATE}/mis.err")"
+grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "throwaway was not removed after a mismatch"
+grep -q 'scuffed-crew-surrealdb-1' "${STATE}/podman-rm" && fail "mismatch path removed the live database"
+assert_clean_tmp
+assert_no_secret_argv "mismatch"
+# The live password must not be what the throwaway import authenticated as.
+python3 - "${STATE}" "${SECRET}" <<'PY'
+import pathlib, sys
+state, secret = sys.argv[1:]
+stdin = pathlib.Path(state, "curl-stdin").read_text(encoding="utf-8")
+if f"user = \"root:{secret}\"" in stdin:
+    sys.exit("restore check sent the live database password to curl")
+if "user = \"root:" not in stdin:
+    sys.exit("restore check did not authenticate the throwaway over curl stdin")
+PY
+
+echo "== cleanup on import error =="
+reset_logs
+printf 'member\t2\nteam\t1\n' > "${STATE}/restore-counts"
+touch "${STATE}/import_fail"
+if "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/imp.out" 2>"${STATE}/imp.err"; then
+    fail "failed import was accepted"
+fi
+grep -q 'throwaway import failed' "${STATE}/imp.err" || fail "import error text missing: $(cat "${STATE}/imp.err")"
+grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "throwaway was not removed after import failure"
+grep -q 'scuffed-crew-surrealdb-1' "${STATE}/podman-rm" && fail "import failure removed the live database"
+grep -q 'scuffed-crew_site-server_1' "${STATE}/podman-rm" && fail "import failure removed site-server"
+assert_clean_tmp
+assert_no_secret_argv "import failure"
+
+echo "ok: backup and restore-check"

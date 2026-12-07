@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scuffed Crew — Interactive restore from restic backup.
+# Scuffed Crew interactive restore from a restic backup.
 #
 # Restores the snapshot, installs data/secrets.env (including ENCRYPTION_KEY)
 # when the host key is missing or different, and checks the key against the
@@ -25,6 +25,8 @@
 #       destination when the key is missing or does not match, then re-check.
 
 set -euo pipefail
+# A parent `bash -x` would print secret assignments. Tracing stays off.
+set +x
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -32,6 +34,36 @@ ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib/encryption-key.sh"
 # shellcheck source=lib/restic-access.sh
 source "${SCRIPT_DIR}/lib/restic-access.sh"
+
+# Same root-only env file as backup.sh. Values already in the environment win.
+apply_backup_env_file() {
+    local file="${SCUFFED_BACKUP_ENV_FILE:-/etc/scuffed-crew/backup.env}"
+    local line key val first last
+    [[ -f "${file}" ]] || return 0
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%$'\r'}"
+        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+        [[ -z "${line//[[:space:]]/}" ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        if (( ${#val} >= 2 )); then
+            first="${val:0:1}"
+            last="${val: -1}"
+            if [[ "${first}" == "${last}" && ( "${first}" == '"' || "${first}" == "'" ) ]]; then
+                val="${val:1:${#val}-2}"
+            fi
+        fi
+        if [[ -z "${!key:-}" ]]; then
+            printf -v "${key}" '%s' "${val}"
+            export "${key?}"
+        fi
+    done < "${file}"
+}
+
+apply_backup_env_file
 load_restic_access
 
 SECRETS_DEST="${SCUFFED_SECRETS_FILE:-${ROOT}/data/secrets.env}"
@@ -141,6 +173,72 @@ echo
 echo "Encryption key matches. Secrets are in ${SECRETS_DEST}."
 echo "Import the database next if you need to. Start the app only after that, using this secrets file."
 
+# Manual import into the live database. SurrealDB 3.2.3 rejects `surreal import`
+# over HTTP ("Method not allowed"), so this uses POST /import. The nightly
+# restore check does not call this function. It imports only into a throwaway
+# container (scripts/restore-check.sh).
+# Runs inside the site-server container. The password is expanded there.
+SITE_IMPORT_SH=$(cat <<'EOS'
+set -eu
+remote=$1
+ns=${SURREALDB_NS:-scuffed_crew}
+db=${SURREALDB_DB:-main}
+trap 'rm -f "$remote"' EXIT
+if [ -z "${SURREALDB_USER:-}" ] || [ -z "${SURREALDB_PASSWORD:-}" ]; then
+  echo "error: site-server is missing SURREALDB_USER or SURREALDB_PASSWORD" >&2
+  exit 1
+fi
+u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
+p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf 'user = "%s:%s"\n' "$u" "$p" | curl -sS -f -K - \
+  -H "surreal-ns: $ns" \
+  -H "surreal-db: $db" \
+  -H "Accept: application/json" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @"$remote" \
+  --max-time 600 \
+  "http://surrealdb:8000/import"
+unset u p
+EOS
+)
+
+import_via_http() {
+    local file="$1"
+    local site="${SCUFFED_SITE_CONTAINER:-scuffed-crew_site-server_1}"
+    local running remote
+    running="$(podman inspect -f '{{.State.Running}}' "${site}" 2>/dev/null || true)"
+    if [[ "${running}" == "true" ]]; then
+        remote="/tmp/scuffed-restore-import-$$.surql"
+        echo "Importing through ${site} over HTTP POST /import."
+        echo "Database credentials stay in that container. They are not command arguments."
+        podman cp "${file}" "${site}:${remote}"
+        if ! podman exec "${site}" /bin/sh -c "${SITE_IMPORT_SH}" sh "${remote}"; then
+            podman exec "${site}" rm -f "${remote}" >/dev/null 2>&1 || true
+            echo "error: HTTP import through ${site} failed." >&2
+            return 1
+        fi
+        return 0
+    fi
+
+    local root_pass u p
+    echo "Site-server container ${site} is not running."
+    echo "Importing with HTTP POST /import at ${SURREAL_URL}."
+    read -rsp "SurrealDB root password: " root_pass
+    echo
+    u="$(printf '%s' "${ROOT_USER}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    p="$(printf '%s' "${root_pass}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    unset root_pass
+    printf 'user = "%s:%s"\n' "${u}" "${p}" | curl -sS -f -K - \
+        -H "surreal-ns: ${SURREAL_NS}" \
+        -H "surreal-db: ${SURREAL_DB}" \
+        -H "Accept: application/json" \
+        -H "Content-Type: application/octet-stream" \
+        --data-binary @"${file}" \
+        --max-time 600 \
+        "${SURREAL_URL}/import"
+    unset u p
+}
+
 # Check for logical export. Skip the prompt when stdin is not a terminal so a
 # non-interactive restore can exit 0 after the key check.
 EXPORT_FILE=$(find "${RESTORE_DIR}" -name '*.surql' -type f | head -1 || true)
@@ -148,48 +246,25 @@ if [[ -n "${EXPORT_FILE}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"
     echo
     if [[ ! -t 0 ]]; then
-        echo "Not a terminal — skipping SurrealDB import."
+        echo "Not a terminal. Skipping SurrealDB import."
         echo "Import ${EXPORT_FILE} yourself before starting the app."
+        echo "Use HTTP POST /import. The surreal import CLI returns Method not allowed on SurrealDB 3.2.3."
     else
-        read -rp "Import into SurrealDB? (y/N): " CONFIRM
+        read -rp "Import into the live SurrealDB? This writes to the live database. (y/N): " CONFIRM
         if [[ "${CONFIRM}" =~ ^[Yy]$ ]]; then
-            SURREAL_URL="${SURREALDB_URL:-http://localhost:8000}"
-            ROOT_USER="${SURREALDB_ROOT_USER:-root}"
-            read -rsp "SurrealDB root password: " ROOT_PASS
-            echo
-
+            SURREAL_URL="${SURREALDB_URL:-http://127.0.0.1:8000}"
+            if [[ "${SURREAL_URL}" == ws://* ]]; then
+                SURREAL_URL="http://${SURREAL_URL#ws://}"
+            elif [[ "${SURREAL_URL}" == wss://* ]]; then
+                SURREAL_URL="https://${SURREAL_URL#wss://}"
+            fi
+            ROOT_USER="${SURREALDB_ROOT_USER:-${SURREALDB_USER:-root}}"
             SURREAL_NS="${SURREALDB_NS:-scuffed_crew}"
             SURREAL_DB="${SURREALDB_DB:-main}"
 
             echo "Importing into ${SURREAL_NS}/${SURREAL_DB}..."
-            if command -v surreal >/dev/null 2>&1; then
-                SURREAL_PASS="${ROOT_PASS}" surreal import \
-                    --endpoint "${SURREAL_URL}" \
-                    --username "${ROOT_USER}" \
-                    --namespace "${SURREAL_NS}" \
-                    --database "${SURREAL_DB}" \
-                    "${EXPORT_FILE}"
-            else
-                # Same fallback as backup.sh: no surreal on the host, so import
-                # inside the running container (binary at /surreal, no shell).
-                # Same pick as backup.sh: by image first, then by name.
-                CID="$(podman ps --filter ancestor=docker.io/surrealdb/surrealdb --format '{{.ID}}' 2>/dev/null | head -1 || true)"
-                if [[ -z "${CID}" ]]; then
-                    CID="$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i surreal | head -1 || true)"
-                fi
-                if [[ -z "${CID}" ]]; then
-                    echo "error: no surreal binary on the host and no running SurrealDB container" >&2
-                    exit 1
-                fi
-                echo "No surreal on the host; importing via podman exec (${CID})..."
-                podman cp "${EXPORT_FILE}" "${CID}:/tmp/scuffed-import.surql"
-                podman exec -e SURREAL_PASS="${ROOT_PASS}" "${CID}" /surreal import \
-                    --endpoint "http://127.0.0.1:8000" \
-                    --username "${ROOT_USER}" \
-                    --namespace "${SURREAL_NS}" \
-                    --database "${SURREAL_DB}" \
-                    "/tmp/scuffed-import.surql"
-            fi
+            import_via_http "${EXPORT_FILE}"
+            unset ROOT_PASS SURREALDB_PASSWORD SURREAL_PASS || true
             echo "Import complete."
         fi
     fi

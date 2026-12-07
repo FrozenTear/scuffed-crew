@@ -1,14 +1,26 @@
 [Unit]
-Description=Scuffed Crew database backup
+Description=Scuffed Crew off-host backup and restore check
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 User=root
-# Root-only env file. It holds RESTIC_REPOSITORY (off-host URL) and
-# RESTIC_PASSWORD_FILE (path to a root-owned mode-600 password file).
-# Do not point this at data/secrets.env — that file is inside the snapshot.
+Group=root
+# Root-only. RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE, backend credentials,
+# HEALTHCHECKS_URL, HEALTHCHECKS_RESTORE_URL. Not data/secrets.env.
+# systemd does not strip quotes in this file. See deploy/backup.env.example.
 EnvironmentFile=/etc/scuffed-crew/backup.env
-ExecStart=/opt/scuffed-crew/scripts/backup.sh
-TimeoutStartSec=600
+WorkingDirectory=/opt/scuffed-crew
+# Stop after a failed backup. Do not start the restore check.
+ExecStart=/bin/bash -c 'set -euo pipefail; /opt/scuffed-crew/scripts/backup.sh && /opt/scuffed-crew/scripts/restore-check.sh'
+TimeoutStartSec=6h
+UMask=0077
+Nice=10
+# Rootful podman has to create namespaces, devices, and mounts, and it
+# writes under /var/lib/containers and /run. These stay off because they
+# break that: NoNewPrivileges, ProtectSystem=strict, PrivateTmp,
+# PrivateDevices, ProtectHome, RestrictNamespaces, SystemCallFilter.
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native

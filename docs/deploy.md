@@ -1053,15 +1053,28 @@ set -a; . /etc/scuffed-crew/backup.env; set +a
 restic snapshots --tag scuffed-crew | tail -3   # a snapshot from just now
 ```
 
-Also keep a logical export on the host, outside restic:
+Also keep a logical export on the host, outside restic. `surreal export` over HTTP returns "Method not allowed" on SurrealDB 3.2.3, so this uses `GET /export` from the site-server container. The password stays in that container and is passed to curl on stdin.
 
 ```bash
-podman exec -e SURREAL_PASS="$SURREALDB_PASSWORD" "$DB" /surreal export \
-  --endpoint http://127.0.0.1:8000 --username "${SURREALDB_USER:-root}" \
-  --namespace "${SURREALDB_NS:-scuffed_crew}" --database "${SURREALDB_DB:-main}" \
-  /tmp/pre-upgrade.surql
-podman cp "$DB":/tmp/pre-upgrade.surql /root/scuffed-pre-upgrade-$(date +%F).surql
-ls -lh /root/scuffed-pre-upgrade-*.surql
+out=/root/scuffed-pre-upgrade-$(date +%F).surql
+cat > /root/scuffed-http-export.sh <<'EOF'
+set -eu
+u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
+p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf 'user = "%s:%s"\n' "$u" "$p" | curl -sS -f -K - \
+  -H "surreal-ns: ${SURREALDB_NS}" \
+  -H "surreal-db: ${SURREALDB_DB}" \
+  -H "Accept: text/plain" \
+  --max-time 600 \
+  http://surrealdb:8000/export
+EOF
+podman cp /root/scuffed-http-export.sh "$APP":/tmp/scuffed-http-export.sh
+podman exec "$APP" /bin/sh /tmp/scuffed-http-export.sh > "$out"
+podman exec "$APP" rm -f /tmp/scuffed-http-export.sh
+rm -f /root/scuffed-http-export.sh
+test -s "$out"
+chmod 600 "$out"
+ls -lh "$out"
 ```
 
 #### B4. Pull the new image before the downtime
@@ -1094,7 +1107,9 @@ podman compose --env-file data/secrets.env up -d --no-deps surrealdb
 podman ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep surrealdb   # exactly one, the new tag
 DB=<the name printed above>
 podman exec "$DB" /surreal version
-podman exec "$DB" /surreal is-ready --endpoint http://127.0.0.1:8000 && echo ready
+# `surreal is-ready` over HTTP returns "Method not allowed" on 3.2.3.
+ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$DB" | awk '{print $1}')
+curl -fsS --max-time 20 "http://${ip}:8000/version" && echo ready
 podman logs "$DB" 2>&1 | grep -iE 'error|panic' | head
 ```
 
@@ -1171,48 +1186,51 @@ systemctl start scuffed-backup.timer
 
 `update.sh` runs `git pull --ff-only`, which keeps the local `compose.yml`
 edit unless `main` changed that file. If the `.tar` is unusable, restore the
-restic snapshot (`./scripts/restore.sh`, see [Restore](#restore)) and load the
-logical export into an empty volume on the old version with
-`podman exec ... /surreal import --endpoint http://127.0.0.1:8000 --username root --namespace scuffed_crew --database main /tmp/pre-upgrade.surql`
-(after `podman cp` of the `.surql` into the container). **Do not** start the
-old version on a volume the new one has opened.
+restic snapshot (`./scripts/restore.sh`, see [Restore](#restore)) and import
+the logical export into an empty volume on the old version. `restore.sh` asks
+before it writes, and the import is HTTP `POST /import`. Do not use
+`surreal import`: on SurrealDB 3.2.3 that CLI returns "Method not allowed".
+**Do not** start the old version on a volume the new one has opened.
 
 ## Backups
 
-`scripts/backup.sh` stores the SurrealDB export, data volumes, and
-`data/secrets.env` (including `ENCRYPTION_KEY`) in the **same** restic
-repository. One repository password opens both the database and the key that
-decrypts Nostr keys, OAuth ids, and DMs. That is deliberate: a second store for
-`ENCRYPTION_KEY` is easy to forget, and forgetting it is how a host loss becomes
-unreadable data.
+Installing this on the server is a separate step. It needs FrozenTear's go. Merging the change does not install restic, does not create `/etc/scuffed-crew/backup.env`, and does not enable the timer.
+
+`scripts/backup.sh` stores a logical SurrealQL export, a per-table row-count manifest, the SurrealDB image reference, the SurrealDB data volume, uploads, reports, strfry data when that volume exists, and `data/secrets.env` (including `ENCRYPTION_KEY`) in one off-host restic repository. One repository password opens both the database and the key that decrypts Nostr keys, OAuth ids, and DMs. That is deliberate: a second store for `ENCRYPTION_KEY` is easy to forget, and forgetting it is how a host loss becomes unreadable data.
+
+`hero-icons-data` is left out until FrozenTear gives a separate yes. `packs-data` stays out. The copy of record for packs is the build machine.
+
+SurrealDB 3.2.3 answers "Method not allowed" for `surreal export` and `surreal is-ready` over HTTP, and it does not export over a websocket. The nightly export is `GET /export` from inside the site-server container (default `scuffed-crew_site-server_1`, override with `SCUFFED_SITE_CONTAINER`). The database container default is `scuffed-crew-surrealdb-1` (`SCUFFED_DB_CONTAINER`). The database password is written to curl's config on stdin (`curl -K -`). It is not a process argument, and the script does not print it. The same path runs read-only `INFO FOR DB` and `SELECT count() FROM <table> GROUP ALL`. An empty export (0 bytes), a failed curl, or a body that is not SurrealQL fails the job before restic runs. The nightly job does not write to the live database. It does not call compose, so it cannot recreate the database container. If you source the backup env file and then run podman-compose yourself, set `COMPOSE_FILE`. On this host that value is `compose.yml:/root/scuffed-crew-overrides/env-fix.yml`.
+
+Each snapshot includes `manifest.json` (image reference, image tag, namespace, database, and a row count per table) and `encryption-key.fingerprint` (a sha256 of the key material, not the key). After every backup, `scripts/restore-check.sh` restores the latest snapshot into a temp directory, starts a throwaway SurrealDB on the recorded image, bound to `127.0.0.1` only and not attached to the compose network, imports the `.surql` with `POST /import`, compares row counts with the manifest, and runs `scripts/check-restore-key.sh`. The temp directory and the throwaway container are removed on every exit, including failure. The check never imports into the live database and never stops or removes the live containers. On Sundays in Europe/Oslo the backup runs `restic forget --prune` (14 daily, 8 weekly, 6 monthly) and the restore check runs `restic check --read-data-subset=10%`. Other days do not prune and do not run `restic check`.
 
 Two different secrets, stored in two different places:
 
 | Secret | Where it lives | Why |
 |---|---|---|
-| Restic **repository** | **Off this host** (`sftp:`, `s3:`, `rest:`, or any other restic backend) | A disk on the same machine dies with the host |
-| `RESTIC_PASSWORD` | **On this host**, for the daily timer, in a root-owned mode-600 file **outside** the repo and outside every path restic snapshots. A copy also goes in a password manager | An unattended timer cannot prompt |
-| `ENCRYPTION_KEY` | `data/secrets.env` on the host (mode 600), **and inside the snapshot**, **and** a copy in the same password manager | The snapshot cannot decrypt Nostr keys or DMs without it. The password-manager copy covers a backup that predates this, or a snapshot you cannot open yet |
+| Restic repository | Off this host (`sftp:`, `s3:`, `b2:`, `rest:`, or any other restic backend) | A disk on the same machine dies with the host |
+| `RESTIC_PASSWORD` | On this host, for the daily timer, in a root-owned mode-600 file outside the repo and outside every path restic snapshots. A copy also goes in FrozenTear's password manager | An unattended timer cannot prompt |
+| `ENCRYPTION_KEY` | `data/secrets.env` on the host (mode 600), inside the snapshot, and a copy in the same password manager | The snapshot cannot decrypt Nostr keys or DMs without it |
 
-`backup.sh` refuses a local `RESTIC_REPOSITORY` (`/var/backups/...`, `local:...`, or a relative path) unless `BACKUP_ALLOW_LOCAL_REPO=1`. Do not set that on the production timer. It also refuses to run if `ENCRYPTION_KEY` is missing or blank, or if `RESTIC_PASSWORD` is assigned inside `data/secrets.env` (that file is copied into the snapshot). Each snapshot carries `encryption-key.fingerprint` (a sha256 of the key material, not the key) so restore fails when the host key does not match.
+`backup.sh` refuses a local `RESTIC_REPOSITORY` unless `BACKUP_ALLOW_LOCAL_REPO=1`. Do not set that on the production timer. It refuses to run if `ENCRYPTION_KEY` is missing or blank, or if `RESTIC_PASSWORD` is assigned inside `data/secrets.env` (that file is copied into the snapshot).
 
-The timer reads `/etc/scuffed-crew/backup.env` (not `data/secrets.env`):
+The timer reads `/etc/scuffed-crew/backup.env` (not `data/secrets.env`). A copy with placeholders only is `deploy/backup.env.example`. Backend credentials (`AWS_*`, `B2_*`, `RESTIC_REST_*`, and so on) live in that same file. The scripts do not pick a backend.
 
 ```
 RESTIC_REPOSITORY=sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew
 RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
 ```
 
-`RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them.
+`RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them. Optional `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` are ping URLs with no trailing slash, one for the backup and one for the restore check. Each gets `/start` at the beginning, an empty suffix on success, and `/fail` on failure.
 
 ### Enable the daily backup
 
-The repo ships `deploy/scuffed-backup.service` and `deploy/scuffed-backup.timer` (daily, 03:00, with a short random delay). They do nothing until they are installed and restic is pointed at an off-host repository. Pick any restic backend; the URL below is a placeholder.
+Do this only after FrozenTear says yes. The files under `deploy/` do nothing until they are installed.
 
-1. Install restic on the host (`restic version`).
-2. Create a repository on another machine (sftp), an S3-compatible bucket, or a [rest-server](https://github.com/restic/rest-server). You need the URL restic will use.
-3. Put a copy of the repository password **and** of `ENCRYPTION_KEY` (from `data/secrets.env`) in a password manager. A lost host is recoverable from the off-host backup plus those two values.
-4. On the host, as root:
+1. Install restic (`restic version`) and confirm `python3` is on the host (`python3 --version`). The row-count manifest is built with python3.
+2. Choose any restic backend and create the repository URL. Examples are comments in `deploy/backup.env.example`. Do not commit the real URL or any credential.
+3. Put a copy of the repository password and of `ENCRYPTION_KEY` (from `data/secrets.env`) in FrozenTear's password manager. A lost host is recoverable from the off-host backup plus those two values.
+4. On the host, as root, create the env file mode 600:
 
 ```bash
 install -d -m 700 /etc/scuffed-crew
@@ -1220,18 +1238,17 @@ install -m 600 /dev/null /etc/scuffed-crew/restic-password
 # write the password into that file (one line), then:
 chmod 600 /etc/scuffed-crew/restic-password
 chown root:root /etc/scuffed-crew/restic-password
+install -m 600 deploy/backup.env.example /etc/scuffed-crew/backup.env
+```
 
-cat > /etc/scuffed-crew/backup.env <<'EOF'
-RESTIC_REPOSITORY=sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew
-RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
-EOF
+Edit `/etc/scuffed-crew/backup.env`. Replace `RESTIC_REPOSITORY` with the real URL. Add only the backend variables that URL needs. Leave values unquoted: systemd's `EnvironmentFile` does not strip quotes and does not expand variables. Then:
+
+```bash
 chmod 600 /etc/scuffed-crew/backup.env
 chown root:root /etc/scuffed-crew/backup.env
 ```
 
-Replace the `RESTIC_REPOSITORY` line with the real URL (`sftp:user@host:/path`, `s3:https://s3.example.com/bucket/path`, `rest:https://backup.example:8000/scuffed-crew`, and so on).
-
-5. Initialize the repository once:
+5. Initialize the repository once (`restic init` via the helper, which refuses a local path unless you explicitly allow it):
 
 ```bash
 set -a
@@ -1240,29 +1257,44 @@ set +a
 ./scripts/backup-init.sh
 ```
 
-6. Install and start the timer (paths assume the repo is at `/opt/scuffed-crew`):
+6. Install and enable the timer. It runs as root at 03:00 Europe/Oslo (`Timezone=Europe/Oslo`, which needs systemd 245 or newer), waits a random amount up to 15 minutes (`RandomizedDelaySec=15min`), and `Persistent=true` so a missed night runs after boot. Paths assume the repo is at `/opt/scuffed-crew`. The service allows a long run (`TimeoutStartSec=6h`) because the restore check imports a full copy. Hardening that would break rootful podman (for example `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, `PrivateDevices`, `ProtectHome`, `RestrictNamespaces`) is not set.
 
 ```bash
 cp deploy/scuffed-backup.service deploy/scuffed-backup.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now scuffed-backup.timer
-systemctl start scuffed-backup.service
-systemctl status scuffed-backup.service
 ```
 
-7. `systemctl start scuffed-backup.service` must succeed, and `restic snapshots --tag scuffed-crew` on the off-host repo must show a snapshot. Snapshots taken before `secrets.env` was included do **not** contain `ENCRYPTION_KEY`. Keep the password-manager copy until a new snapshot exists.
+7. Run once by hand and check before trusting the timer:
 
-`BACKUP_ALLOW_LOCAL_REPO=1` is only for a deliberate same-host drill. Leave it unset on the timer.
+```bash
+systemctl start scuffed-backup.service
+systemctl status scuffed-backup.service
+restic snapshots --tag scuffed-crew
+```
+
+`systemctl start` runs `scripts/backup.sh` and, only if that exits 0, `scripts/restore-check.sh`. Both must succeed. `restic snapshots` must show a snapshot from this run. The restore check must print `row counts match the manifest` and `encryption key matches` in the journal (`journalctl -u scuffed-backup.service`). If the healthchecks URLs are set, both checks should show a success.
+
+`BACKUP_ALLOW_LOCAL_REPO=1` is only for a deliberate same-host drill. Leave it unset on the timer. `SCUFFED_BACKUP_WDAY` is a test hook. Leave it unset on the server.
+
+### Remove the backup install
+
+This is the rollback of the install. It does not delete snapshots already stored off the host, and it does not write to the live database.
+
+```bash
+systemctl disable --now scuffed-backup.timer
+rm -f /etc/systemd/system/scuffed-backup.service /etc/systemd/system/scuffed-backup.timer
+systemctl daemon-reload
+rm -f /etc/scuffed-crew/backup.env
+```
+
+Leave `data/secrets.env` where it is. The restic password file can stay until you have decided you do not need this host to reach the repository.
 
 ## Restore
 
-Stop the app first. Restore secrets **before** starting it. A fresh
-`install.sh` on a rebuilt host generates a new `ENCRYPTION_KEY`, and that key
-cannot decrypt the restored database.
+Stop the app first. Restore secrets before starting it. A fresh `install.sh` on a rebuilt host generates a new `ENCRYPTION_KEY`, and that key cannot decrypt the restored database.
 
-On a new host, export `RESTIC_PASSWORD` from the password manager (or recreate
-the mode-600 `RESTIC_PASSWORD_FILE`) and set `RESTIC_REPOSITORY` to the same
-off-host URL:
+On a new host, export `RESTIC_PASSWORD` from the password manager (or recreate the mode-600 `RESTIC_PASSWORD_FILE`) and set `RESTIC_REPOSITORY` to the same off-host URL. `restore.sh` also reads `/etc/scuffed-crew/backup.env` when the repository is not already set.
 
 ```bash
 export RESTIC_REPOSITORY='sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew'
@@ -1270,11 +1302,7 @@ export RESTIC_PASSWORD='from-the-password-manager'
 ./scripts/restore.sh latest
 ```
 
-`restore.sh` copies the snapshot's `secrets.env` into `data/secrets.env` when
-the host key is missing or different, then runs `scripts/check-restore-key.sh`.
-That check exits non-zero if `ENCRYPTION_KEY` is missing or its fingerprint
-does not match the snapshot. Do not start the app until it prints
-`encryption key matches`.
+`restore.sh` copies the snapshot's `secrets.env` into `data/secrets.env` when the host key is missing or different, then runs the same check as `scripts/check-restore-key.sh`. That check exits non-zero if `ENCRYPTION_KEY` is missing or its fingerprint does not match the snapshot. Do not start the app until it prints `encryption key matches`.
 
 Non-interactive install of the backup's secrets file:
 
@@ -1289,6 +1317,48 @@ Check an already restored tree yourself:
   --secrets data/secrets.env \
   --fingerprint /path/to/restored/encryption-key.fingerprint
 ```
+
+### Import the logical export
+
+`restore.sh` asks before it imports, and only when stdin is a terminal. Answering yes writes to the live database. Answering no leaves the restored files in the temp directory. The import is HTTP `POST /import` through the site-server container when that container is running, with the container's own `SURREALDB_USER` and `SURREALDB_PASSWORD` passed to curl on stdin. If the site-server container is not running, the script asks for the root password and posts to `SURREALDB_URL` the same way. `surreal import` is not used. On SurrealDB 3.2.3 that CLI returns "Method not allowed".
+
+The nightly restore check does not call this import. It loads the `.surql` only into a throwaway container.
+
+### Restore drill on a throwaway stack
+
+`scripts/restore-check.sh` is the drill the timer runs. To watch the same steps, use a host that can open the restic repository and do not mount the live `surrealdb-data` volume.
+
+1. Restore the snapshot to a directory you can delete: `restic restore latest --tag scuffed-crew --target /root/restore-drill`.
+2. Read `manifest.json` in that tree for `surrealdb_image` and `tables`.
+3. Run `scripts/check-restore-key.sh` on the restored `secrets.env` and `encryption-key.fingerprint`.
+4. Start a throwaway database. New password, mode 600, localhost only, no compose network:
+
+```bash
+install -d -m 700 /root/restore-drill-db
+install -m 600 /dev/null /root/restore-drill.env
+printf '%s\n' 'SURREAL_USER=root' 'SURREAL_PASS=replace-with-a-new-password' > /root/restore-drill.env
+chmod 600 /root/restore-drill.env
+podman run -d --name scuffed-restore-drill --pull=never --user 0:0 \
+  -p 127.0.0.1::8000 \
+  -v /root/restore-drill-db:/data \
+  --env-file /root/restore-drill.env \
+  "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["surrealdb_image"])' /root/restore-drill/manifest.json)" \
+  start rocksdb:/data/scuffed.db
+```
+
+The image argument must be the manifest's `surrealdb_image`. Find the published port with `podman inspect scuffed-restore-drill` and the `8000/tcp` host port. The manifest path above assumes restic restored `manifest.json` at the top of the target. If it preserved a longer path, pass that path instead.
+
+5. Wait until `curl -fsS "http://127.0.0.1:<port>/version"` prints a version. Do not use `surreal is-ready`.
+6. `POST /import` the `.surql` to `http://127.0.0.1:<port>/import` with the headers `surreal-ns` and `surreal-db` from the manifest. Pass the throwaway password with `curl -K -`, not `-u`. Then run `SELECT count() FROM <table> GROUP ALL` over `POST /sql` for each table in the manifest and compare the counts.
+7. Remove the drill, including the plaintext export:
+
+```bash
+podman rm -f scuffed-restore-drill
+rm -rf /root/restore-drill /root/restore-drill-db /root/restore-drill.env
+```
+
+Do not point the live site at this container. Do not import into the live database as part of a drill.
+
 
 ## Forgot admin password
 
