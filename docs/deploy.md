@@ -1434,7 +1434,7 @@ fi
 APP=$(podman ps --format '{{.Names}}' | grep -E '(^|[_-])site-server([_-]|$)' | head -1)
 fp=$(find data/restore -name encryption-key.fingerprint -type f | head -1)
 snap=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$fp")
-live=$(podman exec "$APP" /bin/sh -c 'key=$ENCRYPTION_KEY; ver=${ENCRYPTION_KEY_VERSION:-1}; prev=$ENCRYPTION_KEY_PREVIOUS; case $ver in ""|*[!0-9]*) ver=1;; *) ver=$(echo "$ver" | sed "s/^0*//"); [ -n "$ver" ] || ver=0; [ "$ver" -gt 4294967295 ] && ver=1;; esac; printf "%s\n%s\n%s" "$key" "$ver" "$prev" | sha256sum | awk '{print $1}')
+live=$(podman exec "$APP" /bin/sh -c 'key=$ENCRYPTION_KEY; ver=${ENCRYPTION_KEY_VERSION:-1}; prev=$ENCRYPTION_KEY_PREVIOUS; case $ver in ""|*[!0-9]*) ver=1;; *) ver=$(echo "$ver" | sed "s/^0*//"); [ -n "$ver" ] || ver=0; [ "$ver" -gt 4294967295 ] && ver=1;; esac; printf "%s\n%s\n%s" "$key" "$ver" "$prev" | sha256sum' | awk '{print $1}')
 echo "snapshot $snap"
 echo "running  $live"
 ```
