@@ -595,9 +595,15 @@ pub const HERO_PACK_FILES: &[&str] = &[
 /// ship `hudson.png` (Season 6 icon pack follow-up).
 pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &["hudson"];
 
-/// Hero icons required in heroes-v1, bans-picks-v1, and heroes-v2 on disk.
-/// [`HEROES`] can be larger while pack art catches up.
-pub const HERO_PACK_ICON_HERO_COUNT: usize = 54;
+/// How many hero icons [`hero_pack_icon_stems`] yields: [`HERO_NAMES`] minus
+/// [`HERO_PACK_ICON_DEFERRED_STEMS`].
+///
+/// The bans-picks loader requires one file per stem and refuses the folder
+/// when one is missing. The heroes-v1 and heroes-v2 loaders do not use this
+/// count: they load the pngs that are present, and a v2 set is complete when
+/// it covers the v1 classes. A full heroes-v1 pack check still expects this
+/// many hero pngs.
+pub const HERO_PACK_ICON_HERO_COUNT: usize = HERO_NAMES.len() - HERO_PACK_ICON_DEFERRED_STEMS.len();
 
 /// Hero pack keys that must be present in icon template folders. Omits
 /// [`HERO_PACK_ICON_DEFERRED_STEMS`].
@@ -1124,7 +1130,6 @@ mod tests {
 
     #[test]
     fn hero_pack_icon_stems_skip_deferred_until_pack_ships() {
-        assert_eq!(HERO_PACK_ICON_HERO_COUNT, 54);
         assert_eq!(hero_pack_icon_stems().count(), HERO_PACK_ICON_HERO_COUNT);
         assert_eq!(
             HEROES.len(),
