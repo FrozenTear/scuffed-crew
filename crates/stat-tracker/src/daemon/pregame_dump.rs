@@ -87,6 +87,7 @@ mod pending;
 mod post;
 mod queue;
 mod rejects;
+mod resume;
 mod roster;
 #[cfg(test)]
 mod tests_bans;
@@ -170,7 +171,7 @@ pub(crate) enum Seen {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PregamePhase {
     MapVote,
     HeroBan,
@@ -1049,6 +1050,9 @@ pub(crate) struct PregameDump {
     /// Where the summary line is also kept ([`trail::SUMMARY_FILE`]);
     /// `None` in tests that build the saver by hand.
     summary_log: Option<std::path::PathBuf>,
+    /// The open game kept across a restart ([`resume`]); `None` with the
+    /// saves off (no folder on disk) and in tests that build the saver by hand.
+    resume: Option<resume::PregameResume>,
 }
 
 impl PregameDump {
@@ -1145,6 +1149,7 @@ impl PregameDump {
                 queue_only: false,
                 trail: trail::PregameTrail::default(),
                 summary_log: Some(data_dir.join(trail::SUMMARY_FILE)),
+                resume: on.then(|| resume::PregameResume::load(data_dir)),
             }),
             Err(e) => {
                 tracing::warn!(target: "scuffed_stat_tracker", error = %e, "pre-game screens not saved: no writer thread");
@@ -1197,6 +1202,7 @@ impl PregameDump {
             queue_only: false,
             trail: trail::PregameTrail::default(),
             summary_log: None,
+            resume: None,
         }
     }
 
@@ -1252,12 +1258,15 @@ impl PregameDump {
             self.trail.select_skipped(why);
         }
         self.send(shots);
+        self.note_open_game(now);
     }
 
     /// The open session, for the log lines and for the queue title reader,
     /// which ties the frames it holds to it
-    /// ([`super::queue_title::QueueTitleFeed::held_for`]).
+    /// ([`super::queue_title::QueueTitleFeed::held_for`]). The first call
+    /// after a start may take back the last run's open game ([`resume`]).
     pub(crate) fn set_session(&mut self, session: Option<&str>) {
+        self.resume_open_game(session);
         self.tracker.set_session(session);
     }
 
@@ -1303,13 +1312,15 @@ impl PregameDump {
     }
 
     /// The game closed or capture stopped: write what is owed and hold no
-    /// frame. The post-game saves end only when the game closed
+    /// frame, and the open game file follows (no tick may come before a
+    /// crash). The post-game saves end only when the game closed
     /// ([`Self::game_closed`]): a failed capture may be one poll, and the
     /// window's own time limit still ends it.
     pub(crate) fn release(&mut self, now: Instant) {
         let shots = self.tracker.release(now);
         self.send(shots);
         self.saw_loading = false;
+        self.note_open_game(now);
     }
 
     /// Queue `shots`; when the batch is dropped, the tracker forgets each
@@ -1389,7 +1400,7 @@ impl PregameDump {
         let now = Instant::now();
         let (post, mut sink) = self.post_sink();
         post.release(now, super::postgame_dump::PostEnd::Shutdown, &mut sink);
-        self.release(now);
+        self.release_at_stop(now);
         // The final sidecar note waits for room, within the same deadline.
         if let Some(note) = self.post_log.pending.take() {
             let job = WriterJob {
