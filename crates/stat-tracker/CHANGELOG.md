@@ -17,19 +17,21 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## 0.7.0-alpha.3
 
-0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It adds the new hero Hudson for Overwatch Season 6. The tracker can now read Hudson by name, so a name that reads as HUDSON is saved as Hudson, a Damage hero. Hudson's portrait is not in the hero icon packs yet, so icon recognition shows Hudson as unknown until a pack with his portrait ships.
+0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It knows Hudson, the new Damage hero for Overwatch Season 6: with New reader off, a hero name read as HUDSON is saved as Hudson, while with New reader on, the default, your hero comes from hero icons and the hero icon packs have no Hudson icon yet.
 
 ### Highlights
 
-- The name reader has "Hudson" in its word list, so names read from the scoreboard, the bans and picks and other name spots can match Hudson instead of snapping to another hero.
-- Icon recognition does not know Hudson yet. Until the icon packs add his portrait from Blizzard's official hero page, a Hudson portrait can show as unknown or low confidence.
+- In Games, Set hero now lists Hudson and Edit accepts him, so you can save a game as Hudson yourself. A game whose hero is still unknown stays on this PC until you set it.
+- With New reader on, a switch to Hudson during a game can leave that game on the hero you played before, because the tracker keeps the last hero it named.
+- A Hudson ban or pick cannot be read yet and normally shows as Not read, even after a hero icon pack with Hudson ships. It also needs a later tracker build.
+- Games saved as Hudson are held as "Upload rejected by server" until the site update lands shortly after this release. Retry all above the Games table sends them again, and so does Retry upload on the game.
 
 A 0.7.0-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
 
 Every change in this build:
 
-- Hudson, the new Damage hero for Overwatch Season 6, is in the shared hero list with his role, and "Hudson" is in the Tesseract name training words used by the name reader. The installed icon packs are still checked for 54 icons, so a current pack install stays valid without a Hudson icon (#1191).
-- The 0.7.0-alpha.2 changelog summary no longer says the companion turns to the map vote by itself in every setup, and the highlight now says it does so only with New reader off (#1181).
+- Hudson, the new Damage hero for Overwatch Season 6, is on the tracker's hero list with his role, so Set hero and Edit in Games accept him. With New reader off, a hero name read as HUDSON is saved as Hudson. With New reader on, your hero comes from hero icons only and the hero icon packs have no Hudson icon yet, so a game on Hudson is normally saved with an unknown hero, or with the hero the tracker named earlier in that game. The bans and picks reader does not look for a Hudson icon yet, so a Hudson ban or pick normally shows as Not read. Hero icon packs without a Hudson icon still load, so Read bans and picks stays on with today's packs (#1191).
+- In What's new, the 0.7.0-alpha.2 summary no longer says the companion turns to the map vote by itself, its highlight says it does so only with New reader off, and the line on danger confirm buttons also cites #1021 (#1181).
 
 ### Install
 
