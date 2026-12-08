@@ -180,4 +180,22 @@ mod tests {
         assert_eq!(find("wrecking-ball")["role"], "tank");
         assert_eq!(find("ana")["role"], "support");
     }
+
+    /// The id is the pack stem. TODO: no Hudson portrait is shipped, so the
+    /// row keeps an empty `portrait_url` and the page shows the initial.
+    #[test]
+    fn hudson_stem_comes_from_the_shared_table_with_no_portrait_file() {
+        assert_eq!(pack_file_stem("hudson.png"), "hudson");
+        let Some(hero) = HERO_NAMES
+            .iter()
+            .find(|hero| pack_file_stem(hero.file) == "hudson")
+        else {
+            return;
+        };
+        let row = StrategyHero::from(hero);
+        assert_eq!(row.id, "hudson");
+        assert_eq!(row.name, hero.display);
+        assert_eq!(row.portrait_url, "");
+        assert_eq!(row.role, hero.role);
+    }
 }
