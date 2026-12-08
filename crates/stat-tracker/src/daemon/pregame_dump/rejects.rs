@@ -147,6 +147,9 @@ pub(crate) struct Classified {
     pub(crate) rejects: Rejects,
     /// The map vote's state on this frame ([`vote_read`]); `Unread` for any other.
     pub(crate) vote: VoteRead,
+    /// The ban slots of a frame that passed the ban-results title
+    /// ([`BanSlots::measure`]); `None` for any other.
+    pub(crate) ban_slots: Option<BanSlots>,
 }
 
 impl From<Seen> for Classified {
@@ -155,6 +158,7 @@ impl From<Seen> for Classified {
             seen,
             rejects: Rejects::default(),
             vote: VoteRead::Unread,
+            ban_slots: None,
         }
     }
 }

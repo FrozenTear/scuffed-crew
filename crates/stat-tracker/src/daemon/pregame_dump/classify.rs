@@ -74,7 +74,8 @@ pub(crate) fn classify_with(
 /// ([`detect::roster_screen`]) runs first after the phase, only when
 /// `want.roster`, so the loading screen, a select title or the ban-results
 /// title never shadows it; its rule needs the white team headers and the
-/// coloured column edges, which none of those screens has.
+/// coloured column edges, which none of those screens has. A frame that
+/// passes the ban-results title also carries its ban slots ([`BanSlots`]).
 pub(crate) fn classify_checked_with(
     want: PregameWant,
     phase: &detect::GamePhase,
@@ -112,6 +113,7 @@ pub(crate) fn classify_checked_with(
         seen,
         rejects,
         vote: VoteRead::Unread,
+        ban_slots: None,
     };
     if want.select_title && select_title(rgb) {
         return seen(Seen::SelectTitle);
@@ -119,7 +121,12 @@ pub(crate) fn classify_checked_with(
     if want.ban_title {
         let check = ban_title(rgb);
         if check.pass {
-            return seen(Seen::BanResults);
+            // Only on a pass: a few frames per game.
+            let ban_slots = BanSlots::measure(rgb);
+            return Classified {
+                ban_slots,
+                ..seen(Seen::BanResults)
+            };
         }
         // A near miss only: a roster or plain frame in the wait is no
         // ban-results candidate.
@@ -129,6 +136,7 @@ pub(crate) fn classify_checked_with(
         seen: Seen::Other,
         rejects,
         vote: VoteRead::Unread,
+        ban_slots: None,
     }
 }
 

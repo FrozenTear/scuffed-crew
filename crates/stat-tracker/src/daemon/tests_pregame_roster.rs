@@ -156,6 +156,7 @@ fn roster_miss() -> Classified {
             ..Default::default()
         },
         vote: VoteRead::Unread,
+        ban_slots: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn loading_miss() -> Classified {
             ..Default::default()
         },
         vote: VoteRead::Unread,
+        ban_slots: None,
     }
 }
 
@@ -566,6 +568,7 @@ fn a_tick_reject_just_before_does_not_crowd_out_the_held_ban_results_frame() {
             ..Default::default()
         },
         vote: VoteRead::Unread,
+        ban_slots: None,
     };
     run.tick_checked(4_500, miss, 4);
     // The select: the staged frame is saved, the held replacement turned

@@ -40,6 +40,7 @@ impl Votes {
             seen,
             rejects: Rejects::default(),
             vote,
+            ban_slots: None,
         };
         let games = &mut self.games;
         let ops = self.tracker.observe_checked(now, checked, frame, || {
@@ -325,6 +326,7 @@ async fn a_missed_vote_end_on_disk_keeps_every_other_file() {
         seen: VOTE,
         rejects: Rejects::default(),
         vote: OPEN,
+        ban_slots: None,
     };
     dump.observe(t, vote, Some(frame(64, 36)));
     for k in 1..=12 {

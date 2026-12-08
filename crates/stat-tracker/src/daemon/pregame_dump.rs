@@ -53,7 +53,10 @@
 //! Only the newest frame that is confirmed when the results end is saved,
 //! once per game: the held one when it is confirmed, the staged one
 //! otherwise. Either is only saved within [`BAN_RESULTS_WINDOW`] plus one
-//! poll interval of the first candidate frame.
+//! poll interval of the first candidate frame. A frame with all four ban
+//! slots filled ([`BanSlots`]) wins over one with fewer, and one that also
+//! shows the icons of the frame before it needs no confirmation: the select
+//! sliding in moves them ([`ban_results`]).
 //!
 //! What confirms the held frame: a frame that shows the hero select's
 //! title on the very next tick, with no plain frame or skipped tick
@@ -84,6 +87,8 @@
 use crate::*;
 use std::time::Duration;
 
+mod ban_results;
+mod ban_slots;
 mod bans;
 mod classify;
 mod folders;
@@ -101,6 +106,7 @@ mod trail;
 mod vote_end;
 mod writer;
 
+pub(crate) use ban_slots::BanSlots;
 pub(crate) use classify::*;
 pub(crate) use folders::*;
 pub(crate) use pending::*;
@@ -358,6 +364,13 @@ struct BanResults<F> {
     /// batch is dropped (an earlier confirmed frame, or nothing of this
     /// candidate).
     owed_before: Option<String>,
+    /// The ban slots of `frame` ([`BanSlots`]), when read.
+    slots: Option<BanSlots>,
+    /// `frame` shows all four bans and the icons of the frame it replaced.
+    steady: bool,
+    /// The staged frame shows all four bans; and that before the latest stage.
+    owed_full: bool,
+    owed_full_before: bool,
 }
 
 /// Decides which pre-game frames to write. Generic over the frame so tests
@@ -389,8 +402,8 @@ pub(crate) struct PregameTracker<F> {
     /// When the ban phase was last seen, while a ban-results frame may
     /// still come.
     ban_ended_at: Option<Instant>,
-    /// Settled when the next screen shows (the held frame if confirmed,
-    /// the staged one otherwise); dropped when the ban comes back (it was
+    /// Settled when the next screen shows (the held frame if kept,
+    /// [`ban_results`], the staged one otherwise); dropped when the ban comes back (it was
     /// a flicker, not the results) or the window runs out.
     ban_results: Option<BanResults<F>>,
     /// The roster screen, while it shows.
@@ -565,7 +578,8 @@ impl<F: Clone> PregameTracker<F> {
         } else {
             (frame, None)
         };
-        let mut shots = self.observe_seen(now, seen, frame, roster_frame, new_folder);
+        let slots = checked.ban_slots;
+        let mut shots = self.observe_seen(now, seen, frame, slots, roster_frame, new_folder);
         self.note_rejects(now, &checked.rejects, rejected_frame, &mut shots);
         shots
     }
@@ -575,6 +589,7 @@ impl<F: Clone> PregameTracker<F> {
         now: Instant,
         seen: Seen,
         frame: Option<F>,
+        slots: Option<BanSlots>,
         roster_frame: Option<F>,
         new_folder: impl FnOnce() -> String,
     ) -> Vec<PregameOp<F>> {
@@ -604,9 +619,9 @@ impl<F: Clone> PregameTracker<F> {
         match seen {
             Seen::Phase(phase) => self.observe_phase(now, phase, frame, new_folder, &mut shots),
             Seen::Loading | Seen::Other | Seen::BanResults => {
-                self.observe_other(now, seen, frame, &mut shots)
+                self.observe_other(now, seen, frame, slots, &mut shots)
             }
-            Seen::Roster => self.observe_other(now, Seen::Other, None, &mut shots),
+            Seen::Roster => self.observe_other(now, Seen::Other, None, None, &mut shots),
             Seen::SelectTitle => {
                 // The select is on screen: the results, if any, end here.
                 // A candidate on the tick right before it (no plain frame
@@ -635,9 +650,10 @@ impl<F: Clone> PregameTracker<F> {
     }
 
     /// No frames for now (the game closed, capture stopped, shutdown):
-    /// write the phase's last frame and a confirmed ban-results frame (an
-    /// unconfirmed one is not: it may be the select sliding in, so the
-    /// staged frame before it is saved, if any), and hold nothing. A held
+    /// write the phase's last frame and the kept ban-results frame (an
+    /// unconfirmed one is kept only steady with all four bans: it may be
+    /// the select sliding in, so the staged one is saved, if any), and hold
+    /// nothing. A held
     /// loading frame is dropped, nothing written: the game did not start
     /// after it.
     pub(crate) fn release(&mut self, now: Instant) -> Vec<PregameOp<F>> {
@@ -658,12 +674,14 @@ impl<F: Clone> PregameTracker<F> {
     /// full), so the staged file on disk, if any, is an older frame. For
     /// the ban results, the owed frame goes back
     /// to what it was before that stage: the earlier confirmed frame
-    /// staged for this candidate, still a results frame, or none.
+    /// staged for this candidate, still a results frame, or none, and so
+    /// does whether it shows all four bans.
     pub(crate) fn stage_lost(&mut self, name: &str) {
         if name == BAN_RESULTS_NAME
             && let Some(c) = self.ban_results.as_mut()
         {
             c.owed = c.owed_before.take();
+            c.owed_full = std::mem::take(&mut c.owed_full_before);
         }
         // The pending slot's roster (the only `ROSTER_NAME` stage): what is
         // on disk may be no frame of this stretch, so nothing is attached.
@@ -792,6 +810,7 @@ impl<F: Clone> PregameTracker<F> {
         now: Instant,
         seen: Seen,
         frame: Option<F>,
+        slots: Option<BanSlots>,
         shots: &mut Vec<PregameOp<F>>,
     ) {
         self.end_phase(now, shots);
@@ -824,37 +843,7 @@ impl<F: Clone> PregameTracker<F> {
             } else if seen == Seen::BanResults
                 && let Some(frame) = frame.clone()
             {
-                match (self.ban_results.as_mut(), self.game.as_ref()) {
-                    // Still the results, more of the bans shown: the held
-                    // frame is confirmed and staged, owed a write (over an
-                    // earlier staged one), and this one waits for its own
-                    // confirmation.
-                    (Some(c), Some(game)) => {
-                        shots.push(PregameOp::Stage(PregameShot {
-                            folder: game.folder.clone(),
-                            name: BAN_RESULTS_NAME,
-                            frame: std::mem::replace(&mut c.frame, frame),
-                        }));
-                        c.owed_before = c.owed.replace(game.folder.clone());
-                        c.confirmed = false;
-                        c.replaced = true;
-                        c.passed = false;
-                        c.frame_at = now;
-                    }
-                    (None, _) if since >= BAN_RESULTS_DELAY => {
-                        self.ban_results = Some(BanResults {
-                            frame,
-                            taken_at: now,
-                            confirmed: false,
-                            replaced: false,
-                            passed: false,
-                            frame_at: now,
-                            owed: None,
-                            owed_before: None,
-                        });
-                    }
-                    _ => {}
-                }
+                self.take_ban_frame(now, since, frame, slots, shots);
             }
         }
         // Held in memory, replacing an earlier pass (an update band before
@@ -867,10 +856,10 @@ impl<F: Clone> PregameTracker<F> {
         }
     }
 
-    /// Save the held ban-results frame when it is confirmed, the staged one
-    /// otherwise, while inside the window (15 s plus one poll from the
-    /// first candidate) at `now`; drop them otherwise (the staged one
-    /// deleted), and stop waiting for one. Nothing else ever saves them,
+    /// Save the held ban-results frame when it is kept ([`ban_results`]),
+    /// the staged one otherwise, while inside the window (15 s plus one
+    /// poll from the first candidate) at `now`; drop them otherwise (the
+    /// staged one deleted), and stop waiting for one. Nothing else ever saves them,
     /// so a dropped candidate is never saved later (game end, shutdown).
     fn settle_ban_results(&mut self, now: Instant, shots: &mut Vec<PregameOp<F>>) {
         self.ban_ended_at = None;
@@ -882,8 +871,10 @@ impl<F: Clone> PregameTracker<F> {
             .game
             .as_mut()
             .filter(|g| inside && !g.ban_results_saved);
+        let keep = c.keep_held();
+        c.log_choice(keep);
         // The held frame, when it is not the one saved, and why.
-        let turned = match (game, c.confirmed, c.owed) {
+        let turned = match (game, keep, c.owed) {
             (Some(game), true, owed) => {
                 game.ban_results_saved = true;
                 shots.push(PregameOp::Save(PregameShot {
@@ -907,7 +898,11 @@ impl<F: Clone> PregameTracker<F> {
                 });
                 Some((
                     c.frame,
-                    "not confirmed, the staged frame before it is saved",
+                    if c.confirmed {
+                        "fewer than four bans shown, the staged frame with all four is saved"
+                    } else {
+                        "not confirmed, the staged frame before it is saved"
+                    },
                 ))
             }
             (Some(_), false, None) => {
