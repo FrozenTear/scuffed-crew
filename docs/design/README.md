@@ -30,6 +30,7 @@ No `cmp` against the external originals was possible when this README was writte
 - `spec.md` section 1 (status pill): shipped as #904 (for #775), merged into `wip/0.7` as `4aa6c41243aa068ab23111af960e1e9ee7e41631`.
 - `spec.md` section 2 (pinned Settings bar): shipped as #921 (for #776, plan item T7), merged into `wip/0.7` as `c8dfcc67a1b47f4bc1f340af02e539e3bf50f500`.
 - `switch-spec.md` (one switch control): #777, planned for 0.7.1, after the bar.
+- `companion-spec.md` section 3 (auto-advance and auto-return): wired for #1149, #1156, #1157 and #1158. A recognized hero select or hero ban is the lock, the lock screen going away is the match start, and a confirmed result is the match end. See the "How the tracker sees the stages today" note in section 3.
 
 ## Decided: Q7 = A, switches stay instant
 

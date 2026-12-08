@@ -1,0 +1,395 @@
+//! Auto-jump to Bans and picks at the lock, auto-return to Tonight at
+//! match start and match end, and the fail-safe cases, from the status
+//! file through `stage_from_status` / `apply_status` and `on_stage`.
+
+use std::path::Path;
+
+use crate::companion_keys::{apply_status, load_page_state, stage_from_status};
+use crate::overlay_pages::{self, Page, PageState, Stage, on_stage};
+
+const PID: u32 = 7;
+const NOW: i64 = 10_000;
+
+fn poll() -> std::time::Duration {
+    stat_tracker::config::NEW_READER_POLL_INTERVAL
+}
+
+/// The first `seen` age that is no longer current.
+fn stale_age() -> i64 {
+    stat_tracker::companion_stage::seen_current_for_secs(poll()) + 1
+}
+
+fn write_raw(dir: &Path, text: &str) {
+    std::fs::write(stat_tracker::ocr_status::status_path(dir), text).unwrap();
+}
+
+fn write_stage(dir: &Path, kind: &str, maps: &str, since: i64, seen: i64) {
+    write_raw(
+        dir,
+        &format!(
+            r#"{{"pid":{PID},"companion_stage":{{"kind":"{kind}","maps":{maps},"since":{since},"seen":{seen}}}}}"#
+        ),
+    );
+}
+
+const THREE: &str = r#"["Busan","Ilios","Lijiang Tower"]"#;
+const TWO: &str = r#"["Busan","Ilios"]"#;
+
+fn at(state: PageState, dir: &Path, now: i64, hold: bool) -> PageState {
+    apply_status(state, dir, Some(PID), now, poll(), hold)
+}
+
+#[test]
+fn the_jump_to_bans_and_picks_fires_on_a_locked_map() {
+    for kind in ["hero_select", "hero_ban"] {
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), kind, "[]", NOW, NOW);
+        assert_eq!(
+            stage_from_status(dir.path(), Some(PID), NOW, poll()),
+            Some(Stage::MapLocked { map_read: true }),
+            "{kind}"
+        );
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::PicksAndBans, "{kind}");
+        assert!(!s.in_match);
+    }
+
+    // The default reader: the vote has no names, so the page stays on
+    // Tonight through the vote, then the lock jumps.
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "map_vote", "[]", NOW, NOW);
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    assert_eq!(s.page, Page::Tonight);
+    write_stage(dir.path(), "hero_select", "[]", NOW + 20, NOW + 20);
+    let s = at(s, dir.path(), NOW + 20, false);
+    assert_eq!(s.page, Page::PicksAndBans);
+    // Select then ban is the same lock: no change, the page stays.
+    write_stage(dir.path(), "hero_ban", "[]", NOW + 30, NOW + 30);
+    let s = at(s, dir.path(), NOW + 30, false);
+    assert_eq!(s.page, Page::PicksAndBans);
+
+    // ocr-v1: the read vote, then the lock.
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    assert_eq!(s.page, Page::MapVote);
+    write_stage(dir.path(), "hero_ban", "[]", NOW + 20, NOW + 20);
+    let s = at(s, dir.path(), NOW + 20, false);
+    assert_eq!(s.page, Page::PicksAndBans);
+}
+
+#[test]
+fn the_jump_is_suppressed_by_the_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+    let s = at(PageState::default(), dir.path(), NOW, true);
+    assert_eq!(s.page, Page::Tonight);
+    let held = overlay_pages::safe_page(PageState::default());
+    let s = at(held, dir.path(), NOW, false);
+    assert_eq!(s.page, Page::Tonight);
+    assert!(s.held);
+}
+
+#[test]
+fn bans_and_picks_leaves_for_tonight_once_the_match_starts() {
+    for hold in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+        // With the hold off the lock jumps; with it on the player stepped
+        // there by key.
+        let s = if hold {
+            PageState {
+                page: Page::PicksAndBans,
+                ..at(PageState::default(), dir.path(), NOW, true)
+            }
+        } else {
+            at(PageState::default(), dir.path(), NOW, false)
+        };
+        assert_eq!(s.page, Page::PicksAndBans, "hold={hold}");
+        // Still current one second before the bound: it stays up.
+        let still = at(s, dir.path(), NOW + stale_age() - 1, hold);
+        assert_eq!(still.page, Page::PicksAndBans, "hold={hold}");
+        // The lock screen is gone and nothing known followed: match start.
+        assert_eq!(
+            stage_from_status(dir.path(), Some(PID), NOW + stale_age(), poll()),
+            Some(Stage::MatchStart)
+        );
+        let s = at(still, dir.path(), NOW + stale_age(), hold);
+        assert_eq!(s.page, Page::Tonight, "hold={hold}");
+        assert_eq!(s.stage, Stage::MatchStart);
+        assert!(s.in_match);
+        // Hours later the same stale lock changes nothing more.
+        let mut later = s;
+        later.page = Page::Matchup;
+        assert_eq!(at(later, dir.path(), NOW + 36_000, hold), later);
+    }
+
+    // The safe-page hold set during the ban: still Tonight at the start.
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    let held = overlay_pages::safe_page(s);
+    let s = at(held, dir.path(), NOW + stale_age(), false);
+    assert_eq!(s.page, Page::Tonight);
+    assert!(s.held);
+    assert!(s.in_match);
+}
+
+#[test]
+fn in_match_clears_at_match_end_so_the_next_lock_advances_with_no_vote() {
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    assert_eq!(s.page, Page::PicksAndBans);
+    let s = at(s, dir.path(), NOW + stale_age(), false);
+    assert!(s.in_match);
+    assert_eq!(s.page, Page::Tonight);
+
+    // A hero select mid-match (ocr-v1 reads Assemble Your Team) does not
+    // put Bans and picks up.
+    let mid = NOW + 400;
+    write_stage(dir.path(), "hero_select", "[]", mid, mid);
+    let s = at(s, dir.path(), mid, false);
+    assert_eq!(s.page, Page::Tonight);
+    assert!(s.in_match);
+    let s = at(s, dir.path(), mid + stale_age(), false);
+    assert_eq!(s.page, Page::Tonight);
+
+    // The result is confirmed: the match is over.
+    let end = NOW + 900;
+    write_stage(dir.path(), "match_end", "[]", end, end);
+    assert_eq!(
+        stage_from_status(dir.path(), Some(PID), end, poll()),
+        Some(Stage::MatchEnd)
+    );
+    let s = at(s, dir.path(), end, false);
+    assert!(!s.in_match);
+    assert_eq!(s.page, Page::Tonight);
+    // A stale match end is no stage at all.
+    assert_eq!(
+        stage_from_status(dir.path(), Some(PID), end + stale_age(), poll()),
+        None
+    );
+
+    // Next game, no vote detected (the vote screen was missed): it jumps.
+    let next = NOW + 1_200;
+    write_stage(dir.path(), "hero_select", "[]", next, next);
+    let s = at(s, dir.path(), next, false);
+    assert_eq!(s.page, Page::PicksAndBans);
+}
+
+#[test]
+fn match_end_returns_a_hint_page_to_tonight() {
+    let s = PageState {
+        page: Page::Matchup,
+        stage: Stage::MatchStart,
+        in_match: true,
+        ..PageState::default()
+    };
+    let s = on_stage(s, Stage::MatchEnd, false);
+    assert_eq!(s.page, Page::Tonight);
+    assert!(!s.in_match);
+    // The same stage again does not pull a key-picked page back.
+    let keyed = overlay_pages::next_page(s);
+    assert_eq!(on_stage(keyed, Stage::MatchEnd, false), keyed);
+}
+
+#[test]
+fn map_vote_does_not_come_back_when_vote_names_flap() {
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    assert_eq!(s.page, Page::MapVote);
+    // The player steps back to Tonight.
+    let s = overlay_pages::previous_page(s);
+    assert_eq!(s.page, Page::Tonight);
+    write_stage(dir.path(), "map_vote", TWO, NOW, NOW + 2);
+    let s = at(s, dir.path(), NOW + 2, false);
+    assert_eq!(s.page, Page::Tonight);
+    assert_eq!(s.stage, Stage::MapVote { maps_read: true });
+    write_stage(dir.path(), "map_vote", THREE, NOW, NOW + 4);
+    let s = at(s, dir.path(), NOW + 4, false);
+    assert_eq!(s.page, Page::Tonight);
+    write_stage(dir.path(), "map_vote", "[]", NOW, NOW + 6);
+    let s = at(s, dir.path(), NOW + 6, false);
+    write_stage(dir.path(), "map_vote", THREE, NOW, NOW + 8);
+    let s = at(s, dir.path(), NOW + 8, false);
+    assert_eq!(s.page, Page::Tonight);
+    // The lock still jumps after the flapping vote.
+    write_stage(dir.path(), "hero_ban", "[]", NOW + 20, NOW + 20);
+    assert_eq!(at(s, dir.path(), NOW + 20, false).page, Page::PicksAndBans);
+}
+
+#[test]
+fn an_unreadable_signal_leaves_the_page_and_never_opens_a_hint_page() {
+    let pages = [
+        Page::Tonight,
+        Page::MapVote,
+        Page::PicksAndBans,
+        Page::Matchup,
+    ];
+    let lock = Stage::MapLocked { map_read: true };
+    let cases: Vec<(&str, String)> = vec![
+        ("no stage (old daemon)", format!(r#"{{"pid":{PID}}}"#)),
+        ("not json", "{ not json".into()),
+        ("empty object", "{}".into()),
+        (
+            "unknown kind",
+            format!(
+                r#"{{"pid":{PID},"companion_stage":{{"kind":"round_start","maps":[],"since":{NOW},"seen":{NOW}}}}}"#
+            ),
+        ),
+        (
+            "bad shape",
+            format!(r#"{{"pid":{PID},"companion_stage":{{"kind":{{"x":1}},"since":"now"}}}}"#),
+        ),
+        (
+            "stale read vote",
+            format!(
+                r#"{{"pid":{PID},"companion_stage":{{"kind":"map_vote","maps":{THREE},"since":0,"seen":{}}}}}"#,
+                NOW - stale_age()
+            ),
+        ),
+        (
+            "stale match end",
+            format!(
+                r#"{{"pid":{PID},"companion_stage":{{"kind":"match_end","maps":[],"since":0,"seen":{}}}}}"#,
+                NOW - stale_age()
+            ),
+        ),
+        (
+            "lock from the future",
+            format!(
+                r#"{{"pid":{PID},"companion_stage":{{"kind":"hero_ban","maps":[],"since":0,"seen":{}}}}}"#,
+                NOW + 3_600
+            ),
+        ),
+        (
+            "other pid",
+            format!(
+                r#"{{"pid":{},"companion_stage":{{"kind":"hero_ban","maps":[],"since":{NOW},"seen":{NOW}}}}}"#,
+                PID + 1
+            ),
+        ),
+    ];
+    for (name, text) in &cases {
+        let dir = tempfile::tempdir().unwrap();
+        write_raw(dir.path(), text);
+        assert_eq!(
+            stage_from_status(dir.path(), Some(PID), NOW, poll()),
+            None,
+            "{name}"
+        );
+        for page in pages {
+            for (stage, in_match) in [
+                (Stage::None, false),
+                (lock, false),
+                (Stage::MatchStart, true),
+            ] {
+                let state = PageState {
+                    page,
+                    stage,
+                    in_match,
+                    ..PageState::default()
+                };
+                assert_eq!(at(state, dir.path(), NOW, false), state, "{name} {page:?}");
+            }
+        }
+    }
+
+    // Missing file, and no live tracker pid with a current lock.
+    let dir = tempfile::tempdir().unwrap();
+    let start = PageState::default();
+    assert_eq!(at(start, dir.path(), NOW, false), start);
+    write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+    assert_eq!(
+        apply_status(start, dir.path(), None, NOW, poll(), false),
+        start
+    );
+    // A dead tracker (no live pid) with a stale lock: no change either.
+    let up = PageState {
+        page: Page::PicksAndBans,
+        stage: lock,
+        ..PageState::default()
+    };
+    assert_eq!(
+        apply_status(up, dir.path(), None, NOW + stale_age(), poll(), false),
+        up
+    );
+}
+
+#[test]
+fn a_stale_lock_at_startup_never_opens_a_hint_page() {
+    // The GUI starts long after a lock was left in the file: match start,
+    // which can only be Tonight.
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "hero_select", "[]", NOW - 3_000, NOW - 3_000);
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    assert_eq!(s.page, Page::Tonight);
+    assert_eq!(s.stage, Stage::MatchStart);
+}
+
+#[test]
+fn a_new_vote_takes_bans_and_picks_back_to_tonight() {
+    let up = PageState {
+        page: Page::PicksAndBans,
+        stage: Stage::MapLocked { map_read: true },
+        ..PageState::default()
+    };
+    let s = on_stage(up, Stage::MapVote { maps_read: false }, false);
+    assert_eq!(s.page, Page::Tonight);
+    // With the hold on, a read vote cannot advance: still Tonight.
+    let s = on_stage(up, Stage::MapVote { maps_read: true }, true);
+    assert_eq!(s.page, Page::Tonight);
+    let s = on_stage(up, Stage::MapVote { maps_read: true }, false);
+    assert_eq!(s.page, Page::MapVote);
+}
+
+#[test]
+fn the_app_tick_writes_the_jump_and_the_return_to_the_page_file() {
+    let (dir, mut app) = crate::fixtures::test_app();
+    app.fixture = None;
+    app.daemon.pid = Some(PID);
+    let now = chrono::Utc::now().timestamp();
+    write_stage(dir.path(), "hero_ban", "[]", now, now);
+    app.tick_companion_pages();
+    assert_eq!(load_page_state(dir.path()).page, Page::PicksAndBans);
+
+    // The lock went stale long ago: the next tick returns to Tonight.
+    let old = now - 600;
+    write_stage(dir.path(), "hero_ban", "[]", old, old);
+    app.tick_companion_pages();
+    let state = load_page_state(dir.path());
+    assert_eq!(state.page, Page::Tonight);
+    assert!(state.in_match);
+}
+
+#[test]
+fn a_page_file_with_a_stage_this_build_does_not_know_keeps_the_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("companion_page.json"),
+        r#"{"page":"tonight","held":true,"stage":"round_start","in_match":true}"#,
+    )
+    .unwrap();
+    let state = load_page_state(dir.path());
+    assert!(state.held);
+    assert!(state.in_match);
+    assert_eq!(state.page, Page::Tonight);
+    assert_eq!(state.stage, Stage::None);
+    // An older file with no stage at all loads too.
+    std::fs::write(
+        dir.path().join("companion_page.json"),
+        r#"{"page":"tonight","held":true,"in_match":false}"#,
+    )
+    .unwrap();
+    assert!(load_page_state(dir.path()).held);
+    // This build's new stage round-trips.
+    let end = PageState {
+        stage: Stage::MatchEnd,
+        held: true,
+        ..PageState::default()
+    };
+    crate::companion_keys::save_page_state(dir.path(), end).unwrap();
+    assert_eq!(load_page_state(dir.path()), end);
+}
