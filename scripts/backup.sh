@@ -416,9 +416,9 @@ if ! surreal_throwaway_counts "${PINNED_IMAGE}" "${EXPORT_FILE}" "${SURREAL_NS}"
     echo "error: could not count the export on a throwaway SurrealDB." >&2
     exit 1
 fi
-python3 -B - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${COUNTS_FILE}" "${MANIFEST}" <<'PY'
-import json, sys
-image, ns, db, generated, counts_path, dest = sys.argv[1:]
+python3 -B - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${COUNTS_FILE}" "${EXPORT_FILE}" "${MANIFEST}" <<'PY'
+import hashlib, json, sys
+image, ns, db, generated, counts_path, export_path, dest = sys.argv[1:]
 tag = ""
 ref = image.split("@", 1)[0]
 leaf = ref.rsplit("/", 1)[-1]
@@ -438,6 +438,7 @@ doc = {
     "namespace": ns,
     "database": db,
     "generated_at": generated,
+    "export_sha256": hashlib.sha256(open(export_path, "rb").read()).hexdigest(),
     "tables": tables,
 }
 with open(dest, "w", encoding="utf-8") as fh:

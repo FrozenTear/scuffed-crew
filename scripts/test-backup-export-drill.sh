@@ -5,13 +5,24 @@
 # INSERT, regex literals /a--b/ and /^\(/, INSERT IGNORE, and a relation),
 # exports with GET /export, and counts by importing that file into a second
 # memory server through scripts/lib/surreal-throwaway.sh.
-# Not run by CI. Needs rootful podman or docker, because --import reads the
+# Not run by CI. Needs rootful podman or docker, because --import-file reads the
 # container IP, and the image docker.io/surrealdb/surrealdb:v3.2.3.
 #
 # v3.2.3's own /export stops mid-file when the schema has a field named
 # insert or insert[*], so those two definitions are not part of this drill.
 
 set -euo pipefail
+
+# Never touch production volumes. The default inside this drill is its own
+# prefix. An explicit production prefix is refused before any container runs.
+prefix="${SCUFFED_RESTORE_VOLUME_PREFIX:-scuffed-drill_}"
+case "${prefix}" in
+    scuffed-crew_|scuffed-crew)
+        echo "error: drill refuses the production volume prefix ${prefix}" >&2
+        exit 1
+        ;;
+esac
+export SCUFFED_RESTORE_VOLUME_PREFIX="${prefix}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/surreal-throwaway.sh
@@ -31,8 +42,8 @@ SRC=scuffed-export-drill-src
 SRC_PORT=18011
 DST=scuffed-export-drill-dst
 DST_PORT=18012
-GUARD_HYPHEN=scuffed-crew-site-server-1
-GUARD_UNDER=scuffed-crew_site-server_1
+GUARD_HYPHEN=scuffed-drill-site-server-1
+GUARD_UNDER=scuffed-drill_site-server_1
 ERR_DB=scuffed-import-err
 MISMATCH_DB=scuffed-import-mismatch
 OK_DB=scuffed-import-ok
@@ -41,7 +52,7 @@ work=""
 cleanup() {
     remove_count_container || true
     "${RUN[@]}" rm -f "${SRC}" "${DST}" "${GUARD_HYPHEN}" "${GUARD_UNDER}" "${ERR_DB}" "${MISMATCH_DB}" "${OK_DB}" >/dev/null 2>&1 || true
-    "${RUN[@]}" volume rm -f scuffed-crew_uploads-data scuffed-crew_reports-data >/dev/null 2>&1 || true
+    "${RUN[@]}" volume rm -f scuffed-drill_uploads-data scuffed-drill_reports-data >/dev/null 2>&1 || true
     if [[ -n "${work}" ]]; then
         rm -rf "${work}"
     fi
@@ -128,8 +139,8 @@ END {
 ' "${work}/counts.tsv"
 echo "drill: counts match"
 
-python3 -B - "${work}/counts.tsv" "${work}/manifest.json" <<'PY'
-import json, sys
+python3 -B - "${work}/counts.tsv" "${work}/export.surql" "${work}/manifest.json" <<'PY'
+import hashlib, json, sys
 counts = {}
 for line in open(sys.argv[1], encoding="utf-8"):
     line = line.rstrip("\n")
@@ -137,7 +148,13 @@ for line in open(sys.argv[1], encoding="utf-8"):
         continue
     name, raw = line.split("\t", 1)
     counts[name] = int(raw)
-json.dump({"tables": counts}, open(sys.argv[2], "w", encoding="utf-8"))
+digest = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
+json.dump({
+    "namespace": "scuffed_crew",
+    "database": "main",
+    "export_sha256": digest,
+    "tables": counts,
+}, open(sys.argv[3], "w", encoding="utf-8"))
 PY
 secrets="${work}/secrets.env"
 cat > "${secrets}" <<'EOF'
@@ -209,7 +226,7 @@ grep -q 'site-server is running' "${work}/guard-under.out" || {
 "${RUN[@]}" rm -f "${GUARD_UNDER}" >/dev/null
 echo "drill: both site-server names refused"
 
-echo "== --import refuses a database that already has tables =="
+echo "== --import-file refuses a database that already has tables =="
 nonempty_rc="$(run_import "${DST}" "${work}/export.surql" "${work}/manifest.json" "${work}/nonempty.out")"
 grep -q 'refusing to import' "${work}/nonempty.out" || {
     echo "error: non-empty target was not refused" >&2
@@ -225,7 +242,16 @@ echo "== an ERR in the import response fails =="
     "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
 wait_ready 18013
 printf '%s\n' 'OPTION IMPORT;' 'THROW "drill";' > "${work}/err.surql"
-printf '%s\n' '{"tables":{"member":1}}' > "${work}/err-manifest.json"
+python3 -B - "${work}/err.surql" "${work}/err-manifest.json" <<'PY'
+import hashlib, json, sys
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()
+json.dump({
+    "namespace": "scuffed_crew",
+    "database": "main",
+    "export_sha256": digest,
+    "tables": {"member": 1},
+}, open(sys.argv[2], "w", encoding="utf-8"))
+PY
 err_rc="$(run_import "${ERR_DB}" "${work}/err.surql" "${work}/err-manifest.json" "${work}/err.out")"
 grep -q 'import statement failed' "${work}/err.out" || {
     echo "error: ERR import was accepted" >&2
@@ -255,7 +281,7 @@ grep -q 'manifest says 99' "${work}/mismatch.out" || {
 [[ "${bad_rc}" -ne 0 ]] || { echo "error: mismatch import exited 0" >&2; exit 1; }
 grep -q 'Import complete' "${work}/mismatch.out" && { echo "error: mismatch import reported success" >&2; exit 1; }
 echo "drill: count mismatch fails"
-echo "== --import into an empty database succeeds =="
+echo "== --import-file into an empty database succeeds =="
 "${RUN[@]}" run -d --name "${OK_DB}" -p "127.0.0.1:18015:8000" \
     "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
 wait_ready 18015
@@ -266,14 +292,14 @@ echo "drill: empty import succeeded"
 
 echo "== --copy-volumes copies the prefixed volume trees =="
 volroot="${work}/volumes"
-mkdir -p "${volroot}/somewhere/scuffed-crew_uploads-data/_data" \
-    "${volroot}/somewhere/scuffed-crew_reports-data/_data"
-printf 'upload\n' > "${volroot}/somewhere/scuffed-crew_uploads-data/_data/keep"
-printf 'report\n' > "${volroot}/somewhere/scuffed-crew_reports-data/_data/keep"
+mkdir -p "${volroot}/somewhere/scuffed-drill_uploads-data/_data" \
+    "${volroot}/somewhere/scuffed-drill_reports-data/_data"
+printf 'upload\n' > "${volroot}/somewhere/scuffed-drill_uploads-data/_data/keep"
+printf 'report\n' > "${volroot}/somewhere/scuffed-drill_reports-data/_data/keep"
 SCUFFED_RESTORE_DIR="${volroot}" SCUFFED_CONTAINER_CLI="${RUN[*]}" \
     "${SCRIPT_DIR}/restore.sh" --copy-volumes
-up_dest="$("${RUN[@]}" volume inspect scuffed-crew_uploads-data --format '{{.Mountpoint}}')"
-rep_dest="$("${RUN[@]}" volume inspect scuffed-crew_reports-data --format '{{.Mountpoint}}')"
+up_dest="$("${RUN[@]}" volume inspect scuffed-drill_uploads-data --format '{{.Mountpoint}}')"
+rep_dest="$("${RUN[@]}" volume inspect scuffed-drill_reports-data --format '{{.Mountpoint}}')"
 read_vol() {
     if [[ "${RUN[0]}" == "sudo" ]]; then
         sudo cat "$1"

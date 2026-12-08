@@ -11,7 +11,7 @@
 #   ./scripts/restore.sh --import-file path/to/export.surql
 #   ./scripts/restore.sh --copy-volumes
 #
-# Without --import this restores the snapshot into one directory
+# Without --import-file this restores the snapshot into one directory
 # (<repo>/data/restore, or SCUFFED_RESTORE_DIR), installs secrets when
 # asked or when SCUFFED_RESTORE_INSTALL_SECRETS=1, and checks
 # ENCRYPTION_KEY. It does not import and it does not start a container.
@@ -47,6 +47,16 @@
 #       destination when the key is missing or does not match, then re-check.
 
 set -euo pipefail
+
+# mktemp dirs created during import. An EXIT trap still runs when set -e
+# ends the shell, which a RETURN trap inside the function does not.
+IMPORT_SCRATCH=""
+cleanup_import_scratch() {
+    if [[ -n "${IMPORT_SCRATCH}" ]]; then
+        rm -rf "${IMPORT_SCRATCH}"
+    fi
+}
+trap cleanup_import_scratch EXIT
 # A parent `bash -x` would print secret assignments. Tracing stays off.
 set +x
 
@@ -64,10 +74,6 @@ IMPORT_FILE=""
 SNAPSHOT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --import)
-            DO_IMPORT=1
-            shift
-            ;;
         --copy-volumes)
             DO_VOLUMES=1
             shift
@@ -308,6 +314,36 @@ site_server_is_running() {
     return 1
 }
 
+strfry_is_running() {
+    local name label ids rc
+    for label in com.docker.compose.service io.podman.compose.service; do
+        rc=0
+        ids="$(container_cli ps -q --filter "label=${label}=strfry")" || rc=$?
+        if [[ "${rc}" -ne 0 ]]; then
+            echo "error: could not list containers (ps exited ${rc}). Refusing to copy volumes." >&2
+            return 2
+        fi
+        if [[ -n "${ids}" ]]; then
+            return 0
+        fi
+    done
+    rc=0
+    ids="$(container_cli ps --format '{{.Names}}')" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        echo "error: could not list containers (ps exited ${rc}). Refusing to copy volumes." >&2
+        return 2
+    fi
+    while IFS= read -r name; do
+        [[ -n "${name}" ]] || continue
+        case "${name}" in
+            strfry|*-strfry|*-strfry-*|*_strfry|*_strfry_*)
+                return 0
+                ;;
+        esac
+    done <<< "${ids}"
+    return 1
+}
+
 resolve_db_container() {
     local name label id rc found
     if [[ -n "${SCUFFED_DB_CONTAINER:-}" ]]; then
@@ -374,8 +410,26 @@ copy_snapshot_volumes() {
         echo "error: restore directory ${restore_dir} does not exist." >&2
         return 1
     fi
+    local guard_rc=0
+    site_server_is_running || guard_rc=$?
+    if [[ "${guard_rc}" -eq 0 ]]; then
+        echo "error: site-server is running. Stop it before copying volumes." >&2
+        return 1
+    fi
+    if [[ "${guard_rc}" -eq 2 ]]; then
+        return 1
+    fi
+    guard_rc=0
+    strfry_is_running || guard_rc=$?
+    if [[ "${guard_rc}" -eq 0 ]]; then
+        echo "error: strfry is running. Stop it before copying volumes." >&2
+        return 1
+    fi
+    if [[ "${guard_rc}" -eq 2 ]]; then
+        return 1
+    fi
     for suffix in uploads-data reports-data strfry-data; do
-        vol="scuffed-crew_${suffix}"
+        vol="${SCUFFED_RESTORE_VOLUME_PREFIX:-scuffed-crew_}${suffix}"
         src=""
         while IFS= read -r candidate; do
             src="${candidate}"
@@ -426,8 +480,7 @@ import_via_compose_network() {
     local manifest="${SCUFFED_MANIFEST:-$(dirname "${file}")/manifest.json}"
     local db_name ip user pass u p body http row table expected got scratch guard_rc
     scratch="$(mktemp -d)"
-    # shellcheck disable=SC2064
-    trap 'rm -rf "'"${scratch}"'"' RETURN
+    IMPORT_SCRATCH="${scratch}"
     local guard_rc=0
     site_server_is_running || guard_rc=$?
     if [[ "${guard_rc}" -eq 0 ]]; then
@@ -464,11 +517,19 @@ import_via_compose_network() {
         echo "error: ${manifest} is missing. The manifest must sit beside the export." >&2
         return 1
     fi
-    python3 -B - "${manifest}" > "${scratch}/tables" <<'PY'
-import json, sys
+    if ! python3 -B - "${manifest}" "${file}" "${SURREAL_NS}" "${SURREAL_DB}" > "${scratch}/tables" <<'PY'
+import hashlib, json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
+export_path, want_ns, want_db = sys.argv[2], sys.argv[3], sys.argv[4]
 if not isinstance(doc, dict) or "tables" not in doc or not isinstance(doc.get("tables"), dict):
     sys.exit("manifest has no tables object")
+ns, db = doc.get("namespace"), doc.get("database")
+if ns != want_ns or db != want_db:
+    sys.exit("manifest namespace/database is %s/%s, secrets say %s/%s" % (ns, db, want_ns, want_db))
+if "export_sha256" in doc:
+    digest = hashlib.sha256(open(export_path, "rb").read()).hexdigest()
+    if digest != doc["export_sha256"]:
+        sys.exit("export sha256 does not match the manifest")
 tables = doc["tables"]
 if not tables:
     sys.exit("manifest has no tables")
@@ -480,6 +541,10 @@ for name, count in tables.items():
 for name, count in sorted(tables.items()):
     print(f"{name} {count}")
 PY
+    then
+        echo "error: manifest was not accepted." >&2
+        return 1
+    fi
     if [[ ! -s "${scratch}/tables" ]]; then
         echo "error: manifest was not accepted." >&2
         return 1
@@ -624,7 +689,7 @@ PY
         --data-binary "INFO FOR DB;" \
         --max-time 60 \
         "http://${ip}:8000/sql")" || { unset u p; return 1; }
-    python3 -B - "${body}" "${scratch}/tables" <<'PY'
+    if ! python3 -B - "${body}" "${scratch}/tables" <<'PY'
 import json, sys
 body = json.load(open(sys.argv[1], encoding="utf-8"))
 item = body[0] if isinstance(body, list) and body else {}
@@ -642,6 +707,11 @@ extra = sorted(set(tables) - expected)
 if extra:
     sys.exit("target has tables the manifest does not list: " + ", ".join(extra))
 PY
+    then
+        echo "error: the target tables do not match the manifest." >&2
+        unset u p
+        return 1
+    fi
     unset u p
 }
 

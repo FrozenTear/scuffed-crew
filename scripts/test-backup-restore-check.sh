@@ -187,6 +187,28 @@ echo >> "${state}/podman-argv"
 cmd="${1:?}"
 shift
 case "${cmd}" in
+    ps)
+        if [[ -f "${state}/ps-fail" ]]; then
+            echo "podman ps failed" >&2
+            exit 125
+        fi
+        filter=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --filter) filter="${2:-}"; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        if [[ -f "${state}/ps-names" ]]; then
+            if [[ -n "${filter}" ]]; then
+                want="${filter#*=}"
+                grep -F -- "${want}" "${state}/ps-names" || true
+            else
+                cat "${state}/ps-names"
+            fi
+        fi
+        exit 0
+        ;;
     volume)
         sub="${1:-}"
         shift || true
@@ -450,14 +472,16 @@ printf '%s\n' "${out}" | grep -q 'packs-data' || fail "backup did not mention pa
 printf '%s\n' "${out}" | grep -q 'Skipping restic forget' || fail "weekday run pruned"
 [[ -f "${STATE}/snap/manifest.json" ]] || fail "manifest was not written into the snapshot"
 [[ -f "${STATE}/snap/scuffed_crew_main.surql" ]] || fail "surql was not written into the snapshot"
-python3 - "${STATE}/snap/manifest.json" <<'PY'
-import json, sys
+python3 -B - "${STATE}/snap/manifest.json" "${STATE}/snap/scuffed_crew_main.surql" <<'PY'
+import hashlib, json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 assert doc["tables"] == {"member": 2, "member_of": 1, "team": 1}, doc["tables"]
 assert doc["surrealdb_image"] == "docker.io/surrealdb/surrealdb:v3.2.3", doc["surrealdb_image"]
 assert doc["surrealdb_image_tag"] == "v3.2.3", doc["surrealdb_image_tag"]
 assert doc["namespace"] == "scuffed_crew"
 assert doc["database"] == "main"
+digest = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
+assert doc["export_sha256"] == digest, doc.get("export_sha256")
 PY
 grep -q 'http://surrealdb:8000/export' "${STATE}/curl-urls" || fail "export did not use /export"
 grep -q 'http://surrealdb:8000/import' "${STATE}/curl-urls" && fail "backup imported into the live database"
@@ -616,9 +640,9 @@ export SCUFFED_BACKUP_WDAY=7
 "${SCRIPT_DIR}/backup.sh" >/dev/null
 "${SCRIPT_DIR}/restore-check.sh" >/dev/null
 checkout_restore="$(cd "${SCRIPT_DIR}/.." && pwd)/data/restore"
-before_restore="$(find "${checkout_restore}" -print 2>/dev/null | sort | sha256sum)"
+before_restore="$(find "${checkout_restore}" -print 2>/dev/null | sort | sha256sum || true)"
 SCUFFED_RESTORE_DIR="${BASE}/restore-out" "${SCRIPT_DIR}/restore.sh" latest </dev/null >/dev/null
-after_restore="$(find "${checkout_restore}" -print 2>/dev/null | sort | sha256sum)"
+after_restore="$(find "${checkout_restore}" -print 2>/dev/null | sort | sha256sum || true)"
 [[ "${before_restore}" == "${after_restore}" ]] || fail "restore.sh changed the checkout data/restore"
 [[ -d "${BASE}/restore-out" ]] || fail "restore.sh did not use SCUFFED_RESTORE_DIR"
 python3 - "${STATE}/restic-argv" "${SECRET}" "${KEYMAT}" "${RESTIC_PW}" <<'PY'
@@ -672,6 +696,77 @@ for required in ("backup", "forget", "restore", "check"):
         sys.exit("missing restic " + required + " while SFTP_COMMAND is set: " + ",".join(sorted(seen)))
 PY
 unset SFTP_COMMAND
+
+echo "== a manifest namespace mismatch is refused before import =="
+reset_logs
+ns_dir="${BASE}/ns-mismatch"
+mkdir -p "${ns_dir}"
+printf 'OPTION IMPORT;\n' > "${ns_dir}/export.surql"
+python3 -B - "${ns_dir}/export.surql" "${ns_dir}/manifest.json" <<'PY'
+import hashlib, json, sys
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()
+json.dump({"namespace": "other_ns", "database": "main", "export_sha256": digest, "tables": {"member": 1}}, open(sys.argv[2], "w"))
+PY
+cat > "${ns_dir}/secrets.env" <<'EOF'
+SURREALDB_USER=root
+SURREALDB_PASSWORD=fixture-pass
+SURREALDB_NS=scuffed_crew
+SURREALDB_DB=main
+EOF
+if SCUFFED_DB_CONTAINER=scuffed-count-db SCUFFED_SECRETS_FILE="${ns_dir}/secrets.env" \
+    SCUFFED_MANIFEST="${ns_dir}/manifest.json" \
+    "${SCRIPT_DIR}/restore.sh" --import-file "${ns_dir}/export.surql" \
+    >"${STATE}/ns.out" 2>"${STATE}/ns.err"; then
+    fail "a different manifest namespace was accepted"
+fi
+grep -q 'namespace/database' "${STATE}/ns.err" || fail "namespace mismatch text missing: $(cat "${STATE}/ns.err")"
+grep -q '/import' "${STATE}/curl-urls" && fail "namespace mismatch reached /import"
+
+echo "== --copy-volumes refuses a running site-server =="
+reset_logs
+printf 'scuffed-crew_site-server_1\n' > "${STATE}/ps-names"
+vol_dir="${BASE}/vol-guard"
+mkdir -p "${vol_dir}/tree/scuffed-crew_uploads-data/_data" "${vol_dir}/tree/scuffed-crew_reports-data/_data"
+printf 'keep\n' > "${vol_dir}/tree/scuffed-crew_uploads-data/_data/keep"
+if SCUFFED_RESTORE_DIR="${vol_dir}/tree" "${SCRIPT_DIR}/restore.sh" --copy-volumes \
+    >"${STATE}/vol.out" 2>"${STATE}/vol.err"; then
+    fail "copy-volumes ran while site-server was up"
+fi
+grep -q 'site-server is running' "${STATE}/vol.err" || fail "volume guard text missing: $(cat "${STATE}/vol.err")"
+grep -q 'volume inspect' "${STATE}/podman-argv" && fail "copy-volumes inspected a volume while site-server was up"
+rm -f "${STATE}/ps-names"
+printf 'scuffed-crew_strfry_1\n' > "${STATE}/ps-names"
+if SCUFFED_RESTORE_DIR="${vol_dir}/tree" "${SCRIPT_DIR}/restore.sh" --copy-volumes \
+    >"${STATE}/strfry.out" 2>"${STATE}/strfry.err"; then
+    fail "copy-volumes ran while strfry was up"
+fi
+grep -q 'strfry is running' "${STATE}/strfry.err" || fail "strfry guard text missing: $(cat "${STATE}/strfry.err")"
+rm -f "${STATE}/ps-names"
+
+echo "== a mismatched export sha256 is refused before import =="
+reset_logs
+sha_dir="${BASE}/sha-mismatch"
+mkdir -p "${sha_dir}"
+printf 'OPTION IMPORT;\n' > "${sha_dir}/export.surql"
+python3 -B - "${sha_dir}/manifest.json" <<'PY'
+import json, sys
+json.dump({"namespace": "scuffed_crew", "database": "main", "export_sha256": "0"*64, "tables": {"member": 1}}, open(sys.argv[1], "w"))
+PY
+if SCUFFED_DB_CONTAINER=scuffed-count-db SCUFFED_SECRETS_FILE="${ns_dir}/secrets.env" \
+    SCUFFED_MANIFEST="${sha_dir}/manifest.json" \
+    "${SCRIPT_DIR}/restore.sh" --import-file "${sha_dir}/export.surql" \
+    >"${STATE}/sha.out" 2>"${STATE}/sha.err"; then
+    fail "a mismatched export sha256 was accepted"
+fi
+grep -q 'export sha256 does not match' "${STATE}/sha.err" || fail "sha mismatch text missing: $(cat "${STATE}/sha.err")"
+grep -q '/import' "${STATE}/curl-urls" && fail "sha mismatch reached /import"
+
+echo "== the drill refuses the production volume prefix =="
+if SCUFFED_RESTORE_VOLUME_PREFIX=scuffed-crew_ "${SCRIPT_DIR}/test-backup-export-drill.sh" \
+    >"${STATE}/prefix.out" 2>"${STATE}/prefix.err"; then
+    fail "the drill accepted the production volume prefix"
+fi
+grep -q 'refuses the production volume prefix' "${STATE}/prefix.err" || fail "prefix guard text missing: $(cat "${STATE}/prefix.err")"
 
 echo "== missing uploads volume fails the backup =="
 reset_logs

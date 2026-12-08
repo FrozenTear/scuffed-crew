@@ -1191,8 +1191,8 @@ systemctl start scuffed-backup.timer
 
 `update.sh` runs `git pull --ff-only`, which keeps the local `compose.yml`
 edit unless `main` changed that file. If the `.tar` is unusable, restore the
-restic snapshot and import with `./scripts/restore.sh --import latest`
-(see [Restore](#restore)). `--import` does not ask before it writes. It
+restic snapshot and import with `./scripts/restore.sh --import-file` and the
+`.surql` path from [Restore](#restore) step 3. `--import-file` does not ask before it writes. It
 refuses a database that already has tables, defines the namespace and
 database, fails if any statement returns `ERR`, and compares per-table
 counts with the manifest before it reports success. Use
@@ -1344,7 +1344,7 @@ Leave `data/secrets.env` where it is. The restic password file can stay until yo
 
 The nightly snapshots come from the backup in pull request 1172 (<https://github.com/FrozenTear/scuffed-crew/pull/1172>). This section is the manual restore. `scripts/restore-check.sh` is the throwaway check the timer runs. It does not replace these steps, and it does not touch the live database.
 
-This is one order. Do not start `site-server` until `./scripts/restore.sh --import` has exited 0. First boot seeds rows, including `bootstrap_lock:setup`, and a SurrealDB 3.2.3 export then fails its plain `INSERT` on those ids. Do not run `scripts/install.sh` here. It generates a new `ENCRYPTION_KEY` and starts the full stack.
+This is one order. Do not start `site-server` until `./scripts/restore.sh --import-file` on the step 3 export has exited 0. First boot seeds rows, including `bootstrap_lock:setup`, and a SurrealDB 3.2.3 export then fails its plain `INSERT` on those ids. Do not run `scripts/install.sh` here. It generates a new `ENCRYPTION_KEY` and starts the full stack.
 
 The root user is stored in the volume. Start `surrealdb` on an empty volume with the restored `SURREALDB_PASSWORD`, so that password is the one written into the new volume.
 
@@ -1434,15 +1434,20 @@ fi
 APP=$(podman ps --format '{{.Names}}' | grep -E '(^|[_-])site-server([_-]|$)' | head -1)
 fp=$(find data/restore -name encryption-key.fingerprint -type f | head -1)
 snap=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$fp")
-live=$(podman exec "$APP" /bin/sh -c 'key=$ENCRYPTION_KEY; ver=${ENCRYPTION_KEY_VERSION:-1}; prev=$ENCRYPTION_KEY_PREVIOUS; case $ver in ""|*[!0-9]*) ver=1;; *) ver=$(echo "$ver" | sed "s/^0*//"); [ -n "$ver" ] || ver=0; [ "$ver" -gt 4294967295 ] && ver=1;; esac; printf "%s\n%s\n%s" "$key" "$ver" "$prev" | sha256sum')
+live=$(podman exec "$APP" /bin/sh -c 'key=$ENCRYPTION_KEY; ver=${ENCRYPTION_KEY_VERSION:-1}; prev=$ENCRYPTION_KEY_PREVIOUS; case $ver in ""|*[!0-9]*) ver=1;; *) ver=$(echo "$ver" | sed "s/^0*//"); [ -n "$ver" ] || ver=0; [ "$ver" -gt 4294967295 ] && ver=1;; esac; printf "%s\n%s\n%s" "$key" "$ver" "$prev" | sha256sum | awk '{print $1}')
 echo "snapshot $snap"
 echo "running  $live"
+```
+
+The version rule matches `scripts/lib/encryption-key.sh`: a blank or non-numeric version is 1, and leading zeros collapse. `awk` prints only the hex, the same way `encryption_key_fingerprint_hex` does. The container name is `scuffed-crew_site-server_1` or `scuffed-crew-site-server-1`. The two hex strings must match before you open the proxy.
+
+8. After the two hex strings match, remove the restore directory:
+
+```bash
 rm -rf data/restore
 ```
 
-The version rule matches `scripts/lib/encryption-key.sh`: a blank or non-numeric version is 1, and leading zeros collapse. The container name is `scuffed-crew_site-server_1` or `scuffed-crew-site-server-1`. The two hex strings must match before you open the proxy.
-
-`restore.sh` without `--import` never starts a container and never imports. `--import` refuses to run while `site-server` is running, whether the container name uses `_` or `-`, and when the compose service label is `site-server`.
+`restore.sh` without `--import-file` never imports. `--import-file` refuses to run while `site-server` is running, whether the container name uses `_` or `-`, and when the compose service label is `site-server`. Pass it the `.surql` path from step 3. There is no `--import` mode.
 
 Check an already restored tree yourself:
 
