@@ -36,6 +36,11 @@
 //! roster samples in a row, and one seen before any game folder is staged
 //! in the pending slot ([`pending`]) until the next folder opens. Each check's turned-down candidates are
 //! logged and the last one kept as `rejected_<label>.png` ([`rejects`]).
+//! Every frame no check took is logged at debug with each check's numbers ([`tick_scores`]).
+//!
+//! The map vote's end is in [`vote_end`]: a frame showing its result is kept
+//! as `mapvote_last.png` over a counting frame, and a vote whose result was
+//! never read is marked in its folder ([`MAPVOTE_INCOMPLETE_NAME`]).
 //!
 //! Ban results are no phase of their own yet. The candidate is the first
 //! frame at least [`BAN_RESULTS_DELAY`] after the last ban-phase frame (in
@@ -49,7 +54,10 @@
 //! Only the newest frame that is confirmed when the results end is saved,
 //! once per game: the held one when it is confirmed, the staged one
 //! otherwise. Either is only saved within [`BAN_RESULTS_WINDOW`] plus one
-//! poll interval of the first candidate frame.
+//! poll interval of the first candidate frame. A frame with all four ban
+//! slots filled ([`BanSlots`]) wins over one with fewer, and one that also
+//! shows the icons of the frame before it needs no confirmation: the select
+//! sliding in moves them ([`ban_results`]).
 //!
 //! What confirms the held frame: a frame that shows the hero select's
 //! title on the very next tick, with no plain frame or skipped tick
@@ -80,6 +88,8 @@
 use crate::*;
 use std::time::Duration;
 
+mod ban_results;
+mod ban_slots;
 mod bans;
 mod classify;
 mod folders;
@@ -87,19 +97,25 @@ mod pending;
 mod post;
 mod queue;
 mod rejects;
+mod resume;
 mod roster;
 #[cfg(test)]
 mod tests_bans;
 #[cfg(test)]
 mod tests_queue;
+mod tick_scores;
 mod trail;
+mod vote_end;
 mod writer;
 
+pub(crate) use ban_slots::BanSlots;
 pub(crate) use classify::*;
 pub(crate) use folders::*;
 pub(crate) use pending::*;
 pub(crate) use rejects::*;
 use roster::RosterOnScreen;
+pub(crate) use tick_scores::*;
+pub(crate) use vote_end::*;
 pub(crate) use writer::PregameWriter;
 
 /// Game folders kept under `debug/pregame/`; older ones are deleted.
@@ -170,7 +186,7 @@ pub(crate) enum Seen {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PregamePhase {
     MapVote,
     HeroBan,
@@ -278,6 +294,13 @@ pub(crate) enum PregameOp<F> {
     /// Move the staged copy of `name` in [`PENDING_DIR`] into `folder` as
     /// `name` (the pending slot's roster frame).
     Adopt { folder: String, name: &'static str },
+    /// Write `text` as `name` in `folder` (a marker file,
+    /// [`MAPVOTE_INCOMPLETE_NAME`]), replacing it; never makes the folder.
+    Mark {
+        folder: String,
+        name: &'static str,
+        text: &'static str,
+    },
 }
 
 /// The hidden name a frame of `name` is staged under: no game folder, no
@@ -344,6 +367,13 @@ struct BanResults<F> {
     /// batch is dropped (an earlier confirmed frame, or nothing of this
     /// candidate).
     owed_before: Option<String>,
+    /// The ban slots of `frame` ([`BanSlots`]), when read.
+    slots: Option<BanSlots>,
+    /// `frame` shows all four bans and the icons of the frame it replaced.
+    steady: bool,
+    /// The staged frame shows all four bans; and that before the latest stage.
+    owed_full: bool,
+    owed_full_before: bool,
 }
 
 /// Decides which pre-game frames to write. Generic over the frame so tests
@@ -375,8 +405,8 @@ pub(crate) struct PregameTracker<F> {
     /// When the ban phase was last seen, while a ban-results frame may
     /// still come.
     ban_ended_at: Option<Instant>,
-    /// Settled when the next screen shows (the held frame if confirmed,
-    /// the staged one otherwise); dropped when the ban comes back (it was
+    /// Settled when the next screen shows (the held frame if kept,
+    /// [`ban_results`], the staged one otherwise); dropped when the ban comes back (it was
     /// a flicker, not the results) or the window runs out.
     ban_results: Option<BanResults<F>>,
     /// The roster screen, while it shows.
@@ -400,6 +430,8 @@ pub(crate) struct PregameTracker<F> {
     /// the very next tick: one and a half poll intervals, so a skipped tick
     /// (Tab busy, a capture miss) is not mistaken for none.
     next_tick: Duration,
+    /// This tick's map-vote read and the open game's vote end ([`vote_end`]).
+    vote: VoteTrack,
 }
 
 impl<F> PregameTracker<F> {
@@ -426,6 +458,7 @@ impl<F> PregameTracker<F> {
             select_skip: None,
             window: BAN_RESULTS_WINDOW + poll,
             next_tick: poll + poll / 2,
+            vote: VoteTrack::default(),
         }
     }
 }
@@ -534,6 +567,7 @@ impl<F: Clone> PregameTracker<F> {
         frame: Option<F>,
         new_folder: impl FnOnce() -> String,
     ) -> Vec<PregameOp<F>> {
+        self.vote.tick = checked.vote;
         let seen = checked.seen;
         let rejected_frame = if checked.rejects.labels().next().is_some() {
             frame.clone()
@@ -547,7 +581,8 @@ impl<F: Clone> PregameTracker<F> {
         } else {
             (frame, None)
         };
-        let mut shots = self.observe_seen(now, seen, frame, roster_frame, new_folder);
+        let slots = checked.ban_slots;
+        let mut shots = self.observe_seen(now, seen, frame, slots, roster_frame, new_folder);
         self.note_rejects(now, &checked.rejects, rejected_frame, &mut shots);
         shots
     }
@@ -557,6 +592,7 @@ impl<F: Clone> PregameTracker<F> {
         now: Instant,
         seen: Seen,
         frame: Option<F>,
+        slots: Option<BanSlots>,
         roster_frame: Option<F>,
         new_folder: impl FnOnce() -> String,
     ) -> Vec<PregameOp<F>> {
@@ -586,9 +622,9 @@ impl<F: Clone> PregameTracker<F> {
         match seen {
             Seen::Phase(phase) => self.observe_phase(now, phase, frame, new_folder, &mut shots),
             Seen::Loading | Seen::Other | Seen::BanResults => {
-                self.observe_other(now, seen, frame, &mut shots)
+                self.observe_other(now, seen, frame, slots, &mut shots)
             }
-            Seen::Roster => self.observe_other(now, Seen::Other, None, &mut shots),
+            Seen::Roster => self.observe_other(now, Seen::Other, None, None, &mut shots),
             Seen::SelectTitle => {
                 // The select is on screen: the results, if any, end here.
                 // A candidate on the tick right before it (no plain frame
@@ -612,13 +648,15 @@ impl<F: Clone> PregameTracker<F> {
                 self.settle_ban_results(now, &mut shots);
             }
         }
+        self.vote_moved_on(now, seen, &mut shots);
         shots
     }
 
     /// No frames for now (the game closed, capture stopped, shutdown):
-    /// write the phase's last frame and a confirmed ban-results frame (an
-    /// unconfirmed one is not: it may be the select sliding in, so the
-    /// staged frame before it is saved, if any), and hold nothing. A held
+    /// write the phase's last frame and the kept ban-results frame (an
+    /// unconfirmed one is kept only steady with all four bans: it may be
+    /// the select sliding in, so the staged one is saved, if any), and hold
+    /// nothing. A held
     /// loading frame is dropped, nothing written: the game did not start
     /// after it.
     pub(crate) fn release(&mut self, now: Instant) -> Vec<PregameOp<F>> {
@@ -639,12 +677,14 @@ impl<F: Clone> PregameTracker<F> {
     /// full), so the staged file on disk, if any, is an older frame. For
     /// the ban results, the owed frame goes back
     /// to what it was before that stage: the earlier confirmed frame
-    /// staged for this candidate, still a results frame, or none.
+    /// staged for this candidate, still a results frame, or none, and so
+    /// does whether it shows all four bans.
     pub(crate) fn stage_lost(&mut self, name: &str) {
         if name == BAN_RESULTS_NAME
             && let Some(c) = self.ban_results.as_mut()
         {
             c.owed = c.owed_before.take();
+            c.owed_full = std::mem::take(&mut c.owed_full_before);
         }
         // The pending slot's roster (the only `ROSTER_NAME` stage): what is
         // on disk may be no frame of this stretch, so nothing is attached.
@@ -674,6 +714,8 @@ impl<F: Clone> PregameTracker<F> {
             self.settle_ban_results(now, shots);
         }
         let continues = self.on_screen.is_some();
+        // The vote's result back after a cover ends that vote ([`vote_end`]).
+        let back = self.vote_result_back(phase, now);
         let new_game = match self.game_open(now) {
             // Only the vote or the ban starts a game: a lone hero select is
             // the one between rounds.
@@ -683,6 +725,7 @@ impl<F: Clone> PregameTracker<F> {
             Some(g) => {
                 phase == PregamePhase::MapVote
                     && !continues
+                    && !back
                     && (g.firsts & !PregamePhase::MapVote.bit() != 0
                         || g.came_back_late(phase, now))
             }
@@ -708,13 +751,15 @@ impl<F: Clone> PregameTracker<F> {
         };
         // A phase back long after it ended (the hero select between
         // rounds, a late ban screen) belongs to no pre-game.
-        if !continues && game.came_back_late(phase, now) {
+        if !continues && !back && game.came_back_late(phase, now) {
             self.skip_phase(phase, "back long after it ended (between rounds)");
             return;
         }
         // A pre-game read: a loading or roster frame seen before it
         // belongs to this game ([`pending`]).
         self.attach_pending(phase, shots);
+        // A counting frame after the vote's result is not kept ([`vote_end`]).
+        let after_result = self.vote_frame(phase, frame.is_some(), shots);
         let Some(game) = self.game.as_mut() else {
             return;
         };
@@ -724,6 +769,13 @@ impl<F: Clone> PregameTracker<F> {
             self.skip_phase(phase, "the tick handed over no frame");
             return;
         };
+        if after_result {
+            self.skip_phase(
+                phase,
+                "a vote frame after the vote's result frame (the result is kept)",
+            );
+            return;
+        }
         match self.on_screen.as_mut() {
             Some(s) => {
                 s.last = frame;
@@ -761,6 +813,7 @@ impl<F: Clone> PregameTracker<F> {
         now: Instant,
         seen: Seen,
         frame: Option<F>,
+        slots: Option<BanSlots>,
         shots: &mut Vec<PregameOp<F>>,
     ) {
         self.end_phase(now, shots);
@@ -790,40 +843,13 @@ impl<F: Clone> PregameTracker<F> {
             if since > self.window && self.ban_results.is_none() {
                 // No results title in time: stop looking.
                 self.ban_ended_at = None;
+                if seen == Seen::BanResults {
+                    ban_results::log_ban_frame_turned_down(since, "after the results window");
+                }
             } else if seen == Seen::BanResults
                 && let Some(frame) = frame.clone()
             {
-                match (self.ban_results.as_mut(), self.game.as_ref()) {
-                    // Still the results, more of the bans shown: the held
-                    // frame is confirmed and staged, owed a write (over an
-                    // earlier staged one), and this one waits for its own
-                    // confirmation.
-                    (Some(c), Some(game)) => {
-                        shots.push(PregameOp::Stage(PregameShot {
-                            folder: game.folder.clone(),
-                            name: BAN_RESULTS_NAME,
-                            frame: std::mem::replace(&mut c.frame, frame),
-                        }));
-                        c.owed_before = c.owed.replace(game.folder.clone());
-                        c.confirmed = false;
-                        c.replaced = true;
-                        c.passed = false;
-                        c.frame_at = now;
-                    }
-                    (None, _) if since >= BAN_RESULTS_DELAY => {
-                        self.ban_results = Some(BanResults {
-                            frame,
-                            taken_at: now,
-                            confirmed: false,
-                            replaced: false,
-                            passed: false,
-                            frame_at: now,
-                            owed: None,
-                            owed_before: None,
-                        });
-                    }
-                    _ => {}
-                }
+                self.take_ban_frame(now, since, frame, slots, shots);
             }
         }
         // Held in memory, replacing an earlier pass (an update band before
@@ -836,10 +862,10 @@ impl<F: Clone> PregameTracker<F> {
         }
     }
 
-    /// Save the held ban-results frame when it is confirmed, the staged one
-    /// otherwise, while inside the window (15 s plus one poll from the
-    /// first candidate) at `now`; drop them otherwise (the staged one
-    /// deleted), and stop waiting for one. Nothing else ever saves them,
+    /// Save the held ban-results frame when it is kept ([`ban_results`]),
+    /// the staged one otherwise, while inside the window (15 s plus one
+    /// poll from the first candidate) at `now`; drop them otherwise (the
+    /// staged one deleted), and stop waiting for one. Nothing else ever saves them,
     /// so a dropped candidate is never saved later (game end, shutdown).
     fn settle_ban_results(&mut self, now: Instant, shots: &mut Vec<PregameOp<F>>) {
         self.ban_ended_at = None;
@@ -851,8 +877,10 @@ impl<F: Clone> PregameTracker<F> {
             .game
             .as_mut()
             .filter(|g| inside && !g.ban_results_saved);
+        let keep = c.keep_held();
+        c.log_choice(keep);
         // The held frame, when it is not the one saved, and why.
-        let turned = match (game, c.confirmed, c.owed) {
+        let turned = match (game, keep, c.owed) {
             (Some(game), true, owed) => {
                 game.ban_results_saved = true;
                 shots.push(PregameOp::Save(PregameShot {
@@ -876,7 +904,11 @@ impl<F: Clone> PregameTracker<F> {
                 });
                 Some((
                     c.frame,
-                    "not confirmed, the staged frame before it is saved",
+                    if c.confirmed {
+                        "fewer than four bans shown, the staged frame with all four is saved"
+                    } else {
+                        "not confirmed, the staged frame before it is saved"
+                    },
                 ))
             }
             (Some(_), false, None) => {
@@ -943,12 +975,20 @@ impl<F: Clone> PregameTracker<F> {
     }
 
     /// A frame of `phase` is not kept, and why: logged once per screen and
-    /// reason, and noted for the summary when it is the hero select.
+    /// reason at info, and each later one at debug, and noted for the
+    /// summary when it is the hero select.
     fn skip_phase(&mut self, phase: PregamePhase, why: &'static str) {
         if phase == PregamePhase::HeroSelect {
             self.select_skip = Some(why);
         }
         if self.skip_logged == Some((phase, why)) {
+            // Logged once at info; each later frame at debug.
+            tracing::debug!(
+                target: "scuffed_stat_tracker",
+                phase = ?phase,
+                reason = why,
+                "pre-game frame skipped again"
+            );
             return;
         }
         self.skip_logged = Some((phase, why));
@@ -1049,6 +1089,9 @@ pub(crate) struct PregameDump {
     /// Where the summary line is also kept ([`trail::SUMMARY_FILE`]);
     /// `None` in tests that build the saver by hand.
     summary_log: Option<std::path::PathBuf>,
+    /// The open game kept across a restart ([`resume`]); `None` with the
+    /// saves off (no folder on disk) and in tests that build the saver by hand.
+    resume: Option<resume::PregameResume>,
 }
 
 impl PregameDump {
@@ -1145,6 +1188,7 @@ impl PregameDump {
                 queue_only: false,
                 trail: trail::PregameTrail::default(),
                 summary_log: Some(data_dir.join(trail::SUMMARY_FILE)),
+                resume: on.then(|| resume::PregameResume::load(data_dir)),
             }),
             Err(e) => {
                 tracing::warn!(target: "scuffed_stat_tracker", error = %e, "pre-game screens not saved: no writer thread");
@@ -1197,6 +1241,7 @@ impl PregameDump {
             queue_only: false,
             trail: trail::PregameTrail::default(),
             summary_log: None,
+            resume: None,
         }
     }
 
@@ -1252,12 +1297,15 @@ impl PregameDump {
             self.trail.select_skipped(why);
         }
         self.send(shots);
+        self.note_open_game(now);
     }
 
     /// The open session, for the log lines and for the queue title reader,
     /// which ties the frames it holds to it
-    /// ([`super::queue_title::QueueTitleFeed::held_for`]).
+    /// ([`super::queue_title::QueueTitleFeed::held_for`]). The first call
+    /// after a start may take back the last run's open game ([`resume`]).
     pub(crate) fn set_session(&mut self, session: Option<&str>) {
+        self.resume_open_game(session);
         self.tracker.set_session(session);
     }
 
@@ -1303,13 +1351,15 @@ impl PregameDump {
     }
 
     /// The game closed or capture stopped: write what is owed and hold no
-    /// frame. The post-game saves end only when the game closed
+    /// frame, and the open game file follows (no tick may come before a
+    /// crash). The post-game saves end only when the game closed
     /// ([`Self::game_closed`]): a failed capture may be one poll, and the
     /// window's own time limit still ends it.
     pub(crate) fn release(&mut self, now: Instant) {
         let shots = self.tracker.release(now);
         self.send(shots);
         self.saw_loading = false;
+        self.note_open_game(now);
     }
 
     /// Queue `shots`; when the batch is dropped, the tracker forgets each
@@ -1336,7 +1386,7 @@ impl PregameDump {
                 PregameOp::Promote { folder, name } | PregameOp::Adopt { folder, name } => {
                     Some((folder.clone(), *name))
                 }
-                PregameOp::Stage(_) | PregameOp::Discard { .. } => None,
+                PregameOp::Stage(_) | PregameOp::Discard { .. } | PregameOp::Mark { .. } => None,
             })
             .collect();
         let sent = self.writer.send(shots);
@@ -1389,7 +1439,7 @@ impl PregameDump {
         let now = Instant::now();
         let (post, mut sink) = self.post_sink();
         post.release(now, super::postgame_dump::PostEnd::Shutdown, &mut sink);
-        self.release(now);
+        self.release_at_stop(now);
         // The final sidecar note waits for room, within the same deadline.
         if let Some(note) = self.post_log.pending.take() {
             let job = WriterJob {
