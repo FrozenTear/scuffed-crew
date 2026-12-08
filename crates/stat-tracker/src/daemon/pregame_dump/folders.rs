@@ -354,7 +354,26 @@ pub(crate) fn write_pregame_ops(
                 let _ = std::fs::remove_file(root.join(folder).join(staged_name(name)));
             }
             PregameOp::Adopt { folder, name } => adopt_pending(root, folder, name, keep, made),
+            PregameOp::Mark { folder, name, text } => write_mark(root, folder, name, text),
         }
+    }
+}
+
+/// [`PregameOp::Mark`]: write `text` as `name` in `folder`, the way
+/// [`write_note`] writes (a temporary file, then a rename). Only into a
+/// folder already on disk: it never makes one, so no folder holds a marker
+/// alone and the retention is not touched. A failed write leaves nothing.
+pub(super) fn write_mark(root: &std::path::Path, folder: &str, name: &str, text: &str) {
+    let dir = root.join(folder);
+    if !dir.is_dir() {
+        tracing::debug!(target: "scuffed_stat_tracker", game = %folder, name, "pre-game marker not written: no game folder");
+        return;
+    }
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let saved = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
+    if let Err(e) = saved {
+        let _ = std::fs::remove_file(&tmp);
+        tracing::debug!(target: "scuffed_stat_tracker", error = %e, name, "pre-game marker not saved");
     }
 }
 

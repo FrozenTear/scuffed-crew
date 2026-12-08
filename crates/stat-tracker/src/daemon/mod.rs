@@ -84,6 +84,8 @@ mod tests_query_server;
 #[cfg(test)]
 mod tests_rank_training;
 #[cfg(test)]
+mod tests_rejected_frame_log;
+#[cfg(test)]
 mod tests_report_kit;
 #[cfg(test)]
 mod tests_roster_cadence;
