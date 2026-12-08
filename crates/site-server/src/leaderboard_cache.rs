@@ -2314,10 +2314,11 @@ mod tests {
     #[tokio::test]
     async fn one_grouped_load_serves_every_hero() {
         assert_eq!(
-            scuffed_types::HEROES.len(),
-            54,
-            "the QA harness's 54 keys are one per hero"
+            scuffed_types::hero_pack_icon_stems().count(),
+            scuffed_types::HERO_PACK_ICON_HERO_COUNT,
+            "the QA harness's icon-pack keys (deferred stems excluded)"
         );
+        assert_eq!(scuffed_types::HERO_PACK_ICON_HERO_COUNT, 54);
         let (cache, _) = cache_with(Duration::from_secs(30), 8);
         let loads = Arc::new(AtomicU32::new(0));
         let key = public_key("scan", 0, "season", "");

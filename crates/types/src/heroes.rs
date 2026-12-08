@@ -30,6 +30,7 @@ pub const HEROES: &[&str] = &[
     "Genji",
     "Hanzo",
     "Hazard",
+    "Hudson",
     "Illari",
     "Jetpack Cat",
     "Junker Queen",
@@ -305,6 +306,11 @@ pub const HERO_NAMES: &[HeroName] = &[
         role: HeroRole::Tank,
     },
     HeroName {
+        file: "hudson.png",
+        display: "Hudson",
+        role: HeroRole::Damage,
+    },
+    HeroName {
         file: "illari.png",
         display: "Illari",
         role: HeroRole::Support,
@@ -529,6 +535,7 @@ pub const HERO_PACK_FILES: &[&str] = &[
     "genji.png",
     "hanzo.png",
     "hazard.png",
+    "hudson.png",
     "illari.png",
     "jetpack-cat.png",
     "junker-queen.png",
@@ -579,6 +586,27 @@ pub const HERO_PACK_FILES: &[&str] = &[
     "special/skull_05.png",
     "special/skull_06.png",
 ];
+
+/// Pack file stems whose portrait/icon art is not in published packs yet. The
+/// name roster, OCR, and storage know these heroes; installed packs still
+/// validate against [`HERO_PACK_ICON_HERO_COUNT`] icons, not the full roster.
+///
+/// TODO(pack): remove `hudson` when heroes-v1, bans-picks-v1, and heroes-v2
+/// ship `hudson.png` (Season 6 icon pack follow-up).
+pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &["hudson"];
+
+/// Hero icons required in heroes-v1, bans-picks-v1, and heroes-v2 on disk.
+/// [`HEROES`] can be larger while pack art catches up.
+pub const HERO_PACK_ICON_HERO_COUNT: usize = 54;
+
+/// Hero pack keys that must be present in icon template folders. Omits
+/// [`HERO_PACK_ICON_DEFERRED_STEMS`].
+pub fn hero_pack_icon_stems() -> impl Iterator<Item = &'static str> {
+    HERO_NAMES
+        .iter()
+        .map(|hero| pack_file_stem(hero.file))
+        .filter(|stem| !HERO_PACK_ICON_DEFERRED_STEMS.contains(stem))
+}
 
 /// File name without a directory or `.png`. `special/placeholder_01.png` is
 /// `placeholder_01`. A display name is left as written.
@@ -1090,6 +1118,33 @@ mod tests {
         assert_eq!(role_for_hero_name("  sombra "), Some(HeroRole::Support));
         assert_eq!(role_for_hero_name("Torbjörn"), Some(HeroRole::Damage));
         assert_eq!(role_for_hero_name("soldier-76"), Some(HeroRole::Damage));
+        assert_eq!(role_for_hero_name("Hudson"), Some(HeroRole::Damage));
+        assert_eq!(role_for_hero_name("HUDSON"), Some(HeroRole::Damage));
+    }
+
+    #[test]
+    fn hero_pack_icon_stems_skip_deferred_until_pack_ships() {
+        assert_eq!(HERO_PACK_ICON_HERO_COUNT, 54);
+        assert_eq!(hero_pack_icon_stems().count(), HERO_PACK_ICON_HERO_COUNT);
+        assert_eq!(
+            HEROES.len(),
+            HERO_PACK_ICON_HERO_COUNT + HERO_PACK_ICON_DEFERRED_STEMS.len()
+        );
+        for stem in HERO_PACK_ICON_DEFERRED_STEMS {
+            assert!(!hero_pack_icon_stems().any(|s| s == *stem), "{stem}");
+        }
+        assert!(HERO_PACK_ICON_DEFERRED_STEMS.contains(&"hudson"));
+    }
+
+    /// Season 6 (2026-12-08): Hudson is Damage per Blizzard Season 6 post.
+    #[test]
+    fn hudson_matches_by_name_and_role() {
+        assert_eq!(match_hero_in_text("HUDSON").as_deref(), Some("Hudson"));
+        assert_eq!(match_hero_in_text("Hudson").as_deref(), Some("Hudson"));
+        assert_eq!(canonical_hero("hudson"), "Hudson");
+        assert_eq!(resolve_hero_query(Some("hudson")), Ok(Some("Hudson")));
+        assert_eq!(role_for_hero_name("Hudson"), Some(HeroRole::Damage));
+        assert_eq!(hero_key("Hudson"), Some("hudson"));
     }
 
     /// Pins the roles the tracker stamps on a game. A stored role is whatever
@@ -1110,8 +1165,9 @@ mod tests {
         }
     }
 
-    /// Each enum variant folds to exactly one shared name, and the shared
-    /// names with no variant are exactly the three tracker-only heroes.
+    /// Each enum variant folds to exactly one shared name. Hudson is on
+    /// the name roster for uploads and has no stats Hero variant, same as
+    /// the tracker-only heroes.
     #[test]
     fn hero_variants_and_shared_names_cover_each_other() {
         use crate::stats::Hero;
@@ -1135,6 +1191,6 @@ mod tests {
             .filter(|name| catalog_hero(&fold_hero_key(name)).is_none())
             .collect();
         unresolved.sort_unstable();
-        assert_eq!(unresolved, ["D.Mon", "Jetpack Cat", "Shion"]);
+        assert_eq!(unresolved, ["D.Mon", "Hudson", "Jetpack Cat", "Shion"]);
     }
 }

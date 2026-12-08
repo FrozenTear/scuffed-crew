@@ -205,13 +205,14 @@ fn switch_is_on_by_default_and_only_off_words_turn_it_off() {
 }
 
 #[test]
-fn hero_keys_are_the_54_pack_keys() {
+fn hero_keys_are_the_pack_icon_keys() {
     let keys = hero_keys();
-    assert_eq!(keys.len(), 54);
+    assert_eq!(keys.len(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
     let mut sorted = keys.clone();
     sorted.sort();
     sorted.dedup();
-    assert_eq!(sorted.len(), 54);
+    assert_eq!(sorted.len(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
+    assert!(!keys.iter().any(|k| k == "hudson"));
     for k in ["wrecking-ball", "soldier-76", "dva", "dmon", "lucio"] {
         assert!(keys.iter().any(|x| x == k), "{k}");
     }
@@ -636,7 +637,8 @@ fn missing_templates_name_the_missing_heroes_and_keep_the_reader_off() {
     let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
         Reader::load(dir.path()),
-        Err(TemplateError::Missing(k)) if k.len() == 54
+        Err(TemplateError::Missing(k))
+            if k.len() == scuffed_types::HERO_PACK_ICON_HERO_COUNT
     ));
     write_set(dir.path(), &["ana", "mei"], false, (TEMPLATE_W, TEMPLATE_H));
     match TemplateSet::load_dir(dir.path()) {
@@ -658,9 +660,12 @@ fn a_template_of_the_wrong_size_is_refused() {
 #[test]
 fn set_reports_its_classes() {
     let s = set();
-    assert_eq!(s.hero_count(), 54);
+    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
     assert!(s.has_no_preference());
-    assert_eq!(s.key(54), NO_PREFERENCE_KEY);
+    assert_eq!(
+        s.key(scuffed_types::HERO_PACK_ICON_HERO_COUNT),
+        NO_PREFERENCE_KEY
+    );
 }
 
 #[test]
