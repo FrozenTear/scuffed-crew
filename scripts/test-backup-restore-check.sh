@@ -1195,22 +1195,42 @@ grep -q 'url = "http://healthchecks.example/backup/start"' "${STATE}/curl-stdin"
 grep -qx 'url = "http://healthchecks.example/backup"' "${STATE}/curl-stdin" || fail "backup env-file URL did not ping success"
 if grep -q 'monitoring pings are disabled' "${STATE}/hcenv.err"; then fail "backup env-file URL logged pings disabled"; fi
 
+echo "== a failed run with the ping URL only in the env file pings /fail and cleans up =="
+reset_logs
+touch "${STATE}/import_fail"
+rc=0
+env -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" || rc=$?
+[[ "${rc}" -ne 0 ]] || fail "forced restore failure with the env-file URL exited 0"
+grep -q 'url = "http://healthchecks.example/restore/fail"' "${STATE}/curl-stdin" || fail "restore failure with the env-file URL did not ping /fail"
+grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "restore failure with the env-file URL did not remove the throwaway"
+assert_clean_tmp
+rm -f "${STATE}/import_fail"
+reset_logs
+touch "${STATE}/import_err"
+rc=0
+env -u HEALTHCHECKS_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/backup.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" || rc=$?
+[[ "${rc}" -ne 0 ]] || fail "forced backup failure with the env-file URL exited 0"
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" || fail "backup failure with the env-file URL did not ping /fail"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "backup failure with the env-file URL did not remove the throwaway"
+[[ ! -e "${SCUFFED_BACKUP_STAGE}/export" ]] || fail "backup failure with the env-file URL left the export stage"
+rm -f "${STATE}/import_err"
+
 echo "== the OnFailure ping sends nothing without the URLs =="
 for marker in absent present; do
-  for hc_mode in unset empty; do
-    reset_logs
-    if [[ "${marker}" == present ]]; then : > "${BASE}/backup.ok"; else rm -f "${BASE}/backup.ok"; fi
-    if [[ "${hc_mode}" == unset ]]; then
-        env -u HEALTHCHECKS_URL -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
-            "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
-    else
-        HEALTHCHECKS_URL='' HEALTHCHECKS_RESTORE_URL='' SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
-            "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
-    fi
-    if grep -q '^url = ' "${STATE}/curl-stdin" || grep -q -- '--retry' "${STATE}/curl-argv"; then
-        fail "fail ping with ${hc_mode} URLs sent a ping (marker ${marker})"
-    fi
-  done
+    for hc_mode in unset empty; do
+        reset_logs
+        if [[ "${marker}" == present ]]; then : > "${BASE}/backup.ok"; else rm -f "${BASE}/backup.ok"; fi
+        if [[ "${hc_mode}" == unset ]]; then
+            env -u HEALTHCHECKS_URL -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+                "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
+        else
+            HEALTHCHECKS_URL='' HEALTHCHECKS_RESTORE_URL='' SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+                "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
+        fi
+        if grep -q '^url = ' "${STATE}/curl-stdin" || grep -q -- '--retry' "${STATE}/curl-argv"; then
+            fail "fail ping with ${hc_mode} URLs sent a ping (marker ${marker})"
+        fi
+    done
 done
 rm -f "${BASE}/backup.ok"
 
