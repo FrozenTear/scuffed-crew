@@ -5,7 +5,9 @@ use crate::strategy::{GameMode, HeroRole};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hero {
-    // Tank (14)
+    // Tank (15)
+    #[serde(rename = "dmon")]
+    DMon,
     DVa,
     Domina,
     Doomfist,
@@ -21,7 +23,7 @@ pub enum Hero {
     WreckingBall,
     Zarya,
 
-    // Damage (23)
+    // Damage (24)
     Anran,
     Ashe,
     Bastion,
@@ -36,6 +38,7 @@ pub enum Hero {
     Mei,
     Pharah,
     Reaper,
+    Shion,
     Sierra,
     Sojourn,
     Soldier76,
@@ -46,12 +49,14 @@ pub enum Hero {
     Venture,
     Widowmaker,
 
-    // Support (15)
+    // Support (16)
     Ana,
     Baptiste,
     Brigitte,
     Doctrine,
     Illari,
+    #[serde(rename = "jetpack-cat")]
+    JetpackCat,
     Juno,
     Kiriko,
     Lifeweaver,
@@ -83,6 +88,7 @@ macro_rules! hero_all {
 
 impl Hero {
     hero_all! {
+        DMon,
         DVa,
         Domina,
         Doomfist,
@@ -111,6 +117,7 @@ impl Hero {
         Mei,
         Pharah,
         Reaper,
+        Shion,
         Sierra,
         Sojourn,
         Soldier76,
@@ -125,6 +132,7 @@ impl Hero {
         Brigitte,
         Doctrine,
         Illari,
+        JetpackCat,
         Juno,
         Kiriko,
         Lifeweaver,
@@ -139,7 +147,8 @@ impl Hero {
 
     pub fn role(&self) -> HeroRole {
         match self {
-            Self::DVa
+            Self::DMon
+            | Self::DVa
             | Self::Domina
             | Self::Doomfist
             | Self::Hazard
@@ -168,6 +177,7 @@ impl Hero {
             | Self::Mei
             | Self::Pharah
             | Self::Reaper
+            | Self::Shion
             | Self::Sierra
             | Self::Sojourn
             | Self::Soldier76
@@ -183,6 +193,7 @@ impl Hero {
             | Self::Brigitte
             | Self::Doctrine
             | Self::Illari
+            | Self::JetpackCat
             | Self::Juno
             | Self::Kiriko
             | Self::Lifeweaver
@@ -198,6 +209,7 @@ impl Hero {
 
     pub fn display_name(&self) -> &'static str {
         match self {
+            Self::DMon => "D.Mon",
             Self::DVa => "D.Va",
             Self::Domina => "Domina",
             Self::Doomfist => "Doomfist",
@@ -226,6 +238,7 @@ impl Hero {
             Self::Mei => "Mei",
             Self::Pharah => "Pharah",
             Self::Reaper => "Reaper",
+            Self::Shion => "Shion",
             Self::Sierra => "Sierra",
             Self::Sojourn => "Sojourn",
             Self::Soldier76 => "Soldier: 76",
@@ -240,6 +253,7 @@ impl Hero {
             Self::Brigitte => "Brigitte",
             Self::Doctrine => "Doctrine",
             Self::Illari => "Illari",
+            Self::JetpackCat => "Jetpack Cat",
             Self::Juno => "Juno",
             Self::Kiriko => "Kiriko",
             Self::Lifeweaver => "Lifeweaver",
@@ -594,7 +608,61 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), n, "display names must be unique");
-        assert_eq!(Hero::ALL.len(), 52);
+        assert_eq!(Hero::ALL.len(), 55);
+    }
+
+    /// Every [`crate::HEROES`] display name must have exactly one [`Hero`]
+    /// variant with the same display name and [`HERO_NAMES`] role.
+    #[test]
+    fn every_heroes_entry_has_a_matching_enum_variant() {
+        use crate::hero_key_to_name;
+        use crate::heroes::{HEROES, role_for_hero_name};
+
+        assert_eq!(HEROES.len(), Hero::ALL.len());
+        for name in HEROES {
+            let display = hero_key_to_name(name).unwrap_or(name);
+            let hero = Hero::ALL
+                .iter()
+                .find(|hero| hero.display_name() == display)
+                .unwrap_or_else(|| panic!("{name} has no Hero variant"));
+            assert_eq!(role_for_hero_name(name), Some(hero.role()), "{name} role");
+        }
+        for hero in Hero::ALL {
+            let in_list = HEROES
+                .iter()
+                .copied()
+                .any(|name| hero_key_to_name(name).unwrap_or(name) == hero.display_name());
+            assert!(in_list, "{} missing from HEROES", hero.display_name());
+        }
+    }
+
+    /// Pack-key serde names match [`crate::hero_key`] stems for the three
+    /// heroes whose JSON ids use hyphens or omit punctuation.
+    #[test]
+    fn hero_serde_keys_match_pack_stems() {
+        use crate::hero_key;
+
+        assert_eq!(serde_json::to_string(&Hero::DMon).unwrap(), "\"dmon\"");
+        assert_eq!(
+            serde_json::to_string(&Hero::JetpackCat).unwrap(),
+            "\"jetpack-cat\""
+        );
+        assert_eq!(serde_json::to_string(&Hero::Shion).unwrap(), "\"shion\"");
+        assert_eq!(hero_key("D.Mon"), Some("dmon"));
+        assert_eq!(hero_key("Jetpack Cat"), Some("jetpack-cat"));
+        assert_eq!(hero_key("Shion"), Some("shion"));
+        assert_eq!(
+            serde_json::from_str::<Hero>("\"dmon\"").unwrap(),
+            Hero::DMon
+        );
+        assert_eq!(
+            serde_json::from_str::<Hero>("\"jetpack-cat\"").unwrap(),
+            Hero::JetpackCat
+        );
+        assert_eq!(
+            serde_json::from_str::<Hero>("\"shion\"").unwrap(),
+            Hero::Shion
+        );
     }
 
     #[test]
