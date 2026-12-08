@@ -97,6 +97,7 @@ impl Run {
                     self.staged.retain(|(f, n, _)| (f, *n) != (&folder, name));
                 }
                 PregameOp::Adopt { folder, name } => self.adopt(folder, name),
+                PregameOp::Mark { folder, name, .. } => self.shots.push((folder, name, 0)),
             }
         }
         let held = self
@@ -745,7 +746,7 @@ fn a_new_folder_never_reuses_an_existing_name() {
     assert_eq!(unique_pregame_folder(dir.path(), at), "20261030_120002");
 }
 
-fn frame(w: u32, h: u32) -> Arc<image::DynamicImage> {
+pub(super) fn frame(w: u32, h: u32) -> Arc<image::DynamicImage> {
     Arc::new(image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
         w,
         h,

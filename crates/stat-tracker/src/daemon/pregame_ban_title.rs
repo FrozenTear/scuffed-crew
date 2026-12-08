@@ -190,7 +190,7 @@ pub(crate) fn shape_metrics(rgb: &image::RgbImage) -> Option<ShapeMetrics> {
 }
 
 /// The grey level of a pixel, with the Rec. 709 weights `image` uses.
-fn luma(r: u8, g: u8, b: u8) -> u8 {
+pub(crate) fn luma(r: u8, g: u8, b: u8) -> u8 {
     ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b)) / 10000) as u8
 }
 
