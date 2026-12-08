@@ -1230,7 +1230,7 @@ The timer reads `/etc/scuffed-crew/backup.env` (not `data/secrets.env`). A copy 
 RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
 ```
 
-`SFTP_COMMAND` is passed to every restic call as one `-o sftp.command=` argument when it is set. Quote it. `set -a; . /etc/scuffed-crew/backup.env` and systemd's `EnvironmentFile` both strip that one layer of quotes. Do not put backslashes in the value: systemd treats them as escapes inside double quotes, and `apply_backup_env_file` does not. Leave `SFTP_COMMAND` unset for B2, S3-compatible storage, or a rest server. `RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Keep a copy of that password in FrozenTear's password manager. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them. `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` are optional ping URLs with no trailing slash. When one is unset or empty, that script skips every ping, logs one line saying monitoring pings are disabled, and still exits nonzero on failure so systemd marks the run failed. When set, each gets `/start` at the beginning, an empty suffix on success, and `/fail` on failure. The URL is passed to curl on stdin, not as an argument. `OnFailure=scuffed-backup-fail.service` pings `/fail` again if the service exits before that trap.
+`SFTP_COMMAND` is passed to every restic call as one `-o sftp.command=` argument when it is set. Quote it. `set -a; . /etc/scuffed-crew/backup.env` and systemd's `EnvironmentFile` both strip that one layer of quotes. Do not put backslashes in the value: systemd treats them as escapes inside double quotes, and `apply_backup_env_file` does not. Leave `SFTP_COMMAND` unset for B2, S3-compatible storage, or a rest server. `RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Keep a copy of that password in FrozenTear's password manager. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them. `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` are optional ping URLs with no trailing slash. When one is unset or empty, that script skips every ping, logs one line saying monitoring pings are disabled, and still exits nonzero on failure so systemd marks the run failed. When set, each gets `/start` at the beginning, an empty suffix on success, and `/fail` on failure. The URL is passed to curl on stdin, not as an argument. If the URL is set, `OnFailure=scuffed-backup-fail.service` pings `/fail` again if the service exits before that trap.
 
 Soot is on-site-adjacent (the PC is on the same side of the network as the operator, reached over Tailscale). It is not a true off-site copy. A later off-site target is recommended. Adding one does not require a code change.
 
@@ -1258,7 +1258,7 @@ Match User scuffed-backup
     PasswordAuthentication no
 ```
 
-Soot must be powered on at 03:00 Europe/Oslo. If the server is up and Soot is off, that night's run fails and pings `/fail`. `Persistent=true` does not retry it later the same night. The next attempt is the next 03:00. The server key can write and delete the repository. That is what `restic forget --prune` needs. Do not reuse the key for anything else.
+Soot must be powered on at 03:00 Europe/Oslo. If the server is up and Soot is off, that night's run fails and, if the healthcheck URL is set, pings `/fail`. `Persistent=true` does not retry it later the same night. The next attempt is the next 03:00. The server key can write and delete the repository. That is what `restic forget --prune` needs. Do not reuse the key for anything else.
 3. On the server, as root, create a dedicated ed25519 key used only for this backup. Mode 600, root only. Install the public key in `scuffed-backup`'s `authorized_keys` on Soot and nowhere else. Pin Soot's host key into a root-only known_hosts file (Tailscale name `soot`, no raw address in the repo):
 
 ```bash
@@ -1320,7 +1320,7 @@ else
 fi
 ```
 
-`systemctl start` runs `scripts/backup.sh` and, only if that exits 0, `scripts/restore-check.sh`. Both must succeed. `restic snapshots` must show a snapshot from this run. The restore check must print `row counts match the manifest`, `encryption key matches`, and `running site-server key matches this snapshot` in the journal (`journalctl -u scuffed-backup.service`). Both healthchecks should show a success. `surrealdb-data`, `uploads-data`, and `reports-data` are required. A night that cannot find one of them fails. `strfry-data` is optional. The `.surql` is the restore source for the database. The surrealdb volume is a hot copy. Restic exit 3 is accepted only when every unreadable path is under that volume. An unreadable uploads or reports file fails the night.
+`systemctl start` runs `scripts/backup.sh` and, only if that exits 0, `scripts/restore-check.sh`. Both must succeed. `restic snapshots` must show a snapshot from this run. The restore check must print `row counts match the manifest`, `encryption key matches`, and `running site-server key matches this snapshot` in the journal (`journalctl -u scuffed-backup.service`). If the healthcheck URLs are set, both should show a success. `surrealdb-data`, `uploads-data`, and `reports-data` are required. A night that cannot find one of them fails. `strfry-data` is optional. The `.surql` is the restore source for the database. The surrealdb volume is a hot copy. Restic exit 3 is accepted only when every unreadable path is under that volume. An unreadable uploads or reports file fails the night.
 
 `BACKUP_ALLOW_LOCAL_REPO=1` is only for a deliberate same-host drill. Leave it unset on the timer. `SCUFFED_BACKUP_WDAY` is a test hook. Leave it unset on the server.
 
@@ -1423,7 +1423,7 @@ If two surreal containers are running, stop the extra one and see Troubleshootin
 ./scripts/restore.sh --copy-volumes
 ```
 
-7. Start `site-server`. If step 6 restored strfry, start `strfry` as well. Compare the running `ENCRYPTION_KEY` with the snapshot fingerprint. Do not run `restore-check.sh` for this. It pings the restore check and imports the snapshot again. Open the public proxy only after the two fingerprints match, then remove the restore directory.
+7. Start `site-server`. If step 6 restored strfry, start `strfry` as well. Compare the running `ENCRYPTION_KEY` with the snapshot fingerprint. Do not run `restore-check.sh` for this. It imports the snapshot again, and it pings the restore check if `HEALTHCHECKS_RESTORE_URL` is set. Open the public proxy only after the two fingerprints match, then remove the restore directory.
 
 ```bash
 export COMPOSE_FILE="${COMPOSE_FILE:-compose.yml:/root/scuffed-crew-overrides/env-fix.yml}"
