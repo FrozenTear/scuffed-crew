@@ -591,9 +591,9 @@ pub const HERO_PACK_FILES: &[&str] = &[
 /// name roster, OCR, and storage know these heroes; installed packs still
 /// validate against [`HERO_PACK_ICON_HERO_COUNT`] icons, not the full roster.
 ///
-/// TODO(pack): remove `hudson` when heroes-v1, bans-picks-v1, and heroes-v2
-/// ship `hudson.png` (Season 6 icon pack follow-up).
-pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &["hudson"];
+/// Empty since `hudson.png` ships in the bans-picks-v1 pack. The bans-picks
+/// loader still accepts an older pack folder without `hudson.png`.
+pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &[];
 
 /// How many hero icons [`hero_pack_icon_stems`] yields: [`HERO_NAMES`] minus
 /// [`HERO_PACK_ICON_DEFERRED_STEMS`].
@@ -1129,16 +1129,11 @@ mod tests {
     }
 
     #[test]
-    fn hero_pack_icon_stems_skip_deferred_until_pack_ships() {
+    fn hero_pack_icon_stems_cover_every_hero_including_hudson() {
+        assert!(HERO_PACK_ICON_DEFERRED_STEMS.is_empty());
         assert_eq!(hero_pack_icon_stems().count(), HERO_PACK_ICON_HERO_COUNT);
-        assert_eq!(
-            HEROES.len(),
-            HERO_PACK_ICON_HERO_COUNT + HERO_PACK_ICON_DEFERRED_STEMS.len()
-        );
-        for stem in HERO_PACK_ICON_DEFERRED_STEMS {
-            assert!(!hero_pack_icon_stems().any(|s| s == *stem), "{stem}");
-        }
-        assert!(HERO_PACK_ICON_DEFERRED_STEMS.contains(&"hudson"));
+        assert_eq!(HEROES.len(), HERO_PACK_ICON_HERO_COUNT);
+        assert!(hero_pack_icon_stems().any(|s| s == "hudson"));
     }
 
     /// Season 6 (2026-12-08): Hudson is Damage per Blizzard Season 6 post.

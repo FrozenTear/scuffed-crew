@@ -212,7 +212,7 @@ fn hero_keys_are_the_pack_icon_keys() {
     sorted.sort();
     sorted.dedup();
     assert_eq!(sorted.len(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
-    assert!(!keys.iter().any(|k| k == "hudson"));
+    assert!(keys.iter().any(|k| k == "hudson"));
     for k in ["wrecking-ball", "soldier-76", "dva", "dmon", "lucio"] {
         assert!(keys.iter().any(|x| x == k), "{k}");
     }
@@ -638,11 +638,61 @@ fn missing_templates_name_the_missing_heroes_and_keep_the_reader_off() {
     assert!(matches!(
         Reader::load(dir.path()),
         Err(TemplateError::Missing(k))
-            if k.len() == scuffed_types::HERO_PACK_ICON_HERO_COUNT
+            if k.len()
+                == scuffed_types::HERO_PACK_ICON_HERO_COUNT - 1
+                && !k.iter().any(|x| x == "hudson")
     ));
     write_set(dir.path(), &["ana", "mei"], false, (TEMPLATE_W, TEMPLATE_H));
     match TemplateSet::load_dir(dir.path()) {
         Err(TemplateError::Missing(k)) => assert_eq!(k, vec!["ana", "mei"]),
+        other => panic!("{:?}", other.err()),
+    }
+}
+
+#[test]
+fn old_pack_without_hudson_loads_and_hudson_is_not_recognizable() {
+    // The published 55-file pack has no hudson.png.
+    let dir = tempfile::tempdir().unwrap();
+    write_set(dir.path(), &["hudson"], true, (TEMPLATE_W, TEMPLATE_H));
+    let s = TemplateSet::load_dir(dir.path()).expect("a pack without hudson.png loads");
+    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT - 1);
+    assert!((0..s.hero_count()).all(|i| s.key(i) != "hudson"));
+}
+
+#[test]
+fn pack_with_hudson_loads_hudson_like_every_other_hero() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(TEMPLATE_DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    write_set(&folder, &[], true, (TEMPLATE_W, TEMPLATE_H));
+    assert!(folder.join("hudson.png").exists());
+    let s = TemplateSet::load_dir(&folder).expect("a pack with hudson.png loads");
+    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
+    let hudson = (0..s.hero_count()).find(|&i| s.key(i) == "hudson");
+    assert!(hudson.is_some(), "hudson is a loaded class");
+
+    let r = Reader::load(dir.path()).unwrap();
+    let mut bans = ["reaper", "hudson", "mei", "ana"];
+    let img = ban_frame(bans, [OWN; 4], None);
+    let out = r.read_ban_results(&img, None).unwrap();
+    assert_eq!(key(&out.bans[1].read), Some("hudson"));
+    bans[1] = "lucio";
+    let img = ban_frame(bans, [OWN; 4], None);
+    let out = r.read_ban_results(&img, None).unwrap();
+    assert_eq!(key(&out.bans[1].read), Some("lucio"));
+}
+
+#[test]
+fn old_pack_missing_another_hero_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    write_set(
+        dir.path(),
+        &["hudson", "ana"],
+        false,
+        (TEMPLATE_W, TEMPLATE_H),
+    );
+    match TemplateSet::load_dir(dir.path()) {
+        Err(TemplateError::Missing(k)) => assert_eq!(k, vec!["ana"]),
         other => panic!("{:?}", other.err()),
     }
 }
