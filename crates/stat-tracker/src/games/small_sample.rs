@@ -38,6 +38,21 @@ pub fn rate(r: &Record) -> Option<i64> {
     (decided(r) >= RATE_MIN).then(|| (r.win_rate() * 100.0).round() as i64)
 }
 
+/// The companion's small-sample phrase (companion-spec.md section 4) with
+/// `n` decided games of the `floor` in force, standing alone: "Not enough
+/// games (3 of 5)".
+pub fn not_enough(n: usize, floor: usize) -> String {
+    format!("Not enough games ({n} of {floor})")
+}
+
+/// [`not_enough`] after a label mid-line, with a lowercase "not": "Your
+/// record: not enough games (6 of 10)".
+pub fn not_enough_after(label: &str, n: usize, floor: usize) -> String {
+    let phrase = not_enough(n, floor);
+    let rest = phrase.strip_prefix("Not").unwrap_or(&phrase);
+    format!("{label}: not{rest}")
+}
+
 pub fn sample(r: &Record) -> Sample {
     if r.games < FOLD_UNDER {
         Sample::Fold
@@ -82,5 +97,18 @@ mod tests {
     #[test]
     fn one_wording() {
         assert_eq!(TOO_FEW, "Too few games");
+    }
+
+    #[test]
+    fn not_enough_is_capital_alone_and_lowercase_after_a_label() {
+        assert_eq!(not_enough(3, 5), "Not enough games (3 of 5)");
+        assert_eq!(
+            not_enough_after("Your record", 6, 10),
+            "Your record: not enough games (6 of 10)"
+        );
+        assert_eq!(
+            not_enough_after("All maps", 0, 10),
+            "All maps: not enough games (0 of 10)"
+        );
     }
 }
