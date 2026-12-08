@@ -22,9 +22,9 @@ summary, then the highlights, and tucks the remaining text under Details.
 ### Highlights
 
 - In Games, Set hero now lists Hudson and Edit accepts him, so you can save a game as Hudson yourself. A game whose hero is still unknown stays on this PC until you set it.
-- With New reader on, a switch to Hudson during a game can leave that game on the hero you played before, because the tracker keeps the last hero it named.
+- With New reader on, a switch to Hudson during a game can leave that game on the hero you played before, because the tracker keeps the last hero it named. Check the hero in Games after a game on Hudson.
 - A Hudson ban or pick cannot be read yet and normally shows as Not read, even after a hero icon pack with Hudson ships. It also needs a later tracker build.
-- Games saved as Hudson are held as "Upload rejected by server" until the site update lands shortly after this release. Retry all above the Games table sends them again, and so does Retry upload on the game.
+- Until the website's Hudson update, due shortly after this release, the site refuses games saved as Hudson, so Games normally marks them Upload rejected. Once that update is live, Retry all above the Games table sends them, and so does Retry upload on the game.
 
 A 0.7.0-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
 
