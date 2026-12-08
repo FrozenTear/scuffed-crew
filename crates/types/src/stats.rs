@@ -21,7 +21,7 @@ pub enum Hero {
     WreckingBall,
     Zarya,
 
-    // Damage (22)
+    // Damage (23)
     Anran,
     Ashe,
     Bastion,
@@ -31,6 +31,7 @@ pub enum Hero {
     Freja,
     Genji,
     Hanzo,
+    Hudson,
     Junkrat,
     Mei,
     Pharah,
@@ -105,6 +106,7 @@ impl Hero {
         Freja,
         Genji,
         Hanzo,
+        Hudson,
         Junkrat,
         Mei,
         Pharah,
@@ -161,6 +163,7 @@ impl Hero {
             | Self::Freja
             | Self::Genji
             | Self::Hanzo
+            | Self::Hudson
             | Self::Junkrat
             | Self::Mei
             | Self::Pharah
@@ -218,6 +221,7 @@ impl Hero {
             Self::Freja => "Freja",
             Self::Genji => "Genji",
             Self::Hanzo => "Hanzo",
+            Self::Hudson => "Hudson",
             Self::Junkrat => "Junkrat",
             Self::Mei => "Mei",
             Self::Pharah => "Pharah",
@@ -590,7 +594,7 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), n, "display names must be unique");
-        assert_eq!(Hero::ALL.len(), 51);
+        assert_eq!(Hero::ALL.len(), 52);
     }
 
     #[test]
@@ -786,6 +790,16 @@ mod tests {
     fn adlersbrunn_halloween_label_folds_into_eichenwalde() {
         assert_eq!("Adlersbrunn".parse::<MapName>(), Ok(MapName::Eichenwalde));
         assert_eq!(MapName::game_mode_label("Adlersbrunn"), "Hybrid");
+    }
+
+    /// Season 6: Hudson is Damage (Blizzard Season 6 Chasing Shadows post).
+    #[test]
+    fn season6_hudson_is_damage() {
+        assert_eq!(Hero::Hudson.role(), HeroRole::Damage);
+        assert_eq!(Hero::Hudson.display_name(), "Hudson");
+        let hudson: Hero = serde_json::from_str("\"hudson\"").unwrap();
+        assert_eq!(hudson, Hero::Hudson);
+        assert_eq!(serde_json::to_string(&Hero::Hudson).unwrap(), "\"hudson\"");
     }
 
     /// Season 5: Doctrine is Support; Sombra moved Damage → Support.
