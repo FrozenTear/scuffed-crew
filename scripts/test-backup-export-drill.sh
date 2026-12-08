@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Throwaway end-to-end check of a SurrealDB 3.2.3 HTTP export.
-# Builds rows and schema that have broken text counters (stored INSERT and
-# TABLE DATA strings, a DEFINE FUNCTION and DEFINE EVENT whose bodies contain
-# INSERT, regex literals /a--b/ and /^\(/, INSERT IGNORE, and a relation),
-# exports with GET /export, and counts by importing that file into a second
-# memory server through scripts/lib/surreal-throwaway.sh.
+# Builds rows and schema (stored INSERT and TABLE DATA strings, a DEFINE
+# FUNCTION and DEFINE EVENT whose bodies contain INSERT, regex literals
+# /a--b/ and /^\(/, and a relation). The source also runs INSERT IGNORE,
+# which 3.2.3 does not write back into the export. The drill exports with
+# GET /export and counts by importing that file into a second memory server
+# through scripts/lib/surreal-throwaway.sh. The count check requires the
+# exact table set.
 # Not run by CI. Needs docker or podman, and the image
 # docker.io/surrealdb/surrealdb:v3.2.3.
+# Container names include this process id and the port is chosen at start,
+# so two drills on one host do not remove each other. No name matches a
+# production container.
 #
 # v3.2.3's own /export stops mid-file when the schema has a field named
 # insert or insert[*], so those two definitions are not part of this drill.
@@ -27,18 +32,27 @@ fi
 
 IMAGE=docker.io/surrealdb/surrealdb:v3.2.3
 PASS=fixture-pass
-SRC=scuffed-export-drill-src
-SRC_PORT=18011
+SRC="scuffed-backup-drill-$$"
+SRC_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+created=0
+case "${SRC}" in
+    scuffed-crew-site-server-1|scuffed-crew_site-server_1|scuffed-crew-surrealdb-1|scuffed-crew_surrealdb_1)
+        echo "error: drill refuses production container name ${SRC}" >&2
+        exit 1
+        ;;
+esac
 
 cleanup() {
     remove_count_container || true
-    "${RUN[@]}" rm -f "${SRC}" >/dev/null 2>&1 || true
+    if [[ "${created}" -eq 1 ]]; then
+        "${RUN[@]}" rm -f "${SRC}" >/dev/null 2>&1 || true
+    fi
 }
 trap cleanup EXIT
 
-"${RUN[@]}" rm -f "${SRC}" >/dev/null 2>&1 || true
 "${RUN[@]}" run -d --name "${SRC}" -p "127.0.0.1:${SRC_PORT}:8000" \
     "${IMAGE}" start --user root --pass "${PASS}" memory >/dev/null
+created=1
 
 for _ in $(seq 1 40); do
     if curl -fsS --max-time 2 "http://127.0.0.1:${SRC_PORT}/version" >/dev/null 2>&1; then
@@ -99,20 +113,21 @@ grep -q 'INSERT RELATION' "${work}/export.surql" || { echo "error: export missed
 grep -q 'INSERT \[' "${work}/export.surql" || { echo "error: export missed the member INSERT" >&2; exit 1; }
 
 surreal_throwaway_counts "${IMAGE}" "${work}/export.surql" scuffed_crew main \
-    "${work}/counts.tsv" "scuffed-backup-count-drill"
+    "${work}/counts.tsv" "scuffed-backup-count-$$"
 echo "throwaway counts:"
 cat "${work}/counts.tsv"
-awk -F '\t' '
-$1=="member" { m=$2 }
-$1=="team" { t=$2 }
-$1=="member_of" { r=$2 }
-$1=="shape" { s=$2 }
-END {
-  if (m+0 != 2 || t+0 != 1 || r+0 != 1 || s+0 != 0) {
-    printf "error: expected member 2, team 1, member_of 1, shape 0\n" > "/dev/stderr"
-    exit 1
-  }
-}
-' "${work}/counts.tsv"
+python3 -B - "${work}/counts.tsv" <<'PY'
+import sys
+want = {"member": 2, "team": 1, "member_of": 1, "shape": 0}
+got = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    name, raw = line.split("\t", 1)
+    got[name] = int(raw)
+if got != want:
+    sys.exit("error: expected exactly %s, got %s" % (want, got))
+PY
 echo "drill: counts match"
 rm -rf "${work}"

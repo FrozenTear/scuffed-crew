@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # Start a throwaway SurrealDB, import one .surql, and write per-table counts.
-# The container listens on 127.0.0.1 only, uses memory storage, and is not
-# attached to a compose network. Credentials are throwaway and travel to
-# curl on stdin. Callers remove the container from their EXIT trap via
-# remove_count_container. surreal_throwaway_counts also removes it when the
-# import and the counts succeed.
+# Only the published port is bound to 127.0.0.1. Inside the container,
+# SurrealDB listens on 0.0.0.0:8000 on the default network. The throwaway
+# password is what keeps that port from being an open database. Storage is
+# memory. The container is not attached to a compose network. Credentials
+# travel to curl on stdin.
+#
+# The caller's EXIT trap should call remove_count_container. That trap does
+# not run on SIGKILL. surreal_throwaway_counts removes the container when the
+# import and the counts finish, and it first removes leftover containers that
+# carry the label scuffed.backup.throwaway=1. An rm failure is printed and
+# fails the run.
 #
 # surreal_throwaway_counts IMAGE SURQL NS DB COUNTS_OUT CONTAINER_NAME
 # COUNTS_OUT is name<TAB>count lines. Table names that are not identifiers
-# fail the run. An import response that is not a non-empty list of status
-# OK statements fails the run, including HTTP 200 with status ERR.
+# fail the run. HTTP errors and any statement status other than OK fail.
+# SurrealDB 3.2.3 answers [] for a successful /import. That empty list is
+# accepted only for the import step. Callers still reject a truncated export
+# by pairing every "-- TABLE:" line with "-- TABLE DATA:", by reading the
+# database log, and by refusing a manifest with no tables.
 
 COUNT_CONTAINER_NAME=""
 COUNT_WORK=""
@@ -24,6 +33,7 @@ container_cli() {
 }
 
 remove_count_container() {
+    local name
     [[ -n "${COUNT_CONTAINER_NAME}" ]] || return 0
     case "${COUNT_CONTAINER_NAME}" in
         scuffed-backup-count-*|scuffed-restore-check-*) ;;
@@ -32,12 +42,34 @@ remove_count_container() {
             return 1
             ;;
     esac
-    container_cli rm -f "${COUNT_CONTAINER_NAME}" >/dev/null 2>&1 || true
+    name="${COUNT_CONTAINER_NAME}"
+    if ! container_cli rm -f "${name}" >/dev/null; then
+        echo "error: could not remove throwaway container ${name}" >&2
+        return 1
+    fi
     COUNT_CONTAINER_NAME=""
     if [[ -n "${COUNT_WORK}" ]]; then
-        rm -rf "${COUNT_WORK}"
+        rm -rf "${COUNT_WORK}" || return 1
         COUNT_WORK=""
     fi
+}
+
+# Leftovers from a SIGKILL. Only containers this helper labeled.
+sweep_throwaway_containers() {
+    local id ids rc
+    rc=0
+    ids="$(container_cli ps -aq --filter label=scuffed.backup.throwaway=1)" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        echo "error: could not list throwaway containers." >&2
+        return 1
+    fi
+    while IFS= read -r id; do
+        [[ -n "${id}" ]] || continue
+        if ! container_cli rm -f "${id}" >/dev/null; then
+            echo "error: could not remove leftover throwaway ${id}" >&2
+            return 1
+        fi
+    done <<< "${ids}"
 }
 
 # Exit 0 only when every statement status is OK. SurrealDB 3.2.3 /import
@@ -76,6 +108,28 @@ for item in body:
 PY
 }
 
+# Every line-anchored "-- TABLE: name" needs a "-- TABLE DATA: name".
+# SurrealDB 3.2.3 writes that header even for an empty table. A failed
+# export task stops mid-file and leaves a TABLE line with no DATA line.
+export_sections_paired() {
+    python3 -B - "$1" <<'PY'
+import sys
+path = sys.argv[1]
+tables = []
+data = set()
+with open(path, encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        line = line.rstrip("\n")
+        if line.startswith("-- TABLE DATA: "):
+            data.add(line[len("-- TABLE DATA: "):].strip())
+        elif line.startswith("-- TABLE: "):
+            tables.append(line[len("-- TABLE: "):].strip())
+missing = [name for name in tables if name not in data]
+if missing:
+    sys.exit("export is missing TABLE DATA for: " + ", ".join(missing))
+PY
+}
+
 surreal_throwaway_counts() {
     local image="$1"
     local surql="$2"
@@ -84,6 +138,7 @@ surreal_throwaway_counts() {
     local counts_out="$5"
     local name="$6"
     local work pass env_file port http ready table count_value
+    sweep_throwaway_containers || return 1
     if [[ ! "${ns}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ || ! "${db}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
         echo "error: namespace or database is not an identifier." >&2
         return 1
@@ -99,24 +154,27 @@ surreal_throwaway_counts() {
             return 1
             ;;
     esac
-    work="$(mktemp -d)"
-    chmod 700 "${work}"
+    work="$(mktemp -d)" || return 1
+    chmod 700 "${work}" || return 1
     COUNT_WORK="${work}"
     COUNT_CONTAINER_NAME="${name}"
-    pass="$(od -An -tx1 -N 18 /dev/urandom | tr -d ' \n')"
+    pass="$(od -An -tx1 -N 18 /dev/urandom | tr -d ' \n')" || return 1
     env_file="${work}/throwaway.env"
-    printf 'SURREAL_USER=root\nSURREAL_PASS=%s\n' "${pass}" > "${env_file}"
-    chmod 600 "${env_file}"
-    # Default network only. Do not pass the compose network.
+    printf 'SURREAL_USER=root\nSURREAL_PASS=%s\n' "${pass}" > "${env_file}" || return 1
+    chmod 600 "${env_file}" || return 1
+    # Default network only. Do not pass the compose network. Do not run as
+    # host root: memory storage needs no writable volume.
     container_cli run -d \
         --name "${name}" \
         --pull=never \
-        --user 0:0 \
+        --cap-drop=all \
+        --security-opt=no-new-privileges \
+        --label scuffed.backup.throwaway=1 \
         -p "127.0.0.1::8000" \
         --env-file "${env_file}" \
         "${image}" \
-        start memory >/dev/null
-    port="$(container_cli inspect "${name}" --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}')"
+        start memory >/dev/null || return 1
+    port="$(container_cli inspect "${name}" --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}')" || return 1
     if [[ -z "${port}" || ! "${port}" =~ ^[0-9]+$ ]]; then
         echo "error: throwaway container has no localhost port." >&2
         return 1
@@ -166,7 +224,7 @@ surreal_throwaway_counts() {
         --max-time 120 \
         "http://127.0.0.1:${port}/sql")" || return 1
     require_statements_ok "${work}/info.json" "${http}" "INFO FOR DB" || return 1
-    python3 -B - "${work}/info.json" > "${work}/tables" <<'PY'
+    if ! python3 -B - "${work}/info.json" > "${work}/tables" <<'PY'
 import json, sys
 body = json.load(open(sys.argv[1], encoding="utf-8"))
 tables = body[0].get("result", {}).get("tables")
@@ -175,7 +233,10 @@ if not isinstance(tables, dict):
 for name in tables:
     print(name)
 PY
-    : > "${counts_out}"
+    then
+        return 1
+    fi
+    : > "${counts_out}" || return 1
     while IFS= read -r table || [[ -n "${table}" ]]; do
         [[ -z "${table}" ]] && continue
         if [[ ! "${table}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
@@ -204,8 +265,8 @@ if isinstance(n, bool) or not isinstance(n, int) or n < 0:
 print(n)
 PY
 )" || return 1
-        printf '%s\t%s\n' "${table}" "${count_value}" >> "${counts_out}"
+        printf '%s\t%s\n' "${table}" "${count_value}" >> "${counts_out}" || return 1
     done < "${work}/tables"
     unset pass
-    remove_count_container
+    remove_count_container || return 1
 }

@@ -5,17 +5,19 @@
 #   1. Restores only the .surql, manifest.json, secrets.env, and
 #      encryption-key.fingerprint from the latest snapshot.
 #   2. Starts a throwaway SurrealDB container on the image recorded in the
-#      snapshot manifest. The port is bound to 127.0.0.1 only. The container
-#      is not attached to the compose network, so it cannot reach the live
-#      database.
+#      snapshot manifest. The published port is bound to 127.0.0.1. The
+#      container is not attached to the compose network, so it cannot reach
+#      the live database.
 #   3. Imports the .surql over HTTP POST /import.
 #   4. Compares per-table row counts with the manifest.
 #   5. Runs scripts/check-restore-key.sh, then compares that fingerprint with
 #      the key loaded in the running site-server container.
 #   6. On Sundays (Europe/Oslo) runs `restic check --read-data-subset=10%`.
 #
-# The temp directory and the throwaway container are removed on every exit,
-# including failure. Nothing here writes to the live database. The live
+# The temp directory and the throwaway container are removed by the EXIT
+# trap, including on failure. SIGKILL skips that trap. The next run removes
+# leftover containers labeled scuffed.backup.throwaway=1, and a failed rm
+# fails the run. Nothing here writes to the live database. The live
 # containers are never stopped, removed, or imported into.
 #
 # Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
@@ -110,6 +112,9 @@ command -v restic >/dev/null 2>&1 || {
     echo "error: restic is required." >&2
     exit 1
 }
+if ! sweep_throwaway_containers; then
+    exit 1
+fi
 echo "$(date -Iseconds) Starting restore check..."
 
 WORK="$(mktemp -d)"
@@ -149,7 +154,7 @@ fi
 FP_FILE="${FPS[0]}"
 SECRETS_FILE="${SECRETS[0]}"
 
-eval "$(python3 -B - "${MANIFEST}" <<'PY'
+manifest_env="$(python3 -B - "${MANIFEST}" <<'PY'
 import json, shlex, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     doc = json.load(fh)
@@ -157,15 +162,31 @@ image = doc.get("surrealdb_image") or ""
 ns = doc.get("namespace") or ""
 db = doc.get("database") or ""
 tables = doc.get("tables")
+sha = doc.get("export_sha256")
 if not image or not ns or not db or not isinstance(tables, dict):
     sys.exit("manifest is missing image, namespace, database, or tables")
+if not tables:
+    sys.exit("manifest has no tables")
+if not isinstance(sha, str) or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+    sys.exit("manifest is missing export_sha256")
 if not all(isinstance(k, str) and k.isidentifier() and isinstance(v, int) and not isinstance(v, bool) and v >= 0 for k, v in tables.items()):
     sys.exit("manifest tables are not a map of names to counts")
 print("SURREAL_IMAGE=" + shlex.quote(image))
 print("SURREAL_NS=" + shlex.quote(ns))
 print("SURREAL_DB=" + shlex.quote(db))
+print("EXPORT_SHA=" + shlex.quote(sha))
 PY
-)"
+)" || exit 1
+eval "${manifest_env}"
+
+if ! export_sections_paired "${SURQL}"; then
+    exit 1
+fi
+actual_sha="$(sha256sum "${SURQL}" | awk '{print $1}')"
+if [[ "${actual_sha}" != "${EXPORT_SHA}" ]]; then
+    echo "error: export sha256 does not match the manifest." >&2
+    exit 1
+fi
 
 echo "Throwaway SurrealDB ${SURREAL_IMAGE} on 127.0.0.1 (memory, not the compose network)..."
 COUNTS_TMP="${WORK}/counts.tsv"
@@ -268,8 +289,6 @@ else
     echo "Skipping restic check --read-data-subset until Sunday (Europe/Oslo)."
 fi
 
-# The throwaway password must not outlive the check.
-unset THROW_PASS
 echo "$(date -Iseconds) Restore check complete."
 hc_failed=0
 ping_hc
