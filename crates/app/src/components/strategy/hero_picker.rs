@@ -282,7 +282,6 @@ pub fn HeroPicker(
                                 {heroes.iter().map(|hero| {
                                     let hero_id = hero.id;
                                     let hero_name = hero.name;
-                                    let icon = hero.icon_path.clone();
                                     let is_selected = selected_hero.as_deref() == Some(hero_id);
                                     let btn_cls = if is_selected { "hero-btn selected" } else { "hero-btn" };
 
@@ -297,10 +296,10 @@ pub fn HeroPicker(
                                             class: "{btn_cls}",
                                             title: "{hero_name}",
                                             onclick: move |_| on_select.call(hero_id.to_string()),
-                                            img {
+                                            super::hero_icon::RosterIcon {
+                                                id: hero_id.to_string(),
+                                                name: hero_name.to_string(),
                                                 class: "hero-icon",
-                                                src: "{icon}",
-                                                alt: "{hero_name}",
                                             }
                                             span { class: "hero-name-short", "{hero_name}" }
                                             if let Some(wr) = wr {
@@ -326,10 +325,10 @@ pub fn HeroPicker(
                 if let Some(hero) = super::hero_catalog::hero_by_id(hero_id).map(HeroDef::from) {
                     div { class: "selected-hero-info",
                         div { class: "hero-details",
-                            img {
+                            super::hero_icon::RosterIcon {
+                                id: hero.id.to_string(),
+                                name: hero.name.to_string(),
                                 class: "hero-detail-icon",
-                                src: "{hero.icon_path}",
-                                alt: "{hero.name}",
                             }
                             div { class: "hero-detail-info",
                                 h4 { "{hero.name}" }
