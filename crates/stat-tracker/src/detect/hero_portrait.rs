@@ -1343,12 +1343,12 @@ mod pack_parity_tests {
             })
             .collect();
         heroes.sort_by(|a, b| a.0.cmp(&b.0));
-        // heroes-v1 carries 54 heroes. A short pack is a broken install.
         assert_eq!(
             heroes.len(),
-            54,
-            "pack at {pack} has {} heroes, want 54",
-            heroes.len()
+            scuffed_types::HERO_PACK_ICON_HERO_COUNT,
+            "pack at {pack} has {} heroes, want {}",
+            heroes.len(),
+            scuffed_types::HERO_PACK_ICON_HERO_COUNT,
         );
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-data/vision-baseline");
         let load = |f: &str| image::open(base.join(f)).unwrap();

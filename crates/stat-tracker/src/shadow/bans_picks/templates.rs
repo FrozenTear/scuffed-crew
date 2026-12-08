@@ -99,11 +99,11 @@ impl std::fmt::Display for TemplateError {
 
 impl std::error::Error for TemplateError {}
 
-/// The 54 hero keys, in `HERO_NAMES` order.
+/// The [`HERO_PACK_ICON_HERO_COUNT`] hero keys required in the bans-picks
+/// folder, in `HERO_NAMES` order (deferred stems such as `hudson` omitted).
 pub fn hero_keys() -> Vec<String> {
-    scuffed_types::HERO_NAMES
-        .iter()
-        .map(|h| scuffed_types::pack_file_stem(h.file).to_string())
+    scuffed_types::hero_pack_icon_stems()
+        .map(str::to_string)
         .collect()
 }
 
