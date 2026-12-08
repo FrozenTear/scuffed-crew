@@ -2,12 +2,14 @@
 //!
 //! The art is the game's, so it is never committed. The reader loads it from
 //! `<data_dir>/templates/bans-picks-v1/`: one PNG per hero, named by the
-//! hero's pack key (`wrecking-ball.png`, `soldier-76.png`, the stems of
-//! `scuffed_types::HERO_NAMES`), each [`TEMPLATE_W`] by [`TEMPLATE_H`] pixels,
-//! a cut of the hero's tile at the hero select grid's native 2560x1440 scale.
-//! An optional `no-preference.png` of the same size is the icon the game
-//! shows for a player with no preferred hero. Without all 54 hero files
-//! there is no template set and the reader stays off.
+//! hero's pack key (`wrecking-ball.png`, `soldier-76.png`, the stems from
+//! `scuffed_types::hero_pack_icon_stems`), each [`TEMPLATE_W`] by
+//! [`TEMPLATE_H`] pixels, a cut of the hero's tile at the hero select grid's
+//! native 2560x1440 scale. An optional `no-preference.png` of the same size
+//! is the icon the game shows for a player with no preferred hero. Without
+//! all required hero files there is no template set and the reader stays
+//! off. `hudson.png` is optional: an older published pack without it still
+//! loads, and Hudson is then not recognizable.
 
 use std::path::{Path, PathBuf};
 
@@ -99,13 +101,19 @@ impl std::fmt::Display for TemplateError {
 
 impl std::error::Error for TemplateError {}
 
-/// The [`HERO_PACK_ICON_HERO_COUNT`] hero keys required in the bans-picks
-/// folder, in `HERO_NAMES` order (deferred stems such as `hudson` omitted).
+/// The `HERO_PACK_ICON_HERO_COUNT` hero keys looked for in the bans-picks
+/// folder, in `HERO_NAMES` order, `hudson` included. All but
+/// [`OPTIONAL_HERO_KEYS`] are required.
 pub fn hero_keys() -> Vec<String> {
     scuffed_types::hero_pack_icon_stems()
         .map(str::to_string)
         .collect()
 }
+
+/// Hero keys whose file may be missing from the bans-picks folder. An older
+/// published pack has no `hudson.png`; the set loads without it and that
+/// hero is not recognizable.
+pub(super) const OPTIONAL_HERO_KEYS: &[&str] = &["hudson"];
 
 /// Templates prepared at every scale the reader uses.
 pub struct TemplateSet {
@@ -129,6 +137,7 @@ impl TemplateSet {
         for key in hero_keys() {
             match read_png(&dir.join(format!("{key}.png"))) {
                 Some(img) => heroes.push((key, img)),
+                None if OPTIONAL_HERO_KEYS.contains(&key.as_str()) => {}
                 None => missing.push(key),
             }
         }
