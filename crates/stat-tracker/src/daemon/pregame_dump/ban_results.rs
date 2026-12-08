@@ -18,6 +18,17 @@
 
 use super::*;
 
+/// One debug line for a frame with the ban-results title that no candidate
+/// took, `since` after the ban ended, and why.
+pub(super) fn log_ban_frame_turned_down(since: Duration, why: &'static str) {
+    tracing::debug!(
+        target: "scuffed_stat_tracker",
+        since_s = since.as_secs_f32(),
+        reason = why,
+        "ban-results frame turned down"
+    );
+}
+
 impl<F> BanResults<F> {
     /// The held frame shows all four bans.
     fn full(&self) -> bool {
@@ -110,7 +121,11 @@ impl<F: Clone> PregameTracker<F> {
                     owed_full_before: false,
                 });
             }
-            _ => {}
+            (None, _) => log_ban_frame_turned_down(
+                since,
+                "before BAN_RESULTS_DELAY (the screen may still be moving)",
+            ),
+            (Some(_), None) => log_ban_frame_turned_down(since, "no game folder"),
         }
     }
 }

@@ -1,7 +1,8 @@
 //! Turned-down candidates of the pre-game saves: the numbers of each check
 //! a tick turned down ([`Rejects`]), one rate limited debug line per label
 //! and the last such frame kept as `rejected_<label>.png` in the game's
-//! folder ([`RejectLimiter`]).
+//! folder ([`RejectLimiter`]). Those lines need an open game; every
+//! turned-down frame is logged with its numbers by [`super::tick_scores`].
 
 use super::*;
 

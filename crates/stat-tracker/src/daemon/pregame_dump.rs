@@ -36,6 +36,7 @@
 //! roster samples in a row, and one seen before any game folder is staged
 //! in the pending slot ([`pending`]) until the next folder opens. Each check's turned-down candidates are
 //! logged and the last one kept as `rejected_<label>.png` ([`rejects`]).
+//! Every frame no check took is logged at debug with each check's numbers ([`tick_scores`]).
 //!
 //! The map vote's end is in [`vote_end`]: a frame showing its result is kept
 //! as `mapvote_last.png` over a counting frame, and a vote whose result was
@@ -102,6 +103,7 @@ mod roster;
 mod tests_bans;
 #[cfg(test)]
 mod tests_queue;
+mod tick_scores;
 mod trail;
 mod vote_end;
 mod writer;
@@ -112,6 +114,7 @@ pub(crate) use folders::*;
 pub(crate) use pending::*;
 pub(crate) use rejects::*;
 use roster::RosterOnScreen;
+pub(crate) use tick_scores::*;
 pub(crate) use vote_end::*;
 pub(crate) use writer::PregameWriter;
 
@@ -840,6 +843,9 @@ impl<F: Clone> PregameTracker<F> {
             if since > self.window && self.ban_results.is_none() {
                 // No results title in time: stop looking.
                 self.ban_ended_at = None;
+                if seen == Seen::BanResults {
+                    ban_results::log_ban_frame_turned_down(since, "after the results window");
+                }
             } else if seen == Seen::BanResults
                 && let Some(frame) = frame.clone()
             {
@@ -969,12 +975,20 @@ impl<F: Clone> PregameTracker<F> {
     }
 
     /// A frame of `phase` is not kept, and why: logged once per screen and
-    /// reason, and noted for the summary when it is the hero select.
+    /// reason at info, and each later one at debug, and noted for the
+    /// summary when it is the hero select.
     fn skip_phase(&mut self, phase: PregamePhase, why: &'static str) {
         if phase == PregamePhase::HeroSelect {
             self.select_skip = Some(why);
         }
         if self.skip_logged == Some((phase, why)) {
+            // Logged once at info; each later frame at debug.
+            tracing::debug!(
+                target: "scuffed_stat_tracker",
+                phase = ?phase,
+                reason = why,
+                "pre-game frame skipped again"
+            );
             return;
         }
         self.skip_logged = Some((phase, why));
