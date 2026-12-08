@@ -1343,14 +1343,10 @@ mod pack_parity_tests {
             })
             .collect();
         heroes.sort_by(|a, b| a.0.cmp(&b.0));
-        // heroes-v1 carries [`HERO_PACK_ICON_HERO_COUNT`] icons until deferred
-        // stems (e.g. Hudson) ship in the pack. A short pack is a broken install.
         assert_eq!(
             heroes.len(),
             scuffed_types::HERO_PACK_ICON_HERO_COUNT,
-            "pack at {pack} has {} heroes, want {}",
-            heroes.len(),
-            scuffed_types::HERO_PACK_ICON_HERO_COUNT,
+            "pack at {pack}: want icon-pack hero count (deferred stems excluded)",
         );
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-data/vision-baseline");
         let load = |f: &str| image::open(base.join(f)).unwrap();
