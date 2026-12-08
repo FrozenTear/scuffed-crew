@@ -1269,6 +1269,9 @@ fn draw_element(
                     img.set_onload(Some(onload.as_ref().unchecked_ref()));
                     onload.forget();
 
+                    // TODO: Hudson's official portrait is not confirmed, so
+                    // /assets/heroes/hudson.png is not shipped. A missing file
+                    // stays a chip (portrait_ready is false on a 404).
                     img.set_src(&format!("/assets/heroes/{}.png", hero_id_clone));
                     chip = Some(hero_chip(hero_id, &element.color));
                 }

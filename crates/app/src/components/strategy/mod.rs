@@ -5,6 +5,7 @@ pub mod desktop_map_canvas;
 mod hero_catalog;
 #[cfg(feature = "web")]
 mod hero_chip;
+mod hero_icon;
 pub mod hero_picker;
 #[cfg(feature = "web")]
 pub mod map_canvas;
