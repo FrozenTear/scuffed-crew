@@ -15,6 +15,30 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.0-alpha.3
+
+0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It adds the new hero Hudson for Overwatch Season 6. The tracker can now read Hudson by name, so a name that reads as HUDSON is saved as Hudson, a Damage hero. Hudson's portrait is not in the hero icon packs yet, so icon recognition shows Hudson as unknown until a pack with his portrait ships.
+
+### Highlights
+
+- The name reader has "Hudson" in its word list, so names read from the scoreboard, the bans and picks and other name spots can match Hudson instead of snapping to another hero.
+- Icon recognition does not know Hudson yet. Until the icon packs add his portrait from Blizzard's official hero page, a Hudson portrait can show as unknown or low confidence.
+
+A 0.7.0-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Hudson, the new Damage hero for Overwatch Season 6, is in the shared hero list with his role, and "Hudson" is in the Tesseract name training words used by the name reader. The installed icon packs are still checked for 54 icons, so a current pack install stays valid without a Hudson icon (#1191).
+- The 0.7.0-alpha.2 changelog summary no longer says the companion turns to the map vote by itself in every setup, and the highlight now says it does so only with New reader off (#1181).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.3/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.3 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.0-alpha.2
 
 0.7.0-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-07. The companion now has pages you can step through with keys and shows W, L or D on each game of the night. The tracker now picks up new reader packs while it runs, between games, without a restart.
