@@ -530,6 +530,9 @@ fn drawn_names() -> Vec<&'static str> {
     names
 }
 
+/// Allowed f32 rounding between the advance table and iced's layout.
+const FLOAT_SLACK_PX: f32 = 0.01;
+
 #[test]
 fn pill_width_is_never_under_the_drawn_urbanist_width() {
     let _renderer = crate::games_bans_view::tests::headless();
@@ -542,8 +545,11 @@ fn pill_width_is_never_under_the_drawn_urbanist_width() {
         for value in pill_values() {
             let p = hero_pill_with(name, &value);
             let (est, drawn) = (pill_width(&p), drawn_pill_width(&p));
+            // The table and the layout sum the same advances in a different
+            // order, so f32 rounding can leave the estimate a few millionths
+            // of a pixel under. A real underestimate is a whole glyph off.
             assert!(
-                est >= drawn,
+                est + FLOAT_SLACK_PX >= drawn,
                 "{name} {value}: estimate {est} under drawn {drawn}"
             );
             assert!(
