@@ -77,6 +77,7 @@ pub mod nav;
 pub mod nav_fit;
 pub mod notes;
 pub mod overlay;
+mod overlay_map_vote;
 mod overlay_marks;
 pub mod overlay_pages;
 #[cfg(feature = "companion")]
@@ -87,6 +88,7 @@ mod overview_heroes;
 mod overview_main;
 mod overview_page;
 mod overview_side;
+mod per_map;
 pub mod report;
 mod report_choices;
 pub mod restart_prompt;

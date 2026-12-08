@@ -351,6 +351,10 @@ pub struct OverlayModel {
     pub safe_bind: String,
     /// `live_snapshot.json` is present and did not parse.
     pub list_unreadable: bool,
+    /// Per-map records in the season window, for the Map vote page.
+    pub map_stats: Vec<crate::per_map::MapStats>,
+    /// The Map vote page from the read vote names and [`Self::map_stats`].
+    pub map_vote: crate::overlay_map_vote::MapVotePage,
 }
 
 impl OverlayModel {
@@ -374,6 +378,13 @@ pub fn build_model(
 ) -> OverlayModel {
     let window = seasons::window_for(season, seasons);
     let season_stats = aggregate(games, window, None);
+    let in_window = crate::aggregate::filter_games(
+        games,
+        &crate::aggregate::GameFilter {
+            window,
+            ..Default::default()
+        },
+    );
     let tonight: Vec<&Game> = tonight_games(games, clock);
     let tonight_owned: Vec<Game> = tonight.iter().copied().cloned().collect();
     let tonight_stats = aggregate(&tonight_owned, None, None);
@@ -415,6 +426,8 @@ pub fn build_model(
         pages: PageState::default(),
         safe_bind: overlay_pages::DEFAULT_SAFE_BIND.to_string(),
         list_unreadable: false,
+        map_stats: crate::per_map::map_stats(&in_window),
+        map_vote: Default::default(),
     }
 }
 
@@ -438,8 +451,11 @@ pub fn content_height(model: &OverlayModel) -> u32 {
         h += 22;
     }
     if model.pages.page != Page::Tonight {
-        // Pages other than Tonight are stubs for now: indicator and footer.
+        // Indicator and footer, plus the Map vote body on that page.
         h += 36 + 16;
+        if model.pages.page == Page::MapVote {
+            h += GRID_GAP as u32 + crate::overlay_map_vote::body_height(&model.map_vote);
+        }
         if model.hotkey_hint.is_some() {
             h += 22;
         }
@@ -605,8 +621,11 @@ pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
     let mut body = column![page_indicator(&model.pages)]
         .spacing(GRID_GAP)
         .width(Fill);
-    // Only Tonight has its content yet; the other pages show the indicator
+    // Tonight and Map vote have content; the other pages show the indicator
     // and the footer. Nothing hint-related is ever drawn on Tonight.
+    if model.pages.page == Page::MapVote {
+        body = body.push(crate::overlay_map_vote::view(&model.map_vote));
+    }
     if model.pages.page == Page::Tonight {
         body = body.push(header_row(model));
         body = body.push(last_game_card(
@@ -1041,6 +1060,8 @@ pub(crate) struct OverlayApp {
     surface_height: u32,
     list_warn_logged: Option<String>,
     process_check: ProcessCheck,
+    /// The tracker poll, for the vote stage freshness bound.
+    poll: Duration,
 }
 
 impl OverlayApp {
@@ -1079,6 +1100,8 @@ impl OverlayApp {
         model.safe_bind = keys.safe_bind;
         model.pages = crate::companion_keys::start_companion_pages(&cli.data_dir);
         model.list_unreadable = loaded.unreadable.is_some();
+        let poll = config.auto_detect.poll_interval(config.reader.is_new());
+        model.map_vote = vote_page(&cli.data_dir, &model, poll);
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
@@ -1089,6 +1112,7 @@ impl OverlayApp {
             surface_height,
             list_warn_logged,
             process_check,
+            poll,
         }
     }
 
@@ -1136,12 +1160,26 @@ impl OverlayApp {
                     live,
                 );
                 self.model.list_unreadable = loaded.unreadable.is_some();
+                self.poll = config.auto_detect.poll_interval(config.reader.is_new());
             }
         }
         self.model.pages = crate::companion_keys::load_page_state(&self.data_dir);
+        self.model.map_vote = vote_page(&self.data_dir, &self.model, self.poll);
         self.model.safe_bind = keys.safe_bind;
         self.model.hotkey_hint = hint;
     }
+}
+
+/// The Map vote page from the status file's vote names (read only on that
+/// page) and the model's per-map stats.
+fn vote_page(
+    data_dir: &Path,
+    model: &OverlayModel,
+    poll: Duration,
+) -> crate::overlay_map_vote::MapVotePage {
+    let now = Utc::now().timestamp();
+    let names = crate::overlay_map_vote::vote_names(data_dir, &model.pages, now, poll);
+    crate::overlay_map_vote::build_page(&model.map_stats, names.as_deref())
 }
 
 /// Layer-shell runner. Needs a Wayland compositor; this Cloud Agent VM does not
