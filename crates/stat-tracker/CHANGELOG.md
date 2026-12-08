@@ -15,6 +15,31 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.0-alpha.4
+
+0.7.0-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. The bans and picks reader now recognizes Hudson once the updated hero icon pack is installed, and older icon packs without hudson.png keep working, just without Hudson recognition. Games saved as Hudson now upload, because the site was updated on 2026-12-08.
+
+### Highlights
+
+- Once the updated bans and picks icon pack with hudson.png is installed, a Hudson ban or pick is read as Hudson. In 0.7.0-alpha.3 it normally showed as Not read.
+- An older bans and picks icon pack without hudson.png still loads, so Read bans and picks stays on. Hudson is just not recognized from that pack.
+- Games saved as Hudson now upload to the site. The 0.7.0-alpha.3 notes said the site refuses them until the website's Hudson update. That update has been live since 2026-12-08. A game that was marked Upload rejected before the update can be sent with Retry all above the Games table or Retry upload on the game.
+
+A 0.7.0-alpha.3 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- The bans and picks reader now looks for a Hudson icon. When the installed bans and picks icon pack has hudson.png, Hudson is one of the heroes the reader matches, so a Hudson ban or pick is read as Hudson instead of normally showing as Not read. hudson.png is optional: an older published pack without it still loads, and Hudson is then not recognizable from that pack. A pack missing any other hero icon is still refused, and the reader stays off for it (#1212).
+- The site accepts games saved as Hudson since its Hudson update went live on 2026-12-08, so new Hudson games upload.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.4/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.4 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.0-alpha.3
 
 0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It knows Hudson, the new Damage hero for Overwatch Season 6: with New reader off, a hero name read as HUDSON is saved as Hudson, while with New reader on, the default, your hero comes from hero icons and the hero icon packs have no Hudson icon yet.
