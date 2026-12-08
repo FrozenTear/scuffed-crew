@@ -105,6 +105,7 @@ impl Run {
                 PregameOp::Discard { folder, name } => {
                     self.staged.retain(|(f, n, _)| (f, *n) != (&folder, name));
                 }
+                PregameOp::Mark { folder, name, .. } => self.shots.push((folder, name, 0)),
                 PregameOp::Adopt { folder, name } => {
                     let pending = |(f, n, _): &(String, &str, u32)| f == PENDING_DIR && *n == name;
                     if let Some(at) = self.staged.iter().position(pending) {
@@ -154,6 +155,7 @@ fn roster_miss() -> Classified {
             roster: Some(scores),
             ..Default::default()
         },
+        vote: VoteRead::Unread,
     }
 }
 
@@ -168,6 +170,7 @@ fn loading_miss() -> Classified {
             }),
             ..Default::default()
         },
+        vote: VoteRead::Unread,
     }
 }
 
@@ -562,6 +565,7 @@ fn a_tick_reject_just_before_does_not_crowd_out_the_held_ban_results_frame() {
             ban_results: Some(near),
             ..Default::default()
         },
+        vote: VoteRead::Unread,
     };
     run.tick_checked(4_500, miss, 4);
     // The select: the staged frame is saved, the held replacement turned

@@ -37,6 +37,10 @@
 //! in the pending slot ([`pending`]) until the next folder opens. Each check's turned-down candidates are
 //! logged and the last one kept as `rejected_<label>.png` ([`rejects`]).
 //!
+//! The map vote's end is in [`vote_end`]: a frame showing its result is kept
+//! as `mapvote_last.png` over a counting frame, and a vote whose result was
+//! never read is marked in its folder ([`MAPVOTE_INCOMPLETE_NAME`]).
+//!
 //! Ban results are no phase of their own yet. The candidate is the first
 //! frame at least [`BAN_RESULTS_DELAY`] after the last ban-phase frame (in
 //! practice the next poll) that shows the ban-results title
@@ -94,6 +98,7 @@ mod tests_bans;
 #[cfg(test)]
 mod tests_queue;
 mod trail;
+mod vote_end;
 mod writer;
 
 pub(crate) use classify::*;
@@ -101,6 +106,7 @@ pub(crate) use folders::*;
 pub(crate) use pending::*;
 pub(crate) use rejects::*;
 use roster::RosterOnScreen;
+pub(crate) use vote_end::*;
 pub(crate) use writer::PregameWriter;
 
 /// Game folders kept under `debug/pregame/`; older ones are deleted.
@@ -279,6 +285,13 @@ pub(crate) enum PregameOp<F> {
     /// Move the staged copy of `name` in [`PENDING_DIR`] into `folder` as
     /// `name` (the pending slot's roster frame).
     Adopt { folder: String, name: &'static str },
+    /// Write `text` as `name` in `folder` (a marker file,
+    /// [`MAPVOTE_INCOMPLETE_NAME`]), replacing it; never makes the folder.
+    Mark {
+        folder: String,
+        name: &'static str,
+        text: &'static str,
+    },
 }
 
 /// The hidden name a frame of `name` is staged under: no game folder, no
@@ -401,6 +414,8 @@ pub(crate) struct PregameTracker<F> {
     /// the very next tick: one and a half poll intervals, so a skipped tick
     /// (Tab busy, a capture miss) is not mistaken for none.
     next_tick: Duration,
+    /// This tick's map-vote read and the open game's vote end ([`vote_end`]).
+    vote: VoteTrack,
 }
 
 impl<F> PregameTracker<F> {
@@ -427,6 +442,7 @@ impl<F> PregameTracker<F> {
             select_skip: None,
             window: BAN_RESULTS_WINDOW + poll,
             next_tick: poll + poll / 2,
+            vote: VoteTrack::default(),
         }
     }
 }
@@ -535,6 +551,7 @@ impl<F: Clone> PregameTracker<F> {
         frame: Option<F>,
         new_folder: impl FnOnce() -> String,
     ) -> Vec<PregameOp<F>> {
+        self.vote.tick = checked.vote;
         let seen = checked.seen;
         let rejected_frame = if checked.rejects.labels().next().is_some() {
             frame.clone()
@@ -613,6 +630,7 @@ impl<F: Clone> PregameTracker<F> {
                 self.settle_ban_results(now, &mut shots);
             }
         }
+        self.vote_moved_on(now, seen, &mut shots);
         shots
     }
 
@@ -675,6 +693,8 @@ impl<F: Clone> PregameTracker<F> {
             self.settle_ban_results(now, shots);
         }
         let continues = self.on_screen.is_some();
+        // The vote's result back after a cover ends that vote ([`vote_end`]).
+        let back = self.vote_result_back(phase, now);
         let new_game = match self.game_open(now) {
             // Only the vote or the ban starts a game: a lone hero select is
             // the one between rounds.
@@ -684,6 +704,7 @@ impl<F: Clone> PregameTracker<F> {
             Some(g) => {
                 phase == PregamePhase::MapVote
                     && !continues
+                    && !back
                     && (g.firsts & !PregamePhase::MapVote.bit() != 0
                         || g.came_back_late(phase, now))
             }
@@ -709,13 +730,15 @@ impl<F: Clone> PregameTracker<F> {
         };
         // A phase back long after it ended (the hero select between
         // rounds, a late ban screen) belongs to no pre-game.
-        if !continues && game.came_back_late(phase, now) {
+        if !continues && !back && game.came_back_late(phase, now) {
             self.skip_phase(phase, "back long after it ended (between rounds)");
             return;
         }
         // A pre-game read: a loading or roster frame seen before it
         // belongs to this game ([`pending`]).
         self.attach_pending(phase, shots);
+        // A counting frame after the vote's result is not kept ([`vote_end`]).
+        let after_result = self.vote_frame(phase, frame.is_some(), shots);
         let Some(game) = self.game.as_mut() else {
             return;
         };
@@ -725,6 +748,13 @@ impl<F: Clone> PregameTracker<F> {
             self.skip_phase(phase, "the tick handed over no frame");
             return;
         };
+        if after_result {
+            self.skip_phase(
+                phase,
+                "a vote frame after the vote's result frame (the result is kept)",
+            );
+            return;
+        }
         match self.on_screen.as_mut() {
             Some(s) => {
                 s.last = frame;
@@ -1347,7 +1377,7 @@ impl PregameDump {
                 PregameOp::Promote { folder, name } | PregameOp::Adopt { folder, name } => {
                     Some((folder.clone(), *name))
                 }
-                PregameOp::Stage(_) | PregameOp::Discard { .. } => None,
+                PregameOp::Stage(_) | PregameOp::Discard { .. } | PregameOp::Mark { .. } => None,
             })
             .collect();
         let sent = self.writer.send(shots);

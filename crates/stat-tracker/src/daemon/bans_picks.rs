@@ -346,7 +346,7 @@ impl BansPicksFeed {
                         hold_newest(&mut self.frames.earlier, frame);
                     }
                 }
-                PregameOp::Adopt { .. } => {}
+                PregameOp::Adopt { .. } | PregameOp::Mark { .. } => {}
             }
         }
     }

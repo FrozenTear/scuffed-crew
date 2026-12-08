@@ -69,6 +69,7 @@ fn saved_game(
             ban_results_saved: false,
             roster_done: false,
             on_screen,
+            vote: None,
         },
         last_event: at,
         last_seen,
@@ -479,4 +480,86 @@ async fn a_release_writes_the_file_at_once() {
     dump.game_closed(t + POLL * 2);
     assert_eq!(saved_file(dir.path()).game.on_screen, None);
     assert!(dump.finish(Duration::from_secs(30)).await);
+}
+
+/// A vote tick read as `vote`, through the saver.
+fn vote_tick(dump: &mut PregameDump, now: Instant, vote: VoteRead, width: u32) {
+    let mut checked: Classified = VOTE.into();
+    checked.vote = vote;
+    dump.observe(now, checked, Some(frame(width, 36)));
+}
+
+/// The one game folder under `data`, and its `mapvote_last.png` width.
+fn vote_last_width(data: &Path) -> (PathBuf, u32) {
+    let games = games(data);
+    assert_eq!(games.len(), 1);
+    let folder = pregame_dir(data).join(&games[0]);
+    let (width, _) = image::image_dimensions(folder.join("mapvote_last.png")).unwrap();
+    (folder, width)
+}
+
+#[tokio::test]
+async fn the_vote_end_survives_the_restart() {
+    // The result read before the stop: a counting misread after the
+    // restart is not kept, and the vote is not marked.
+    let dir = tempfile::tempdir().unwrap();
+    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
+    dump.set_session(Some("s1"));
+    let t = Instant::now();
+    vote_tick(&mut dump, t, VoteRead::Open, 64);
+    vote_tick(&mut dump, t + POLL, VoteRead::Result, 48);
+    assert!(dump.finish(Duration::from_secs(30)).await);
+    let key = saved_file(dir.path()).game.vote;
+    assert_eq!(
+        key,
+        Some(VoteKey {
+            read: true,
+            result: true
+        })
+    );
+    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
+    dump.set_session(Some("s1"));
+    let t = Instant::now();
+    vote_tick(&mut dump, t + POLL, VoteRead::Open, 32);
+    dump.observe(t + POLL * 2, BAN, Some(frame(64, 36)));
+    assert!(dump.finish(Duration::from_secs(30)).await);
+    let (folder, width) = vote_last_width(dir.path());
+    assert_eq!(width, 48);
+    assert!(!folder.join(MAPVOTE_INCOMPLETE_NAME).exists());
+
+    // Read but no result before the stop, none after: still marked.
+    let dir = tempfile::tempdir().unwrap();
+    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
+    dump.set_session(Some("s1"));
+    let t = Instant::now();
+    vote_tick(&mut dump, t, VoteRead::Open, 64);
+    vote_tick(&mut dump, t + POLL, VoteRead::Open, 48);
+    assert!(dump.finish(Duration::from_secs(30)).await);
+    ban_after_restart(dir.path(), Some("s1")).await;
+    let (folder, _) = vote_last_width(dir.path());
+    assert!(folder.join(MAPVOTE_INCOMPLETE_NAME).exists());
+}
+
+#[tokio::test]
+async fn a_vote_result_back_after_a_cover_across_the_restart_ends_that_vote() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
+    dump.set_session(Some("s1"));
+    let t = Instant::now();
+    vote_tick(&mut dump, t, VoteRead::Open, 64);
+    // The Settings menu over the vote when the tracker stops.
+    dump.observe(t + POLL, Seen::Other, None);
+    assert!(dump.finish(Duration::from_secs(30)).await);
+    assert_eq!(saved_file(dir.path()).game.on_screen, None);
+
+    // The result back 20 s later: past a flicker, inside the vote's end.
+    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
+    dump.set_session(Some("s1"));
+    let t = Instant::now() + Duration::from_secs(20);
+    vote_tick(&mut dump, t, VoteRead::Result, 48);
+    dump.observe(t + POLL, BAN, Some(frame(64, 36)));
+    assert!(dump.finish(Duration::from_secs(30)).await);
+    let (folder, width) = vote_last_width(dir.path());
+    assert_eq!(width, 48);
+    assert!(!folder.join(MAPVOTE_INCOMPLETE_NAME).exists());
 }

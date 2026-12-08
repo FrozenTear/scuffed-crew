@@ -97,6 +97,7 @@ impl Run {
                     self.staged.retain(|(f, n, _)| (f, *n) != (&folder, name));
                 }
                 PregameOp::Adopt { folder, name } => self.adopt(folder, name),
+                PregameOp::Mark { folder, name, .. } => self.shots.push((folder, name, 0)),
             }
         }
         let held = self

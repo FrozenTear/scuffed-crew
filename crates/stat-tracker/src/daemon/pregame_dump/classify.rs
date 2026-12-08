@@ -16,14 +16,16 @@ pub(crate) fn classify(
     classify_checked(want, phase, rgb, examples).seen
 }
 
-/// [`classify`] with the numbers of each check it turned down.
+/// [`classify`] with the numbers of each check it turned down, and on a
+/// map vote frame the vote's state ([`vote_read`]: one more mask read).
 pub(crate) fn classify_checked(
     want: PregameWant,
     phase: &detect::GamePhase,
     rgb: &image::RgbImage,
     examples: &super::pregame_ban_title::BanTitleExamples,
 ) -> Classified {
-    classify_checked_with(
+    use stat_tracker::shadow::result::phrase::Phrase;
+    let mut checked = classify_checked_with(
         want,
         phase,
         rgb,
@@ -34,7 +36,11 @@ pub(crate) fn classify_checked(
             ))
         },
         |rgb| examples.check(rgb),
-    )
+    );
+    checked.vote = vote_read(checked.seen, || {
+        shadow::read_phrase(Phrase::SelectingMap, rgb)
+    });
+    checked
 }
 
 /// [`classify`] with the two title reads as arguments (tests).
@@ -102,7 +108,11 @@ pub(crate) fn classify_checked_with(
         }
         rejects.loading = Some(LoadingReject { text, ban_gate });
     }
-    let seen = |seen| Classified { seen, rejects };
+    let seen = |seen| Classified {
+        seen,
+        rejects,
+        vote: VoteRead::Unread,
+    };
     if want.select_title && select_title(rgb) {
         return seen(Seen::SelectTitle);
     }
@@ -118,6 +128,7 @@ pub(crate) fn classify_checked_with(
     Classified {
         seen: Seen::Other,
         rejects,
+        vote: VoteRead::Unread,
     }
 }
 

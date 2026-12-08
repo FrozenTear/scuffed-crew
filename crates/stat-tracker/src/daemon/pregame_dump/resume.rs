@@ -41,6 +41,8 @@ pub(super) struct GameKey {
     pub(super) roster_done: bool,
     /// The phase on screen, if any.
     pub(super) on_screen: Option<PregamePhase>,
+    /// The game's vote end, if its vote was kept ([`vote_end`]).
+    pub(super) vote: Option<VoteKey>,
 }
 
 /// The open game as the tracker holds it ([`PregameTracker::open_game`]).
@@ -58,6 +60,7 @@ pub(super) struct Restored {
     /// counts as on screen until the restore, so it ends there, as
     /// `end_phase` would end it on the first tick past it.
     pub(super) ban_ended_at: Option<Instant>,
+    pub(super) vote: Option<VoteKey>,
 }
 
 /// [`OpenGame`] on disk, its times on the wall clock.
@@ -219,6 +222,7 @@ pub(super) fn restore_game(
             roster_done: key.roster_done,
         },
         ban_ended_at,
+        vote: key.vote,
     })
 }
 
@@ -237,6 +241,7 @@ impl<F: Clone> PregameTracker<F> {
                 ban_results_saved: g.ban_results_saved,
                 roster_done: g.roster_done,
                 on_screen: self.on_screen_phase(),
+                vote: self.vote_key(&g.folder),
             },
             last_event: g.last_event,
             last_seen: g.last_seen,
@@ -252,6 +257,7 @@ impl<F: Clone> PregameTracker<F> {
     /// already.
     pub(super) fn resume_game(&mut self, restored: Restored) {
         if self.game.is_none() {
+            self.resume_vote(&restored.game.folder, restored.vote);
             self.game = Some(restored.game);
             self.ban_ended_at = restored.ban_ended_at;
         }
