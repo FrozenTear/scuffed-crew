@@ -431,7 +431,7 @@ if [[ -n "${HEALTHCHECKS_URL:-}" ]]; then
 fi
 apply_backup_env_file
 if [[ -z "${HEALTHCHECKS_URL:-}" ]]; then
-    echo "backup: HEALTHCHECKS_URL is unset, monitoring pings are disabled." >&2
+    echo "backup: HEALTHCHECKS_URL is unset or empty, monitoring pings are disabled." >&2
     trap cleanup EXIT
 elif [[ "${armed}" -ne 1 ]]; then
     hc_failed=1

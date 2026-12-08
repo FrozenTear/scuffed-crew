@@ -22,7 +22,7 @@
 #
 # Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
 # SFTP_COMMAND, when set, is passed to every restic call.
-#   HEALTHCHECKS_RESTORE_URL   Optional ping URL (no trailing slash). Unset skips pings.
+#   HEALTHCHECKS_RESTORE_URL   Optional ping URL (no trailing slash). Unset or empty skips every ping.
 #   SCUFFED_BACKUP_WDAY        1-7 test override. Leave unset on the server.
 #
 # `surreal is-ready` over HTTP returns "Method not allowed" on SurrealDB
@@ -86,7 +86,7 @@ if [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
 fi
 apply_backup_env_file
 if [[ -z "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
-    echo "restore-check: HEALTHCHECKS_RESTORE_URL is unset, monitoring pings are disabled." >&2
+    echo "restore-check: HEALTHCHECKS_RESTORE_URL is unset or empty, monitoring pings are disabled." >&2
     trap cleanup EXIT
 elif [[ "${armed}" -ne 1 ]]; then
     hc_failed=1

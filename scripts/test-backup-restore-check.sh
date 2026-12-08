@@ -1076,7 +1076,9 @@ grep -q 'stale-throwaway-id' "${STATE}/podman-rm" || fail "leftover throwaway wa
 echo "== backup without HEALTHCHECKS_URL runs with no pings =="
 assert_no_hc_ping() {
     local label="$1"
-    if grep -q 'healthchecks.example' "${STATE}/curl-stdin" "${STATE}/curl-urls" "${STATE}/curl-argv"; then
+    # Only ping_hc writes a url line to curl stdin or passes --retry, so this
+    # also catches a ping to an empty or suffix-only URL.
+    if grep -q '^url = ' "${STATE}/curl-stdin" || grep -q -- '--retry' "${STATE}/curl-argv"; then
         fail "${label}: sent a healthchecks ping"
     fi
 }
@@ -1175,5 +1177,41 @@ assert_no_hc_ping "restore failure, unset URL"
 assert_one_disabled_line "restore failure, unset URL" "${STATE}/nohc.err"
 assert_clean_tmp
 rm -f "${STATE}/import_fail"
+
+echo "== a ping URL only in the env file pings like one in the environment =="
+hc_env="${BASE}/hc-only.env"
+printf 'HEALTHCHECKS_URL=http://healthchecks.example/backup\nHEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore\n' > "${hc_env}"
+chmod 600 "${hc_env}"
+reset_logs
+env -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" \
+    || fail "restore check with the URL only in the env file failed: $(cat "${STATE}/hcenv.err")"
+grep -q 'url = "http://healthchecks.example/restore/start"' "${STATE}/curl-stdin" || fail "restore check env-file URL did not ping /start"
+grep -qx 'url = "http://healthchecks.example/restore"' "${STATE}/curl-stdin" || fail "restore check env-file URL did not ping success"
+if grep -q 'monitoring pings are disabled' "${STATE}/hcenv.err"; then fail "restore check env-file URL logged pings disabled"; fi
+reset_logs
+env -u HEALTHCHECKS_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/backup.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" \
+    || fail "backup with the URL only in the env file failed: $(cat "${STATE}/hcenv.err")"
+grep -q 'url = "http://healthchecks.example/backup/start"' "${STATE}/curl-stdin" || fail "backup env-file URL did not ping /start"
+grep -qx 'url = "http://healthchecks.example/backup"' "${STATE}/curl-stdin" || fail "backup env-file URL did not ping success"
+if grep -q 'monitoring pings are disabled' "${STATE}/hcenv.err"; then fail "backup env-file URL logged pings disabled"; fi
+
+echo "== the OnFailure ping sends nothing without the URLs =="
+for marker in absent present; do
+  for hc_mode in unset empty; do
+    reset_logs
+    if [[ "${marker}" == present ]]; then : > "${BASE}/backup.ok"; else rm -f "${BASE}/backup.ok"; fi
+    if [[ "${hc_mode}" == unset ]]; then
+        env -u HEALTHCHECKS_URL -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+            "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
+    else
+        HEALTHCHECKS_URL='' HEALTHCHECKS_RESTORE_URL='' SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+            "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
+    fi
+    if grep -q '^url = ' "${STATE}/curl-stdin" || grep -q -- '--retry' "${STATE}/curl-argv"; then
+        fail "fail ping with ${hc_mode} URLs sent a ping (marker ${marker})"
+    fi
+  done
+done
+rm -f "${BASE}/backup.ok"
 
 echo "ok: backup and restore-check"
