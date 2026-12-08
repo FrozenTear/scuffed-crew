@@ -2316,9 +2316,9 @@ mod tests {
         assert_eq!(
             scuffed_types::hero_pack_icon_stems().count(),
             scuffed_types::HERO_PACK_ICON_HERO_COUNT,
-            "the QA harness's icon-pack keys (deferred stems excluded)"
+            "the QA harness's icon-pack keys (every roster hero, hudson included)"
         );
-        assert_eq!(scuffed_types::HERO_PACK_ICON_HERO_COUNT, 54);
+        assert_eq!(scuffed_types::HERO_PACK_ICON_HERO_COUNT, 55);
         let (cache, _) = cache_with(Duration::from_secs(30), 8);
         let loads = Arc::new(AtomicU32::new(0));
         let key = public_key("scan", 0, "season", "");
