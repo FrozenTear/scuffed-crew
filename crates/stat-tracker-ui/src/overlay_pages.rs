@@ -6,33 +6,49 @@
 //!
 //! - Auto-advance (on unless "Hold the stream page" is on): Map vote when the
 //!   three vote maps were read, then Bans and picks when the map locks. A
-//!   stage whose maps were not read leaves the page on Tonight.
-//! - Auto-return to Tonight at match start (the loading screen or the first
-//!   live Tab), always, whatever the hold or the setting says. Match start
-//!   also sets an in-match flag. While that flag is set, a later locked-map
-//!   stage does not auto-advance (a hero select mid-match must not put
-//!   Bans and picks up on stream). The next map-vote stage clears the flag,
-//!   so the next game can auto-advance again.
+//!   vote whose three maps were not read does not advance.
+//! - Auto-return to Tonight at match start, always, whatever the hold or
+//!   the setting says. Match start also sets an in-match flag. While that
+//!   flag is set, a later locked-map stage does not auto-advance (a hero
+//!   select mid-match must not put Bans and picks up on stream). Match end
+//!   or the next map-vote stage clears the flag, so the next game can
+//!   auto-advance again, with or without a vote read in between.
+//! - Match end also returns to Tonight (once, on the change).
 //! - The safe-page key jumps to Tonight and holds there, suppressing
 //!   auto-advance, until the next next-page press or the hold is cleared.
 //!
 //! Only a change of stage acts, so a page the player stepped to by key is
-//! not pulled back on every tick of the same stage. [`Stage::None`] is a
-//! no-op (the page and the last applied stage stay as they are): a missing
-//! status blip must not override a key-picked page, must not reveal hints,
-//! and must not re-arm auto-advance.
+//! not pulled back on every tick of the same stage. Within one vote, an
+//! unread tick after a read one (`MapVote { maps_read: false }` after
+//! `MapVote { maps_read: true }`) is not a change: the read is latched, so
+//! names that flap between three and two do not pull Map vote back up.
+//! [`Stage::None`] is a no-op (the page and the last applied stage stay as
+//! they are): a missing status blip must not override a key-picked page,
+//! must not reveal hints, and must not re-arm auto-advance.
 //!
-//! How a caller maps C3's status `companion_stage` onto [`Stage`]:
-//! - missing, unknown, or a cleared field: [`Stage::None`] (a no-op).
+//! How `companion_keys::stage_from_status` maps C3's status
+//! `companion_stage` onto [`Stage`]:
+//! - missing, unknown, a cleared field, a pid that is not the live
+//!   tracker, or a `seen` ahead of the clock: [`Stage::None`] (a no-op).
 //! - `map_vote`: [`Stage::MapVote`], with `maps_read` from
 //!   [`vote_maps_read`]. A second vote with other maps is still
 //!   `MapVote { maps_read: true }`, so it is not a stage change and does
-//!   nothing. A cancelled vote that becomes `None` leaves Map vote up.
-//! - `hero_select` / `hero_ban`: [`Stage::MapLocked`]. C3 lock stages
-//!   carry no map name. The C3-only caller (`companion_keys`) maps them
-//!   as `map_read: false` until detect produces InGame or another
-//!   match-on signal, so the page does not auto-advance to Bans and picks.
-//! - `in_game`: [`Stage::MatchStart`].
+//!   nothing. A cancelled vote that becomes `None` leaves Map vote up. A
+//!   vote while Bans and picks is up returns to Tonight unless it
+//!   advances to Map vote: the old lock is no longer the question.
+//! - `hero_ban`, current: [`Stage::MapLocked`] with `map_read: true`. The
+//!   recognized ban screen is the lock; C3 carries no map name, and
+//!   detect cannot read one before the first Tab.
+//! - `hero_select`, current: [`Stage::None`] (a no-op). On ocr-v1 it can
+//!   be the in-match Assemble Your Team screen, so it never raises Bans
+//!   and picks.
+//! - `hero_select` / `hero_ban` no longer current: [`Stage::MatchStart`].
+//!   Detect has no loading or live-match phase, so the lock screen going
+//!   away with no known screen after it is the match start. That errs
+//!   toward Tonight: a gap between pre-game screens returns early.
+//! - `in_game`: [`Stage::MatchStart`] (not produced by detect yet).
+//! - `match_end`, current: [`Stage::MatchEnd`].
+//! - any other stage no longer current: [`Stage::None`].
 
 use serde::{Deserialize, Serialize};
 
@@ -86,13 +102,15 @@ pub enum Stage {
     None,
     /// The map vote. `maps_read`: the three candidate maps were read.
     MapVote { maps_read: bool },
-    /// Hero select or hero ban: the map is locked. C3's lock stages carry
-    /// no map name. `map_read` is for a caller that has one. The C3-only
-    /// caller maps the lock as `map_read: false` until detect produces
-    /// InGame or another match-on signal.
+    /// Hero select or hero ban: the map is locked. `map_read`: the lock
+    /// was recognized, so the page can advance. C3 lock stages map to
+    /// `true`; `false` is for a caller that saw a lock it cannot trust.
     MapLocked { map_read: bool },
-    /// The loading screen or the first live Tab of the match.
+    /// The match is on: the lock screen went away, or a future match-start
+    /// phase.
     MatchStart,
+    /// A confirmed match result: the game is over.
+    MatchEnd,
 }
 
 /// True when the vote read gave three map names.
@@ -107,11 +125,23 @@ pub struct PageState {
     /// The safe-page hold: Tonight stays up and auto-advance is off.
     pub held: bool,
     /// The stage last applied, so only a change acts. [`Stage::None`]
-    /// never writes this field.
+    /// never writes this field. A stage this build does not know (a page
+    /// file from a newer build) reads as [`Stage::None`], so the page,
+    /// the hold and the in-match flag still load.
+    #[serde(default, deserialize_with = "lenient_stage")]
     pub stage: Stage,
-    /// Set at [`Stage::MatchStart`], cleared on the next [`Stage::MapVote`].
-    /// While set, [`Stage::MapLocked`] does not auto-advance.
+    /// Set at [`Stage::MatchStart`], cleared at [`Stage::MatchEnd`] or the
+    /// next [`Stage::MapVote`]. While set, [`Stage::MapLocked`] does not
+    /// auto-advance.
     pub in_match: bool,
+}
+
+fn lenient_stage<'de, D>(deserializer: D) -> Result<Stage, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// Apply a stage from the tracker. `hold_stream_page` is the Settings
@@ -121,15 +151,24 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
     if stage == Stage::None || stage == state.stage {
         return state;
     }
+    // The vote read is latched: a tick that read fewer names is the same
+    // vote, so it neither acts nor re-arms a later read tick.
+    if stage == (Stage::MapVote { maps_read: false })
+        && state.stage == (Stage::MapVote { maps_read: true })
+    {
+        return state;
+    }
     let in_match = match stage {
         Stage::MatchStart => true,
-        Stage::MapVote { .. } => false,
+        Stage::MapVote { .. } | Stage::MatchEnd => false,
         _ => state.in_match,
     };
     let advance = !hold_stream_page && !state.held;
     let page = match stage {
-        Stage::MatchStart => Page::Tonight,
+        Stage::MatchStart | Stage::MatchEnd => Page::Tonight,
         Stage::MapVote { maps_read: true } if advance => Page::MapVote,
+        // A new vote: the lock behind Bans and picks is over.
+        Stage::MapVote { .. } if state.page == Page::PicksAndBans => Page::Tonight,
         Stage::MapLocked { map_read: true } if advance && !in_match => Page::PicksAndBans,
         // The vote page went up for maps that are no longer the question,
         // and the locked map was not read: back to Tonight.
