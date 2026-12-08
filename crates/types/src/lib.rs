@@ -32,9 +32,10 @@ pub use hero_icons::{
 };
 pub use heroes::{
     HERO_NAMES, HERO_PACK_FILES, HERO_PACK_ICON_DEFERRED_STEMS, HERO_PACK_ICON_HERO_COUNT,
-    HERO_PACK_PLACEHOLDERS, HEROES, HeroName, canonical_hero, find_hero, hero_for_pack_file,
-    hero_key, hero_key_to_name, hero_pack_icon_stems, is_placeholder_hero, match_hero_in_text,
-    pack_file_stem, resolve_hero_query, role_for_hero_name,
+    HERO_PACK_PLACEHOLDERS, HERO_PORTRAIT_PACK_DEFERRED_STEMS, HERO_PORTRAIT_PACK_HERO_COUNT,
+    HEROES, HeroName, canonical_hero, find_hero, hero_for_pack_file, hero_key, hero_key_to_name,
+    hero_pack_icon_stems, is_placeholder_hero, match_hero_in_text, pack_file_stem,
+    resolve_hero_query, role_for_hero_name,
 };
 pub use nostr::*;
 pub use org::*;

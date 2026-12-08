@@ -587,17 +587,37 @@ pub const HERO_PACK_FILES: &[&str] = &[
     "special/skull_06.png",
 ];
 
-/// Pack file stems whose portrait/icon art is not in published packs yet. The
-/// name roster, OCR, and storage know these heroes; installed packs still
-/// validate against [`HERO_PACK_ICON_HERO_COUNT`] icons, not the full roster.
+/// Pack file stems left out of [`hero_pack_icon_stems`], the stems the
+/// bans-picks icon pack is read by.
 ///
-/// Empty since `hudson.png` ships in the bans-picks-v1 pack. The bans-picks
-/// loader still accepts an older pack folder without `hudson.png`.
+/// Empty: `hudson` is in the stems since `hudson.png` ships in the
+/// bans-picks-v1 pack. `hudson.png` is optional in installed bans-picks
+/// packs until every published pack ships it, so the bans-picks loader still
+/// accepts an older pack folder without it. Published heroes portrait packs
+/// do not ship `hudson.png` yet; see [`HERO_PORTRAIT_PACK_DEFERRED_STEMS`].
 pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &[];
 
-/// Hero icons required in heroes-v1, bans-picks-v1, and heroes-v2 on disk.
-/// [`HEROES`] can be larger while pack art catches up.
-pub const HERO_PACK_ICON_HERO_COUNT: usize = 55;
+/// Hero portrait pack file stems whose portrait art is not in published
+/// heroes packs yet. The published heroes-v1 and heroes-v2 packs have no
+/// `hudson.png`, so a full heroes portrait pack has
+/// [`HERO_PORTRAIT_PACK_HERO_COUNT`] portraits.
+pub const HERO_PORTRAIT_PACK_DEFERRED_STEMS: &[&str] = &["hudson"];
+
+/// How many hero portraits a full published heroes portrait pack has:
+/// [`HERO_NAMES`] minus [`HERO_PORTRAIT_PACK_DEFERRED_STEMS`].
+pub const HERO_PORTRAIT_PACK_HERO_COUNT: usize =
+    HERO_NAMES.len() - HERO_PORTRAIT_PACK_DEFERRED_STEMS.len();
+
+/// How many hero icons [`hero_pack_icon_stems`] yields: [`HERO_NAMES`] minus
+/// [`HERO_PACK_ICON_DEFERRED_STEMS`].
+///
+/// The bans-picks loader looks for one file per stem and refuses the folder
+/// when a required one is missing; `hudson.png` is optional there. The
+/// heroes-v1 and heroes-v2 loaders do not use this count: they load the pngs
+/// that are present, and a v2 set is complete when it covers the v1 classes.
+/// A full heroes portrait pack check expects
+/// [`HERO_PORTRAIT_PACK_HERO_COUNT`] hero pngs.
+pub const HERO_PACK_ICON_HERO_COUNT: usize = HERO_NAMES.len() - HERO_PACK_ICON_DEFERRED_STEMS.len();
 
 /// Hero pack keys that must be present in icon template folders. Omits
 /// [`HERO_PACK_ICON_DEFERRED_STEMS`].
@@ -1128,6 +1148,15 @@ mod tests {
         assert_eq!(hero_pack_icon_stems().count(), HERO_PACK_ICON_HERO_COUNT);
         assert_eq!(HEROES.len(), HERO_PACK_ICON_HERO_COUNT);
         assert!(hero_pack_icon_stems().any(|s| s == "hudson"));
+    }
+
+    #[test]
+    fn portrait_pack_count_still_leaves_out_hudson() {
+        assert_eq!(HERO_PORTRAIT_PACK_DEFERRED_STEMS, &["hudson"]);
+        assert_eq!(
+            HERO_PORTRAIT_PACK_HERO_COUNT,
+            HERO_PACK_ICON_HERO_COUNT - HERO_PORTRAIT_PACK_DEFERRED_STEMS.len()
+        );
     }
 
     /// Season 6 (2026-12-08): Hudson is Damage per Blizzard Season 6 post.
