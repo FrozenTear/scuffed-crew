@@ -41,9 +41,9 @@
 #     or RESTIC_PASSWORD_FILE
 #                           Root-owned mode 600 file. Not in the snapshot.
 #
-# Environment (required):
+# Environment (optional, monitoring):
 #   HEALTHCHECKS_URL            Ping URL for this backup (no trailing slash).
-#                               The script refuses to run without it.
+#                               Unset or empty skips every ping.
 #
 # Environment (optional):
 #   SCUFFED_DB_CONTAINER        Default: scuffed-crew-surrealdb-1
@@ -287,10 +287,11 @@ export_once() {
     chmod 600 "${EXPORT_FILE}"
 }
 
-# The ping URL goes to curl's config on stdin, not argv.
+# The ping URL goes to curl's config on stdin, not argv. No URL, no ping.
 ping_hc() {
     local suffix="${1:-}"
     local url esc
+    [[ -n "${HEALTHCHECKS_URL:-}" ]] || return 0
     url="${HEALTHCHECKS_URL}${suffix}"
     esc="$(printf '%s' "${url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
@@ -430,10 +431,9 @@ if [[ -n "${HEALTHCHECKS_URL:-}" ]]; then
 fi
 apply_backup_env_file
 if [[ -z "${HEALTHCHECKS_URL:-}" ]]; then
-    echo "error: HEALTHCHECKS_URL is required so a failed backup can ping /fail." >&2
-    exit 1
-fi
-if [[ "${armed}" -ne 1 ]]; then
+    echo "backup: HEALTHCHECKS_URL is unset, monitoring pings are disabled." >&2
+    trap cleanup EXIT
+elif [[ "${armed}" -ne 1 ]]; then
     hc_failed=1
     trap cleanup EXIT
     ping_hc "/start"
