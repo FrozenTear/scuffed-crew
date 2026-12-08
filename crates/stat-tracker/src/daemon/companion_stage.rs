@@ -1,9 +1,12 @@
 //! Publish the pre-game stage for the companion (0.7.1 C3).
 //!
-//! The poll calls [`publish`] with each tick's [`GamePhase`]. A known phase
-//! becomes the status file's stage
-//! ([`stat_tracker::companion_stage::CompanionStage`]); an unknown one
-//! publishes nothing, so the last stage stays in the file. The sighting gap
+//! The poll calls [`publish`] with each tick's [`GamePhase`] and result
+//! word tick. A known phase becomes the status file's stage
+//! ([`stat_tracker::companion_stage::CompanionStage`]). With no known
+//! phase, a confirmed result (the same two agreeing reads the session
+//! machine trusts) publishes `match_end`, so the companion knows the match
+//! is over without waiting for the next map vote. Anything else publishes
+//! nothing, so the last stage stays in the file. The sighting gap
 //! ([`stat_tracker::companion_stage::SIGHTING_GAP_SECS`]) does not clear
 //! it: a later known phase after that long is a new sighting (new `since`).
 //! The write keeps everything else in the file, and later OCR status writes
@@ -48,9 +51,25 @@ pub(crate) fn stage_of(phase: &GamePhase, now: i64) -> Option<CompanionStage> {
     Some(CompanionStage::new(kind, maps, now))
 }
 
-/// Write this tick's stage into the status file when the phase is known.
-pub(crate) fn publish(data_dir: &Path, phase: &GamePhase) {
-    if let Some(stage) = stage_of(phase, chrono::Utc::now().timestamp()) {
+/// True when this tick confirmed a decided result: a second agreeing read
+/// inside the confirm window. A single read is not enough.
+pub(crate) fn match_ended(tick: &crate::daemon::ResolvedWordTick) -> bool {
+    tick.signal_confirmed && tick.signal.is_some_and(|o| o.is_decided())
+}
+
+/// The stage for this tick: the phase's stage when it is known, else
+/// `match_end` when the tick confirmed a result, else `None`.
+pub(crate) fn tick_stage(phase: &GamePhase, ended: bool, now: i64) -> Option<CompanionStage> {
+    stage_of(phase, now)
+        .or_else(|| ended.then(|| CompanionStage::new(StageKind::MatchEnd, Vec::new(), now)))
+}
+
+/// Write this tick's stage into the status file when there is one. Only
+/// the status file is touched; a failed write is logged and retried by
+/// the core publisher, and never stops the poll.
+pub(crate) fn publish(data_dir: &Path, phase: &GamePhase, tick: &crate::daemon::ResolvedWordTick) {
+    let now = chrono::Utc::now().timestamp();
+    if let Some(stage) = tick_stage(phase, match_ended(tick), now) {
         publish_companion_stage(data_dir, Some((stage.kind, stage.maps, stage.since)));
     }
 }
