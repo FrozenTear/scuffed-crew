@@ -1345,10 +1345,10 @@ mod pack_parity_tests {
         heroes.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             heroes.len(),
-            scuffed_types::HERO_PACK_ICON_HERO_COUNT,
+            scuffed_types::HERO_PORTRAIT_PACK_HERO_COUNT,
             "pack at {pack} has {} heroes, want {}",
             heroes.len(),
-            scuffed_types::HERO_PACK_ICON_HERO_COUNT,
+            scuffed_types::HERO_PORTRAIT_PACK_HERO_COUNT,
         );
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-data/vision-baseline");
         let load = |f: &str| image::open(base.join(f)).unwrap();

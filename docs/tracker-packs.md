@@ -28,7 +28,7 @@ To change a pack on your own PC, see
 | `maps-v1.tar` | map-name glyphs | 40 KiB |
 | `words-v1.tar` | result words | 90 KiB |
 | `names-v1.tar` | optional. Single-letter templates only, no member data. Version `full-20261019`. The name reader uses it for the player's own row and falls back to Tesseract until it has loaded | 1.9 MB |
-| `bans-picks-v1.tar` | optional. Hero icons for the bans and picks reader (cv-v1): one 100 by 96 `<hero>.png` for each of the 54 icon-pack heroes (name roster 55, `hudson` deferred), plus an optional `no-preference.png`. Game art, built from real frames, so it is private like the others | live |
+| `bans-picks-v1.tar` | optional. Hero icons for the bans and picks reader (cv-v1): one 100 by 96 `<hero>.png` for each of the 55 icon-pack heroes (the full name roster; `hudson.png` optional), plus an optional `no-preference.png`. Game art, built from real frames, so it is private like the others | live |
 | `rank-v1.tar` | optional. One `templates.json`: the glyph and word templates of the rank screen reader (rank-v1), cut from real rank screens | 1.4 MB |
 | `queue-title-v1.tar` | optional. One `templates.json`: the title templates of the queue title reader, cut from real pre-game screens | 80 KiB |
 
@@ -769,7 +769,7 @@ inside `PACKS_DIR`.
 | `heroes-v2.tar` | `templates/heroes-v2/` | `<hero>.png`, `special/<name>.png` | new reader, 1440p-scale boards (when complete); portrait matcher |
 | `heroes-v2-1080.tar` | `templates/heroes-v2-1080/` | `<hero>.png`, `special/<name>.png` | new reader, boards with a crop at most 881 px high (when complete); portrait matcher fills stems the main pack lacks |
 | `bans-v1.tar` | `templates/bans-v1/` | `<hero>.png` | nothing yet |
-| `bans-picks-v1.tar` | `templates/bans-picks-v1/` | `<hero>.png` for the 54 icon-pack heroes (name roster 55; `hudson` deferred until `hudson.png` ships), each 100 by 96, and an optional `no-preference.png` | bans and picks reader (cv-v1). Optional. Loaded when the game ends. A missing icon-pack hero file refuses the whole folder, so a new icon other than deferred `hudson` needs the pack republished. Until then the game is recorded without bans and picks and the app shows a warning |
+| `bans-picks-v1.tar` | `templates/bans-picks-v1/` | `<hero>.png` for the 55 icon-pack heroes (the full name roster; `hudson.png` optional), each 100 by 96, and an optional `no-preference.png` | bans and picks reader (cv-v1). Optional. Loaded when the game ends. A missing icon-pack hero file other than the optional `hudson.png` refuses the whole folder, so a new icon needs the pack republished. An older pack without `hudson.png` still loads, just without Hudson recognition. Until the pack is republished, the game is recorded without bans and picks and the app shows a warning |
 | `maps-v1.tar` | `templates/maps-v1/` | `atlas.json`, `g<4 hex digits>.png` | new reader, map and mode from the Tab banner |
 | `words-v1.tar` | `templates/words-v1/` | `<word_id>.png`, `<name>.json` | new reader, match result from result frames, the result word on the accolade and rank screens, and the end title on poll ticks and Tab frames when the pack has end-title templates (hand-installed `templates/result/` is the fallback) |
 | `names-v1.tar` | `templates/names-v1/` | `glyphs.png`, `glyphs.txt`, `marks.png`, `marks.txt`, `compose.txt`, `whiten.f32`. The inner `manifest.json` is kept in the folder too | name reader. Optional. Single-letter templates only, no member data. Loaded at startup, and reloaded after each install by the daemon's pack sync. Until a load finishes, names fall back to Tesseract |
@@ -778,8 +778,10 @@ inside `PACKS_DIR`.
 
 `<hero>` is a file stem from `HERO_NAMES` in `crates/types/src/heroes.rs`
 (`ana`, `wrecking-ball`). The name roster has 55 heroes. Published icon
-packs and the bans-picks loader use `hero_pack_icon_stems`: 54 stems, with
-`hudson` deferred until `hudson.png` ships. For the v2 hero packs and `bans-v1.tar` a stem is
+packs and the bans-picks loader use `hero_pack_icon_stems`: 55 stems,
+`hudson` included. `hudson.png` is optional in the bans-picks pack: an older
+pack without it still loads, just without Hudson recognition. Published
+heroes portrait packs do not ship `hudson.png` yet and have 54 portraits. For the v2 hero packs and `bans-v1.tar` a stem is
 1 to 64 of `a-z`, `0-9`, `_`, `-`. For `words-v1.tar` it is 1 to 64 of `a-z`,
 `0-9`, `_` (`accolade_victory.png`, `words.json`). Glyph names are a `g` and
 four lowercase hex digits (`g003a.png`). `heroes-v1.tar` keeps its older rule:

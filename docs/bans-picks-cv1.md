@@ -83,13 +83,14 @@ A good read clears the warning.
 ## What it needs
 
 The hero art is the game's, so it is never committed. The reader loads
-`<data_dir>/templates/bans-picks-v1/<key>.png` for the 54 icon-pack hero
+`<data_dir>/templates/bans-picks-v1/<key>.png` for the 55 icon-pack hero
 keys (`scuffed_types::hero_pack_icon_stems`, for example `wrecking-ball.png`),
-each 100 wide by 96 high, cut from the hero tile at 2560x1440. The name
-roster has 55 heroes. `hudson` stays in `HERO_PACK_ICON_DEFERRED_STEMS`
-until the pack ships `hudson.png`, so that file is not required. An optional
+each 100 wide by 96 high, cut from the hero tile at 2560x1440. That is the
+full name roster, `hudson` included. `hudson.png` is optional: an older pack
+without it still loads, just without Hudson recognition. An optional
 `no-preference.png` of the same size is the icon shown for a player with no
-preferred hero. Without all 54 icon-pack hero files there is no reader.
+preferred hero. Without all required icon-pack hero files (every one but
+`hudson.png`) there is no reader.
 
 ## What it reads
 
@@ -194,7 +195,7 @@ blind. 25 of the 54 heroes were never banned in that data.
 ## Risks
 
 `TemplateSet::load` needs a template for every stem in `hero_pack_icon_stems`
-(54 icons; the name roster has 55 heroes and `hudson` is deferred). When a
+except the optional `hudson.png` (55 icons, the full name roster). When a
 new hero is added to that icon set, the load fails and cv-v1 reads nothing
 for everyone until the bans-picks pack is republished with that hero.
 Tracker shows the load error as a visible warning and keeps recording.
