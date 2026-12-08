@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scuffed Crew — Interactive restore from restic backup.
+# Scuffed Crew interactive restore from a restic backup.
 #
 # Restores the snapshot, installs data/secrets.env (including ENCRYPTION_KEY)
 # when the host key is missing or different, and checks the key against the
@@ -9,13 +9,19 @@
 # Usage:
 #   ./scripts/restore.sh [snapshot-id]
 #
+# Reads /etc/scuffed-crew/backup.env when the variables below are not already
+# set. SFTP_COMMAND, when set, is passed to every restic call as one
+# -o sftp.command= argument. Leave it unset for s3, b2, and rest.
+#
 # Environment (required):
 #   RESTIC_REPOSITORY       Off-host restic repo (local paths need BACKUP_ALLOW_LOCAL_REPO=1)
 #   RESTIC_PASSWORD         or RESTIC_PASSWORD_FILE (mode 600, outside the repo)
+#   SFTP_COMMAND            Optional ssh command for an sftp: repository
 #
 # The timer keeps RESTIC_PASSWORD on the host. Recovery after the host is gone
 # uses the off-host repository plus the password-manager copies of
-# RESTIC_PASSWORD and ENCRYPTION_KEY.
+# RESTIC_PASSWORD and ENCRYPTION_KEY. A new host also needs a new SFTP key
+# authorized on Soot before restic can open the repository.
 #
 # Environment (optional):
 #   SCUFFED_SECRETS_FILE
@@ -25,6 +31,8 @@
 #       destination when the key is missing or does not match, then re-check.
 
 set -euo pipefail
+# A parent `bash -x` would print secret assignments. Tracing stays off.
+set +x
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -32,6 +40,9 @@ ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib/encryption-key.sh"
 # shellcheck source=lib/restic-access.sh
 source "${SCRIPT_DIR}/lib/restic-access.sh"
+
+# Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
+apply_backup_env_file
 load_restic_access
 
 SECRETS_DEST="${SCUFFED_SECRETS_FILE:-${ROOT}/data/secrets.env}"
@@ -40,7 +51,7 @@ SNAPSHOT="${1:-}"
 if [[ -z "${SNAPSHOT}" ]]; then
     echo "Available snapshots:"
     echo
-    restic snapshots --tag scuffed-crew
+    restic_invoke snapshots --tag scuffed-crew
     echo
     read -rp "Enter snapshot ID to restore (or 'latest'): " SNAPSHOT
 fi
@@ -53,7 +64,12 @@ fi
 RESTORE_DIR="$(mktemp -d)"
 echo "Restoring snapshot '${SNAPSHOT}' to ${RESTORE_DIR}..."
 
-restic restore "${SNAPSHOT}" --target "${RESTORE_DIR}"
+# latest without --tag would restore some other repository snapshot.
+if [[ "${SNAPSHOT}" == "latest" ]]; then
+    restic_invoke restore latest --tag scuffed-crew --target "${RESTORE_DIR}"
+else
+    restic_invoke restore "${SNAPSHOT}" --tag scuffed-crew --target "${RESTORE_DIR}"
+fi
 
 echo
 echo "Restored files:"
@@ -143,12 +159,14 @@ echo "Import the database next if you need to. Start the app only after that, us
 
 # Check for logical export. Skip the prompt when stdin is not a terminal so a
 # non-interactive restore can exit 0 after the key check.
+# Pull request 1182 adds restore.sh --import. The prompt below is the
+# interactive import in this script.
 EXPORT_FILE=$(find "${RESTORE_DIR}" -name '*.surql' -type f | head -1 || true)
 if [[ -n "${EXPORT_FILE}" ]]; then
     echo "Found logical export: ${EXPORT_FILE}"
     echo
     if [[ ! -t 0 ]]; then
-        echo "Not a terminal — skipping SurrealDB import."
+        echo "Not a terminal. Skipping SurrealDB import."
         echo "Import ${EXPORT_FILE} yourself before starting the app."
     else
         read -rp "Import into SurrealDB? (y/N): " CONFIRM
@@ -170,9 +188,6 @@ if [[ -n "${EXPORT_FILE}" ]]; then
                     --database "${SURREAL_DB}" \
                     "${EXPORT_FILE}"
             else
-                # Same fallback as backup.sh: no surreal on the host, so import
-                # inside the running container (binary at /surreal, no shell).
-                # Same pick as backup.sh: by image first, then by name.
                 CID="$(podman ps --filter ancestor=docker.io/surrealdb/surrealdb --format '{{.ID}}' 2>/dev/null | head -1 || true)"
                 if [[ -z "${CID}" ]]; then
                     CID="$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i surreal | head -1 || true)"
