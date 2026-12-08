@@ -41,18 +41,25 @@ fn at(state: PageState, dir: &Path, now: i64, hold: bool) -> PageState {
 
 #[test]
 fn the_jump_to_bans_and_picks_fires_on_a_locked_map() {
-    for kind in ["hero_select", "hero_ban"] {
-        let dir = tempfile::tempdir().unwrap();
-        write_stage(dir.path(), kind, "[]", NOW, NOW);
-        assert_eq!(
-            stage_from_status(dir.path(), Some(PID), NOW, poll()),
-            Some(Stage::MapLocked { map_read: true }),
-            "{kind}"
-        );
-        let s = at(PageState::default(), dir.path(), NOW, false);
-        assert_eq!(s.page, Page::PicksAndBans, "{kind}");
-        assert!(!s.in_match);
-    }
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+    assert_eq!(
+        stage_from_status(dir.path(), Some(PID), NOW, poll()),
+        Some(Stage::MapLocked { map_read: true })
+    );
+    let s = at(PageState::default(), dir.path(), NOW, false);
+    assert_eq!(s.page, Page::PicksAndBans);
+    assert!(!s.in_match);
+
+    // A current hero select is no change: on ocr-v1 it can be the
+    // in-match Assemble Your Team screen.
+    let dir = tempfile::tempdir().unwrap();
+    write_stage(dir.path(), "hero_select", "[]", NOW, NOW);
+    assert_eq!(stage_from_status(dir.path(), Some(PID), NOW, poll()), None);
+    assert_eq!(
+        at(PageState::default(), dir.path(), NOW, false),
+        PageState::default()
+    );
 
     // The default reader: the vote has no names, so the page stays on
     // Tonight through the vote, then the lock jumps.
@@ -60,10 +67,10 @@ fn the_jump_to_bans_and_picks_fires_on_a_locked_map() {
     write_stage(dir.path(), "map_vote", "[]", NOW, NOW);
     let s = at(PageState::default(), dir.path(), NOW, false);
     assert_eq!(s.page, Page::Tonight);
+    // The preferred-hero select does not jump; the ban does.
     write_stage(dir.path(), "hero_select", "[]", NOW + 20, NOW + 20);
     let s = at(s, dir.path(), NOW + 20, false);
-    assert_eq!(s.page, Page::PicksAndBans);
-    // Select then ban is the same lock: no change, the page stays.
+    assert_eq!(s.page, Page::Tonight);
     write_stage(dir.path(), "hero_ban", "[]", NOW + 30, NOW + 30);
     let s = at(s, dir.path(), NOW + 30, false);
     assert_eq!(s.page, Page::PicksAndBans);
@@ -171,9 +178,10 @@ fn in_match_clears_at_match_end_so_the_next_lock_advances_with_no_vote() {
         None
     );
 
-    // Next game, no vote detected (the vote screen was missed): it jumps.
+    // Next game, no vote detected (the vote screen was missed): the ban
+    // jumps.
     let next = NOW + 1_200;
-    write_stage(dir.path(), "hero_select", "[]", next, next);
+    write_stage(dir.path(), "hero_ban", "[]", next, next);
     let s = at(s, dir.path(), next, false);
     assert_eq!(s.page, Page::PicksAndBans);
 }
@@ -392,4 +400,94 @@ fn a_page_file_with_a_stage_this_build_does_not_know_keeps_the_hold() {
     };
     crate::companion_keys::save_page_state(dir.path(), end).unwrap();
     assert_eq!(load_page_state(dir.path()), end);
+}
+
+/// Site review blocker on the auto-jump: on ocr-v1 the in-match hero select
+/// (Assemble Your Team) is published as `hero_select`, and `in_match` is
+/// false when no lock went stale earlier in the match. A current
+/// `hero_select` must never raise Bans and picks.
+mod hero_select_never_raises_bans_and_picks {
+    use super::*;
+
+    #[test]
+    fn quick_play_vote_then_in_match_hero_select() {
+        // Quick Play: a map vote, the start-of-match select missed, then a
+        // mid-match hero swap on Assemble Your Team, with no stale lock
+        // between.
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::MapVote);
+        assert!(!s.in_match);
+        let mid = NOW + 300;
+        write_stage(dir.path(), "hero_select", "[]", mid, mid);
+        let s = at(s, dir.path(), mid, false);
+        assert_ne!(s.page, Page::PicksAndBans);
+        assert_eq!(s.page, Page::MapVote);
+        assert!(!s.in_match);
+        // The select screen leaves with nothing known after it: match
+        // start, Tonight.
+        let s = at(s, dir.path(), mid + stale_age(), false);
+        assert_eq!(s.page, Page::Tonight);
+        assert_eq!(s.stage, Stage::MatchStart);
+    }
+
+    #[test]
+    fn backfill_join_on_the_in_match_hero_select() {
+        // Backfill: the player joins a running match on Assemble Your Team.
+        // Nothing earlier is in the page state.
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "hero_select", "[]", NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert_eq!(s, PageState::default());
+    }
+
+    #[test]
+    fn hero_select_after_a_confirmed_match_end() {
+        // A confirmed result, then a hero select (ocr-v1 Assemble Your
+        // Team) with no stale lock between.
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::PicksAndBans);
+        let s = at(s, dir.path(), NOW + stale_age(), false);
+        assert!(s.in_match);
+        let end = NOW + 900;
+        write_stage(dir.path(), "match_end", "[]", end, end);
+        let s = at(s, dir.path(), end, false);
+        assert_eq!(s.stage, Stage::MatchEnd);
+        assert!(!s.in_match);
+        assert_eq!(s.page, Page::Tonight);
+        let select = end + 60;
+        write_stage(dir.path(), "hero_select", "[]", select, select);
+        let s = at(s, dir.path(), select, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert_eq!(s.stage, Stage::MatchEnd);
+    }
+
+    #[test]
+    fn a_real_pre_game_ban_flow_still_jumps() {
+        // Competitive pre-game: read vote, preferred-hero select, ban.
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::MapVote);
+        write_stage(dir.path(), "hero_select", "[]", NOW + 15, NOW + 15);
+        let s = at(s, dir.path(), NOW + 15, false);
+        assert_eq!(s.page, Page::MapVote);
+        write_stage(dir.path(), "hero_ban", "[]", NOW + 25, NOW + 25);
+        let s = at(s, dir.path(), NOW + 25, false);
+        assert_eq!(s.page, Page::PicksAndBans);
+        assert!(!s.in_match);
+        // The final hero select (Assemble Your Team, after the ban) leaves
+        // Bans and picks up while it is on screen.
+        write_stage(dir.path(), "hero_select", "[]", NOW + 40, NOW + 40);
+        let s = at(s, dir.path(), NOW + 40, false);
+        assert_eq!(s.page, Page::PicksAndBans);
+        // It leaves: match start, Tonight.
+        let s = at(s, dir.path(), NOW + 40 + stale_age(), false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(s.in_match);
+    }
 }

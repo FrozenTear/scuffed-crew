@@ -36,9 +36,12 @@
 //!   nothing. A cancelled vote that becomes `None` leaves Map vote up. A
 //!   vote while Bans and picks is up returns to Tonight unless it
 //!   advances to Map vote: the old lock is no longer the question.
-//! - `hero_select` / `hero_ban`, current: [`Stage::MapLocked`] with
-//!   `map_read: true`. The recognized lock screen is the lock; C3 carries
-//!   no map name, and detect cannot read one before the first Tab.
+//! - `hero_ban`, current: [`Stage::MapLocked`] with `map_read: true`. The
+//!   recognized ban screen is the lock; C3 carries no map name, and
+//!   detect cannot read one before the first Tab.
+//! - `hero_select`, current: [`Stage::None`] (a no-op). On ocr-v1 it can
+//!   be the in-match Assemble Your Team screen, so it never raises Bans
+//!   and picks.
 //! - `hero_select` / `hero_ban` no longer current: [`Stage::MatchStart`].
 //!   Detect has no loading or live-match phase, so the lock screen going
 //!   away with no known screen after it is the match start. That errs

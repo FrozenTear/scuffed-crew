@@ -248,9 +248,13 @@ pub fn consume_page_triggers(data_dir: &Path, last: &mut TriggerMtimes) -> Optio
 /// [`stat_tracker::companion_stage::SEEN_FUTURE_SLACK_SECS`] ahead, or
 /// `unknown` -> `None`, so the last page stays.
 ///
-/// A current hero select or hero ban is the lock: `MapLocked { map_read:
-/// true }`, so the page auto-advances to Bans and picks. Detect has no
-/// loading or live-match phase, so a lock that is no longer
+/// A current hero ban is the lock the page jumps on: `MapLocked { map_read:
+/// true }`, so the page auto-advances to Bans and picks. A current hero
+/// select is `None` (no change): on ocr-v1 the hero select detector also
+/// confirms Assemble Your Team, the in-match hero select, and the status
+/// file does not say which screen it was, so a hero select never raises
+/// Bans and picks. Detect has no loading or live-match phase, so a lock
+/// (hero select or hero ban) that is no longer
 /// [`stat_tracker::companion_stage::stage_is_current`] (the screen went
 /// away and no known screen followed) is `MatchStart`, and the page goes
 /// back to Tonight. Any other stage that is no longer current is `None`.
@@ -274,7 +278,9 @@ pub fn stage_from_status(
         StageKind::MapVote => Some(Stage::MapVote {
             maps_read: vote_maps_read(&stage.maps),
         }),
-        StageKind::HeroSelect | StageKind::HeroBan => Some(Stage::MapLocked { map_read: true }),
+        StageKind::HeroBan => Some(Stage::MapLocked { map_read: true }),
+        // ocr-v1: may be the in-match Assemble Your Team screen.
+        StageKind::HeroSelect => None,
         StageKind::InGame => Some(Stage::MatchStart),
         StageKind::MatchEnd => Some(Stage::MatchEnd),
         StageKind::Unknown => None,
@@ -563,8 +569,12 @@ mod tests {
     #[test]
     fn status_maps_lock_and_match_start() {
         let dir = tempfile::tempdir().unwrap();
+        // A current hero select changes nothing (it may be the in-match
+        // Assemble Your Team screen on ocr-v1); the ban is the lock.
         write_stage(dir.path(), LIVE_PID, "hero_select", "[]", NOW);
         let start = PageState::default();
+        assert_eq!(apply_now(start, dir.path(), false), start);
+        write_stage(dir.path(), LIVE_PID, "hero_ban", "[]", NOW);
         let locked = apply_now(start, dir.path(), false);
         assert_eq!(locked.page, Page::PicksAndBans);
         assert_eq!(locked.stage, Stage::MapLocked { map_read: true });
@@ -576,9 +586,9 @@ mod tests {
     }
 
     #[test]
-    fn hero_select_then_unread_vote_leaves_tonight() {
+    fn hero_ban_then_unread_vote_leaves_tonight() {
         let dir = tempfile::tempdir().unwrap();
-        write_stage(dir.path(), LIVE_PID, "hero_select", "[]", NOW);
+        write_stage(dir.path(), LIVE_PID, "hero_ban", "[]", NOW);
         let s = apply_now(PageState::default(), dir.path(), false);
         assert_eq!(s.page, Page::PicksAndBans);
         // A new vote (unread) means the old lock is over: Tonight.

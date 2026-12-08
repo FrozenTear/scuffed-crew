@@ -34,7 +34,7 @@ Recommended, and the 0.7 default: option 3. Auto-advance is on by default, becau
 
 How the tracker sees the stages today (0.7.1). Detect has no loading or live-match phase and cannot read the locked map name before the first Tab, so the rules above run on what it can see:
 
-- **Map lock:** a recognized hero select or hero ban screen is the lock. The page auto-advances to Bans and picks. The tracker does not publish the locked map name yet, so the card cannot be titled with the map from this signal alone.
+- **Map lock:** a recognized hero ban screen is the lock the page jumps on, and the page auto-advances to Bans and picks. A current hero select does not advance the page: on ocr-v1 the hero select detector also confirms Assemble Your Team, the in-match hero select, and nothing tells the two apart. A hero select that is no longer current is still the match start. The tracker does not publish the locked map name yet, so the card cannot be titled with the map from this signal alone.
 - **Match start:** the lock screen has gone and no other known screen followed it (the lock is no longer current in the status file). The page returns to Tonight, always, whatever the hold says. This errs toward Tonight: a long gap between pre-game screens returns early, and the player can step forward by key.
 - **Match end:** a confirmed result (two agreeing reads of the end title, accolade or rank screen). The page returns to Tonight and the next game can auto-advance again, even with no map vote read in between.
 - A hero select seen after match start (before match end or the next vote) never auto-advances.
