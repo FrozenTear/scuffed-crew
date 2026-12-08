@@ -15,6 +15,35 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.0-alpha.3
+
+0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It knows Hudson, the new Damage hero for Overwatch Season 6: with New reader off, a hero name read as HUDSON is saved as Hudson, while with New reader on, the default, your hero comes from hero icons and the hero icon packs have no Hudson icon yet.
+
+### Highlights
+
+- In Games, Set hero now lists Hudson and Edit accepts him, so you can save a game as Hudson yourself. A game whose hero is still unknown stays on this PC until you set it.
+- With New reader on, a switch to Hudson during a game can leave that game on the hero you played before, because the tracker keeps the last hero it named. Check the hero in Games after a game on Hudson.
+- A Hudson ban or pick cannot be read yet and normally shows as Not read, even after a hero icon pack with Hudson ships. It also needs a later tracker build.
+- Until the website's Hudson update, due shortly after this release, the site refuses games saved as Hudson, so Games normally marks them Upload rejected. Once that update is live, Retry all above the Games table sends them, and so does Retry upload on the game.
+
+A 0.7.0-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Hudson, the new Damage hero for Overwatch Season 6, is on the tracker's hero list with his role, so Set hero and Edit in Games accept him. With New reader off, a hero name read as HUDSON is saved as Hudson. With New reader on, your hero comes from hero icons only and the hero icon packs have no Hudson icon yet, so a game on Hudson is normally saved with an unknown hero, or with the hero the tracker named earlier in that game. The bans and picks reader does not look for a Hudson icon yet, so a Hudson ban or pick normally shows as Not read. Hero icon packs without a Hudson icon still load, so Read bans and picks stays on with today's packs (#1191).
+- In What's new, the 0.7.0-alpha.2 summary no longer says the companion turns to the map vote by itself, its highlight says it does so only with New reader off, and the line on danger confirm buttons also cites #1021 (#1181).
+- With Save screens around each game on (Settings, Advanced, Troubleshooting, off by default), the tracker saves screens from around each game into one folder per game. If the tracker restarts during the map vote or the hero ban, it now keeps using that game's folder instead of starting a second one, as long as it is the same session and its last screen was no more than 5 minutes ago. The saved ban results screen is now a frame that shows all four bans when there is one, instead of an earlier frame with fewer bans (#1196, closes #1189).
+- The companion now opens Bans and picks by itself when the hero ban starts, and goes back to Tonight once the match starts. A game with no hero ban, such as Quick Play, or one where the tracker misses the hero ban screen, does not open Bans and picks by itself, and the page keys still switch pages. A new map vote takes Bans and picks back to Tonight, and map names that flicker during the vote no longer pull Map vote back up once you have moved on. After a game with a confirmed result, the next game's hero ban opens Bans and picks again (#1193, closes #1157, #1158 and #1149).
+- The companion has a Map vote page. During the map vote it shows one card per map: your win, loss and draw record and win rate there once you have 10 decided games on it, and up to three of your heroes on that map, each with a win rate once that hero has 5 decided games there. With New reader on, the default, the vote map names are not read yet, so the page shows only "Map names were not read for this vote." (#1208).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.3/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.3 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.0-alpha.2
 
 0.7.0-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-07. The companion now has pages you can step through with keys and shows W, L or D on each game of the night. The tracker now picks up new reader packs while it runs, between games, without a restart.
