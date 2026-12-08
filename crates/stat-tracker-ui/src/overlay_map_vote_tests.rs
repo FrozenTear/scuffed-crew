@@ -439,3 +439,167 @@ fn the_overlay_draws_the_page_and_grows_for_it() {
     model.pages = PageState::default();
     let _ = crate::overlay::view(&model);
 }
+
+/// Width of `s` as iced lays it out in `font` at `SIZE_META`, with the
+/// bundled Urbanist loaded (the headless renderer loads it).
+fn drawn_text_width(s: &str, font: iced::Font) -> f32 {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::text::{self as core_text, Paragraph as _};
+    use iced::widget::text::{LineHeight, Shaping, Wrapping};
+    Paragraph::with_text(core_text::Text {
+        content: s,
+        bounds: iced::Size::new(10_000.0, 1_000.0),
+        size: iced::Pixels(SIZE_META),
+        line_height: LineHeight::default(),
+        font,
+        align_x: core_text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: Shaping::default(),
+        wrapping: Wrapping::None,
+    })
+    .min_bounds()
+    .width
+}
+
+/// Width of a hero pill as drawn: name in Medium, value in Bold, the 5 px
+/// gap between them and 10 px padding on each side. The 1 px border is
+/// drawn inside the pill.
+fn drawn_pill_width(h: &HeroPill) -> f32 {
+    drawn_text_width(&h.name, FONT_MEDIUM)
+        + drawn_text_width(&h.value, FONT_BOLD)
+        + 5.0
+        + 2.0 * 10.0
+}
+
+/// Room for pills in a card as drawn: 360 less 12 px padding on each side
+/// of the panel and of the card.
+const DRAWN_ROW_W: f32 = (360 - 2 * 12 - 2 * 12) as f32;
+
+/// Rows the drawn pills take in a card, by iced's wrap rule for a wrapped
+/// row: a pill starts a new row when it ends past the width.
+fn drawn_rows(pills: &[HeroPill]) -> u32 {
+    let mut rows = 0;
+    let mut x = 0.0_f32;
+    for p in pills {
+        let w = drawn_pill_width(p);
+        if rows == 0 {
+            rows = 1;
+        } else if x + w > DRAWN_ROW_W {
+            rows += 1;
+            x = 0.0;
+        }
+        x += w + PILL_GAP as f32;
+    }
+    rows
+}
+
+fn hero_pill_with(name: &str, value: &str) -> HeroPill {
+    HeroPill {
+        name: name.into(),
+        value: value.into(),
+        band: None,
+        accessible: String::new(),
+    }
+}
+
+/// Every value a hero pill shows: "0%" to "100%", each with an up or down
+/// mark, and "n of 5" under the floor.
+fn pill_values() -> Vec<String> {
+    let mut v: Vec<String> = (0..=100).map(|p| format!("{p}%")).collect();
+    for p in 0..=100 {
+        v.push(format!("{p}% \u{2191}"));
+        v.push(format!("{p}% \u{2193}"));
+    }
+    for n in 0..HERO_MIN {
+        v.push(format!("{n} of {HERO_MIN}"));
+    }
+    v
+}
+
+/// Every hero display name as drawn on a pill (short names applied).
+fn drawn_names() -> Vec<&'static str> {
+    // The display names the stats group under (with accents, "Lúcio"),
+    // plus the plain list, short names applied.
+    let mut names: Vec<&'static str> = scuffed_types::HERO_NAMES
+        .iter()
+        .map(|h| short_hero(h.display))
+        .chain(scuffed_types::HEROES.iter().map(|n| short_hero(n)))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[test]
+fn pill_width_is_never_under_the_drawn_urbanist_width() {
+    let _renderer = crate::games_bans_view::tests::headless();
+    // The drawn width comes from iced's text layout with the bundled
+    // Urbanist, so this checks the advance table against the real font.
+    let one = drawn_text_width("Mauga", FONT_MEDIUM);
+    assert!(one > 40.0 && one < 45.0, "fonts not loaded: {one}");
+    let mut checked = 0;
+    for name in drawn_names() {
+        for value in pill_values() {
+            let p = hero_pill_with(name, &value);
+            let (est, drawn) = (pill_width(&p), drawn_pill_width(&p));
+            assert!(
+                est >= drawn,
+                "{name} {value}: estimate {est} under drawn {drawn}"
+            );
+            assert!(
+                est - drawn < 1.0,
+                "{name} {value}: estimate {est} far over drawn {drawn}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 10_000, "{checked}");
+}
+
+#[test]
+fn site_and_qa_example_card_is_counted_as_two_rows() {
+    let _renderer = crate::games_bans_view::tests::headless();
+    // Site's and QA's example: Roadhog 50%, Mauga 50%, Symmetra 40% down.
+    // The drawn pills plus two 6 px gaps need about 330 px, more than the
+    // 312 px row, so iced wraps Symmetra to a second row. The old 7 px a
+    // character guess gave 310 px and counted one row.
+    let example = [
+        hero_pill_with("Roadhog", "50%"),
+        hero_pill_with("Mauga", "50%"),
+        hero_pill_with("Symmetra", "40% \u{2193}"),
+    ];
+    let drawn: f32 = example.iter().map(drawn_pill_width).sum::<f32>() + 2.0 * PILL_GAP as f32;
+    assert!(drawn > DRAWN_ROW_W, "drawn row {drawn}");
+    assert_eq!(drawn_rows(&example), 2);
+    assert_eq!(pill_rows(&example), 2);
+
+    // The same three heroes, each with a down mark.
+    let down = [
+        hero_pill_with("Roadhog", "50% \u{2193}"),
+        hero_pill_with("Mauga", "50% \u{2193}"),
+        hero_pill_with("Symmetra", "40% \u{2193}"),
+    ];
+    assert_eq!(drawn_rows(&down), 2);
+    assert_eq!(pill_rows(&down), 2);
+}
+
+#[test]
+fn body_height_counts_the_spacing_before_the_pill_block() {
+    // Dorado has hero pills on one row; Havana and Busan have no games, so
+    // no pills and the "not enough games" line.
+    let stats = vec![map("Dorado", rec(8, 4, 0), vec![hero("Ashe", 4, 3, 0)])];
+    let page = build_page(&stats, Some(&names(&["Dorado", "Havana", "Busan"])));
+    let c = cards(page.clone());
+    assert_eq!(c.len(), 3);
+    assert!(!c[0].heroes.is_empty());
+    assert_eq!(pill_rows(&c[0].heroes), 1);
+    assert!(c[1].heroes.is_empty() && c[2].heroes.is_empty());
+    assert!(matches!(c[1].record, RecordShow::UnderFloor(_)));
+    // Hand-computed from the view: intro 36; each card the 12 px gap, 24 px
+    // card padding, 26 px name row, 2 px spacing and 16 px mode line (80);
+    // the under-floor line adds 2 + 18; the pill block adds the column's
+    // 2 px spacing, its 6 px top padding and one 26 px pill row.
+    let dorado = 80 + 2 + 6 + 26;
+    let no_games = 80 + 2 + 18;
+    assert_eq!(body_height(&page), 36 + dorado + 2 * no_games);
+}

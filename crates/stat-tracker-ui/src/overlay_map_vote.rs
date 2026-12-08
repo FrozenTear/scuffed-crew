@@ -240,8 +240,10 @@ pub fn page_strings(page: &MapVotePage) -> Vec<String> {
 
 const PILL_H: u32 = 26;
 const PILL_GAP: u32 = 6;
-/// Room for pills in a card: 360 less the panel and card insets.
-const PILL_ROW_W: u32 = 360 - 2 * 12 - 2 * 12 - 2;
+/// Room for pills in a card: 360 less the panel and card padding (12 px
+/// each side) and their 1 px borders. iced draws a border inside the box,
+/// so the 2 px for borders only makes the estimate wrap a little sooner.
+const PILL_ROW_W: f32 = (360 - 2 * 12 - 2 * 12 - 2) as f32;
 
 /// 16% of `over` on [`theme::SURFACE`], opaque.
 fn tint(over: Color) -> Color {
@@ -384,25 +386,122 @@ pub fn view(page: &MapVotePage) -> Element<'_, OverlayViewMessage> {
     col.into()
 }
 
-/// A width guess for a hero pill: 7 px a character (Urbanist at 13 px
-/// averages about 6 to 6.5), the 5 px gap, and 2 x 10 px padding plus the
-/// border. It errs wide, so the height is never short.
-fn pill_width(h: &HeroPill) -> u32 {
-    let chars = (h.name.chars().count() + h.value.chars().count()) as u32;
-    chars * 7 + 5 + 22
+/// Urbanist units per em (the bundled Urbanist-Medium and Urbanist-Bold).
+const UNITS_PER_EM: f32 = 2000.0;
+
+/// Horizontal advance of `c` in Urbanist, in font units: (Medium, Bold).
+/// Read from the hmtx tables of the bundled fonts at
+/// crates/stat-tracker-ui/fonts. The list covers every character in a hero
+/// display name (after the short-name map) and in a pill value.
+fn urbanist_units(c: char) -> (u32, u32) {
+    match c {
+        ' ' => (480, 480),
+        '.' => (396, 456),
+        '0' => (1198, 1210),
+        '1' => (582, 667),
+        '2' => (1111, 1146),
+        '3' => (998, 1025),
+        '4' => (1118, 1162),
+        '5' => (1123, 1151),
+        '6' => (1085, 1100),
+        '7' => (1081, 1101),
+        '8' => (1067, 1092),
+        '9' => (1071, 1099),
+        '%' => (1372, 1520),
+        '\u{2191}' | '\u{2193}' => (1180, 1228),
+        'A' => (1394, 1463),
+        'B' => (1139, 1177),
+        'C' => (1398, 1398),
+        'D' => (1343, 1344),
+        'E' => (1082, 1099),
+        'F' => (962, 968),
+        'G' => (1497, 1497),
+        'H' => (1276, 1310),
+        'I' => (481, 550),
+        'J' => (837, 893),
+        'K' => (1108, 1178),
+        'L' => (1021, 1049),
+        'M' => (1809, 1875),
+        'O' => (1500, 1500),
+        'P' => (1071, 1111),
+        'Q' => (1561, 1574),
+        'R' => (1154, 1219),
+        'S' => (1104, 1122),
+        'T' => (1259, 1260),
+        'V' => (1363, 1502),
+        'W' => (1758, 1874),
+        'Z' => (1292, 1292),
+        'a' => (1216, 1240),
+        'b' => (1217, 1242),
+        'c' => (1019, 1020),
+        'd' => (1217, 1242),
+        'e' => (1117, 1119),
+        'f' => (692, 732),
+        'g' => (1196, 1229),
+        'h' => (1089, 1118),
+        'i' => (421, 490),
+        'j' => (460, 490),
+        'k' => (1017, 1075),
+        'l' => (441, 510),
+        'm' => (1777, 1777),
+        'n' => (1089, 1118),
+        'o' | '\u{f6}' => (1120, 1120),
+        'p' => (1216, 1240),
+        'r' => (737, 773),
+        's' => (863, 869),
+        't' => (700, 717),
+        'u' | '\u{fa}' => (1049, 1078),
+        'v' => (1082, 1170),
+        'w' => (1657, 1709),
+        'y' => (1077, 1151),
+        'z' => (1014, 1014),
+        // Anything else: the widest glyph in the font plus the largest
+        // positive kerning pair, so an unknown hero name is never narrow.
+        _ => (2130 + 191, 2175 + 219),
+    }
+}
+
+/// Width of `s` in Urbanist Medium (`bold` false) or Bold (`bold` true) at
+/// `SIZE_META`, from the advance table.
+fn text_width(s: &str, bold: bool) -> f32 {
+    let units: u32 = s
+        .chars()
+        .map(|c| {
+            let (medium, bold_units) = urbanist_units(c);
+            if bold { bold_units } else { medium }
+        })
+        .sum();
+    units as f32 * SIZE_META / UNITS_PER_EM
+}
+
+/// Space around the two texts in a hero pill: the 5 px gap between name
+/// and value, and 10 px padding on each side. The 1 px border is drawn
+/// inside the pill, so it takes no layout width.
+const PILL_CHROME: f32 = 5.0 + 2.0 * 10.0;
+
+/// Width of a hero pill as laid out: the name in Medium, the value in
+/// Bold, both at 13 px, plus [`PILL_CHROME`]. Uses the font's own
+/// advances, so it is never narrower than the drawn pill (kerning in
+/// Urbanist only tightens the hero names and values; for any other
+/// character the table already allows for positive kerning).
+fn pill_width(h: &HeroPill) -> f32 {
+    text_width(&h.name, false) + text_width(&h.value, true) + PILL_CHROME
 }
 
 /// Pill rows a card needs at 360 px.
 pub fn pill_rows(heroes: &[HeroPill]) -> u32 {
     let mut rows = 0;
-    let mut used = 0;
+    let mut used = 0.0;
+    let gap = PILL_GAP as f32;
     for h in heroes {
         let w = pill_width(h).min(PILL_ROW_W);
-        if rows == 0 || used + PILL_GAP + w > PILL_ROW_W {
+        // iced wraps a row when the next child ends past the width, the
+        // same strict comparison.
+        if rows == 0 || used + gap + w > PILL_ROW_W {
             rows += 1;
             used = w;
         } else {
-            used += PILL_GAP + w;
+            used += gap + w;
         }
     }
     rows
@@ -423,7 +522,9 @@ pub fn body_height(page: &MapVotePage) -> u32 {
                 }
                 let rows = pill_rows(&c.heroes);
                 if rows > 0 {
-                    h += 6 + rows * PILL_H + (rows - 1) * PILL_GAP;
+                    // The card column's 2 px spacing before the pill block,
+                    // the block's 6 px top padding, then the pill rows.
+                    h += 2 + 6 + rows * PILL_H + (rows - 1) * PILL_GAP;
                 }
             }
         }
