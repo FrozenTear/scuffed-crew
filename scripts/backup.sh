@@ -94,12 +94,43 @@ auth=$(printf 'user = "%s:%s"\n' "$u" "$p")
 unset u p
 case "$mode" in
   export)
+    hdr=$(mktemp)
+    body=$(mktemp)
+    # shellcheck disable=SC2329
+    cleanup_files() { rm -f "$hdr" "$body" "$hdr.len"; }
+    trap cleanup_files EXIT
     printf '%s\n' "$auth" | curl -sS -f -K - \
+      -D "$hdr" \
+      -o "$body" \
       -H "surreal-ns: $ns" \
       -H "surreal-db: $db" \
       -H "Accept: text/plain" \
       --max-time 600 \
       "http://surrealdb:8000/export"
+    cl=""
+    if tr -d '\r' < "$hdr" | grep -i '^content-length:' > "$hdr.len"; then
+      cl=$(tail -n 1 "$hdr.len" | awk '{ print $2 }')
+    fi
+    sz=$(wc -c < "$body" | tr -d ' ')
+    if [ -n "$cl" ] && [ "$cl" != "$sz" ]; then
+      echo "error: export body is ${sz} bytes but Content-Length is ${cl}" >&2
+      exit 1
+    fi
+    cat "$body"
+    ;;
+  sql)
+    if [ -z "${2:-}" ]; then
+      echo "error: sql mode needs a statement." >&2
+      exit 1
+    fi
+    printf '%s\n' "$auth" | curl -sS -f -K - \
+      -H "surreal-ns: $ns" \
+      -H "surreal-db: $db" \
+      -H "Accept: application/json" \
+      -H "Content-Type: text/plain" \
+      --data-binary "$2" \
+      --max-time 120 \
+      "http://surrealdb:8000/sql"
     ;;
   *)
     echo "error: refusing query mode ${mode}. The backup only exports." >&2
@@ -120,6 +151,140 @@ looks_like_surql_export() {
     first="$(grep -a -m1 -v '^[[:space:]]*$' "$1" 2>/dev/null || true)"
     [[ "${first}" == --* || "${first}" == OPTION* || "${first}" == DEFINE* ]] || return 1
     grep -a -qE '^(OPTION IMPORT|DEFINE |INSERT )' "$1"
+}
+
+# SurrealDB 3.2.3 writes no end-of-export marker. A finished body ends on
+# the last statement. A failed export task still returns HTTP 200 with a
+# complete chunked body, so the file, the container log, and the live
+# counts are what fail the night.
+check_export_file() {
+    local file="$1"
+    if ! looks_like_surql_export "${file}"; then
+        echo "error: database export is not a SurrealQL export." >&2
+        return 1
+    fi
+    if ! export_sections_paired "${file}"; then
+        return 1
+    fi
+    if ! grep -a -q '^-- TABLE DATA: ' "${file}"; then
+        echo "error: export has no tables." >&2
+        return 1
+    fi
+}
+
+check_export_log() {
+    local since="$1"
+    local err="${STAGE_ROOT}/db-log.err"
+    local log="${STAGE_ROOT}/db-log.txt"
+    if ! podman logs --since "${since}" "${SCUFFED_DB_CONTAINER}" >"${log}" 2>"${err}"; then
+        echo "error: could not read logs from ${SCUFFED_DB_CONTAINER}. Refusing the export." >&2
+        cat "${err}" >&2
+        return 1
+    fi
+    if grep -F -q 'Export task failed' "${log}" "${err}"; then
+        echo "error: ${SCUFFED_DB_CONTAINER} logged Export task failed during the export." >&2
+        return 1
+    fi
+    rm -f "${log}" "${err}"
+}
+
+write_live_counts() {
+    local info="${STAGE_ROOT}/live-info.json"
+    local tables="${STAGE_ROOT}/live-tables"
+    local one="${STAGE_ROOT}/live-count.json"
+    local table count_value
+    if ! run_in_site sql 'INFO FOR DB;' > "${info}"; then
+        echo "error: live INFO FOR DB failed." >&2
+        return 1
+    fi
+    require_statements_ok "${info}" 200 "live INFO FOR DB" || return 1
+    if ! python3 -B - "${info}" > "${tables}" <<'PY'
+import json, sys
+body = json.load(open(sys.argv[1], encoding="utf-8"))
+tables = body[0].get("result", {}).get("tables")
+if not isinstance(tables, dict):
+    sys.exit("live INFO FOR DB did not return a tables object")
+if not tables:
+    sys.exit("live database has no tables")
+for name in tables:
+    print(name)
+PY
+    then
+        return 1
+    fi
+    : > "${STAGE_ROOT}/live-counts.tsv" || return 1
+    while IFS= read -r table || [[ -n "${table}" ]]; do
+        [[ -z "${table}" ]] && continue
+        if [[ ! "${table}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "error: refusing unexpected live table name." >&2
+            return 1
+        fi
+        if ! run_in_site sql "SELECT count() FROM ${table} GROUP ALL;" > "${one}"; then
+            echo "error: live count failed for ${table}." >&2
+            return 1
+        fi
+        require_statements_ok "${one}" 200 "live count ${table}" || return 1
+        count_value="$(python3 -B - "${one}" <<'PY'
+import json, sys
+body = json.load(open(sys.argv[1], encoding="utf-8"))
+result = body[0].get("result")
+if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+    sys.exit("count query did not return one row")
+n = result[0].get("count")
+if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+    sys.exit("count is not an integer")
+print(n)
+PY
+)" || return 1
+        printf '%s\t%s\n' "${table}" "${count_value}" >> "${STAGE_ROOT}/live-counts.tsv" || return 1
+    done < "${tables}"
+}
+
+counts_match_live() {
+    python3 -B - "${STAGE_ROOT}/live-counts.tsv" "$1" <<'PY'
+import sys
+def load(path):
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        line = line.rstrip("\n")
+        if not line:
+            continue
+        name, raw = line.split("\t", 1)
+        out[name] = int(raw)
+    return out
+live, got = load(sys.argv[1]), load(sys.argv[2])
+if live != got:
+    for name in sorted(set(live) | set(got)):
+        if live.get(name) != got.get(name):
+            print("error: %s: live %s, export %s" % (name, live.get(name), got.get(name)), file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+export_once() {
+    local since
+    since="$(date -Iseconds)"
+    rm -f "${EXPORT_TMP}"
+    if ! run_in_site export > "${EXPORT_TMP}"; then
+        rm -f "${EXPORT_TMP}"
+        echo "error: database export request failed (curl /export in ${SCUFFED_SITE_CONTAINER})." >&2
+        return 1
+    fi
+    if [[ ! -s "${EXPORT_TMP}" ]]; then
+        rm -f "${EXPORT_TMP}"
+        echo "error: database export is empty (0 bytes)." >&2
+        return 1
+    fi
+    if ! check_export_file "${EXPORT_TMP}"; then
+        rm -f "${EXPORT_TMP}"
+        return 1
+    fi
+    if ! check_export_log "${since}"; then
+        rm -f "${EXPORT_TMP}"
+        return 1
+    fi
+    mv "${EXPORT_TMP}" "${EXPORT_FILE}"
+    chmod 600 "${EXPORT_FILE}"
 }
 
 # The ping URL goes to curl's config on stdin, not argv.
@@ -237,7 +402,9 @@ cleanup() {
     remove_count_container || true
     [[ -n "${EXPORT_DIR}" ]] && rm -rf "${EXPORT_DIR}"
     [[ -n "${SECRETS_STAGE}" ]] && rm -rf "${SECRETS_STAGE}"
-    rm -f "${STAGE_ROOT}/restic-stderr.txt" "${STAGE_ROOT}/podman-err.txt" "${STAGE_ROOT}/podman-out.txt"
+    rm -f "${STAGE_ROOT}/restic-stderr.txt" "${STAGE_ROOT}/podman-err.txt" "${STAGE_ROOT}/podman-out.txt" \
+        "${STAGE_ROOT}/db-log.txt" "${STAGE_ROOT}/db-log.err" \
+        "${STAGE_ROOT}/counts.tsv" "${STAGE_ROOT}/live-counts.tsv"
     if [[ "${hc_failed}" == 1 ]]; then
         ping_hc /fail
     fi
@@ -366,39 +533,20 @@ command -v restic >/dev/null 2>&1 || {
     echo "error: restic is required." >&2
     exit 1
 }
+if ! sweep_throwaway_containers; then
+    exit 1
+fi
 
 echo "$(date -Iseconds) Starting backup..."
 echo "Leaving hero-icons-data out of this snapshot (needs a separate yes from FrozenTear)."
 echo "Leaving packs-data out of this snapshot (the copy of record is the pack build)."
 
-# 1. Logical export via HTTP inside the site-server container.
-#    Write to a temp file and rename only after the body is non-empty.
+# 1. Read live counts, then export. Rows can be written during the export
+#    and that window is not bounded, so a mismatch retries the pair once.
 EXPORT_FILE="${EXPORT_DIR}/${SURREAL_NS}_${SURREAL_DB}.surql"
 EXPORT_TMP="${EXPORT_DIR}/.export.partial"
-echo "Exporting ${SURREAL_NS}/${SURREAL_DB} via HTTP /export in ${SCUFFED_SITE_CONTAINER}..."
-if ! run_in_site export > "${EXPORT_TMP}"; then
-    rm -f "${EXPORT_TMP}"
-    echo "error: database export request failed (curl /export in ${SCUFFED_SITE_CONTAINER})." >&2
-    exit 1
-fi
-if [[ ! -s "${EXPORT_TMP}" ]]; then
-    rm -f "${EXPORT_TMP}"
-    echo "error: database export is empty (0 bytes)." >&2
-    exit 1
-fi
-if ! looks_like_surql_export "${EXPORT_TMP}"; then
-    rm -f "${EXPORT_TMP}"
-    echo "error: database export is not a SurrealQL export." >&2
-    exit 1
-fi
-mv "${EXPORT_TMP}" "${EXPORT_FILE}"
-chmod 600 "${EXPORT_FILE}"
-echo "Export saved ($(wc -c < "${EXPORT_FILE}" | tr -d '[:space:]') bytes)."
-
-# 2. SurrealDB parses the export. A throwaway server on the pinned image
-#    imports it and answers INFO FOR DB plus one count per table. The image
-#    tag recorded below is still the running container.
-echo "Counting rows by importing the export into a throwaway SurrealDB..."
+COUNTS_FILE="${STAGE_ROOT}/counts.tsv"
+PINNED_IMAGE="docker.io/surrealdb/surrealdb:v3.2.3"
 IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.ImageName}}' 2>/dev/null || true)"
 if [[ -z "${IMAGE_REF}" || "${IMAGE_REF}" == "<no value>" ]]; then
     IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.Config.Image}}' 2>/dev/null || true)"
@@ -407,15 +555,37 @@ if [[ -z "${IMAGE_REF}" || "${IMAGE_REF}" == "<no value>" ]]; then
     echo "error: could not read the image of ${SCUFFED_DB_CONTAINER}." >&2
     exit 1
 fi
+attempt=1
+while true; do
+    echo "Reading live row counts from ${SURREAL_NS}/${SURREAL_DB}..."
+    if ! write_live_counts; then
+        exit 1
+    fi
+    echo "Exporting ${SURREAL_NS}/${SURREAL_DB} via HTTP /export in ${SCUFFED_SITE_CONTAINER}..."
+    if ! export_once; then
+        exit 1
+    fi
+    echo "Export saved ($(wc -c < "${EXPORT_FILE}" | tr -d '[:space:]') bytes)."
+    echo "Counting rows by importing the export into a throwaway SurrealDB..."
+    if ! surreal_throwaway_counts "${PINNED_IMAGE}" "${EXPORT_FILE}" "${SURREAL_NS}" "${SURREAL_DB}" "${COUNTS_FILE}" "scuffed-backup-count-$$"; then
+        echo "error: could not count the export on a throwaway SurrealDB." >&2
+        exit 1
+    fi
+    if counts_match_live "${COUNTS_FILE}"; then
+        break
+    fi
+    if [[ "${attempt}" -ge 2 ]]; then
+        echo "error: export row counts do not match the live database after one retry." >&2
+        echo "  Rows written during the export are not bounded, so a mismatch fails the night." >&2
+        exit 1
+    fi
+    echo "Export counts differ from the live database. Retrying the export once."
+    attempt=2
+done
 
+# 2. The image tag recorded below is still the running container.
 MANIFEST="${EXPORT_DIR}/manifest.json"
 GENERATED_AT="$(date -Iseconds)"
-COUNTS_FILE="${EXPORT_DIR}/counts.tsv"
-PINNED_IMAGE="docker.io/surrealdb/surrealdb:v3.2.3"
-if ! surreal_throwaway_counts "${PINNED_IMAGE}" "${EXPORT_FILE}" "${SURREAL_NS}" "${SURREAL_DB}" "${COUNTS_FILE}" "scuffed-backup-count-$$"; then
-    echo "error: could not count the export on a throwaway SurrealDB." >&2
-    exit 1
-fi
 python3 -B - "${IMAGE_REF}" "${SURREAL_NS}" "${SURREAL_DB}" "${GENERATED_AT}" "${COUNTS_FILE}" "${EXPORT_FILE}" "${MANIFEST}" <<'PY'
 import hashlib, json, sys
 image, ns, db, generated, counts_path, export_path, dest = sys.argv[1:]
@@ -432,6 +602,8 @@ with open(counts_path, encoding="utf-8") as fh:
             continue
         name, raw = line.split("\t", 1)
         tables[name] = int(raw)
+if not tables:
+    sys.exit("manifest has no tables")
 doc = {
     "surrealdb_image": image,
     "surrealdb_image_tag": tag,

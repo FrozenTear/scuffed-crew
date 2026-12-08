@@ -72,6 +72,7 @@ data=""
 kdash=0
 outfile=""
 writeout=0
+dump_header=""
 i=0
 while [[ ${i} -lt ${#args[@]} ]]; do
     a="${args[$i]}"
@@ -82,12 +83,13 @@ while [[ ${i} -lt ${#args[@]} ]]; do
                 kdash=1
             fi
             ;;
-        -o|--output|--data|--data-binary|--data-raw|--max-time|--connect-timeout|--retry|-H|--header|-X|--request|-w|--write-out)
+        -o|--output|--data|--data-binary|--data-raw|--max-time|--connect-timeout|--retry|-H|--header|-X|--request|-w|--write-out|-D|--dump-header)
             i=$((i + 1))
             case "${a}" in
                 --data|--data-binary|--data-raw) data="${args[$i]}" ;;
                 -o|--output) outfile="${args[$i]}" ;;
                 -w|--write-out) writeout=1 ;;
+                -D|--dump-header) dump_header="${args[$i]}" ;;
             esac
             ;;
         -s|-S|-sS|-f|-fsS|-sf|--fail|--silent|--show-error|--retry-all-errors)
@@ -129,9 +131,18 @@ emit() {
 case "${url}" in
     */export)
         if [[ -f "${state}/export_empty" ]]; then
-            exit 0
+            : > "${body}"
+        else
+            cat "${state}/export.surql" > "${body}"
         fi
-        cat "${state}/export.surql" > "${body}"
+        if [[ -n "${dump_header}" ]]; then
+            if [[ -f "${state}/export_content_length" ]]; then
+                printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n' \
+                    "$(cat "${state}/export_content_length")" > "${dump_header}"
+            else
+                printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n' > "${dump_header}"
+            fi
+        fi
         ;;
     */import)
         if [[ -f "${state}/import_fail" ]]; then
@@ -145,16 +156,28 @@ case "${url}" in
         fi
         ;;
     */sql)
+        counts_file="${state}/counts"
+        info_file="${state}/info.json"
+        case "${url}" in
+            http://surrealdb:*)
+                [[ -f "${state}/live-counts" ]] && counts_file="${state}/live-counts"
+                [[ -f "${state}/live-info.json" ]] && info_file="${state}/live-info.json"
+                ;;
+        esac
         if [[ "${data}" == "INFO FOR DB;" ]]; then
-            cat "${state}/info.json" > "${body}"
+            if [[ "${url}" != http://surrealdb:* && -f "${state}/info-no-tables" ]]; then
+                printf '[{"status":"OK","result":{}}]\n' > "${body}"
+            else
+                cat "${info_file}" > "${body}"
+            fi
         elif [[ "${data}" == DEFINE\ * ]]; then
             printf '[{"result":null,"status":"OK","time":"1s"}]\n' > "${body}"
         elif [[ "${data}" == SELECT\ count\(\)\ FROM\ * ]]; then
-            if [[ -f "${state}/count_fail" ]]; then
+            if [[ "${url}" != http://surrealdb:* && -f "${state}/count_fail" ]]; then
                 printf '[{"result":"count failed","status":"ERR","time":"1s"}]\n' > "${body}"
             else
                 table="$(printf '%s' "${data}" | sed -n 's/.*FROM \([A-Za-z0-9_]*\).*/\1/p')"
-                n="$(awk -v t="${table}" '$1==t { print $2 }' "${state}/counts")"
+                n="$(awk -v t="${table}" '$1==t { print $2 }' "${counts_file}")"
                 [[ -n "${n}" ]] || { echo "curl stub: no count for ${table}" >&2; exit 2; }
                 printf '[{"result":[{"count":%s}],"status":"OK","time":"1s"}]\n' "${n}" > "${body}"
             fi
@@ -199,6 +222,10 @@ case "${cmd}" in
                 *) shift ;;
             esac
         done
+        if [[ "${filter}" == label=scuffed.backup.throwaway=1 && -f "${state}/stale-throwaway" ]]; then
+            cat "${state}/stale-throwaway"
+            exit 0
+        fi
         if [[ -f "${state}/ps-names" ]]; then
             if [[ -n "${filter}" ]]; then
                 want="${filter#*=}"
@@ -206,6 +233,16 @@ case "${cmd}" in
             else
                 cat "${state}/ps-names"
             fi
+        fi
+        exit 0
+        ;;
+    logs)
+        if [[ -f "${state}/logs-fail" ]]; then
+            echo "podman logs failed" >&2
+            exit 1
+        fi
+        if [[ -f "${state}/export-task-failed" ]]; then
+            echo "Export task failed" >&2
         fi
         exit 0
         ;;
@@ -343,6 +380,10 @@ case "${cmd}" in
     rm)
         printf '%q ' podman rm "$@" >> "${state}/podman-rm"
         echo >> "${state}/podman-rm"
+        if [[ -f "${state}/rm-fail" ]]; then
+            echo "podman rm failed" >&2
+            exit 1
+        fi
         ;;
     cp)
         exit 0
@@ -441,7 +482,11 @@ reset_logs() {
     rm -f "${STATE}/throwaway.env.copy" "${STATE}/export_empty" "${STATE}/import_fail" \
         "${STATE}/miss-volume" "${STATE}/restic-backup-rc" "${STATE}/restic-backup-err" \
         "${STATE}/ambiguous-db" "${STATE}/podman-inspect-fail" "${STATE}/curl-stdin.last" \
-        "${STATE}/import_err" "${STATE}/count_fail"
+        "${STATE}/import_err" "${STATE}/count_fail" "${STATE}/export_content_length" \
+        "${STATE}/export-task-failed" "${STATE}/logs-fail" "${STATE}/info-no-tables" \
+        "${STATE}/live-counts" "${STATE}/live-info.json" "${STATE}/stale-throwaway" \
+        "${STATE}/rm-fail"
+    cp "${SCRIPT_DIR}/testdata/surreal-3.2.3-export.surql" "${STATE}/export.surql"
 }
 
 assert_no_secret_argv() {
@@ -483,6 +528,9 @@ assert doc["database"] == "main"
 digest = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
 assert doc["export_sha256"] == digest, doc.get("export_sha256")
 PY
+[[ ! -e "${STATE}/snap/counts.tsv" ]] || fail "counts.tsv was snapshotted"
+grep -q -- '--user' "${STATE}/podman-argv" && fail "throwaway runs as host root"
+[[ "$(grep -c '/export$' "${STATE}/curl-urls")" -eq 1 ]] || fail "success path did not export exactly once"
 grep -q 'http://surrealdb:8000/export' "${STATE}/curl-urls" || fail "export did not use /export"
 grep -q 'http://surrealdb:8000/import' "${STATE}/curl-urls" && fail "backup imported into the live database"
 grep -q 'http://127.0.0.1:18080/import' "${STATE}/curl-urls" || fail "backup did not import into the throwaway"
@@ -556,14 +604,15 @@ export SCUFFED_BACKUP_WDAY=7
 rm -rf "${STATE}/snap"
 mkdir -p "${STATE}/snap"
 cp "${STATE}/export.surql" "${STATE}/snap/scuffed_crew_main.surql"
-python3 - "${STATE}/snap/manifest.json" <<'PY'
-import json, sys
+python3 -B - "${STATE}/snap/manifest.json" "${STATE}/snap/scuffed_crew_main.surql" <<'PY'
+import hashlib, json, sys
 doc = {
     "surrealdb_image": "docker.io/surrealdb/surrealdb:v3.2.3",
     "surrealdb_image_tag": "v3.2.3",
     "namespace": "scuffed_crew",
     "database": "main",
     "generated_at": "2026-12-07T03:00:00+01:00",
+    "export_sha256": hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest(),
     "tables": {"member": 2, "member_of": 1, "team": 1},
 }
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
@@ -768,6 +817,16 @@ if SCUFFED_RESTORE_VOLUME_PREFIX=scuffed-crew_ "${SCRIPT_DIR}/test-backup-export
 fi
 grep -q 'refuses the production volume prefix' "${STATE}/prefix.err" || fail "prefix guard text missing: $(cat "${STATE}/prefix.err")"
 
+echo "== the drill refuses a production container name =="
+reset_logs
+if SCUFFED_DRILL_PREFIX=scuffed-crew SCUFFED_RESTORE_VOLUME_PREFIX=scuffed-drill-guard_ \
+    "${SCRIPT_DIR}/test-backup-export-drill.sh" \
+    >"${STATE}/nameguard.out" 2>"${STATE}/nameguard.err"; then
+    fail "the drill accepted a production container name"
+fi
+grep -q 'refuses production name scuffed-crew-site-server-1' "${STATE}/nameguard.err" || fail "name guard text missing: $(cat "${STATE}/nameguard.err")"
+[[ ! -s "${STATE}/podman-argv" ]] || fail "the name guard invoked podman"
+
 echo "== missing uploads volume fails the backup =="
 reset_logs
 printf 'uploads-data\n' > "${STATE}/miss-volume"
@@ -941,5 +1000,77 @@ grep -q 'statement failed' "${STATE}/cfail.err" || fail "count failure text miss
 grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "count failure did not remove the throwaway"
 assert_no_secret_argv "count failure"
 rm -f "${STATE}/count_fail"
+
+echo "== a truncated export is refused =="
+reset_logs
+cp "${SCRIPT_DIR}/testdata/surreal-3.2.3-export-truncated.surql" "${STATE}/export.surql"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/trunc.out" 2>"${STATE}/trunc.err"; then
+    fail "truncated export was accepted"
+fi
+grep -q 'TABLE DATA' "${STATE}/trunc.err" || fail "truncated export text missing: $(cat "${STATE}/trunc.err")"
+grep -q ' backup ' "${STATE}/restic-argv" && fail "truncated export ran restic backup"
+
+echo "== a header-only export is refused =="
+reset_logs
+cp "${SCRIPT_DIR}/testdata/surreal-3.2.3-export-header.surql" "${STATE}/export.surql"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/header.out" 2>"${STATE}/header.err"; then
+    fail "header-only export was accepted"
+fi
+grep -q 'no tables' "${STATE}/header.err" || fail "header-only text missing: $(cat "${STATE}/header.err")"
+grep -q ' backup ' "${STATE}/restic-argv" && fail "header-only export ran restic backup"
+
+echo "== Export task failed in the database log refuses the night =="
+reset_logs
+touch "${STATE}/export-task-failed"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/task.out" 2>"${STATE}/task.err"; then
+    fail "Export task failed was accepted"
+fi
+grep -q 'Export task failed' "${STATE}/task.err" || fail "export task text missing: $(cat "${STATE}/task.err")"
+grep -q ' backup ' "${STATE}/restic-argv" && fail "export task failure ran restic backup"
+
+echo "== an unreadable database log refuses the export =="
+reset_logs
+touch "${STATE}/logs-fail"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/log.out" 2>"${STATE}/log.err"; then
+    fail "an unreadable database log was accepted"
+fi
+grep -q 'could not read logs' "${STATE}/log.err" || fail "log failure text missing: $(cat "${STATE}/log.err")"
+
+echo "== a short Content-Length refuses the export =="
+reset_logs
+printf '1\n' > "${STATE}/export_content_length"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/clen.out" 2>"${STATE}/clen.err"; then
+    fail "a short Content-Length was accepted"
+fi
+grep -q 'Content-Length' "${STATE}/clen.err" || fail "content-length text missing: $(cat "${STATE}/clen.err")"
+
+echo "== INFO FOR DB without a tables object fails the throwaway =="
+reset_logs
+touch "${STATE}/info-no-tables"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/notables.out" 2>"${STATE}/notables.err"; then
+    fail "INFO FOR DB without tables was accepted"
+fi
+grep -q 'did not return a tables object' "${STATE}/notables.err" || fail "missing tables text: $(cat "${STATE}/notables.err")"
+grep -q ' backup ' "${STATE}/restic-argv" && fail "missing tables object ran restic backup"
+
+echo "== live counts that exceed the export fail after one retry =="
+reset_logs
+printf 'member\t5\nmember_of\t1\nteam\t1\n' > "${STATE}/live-counts"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/live.out" 2>"${STATE}/live.err"; then
+    fail "higher live counts were accepted"
+fi
+grep -q 'do not match the live database' "${STATE}/live.err" || fail "live mismatch text missing: $(cat "${STATE}/live.err")"
+[[ "$(grep -c '/export$' "${STATE}/curl-urls")" -eq 2 ]] || fail "live mismatch did not retry the export once: $(cat "${STATE}/curl-urls")"
+grep -q ' backup ' "${STATE}/restic-argv" && fail "live mismatch ran restic backup"
+
+echo "== a leftover throwaway is removed, and a failed rm is not ignored =="
+reset_logs
+printf 'stale-throwaway-id\n' > "${STATE}/stale-throwaway"
+touch "${STATE}/rm-fail"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/rm.out" 2>"${STATE}/rm.err"; then
+    fail "a failed leftover rm was accepted"
+fi
+grep -q 'could not remove leftover throwaway' "${STATE}/rm.err" || fail "rm failure text missing: $(cat "${STATE}/rm.err")"
+grep -q 'stale-throwaway-id' "${STATE}/podman-rm" || fail "leftover throwaway was not removed"
 
 echo "ok: backup and restore-check"
