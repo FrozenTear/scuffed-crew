@@ -14,12 +14,19 @@
 //!   `ocr-v1` the same detector also confirms Assemble Your Team, which
 //!   can come after the ban, and that is published as `hero_select` too.
 //! - `hero_ban`: the hero ban vote (the map is still locked).
+//! - `match_end`: a confirmed match result (two agreeing reads of an end
+//!   title, accolade or rank screen), on a tick with no known pre-game
+//!   phase. It carries no maps.
 //!
 //! `in_game` is in the type for when detect produces a match-start phase.
 //! Nothing outside tests produces `GamePhase::InGame` today,
-//! so the daemon does not write `in_game` on a live run.
+//! so the daemon does not write `in_game` on a live run. A reader that
+//! needs match start can take a lock stage (`hero_select` or `hero_ban`)
+//! that is no longer current: the lock screen has gone and no other known
+//! screen replaced it.
 //!
-//! An unknown phase publishes nothing, so the last stage stays in the file.
+//! An unknown phase with no confirmed result publishes nothing, so the
+//! last stage stays in the file.
 //! [`SIGHTING_GAP_SECS`] does not clear it: after that long with no known
 //! phase, a later repeat is a new sighting (`since` is reset). `seen` is
 //! refreshed at most every [`SEEN_REFRESH_SECS`] while the stage is still
@@ -99,6 +106,9 @@ pub enum StageKind {
     /// The match is on. Detect does not produce this phase yet, so a live
     /// daemon does not write this kind today.
     InGame,
+    /// The match ended: a confirmed result read. An older reader sees
+    /// this name as [`StageKind::Unknown`].
+    MatchEnd,
     /// A name this build does not know.
     #[default]
     #[serde(other)]
@@ -551,6 +561,7 @@ mod tests {
             (StageKind::HeroSelect, "hero_select"),
             (StageKind::HeroBan, "hero_ban"),
             (StageKind::InGame, "in_game"),
+            (StageKind::MatchEnd, "match_end"),
             (StageKind::Unknown, "unknown"),
         ] {
             let stage = CompanionStage::new(kind, Vec::new(), 1);
@@ -562,5 +573,25 @@ mod tests {
                 stage
             );
         }
+    }
+
+    #[test]
+    fn a_match_end_after_a_lock_is_written_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        publish_tick(dir.path(), StageKind::HeroBan, Vec::new(), 100);
+        publish_tick(dir.path(), StageKind::MatchEnd, Vec::new(), 900);
+        let end = CompanionStage::new(StageKind::MatchEnd, Vec::new(), 900);
+        assert_eq!(read_companion_stage(dir.path(), 0), Some(end.clone()));
+        // A file a newer build wrote reads the same in this build, and a
+        // file from before `match_end` (a lock left in place) still loads.
+        let text = r#"{"pid": 9, "companion_stage": {"kind": "match_end", "maps": [], "since": 900, "seen": 900}}"#;
+        let status: Status = serde_json::from_str(text).unwrap();
+        assert_eq!(status.companion_stage, Some(end));
+        let old = r#"{"pid": 9, "companion_stage": {"kind": "hero_ban", "maps": [], "since": 100, "seen": 104}}"#;
+        let status: Status = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            status.companion_stage.map(|s| s.kind),
+            Some(StageKind::HeroBan)
+        );
     }
 }
