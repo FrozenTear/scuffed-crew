@@ -22,7 +22,7 @@
 #
 # Reads /etc/scuffed-crew/backup.env when RESTIC_* and SFTP_COMMAND are unset.
 # SFTP_COMMAND, when set, is passed to every restic call.
-#   HEALTHCHECKS_RESTORE_URL   Required ping URL (no trailing slash)
+#   HEALTHCHECKS_RESTORE_URL   Optional ping URL (no trailing slash). Unset or empty skips every ping.
 #   SCUFFED_BACKUP_WDAY        1-7 test override. Leave unset on the server.
 #
 # `surreal is-ready` over HTTP returns "Method not allowed" on SurrealDB
@@ -42,10 +42,11 @@ source "${SCRIPT_DIR}/lib/surreal-throwaway.sh"
 
 umask 077
 
-# The ping URL goes to curl's config on stdin, not argv.
+# The ping URL goes to curl's config on stdin, not argv. No URL, no ping.
 ping_hc() {
     local suffix="${1:-}"
     local url esc
+    [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]] || return 0
     url="${HEALTHCHECKS_RESTORE_URL}${suffix}"
     esc="$(printf '%s' "${url}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     printf 'url = "%s"\n' "${esc}" | curl -fsS --retry 3 --max-time 10 -K - -o /dev/null || true
@@ -85,10 +86,9 @@ if [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
 fi
 apply_backup_env_file
 if [[ -z "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
-    echo "error: HEALTHCHECKS_RESTORE_URL is required so a failed restore check can ping /fail." >&2
-    exit 1
-fi
-if [[ "${armed}" -ne 1 ]]; then
+    echo "restore-check: HEALTHCHECKS_RESTORE_URL is unset or empty, monitoring pings are disabled." >&2
+    trap cleanup EXIT
+elif [[ "${armed}" -ne 1 ]]; then
     hc_failed=1
     trap cleanup EXIT
     ping_hc "/start"

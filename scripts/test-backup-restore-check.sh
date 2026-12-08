@@ -1073,4 +1073,165 @@ fi
 grep -q 'could not remove leftover throwaway' "${STATE}/rm.err" || fail "rm failure text missing: $(cat "${STATE}/rm.err")"
 grep -q 'stale-throwaway-id' "${STATE}/podman-rm" || fail "leftover throwaway was not removed"
 
+echo "== backup without HEALTHCHECKS_URL runs with no pings =="
+assert_no_hc_ping() {
+    local label="$1"
+    # Only ping_hc writes a url line to curl stdin or passes --retry, so this
+    # also catches a ping to an empty or suffix-only URL.
+    if grep -q '^url = ' "${STATE}/curl-stdin" || grep -q -- '--retry' "${STATE}/curl-argv"; then
+        fail "${label}: sent a healthchecks ping"
+    fi
+}
+assert_one_disabled_line() {
+    local label="$1" file="$2"
+    [[ "$(grep -c 'monitoring pings are disabled' "${file}")" -eq 1 ]] \
+        || fail "${label}: expected one disabled line: $(cat "${file}")"
+}
+for hc_mode in unset empty; do
+    reset_logs
+    rc=0
+    if [[ "${hc_mode}" == unset ]]; then
+        env -u HEALTHCHECKS_URL "${SCRIPT_DIR}/backup.sh" >"${STATE}/nohc.out" 2>"${STATE}/nohc.err" || rc=$?
+    else
+        HEALTHCHECKS_URL='' "${SCRIPT_DIR}/backup.sh" >"${STATE}/nohc.out" 2>"${STATE}/nohc.err" || rc=$?
+    fi
+    [[ "${rc}" -eq 0 ]] || fail "backup with ${hc_mode} HEALTHCHECKS_URL exited ${rc}: $(cat "${STATE}/nohc.err")"
+    grep -q ' backup ' "${STATE}/restic-argv" || fail "backup with ${hc_mode} HEALTHCHECKS_URL did not run restic backup"
+    grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "backup with ${hc_mode} HEALTHCHECKS_URL did not remove the throwaway"
+    assert_no_hc_ping "backup ${hc_mode} URL"
+    assert_one_disabled_line "backup ${hc_mode} URL" "${STATE}/nohc.err"
+done
+
+echo "== a failed backup without HEALTHCHECKS_URL keeps the exit code and cleans up =="
+reset_logs
+touch "${STATE}/import_err"
+rc_set=0
+"${SCRIPT_DIR}/backup.sh" >"${STATE}/hcset.out" 2>"${STATE}/hcset.err" || rc_set=$?
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" || fail "failure with the URL set did not ping /fail"
+reset_logs
+touch "${STATE}/import_err"
+rc_unset=0
+env -u HEALTHCHECKS_URL "${SCRIPT_DIR}/backup.sh" >"${STATE}/nohc.out" 2>"${STATE}/nohc.err" || rc_unset=$?
+[[ "${rc_set}" -ne 0 ]] || fail "forced backup failure exited 0 with the URL set"
+[[ "${rc_unset}" -eq "${rc_set}" ]] || fail "backup failure exit code changed without the URL: ${rc_unset} vs ${rc_set}"
+grep -q 'throwaway import failed' "${STATE}/nohc.err" || fail "unset URL failure text missing: $(cat "${STATE}/nohc.err")"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "failure without the URL did not remove the throwaway"
+[[ ! -e "${SCUFFED_BACKUP_STAGE}/export" ]] || fail "failure without the URL left the export stage"
+assert_no_hc_ping "backup failure, unset URL"
+assert_one_disabled_line "backup failure, unset URL" "${STATE}/nohc.err"
+rm -f "${STATE}/import_err"
+
+echo "== restore check without HEALTHCHECKS_RESTORE_URL runs with no pings =="
+reset_logs
+rm -rf "${STATE}/snap"
+mkdir -p "${STATE}/snap"
+cp "${STATE}/export.surql" "${STATE}/snap/scuffed_crew_main.surql"
+python3 -B - "${STATE}/snap/manifest.json" "${STATE}/snap/scuffed_crew_main.surql" <<'PY'
+import hashlib, json, sys
+doc = {
+    "surrealdb_image": "docker.io/surrealdb/surrealdb:v3.2.3",
+    "surrealdb_image_tag": "v3.2.3",
+    "namespace": "scuffed_crew",
+    "database": "main",
+    "generated_at": "2026-12-07T03:00:00+01:00",
+    "export_sha256": hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest(),
+    "tables": {"member": 2, "member_of": 1, "team": 1},
+}
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(doc, fh)
+    fh.write("\n")
+PY
+stage_secrets_for_backup "${STATE}/snap" "${BASE}/secrets.env"
+printf 'member\t2\nmember_of\t1\nteam\t1\n' > "${STATE}/counts"
+for hc_mode in unset empty; do
+    reset_logs
+    rc=0
+    if [[ "${hc_mode}" == unset ]]; then
+        env -u HEALTHCHECKS_RESTORE_URL "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/nohc.out" 2>"${STATE}/nohc.err" || rc=$?
+    else
+        HEALTHCHECKS_RESTORE_URL='' "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/nohc.out" 2>"${STATE}/nohc.err" || rc=$?
+    fi
+    [[ "${rc}" -eq 0 ]] || fail "restore check with ${hc_mode} URL exited ${rc}: $(cat "${STATE}/nohc.err")"
+    grep -q 'row counts match the manifest' "${STATE}/nohc.out" || fail "restore check with ${hc_mode} URL did not match counts"
+    grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "restore check with ${hc_mode} URL did not remove the throwaway"
+    assert_no_hc_ping "restore check ${hc_mode} URL"
+    assert_one_disabled_line "restore check ${hc_mode} URL" "${STATE}/nohc.err"
+    assert_clean_tmp
+done
+
+echo "== a failed restore check without HEALTHCHECKS_RESTORE_URL keeps the exit code and cleans up =="
+reset_logs
+touch "${STATE}/import_fail"
+rc_set=0
+"${SCRIPT_DIR}/restore-check.sh" >"${STATE}/hcset.out" 2>"${STATE}/hcset.err" || rc_set=$?
+grep -q 'url = "http://healthchecks.example/restore/fail"' "${STATE}/curl-stdin" || fail "restore failure with the URL set did not ping /fail"
+reset_logs
+touch "${STATE}/import_fail"
+rc_unset=0
+env -u HEALTHCHECKS_RESTORE_URL "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/nohc.out" 2>"${STATE}/nohc.err" || rc_unset=$?
+[[ "${rc_set}" -ne 0 ]] || fail "forced restore failure exited 0 with the URL set"
+[[ "${rc_unset}" -eq "${rc_set}" ]] || fail "restore failure exit code changed without the URL: ${rc_unset} vs ${rc_set}"
+grep -q 'throwaway import failed' "${STATE}/nohc.err" || fail "unset URL restore failure text missing: $(cat "${STATE}/nohc.err")"
+grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "restore failure without the URL did not remove the throwaway"
+assert_no_hc_ping "restore failure, unset URL"
+assert_one_disabled_line "restore failure, unset URL" "${STATE}/nohc.err"
+assert_clean_tmp
+rm -f "${STATE}/import_fail"
+
+echo "== a ping URL only in the env file pings like one in the environment =="
+hc_env="${BASE}/hc-only.env"
+printf 'HEALTHCHECKS_URL=http://healthchecks.example/backup\nHEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore\n' > "${hc_env}"
+chmod 600 "${hc_env}"
+reset_logs
+env -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" \
+    || fail "restore check with the URL only in the env file failed: $(cat "${STATE}/hcenv.err")"
+grep -q 'url = "http://healthchecks.example/restore/start"' "${STATE}/curl-stdin" || fail "restore check env-file URL did not ping /start"
+grep -qx 'url = "http://healthchecks.example/restore"' "${STATE}/curl-stdin" || fail "restore check env-file URL did not ping success"
+if grep -q 'monitoring pings are disabled' "${STATE}/hcenv.err"; then fail "restore check env-file URL logged pings disabled"; fi
+reset_logs
+env -u HEALTHCHECKS_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/backup.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" \
+    || fail "backup with the URL only in the env file failed: $(cat "${STATE}/hcenv.err")"
+grep -q 'url = "http://healthchecks.example/backup/start"' "${STATE}/curl-stdin" || fail "backup env-file URL did not ping /start"
+grep -qx 'url = "http://healthchecks.example/backup"' "${STATE}/curl-stdin" || fail "backup env-file URL did not ping success"
+if grep -q 'monitoring pings are disabled' "${STATE}/hcenv.err"; then fail "backup env-file URL logged pings disabled"; fi
+
+echo "== a failed run with the ping URL only in the env file pings /fail and cleans up =="
+reset_logs
+touch "${STATE}/import_fail"
+rc=0
+env -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/restore-check.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" || rc=$?
+[[ "${rc}" -ne 0 ]] || fail "forced restore failure with the env-file URL exited 0"
+grep -q 'url = "http://healthchecks.example/restore/fail"' "${STATE}/curl-stdin" || fail "restore failure with the env-file URL did not ping /fail"
+grep -q 'scuffed-restore-check-' "${STATE}/podman-rm" || fail "restore failure with the env-file URL did not remove the throwaway"
+assert_clean_tmp
+rm -f "${STATE}/import_fail"
+reset_logs
+touch "${STATE}/import_err"
+rc=0
+env -u HEALTHCHECKS_URL SCUFFED_BACKUP_ENV_FILE="${hc_env}" "${SCRIPT_DIR}/backup.sh" >"${STATE}/hcenv.out" 2>"${STATE}/hcenv.err" || rc=$?
+[[ "${rc}" -ne 0 ]] || fail "forced backup failure with the env-file URL exited 0"
+grep -q 'url = "http://healthchecks.example/backup/fail"' "${STATE}/curl-stdin" || fail "backup failure with the env-file URL did not ping /fail"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "backup failure with the env-file URL did not remove the throwaway"
+[[ ! -e "${SCUFFED_BACKUP_STAGE}/export" ]] || fail "backup failure with the env-file URL left the export stage"
+rm -f "${STATE}/import_err"
+
+echo "== the OnFailure ping sends nothing without the URLs =="
+for marker in absent present; do
+    for hc_mode in unset empty; do
+        reset_logs
+        if [[ "${marker}" == present ]]; then : > "${BASE}/backup.ok"; else rm -f "${BASE}/backup.ok"; fi
+        if [[ "${hc_mode}" == unset ]]; then
+            env -u HEALTHCHECKS_URL -u HEALTHCHECKS_RESTORE_URL SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+                "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
+        else
+            HEALTHCHECKS_URL='' HEALTHCHECKS_RESTORE_URL='' SCUFFED_BACKUP_OK="${BASE}/backup.ok" \
+                "${SCRIPT_DIR}/backup-fail-ping.sh" || fail "fail ping with ${hc_mode} URLs exited nonzero (marker ${marker})"
+        fi
+        if grep -q '^url = ' "${STATE}/curl-stdin" || grep -q -- '--retry' "${STATE}/curl-argv"; then
+            fail "fail ping with ${hc_mode} URLs sent a ping (marker ${marker})"
+        fi
+    done
+done
+rm -f "${BASE}/backup.ok"
+
 echo "ok: backup and restore-check"
