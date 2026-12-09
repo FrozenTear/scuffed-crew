@@ -590,18 +590,17 @@ pub const HERO_PACK_FILES: &[&str] = &[
 /// Pack file stems left out of [`hero_pack_icon_stems`], the stems the
 /// bans-picks icon pack is read by.
 ///
-/// Empty: `hudson` is in the stems since `hudson.png` ships in the
-/// bans-picks-v1 pack. `hudson.png` is optional in installed bans-picks
-/// packs until every published pack ships it, so the bans-picks loader still
-/// accepts an older pack folder without it. Published heroes portrait packs
-/// do not ship `hudson.png` yet; see [`HERO_PORTRAIT_PACK_DEFERRED_STEMS`].
+/// Empty: `hudson` is in the stems. `hudson.png` is optional in installed
+/// bans-picks packs until the published bans-picks pack is republished with
+/// it, so the bans-picks loader still accepts an older pack folder without
+/// it.
 pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &[];
 
 /// Hero portrait pack file stems whose portrait art is not in published
-/// heroes packs yet. The published heroes-v1 and heroes-v2 packs have no
-/// `hudson.png`, so a full heroes portrait pack has
-/// [`HERO_PORTRAIT_PACK_HERO_COUNT`] portraits.
-pub const HERO_PORTRAIT_PACK_DEFERRED_STEMS: &[&str] = &["hudson"];
+/// heroes packs yet. Empty: the published heroes-v1, heroes-v2 and
+/// heroes-v2-1080 packs (20261209.1) ship `hudson.png`, so a full heroes
+/// portrait pack has [`HERO_PORTRAIT_PACK_HERO_COUNT`] portraits.
+pub const HERO_PORTRAIT_PACK_DEFERRED_STEMS: &[&str] = &[];
 
 /// How many hero portraits a full published heroes portrait pack has:
 /// [`HERO_NAMES`] minus [`HERO_PORTRAIT_PACK_DEFERRED_STEMS`].
@@ -1151,12 +1150,10 @@ mod tests {
     }
 
     #[test]
-    fn portrait_pack_count_still_leaves_out_hudson() {
-        assert_eq!(HERO_PORTRAIT_PACK_DEFERRED_STEMS, &["hudson"]);
-        assert_eq!(
-            HERO_PORTRAIT_PACK_HERO_COUNT,
-            HERO_PACK_ICON_HERO_COUNT - HERO_PORTRAIT_PACK_DEFERRED_STEMS.len()
-        );
+    fn portrait_pack_count_includes_hudson() {
+        assert!(HERO_PORTRAIT_PACK_DEFERRED_STEMS.is_empty());
+        assert_eq!(HERO_PORTRAIT_PACK_HERO_COUNT, HEROES.len());
+        assert_eq!(HERO_PORTRAIT_PACK_HERO_COUNT, HERO_PACK_ICON_HERO_COUNT);
     }
 
     /// Season 6 (2026-12-08): Hudson is Damage per Blizzard Season 6 post.
