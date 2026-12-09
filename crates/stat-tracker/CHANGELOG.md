@@ -15,6 +15,30 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.0-alpha.5
+
+0.7.0-alpha.5 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-09. The hero portrait packs published on 2026-12-09 include Hudson, so a full heroes portrait pack now has 55 portraits, Hudson included. The bans and picks reader is unchanged from 0.7.0-alpha.4.
+
+### Highlights
+
+- The published heroes portrait packs (heroes-v1, heroes-v2 and heroes-v2-1080, 20261209.1) ship hudson.png, and the tracker now counts 55 portraits for a full heroes portrait pack. In 0.7.0-alpha.4 it counted 54 and left Hudson out.
+- An older bans and picks icon pack without hudson.png still loads, so Read bans and picks stays on, just without Hudson recognition.
+
+A 0.7.0-alpha.4 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Hudson is no longer left out of the heroes portrait pack count: the list of portrait pack stems left out is empty, so a full heroes portrait pack has 55 portraits, the full roster. The local pack parity check for hero portrait packs expects 55 (#1212).
+- The doc for the bans and picks icon stems says hudson.png is optional in installed bans and picks packs until the published bans and picks pack is republished with it (#1214).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.5/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.5 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.0-alpha.4
 
 0.7.0-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. The bans and picks reader now recognizes Hudson once the updated hero icon pack is installed, and older icon packs without hudson.png keep working, just without Hudson recognition. Games saved as Hudson now upload, because the site was updated on 2026-12-08.
