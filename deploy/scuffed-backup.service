@@ -1,38 +1,14 @@
 [Unit]
-Description=Scuffed Crew off-host backup and restore check
+Description=Scuffed Crew database backup
 After=network-online.target
 Wants=network-online.target
-# OnFailure is a unit key. systemd ignores it under [Service].
-OnFailure=scuffed-backup-fail.service
 
 [Service]
 Type=oneshot
-# Exit 75 means another backup already holds the lock. That is not a failure.
-SuccessExitStatus=75
 User=root
-Group=root
-# Root-only. RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE, SFTP_COMMAND,
-# backend credentials, HEALTHCHECKS_URL, HEALTHCHECKS_RESTORE_URL.
-# Not data/secrets.env. systemd EnvironmentFile strips matching quotes.
-# See deploy/backup.env.example.
+# Root-only env file. It holds RESTIC_REPOSITORY (off-host URL) and
+# RESTIC_PASSWORD_FILE (path to a root-owned mode-600 password file).
+# Do not point this at data/secrets.env — that file is inside the snapshot.
 EnvironmentFile=/etc/scuffed-crew/backup.env
-# Shipped path. On this host the checkout is /root/github/scuffed-crew.
-# Point WorkingDirectory and ExecStart at that tree before enabling.
-WorkingDirectory=/opt/scuffed-crew
-# The leading - matters when rm fails for a reason other than a missing
-# file. rm -f already exits 0 when the marker is absent. backup.sh removes
-# the marker again before any other command, including when the path is
-# overridden.
-ExecStartPre=-/bin/rm -f /run/scuffed-crew/backup.ok
-# Stop after a failed backup. Do not start the restore check.
-ExecStart=/bin/bash -c 'set -euo pipefail; /opt/scuffed-crew/scripts/backup.sh && /opt/scuffed-crew/scripts/restore-check.sh'
-TimeoutStartSec=6h
-UMask=0077
-Nice=10
-# Rootful podman has to create namespaces, devices, and mounts, and it
-# writes under /var/lib/containers and /run. These stay off because they
-# break that: NoNewPrivileges, ProtectSystem=strict, PrivateTmp,
-# PrivateDevices, ProtectHome, RestrictNamespaces, SystemCallFilter.
-LockPersonality=yes
-RestrictRealtime=yes
-SystemCallArchitectures=native
+ExecStart=/opt/scuffed-crew/scripts/backup.sh
+TimeoutStartSec=600

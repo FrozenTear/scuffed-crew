@@ -781,7 +781,7 @@ inside `PACKS_DIR`.
 packs and the bans-picks loader use `hero_pack_icon_stems`: 55 stems,
 `hudson` included. `hudson.png` is optional in the bans-picks pack: an older
 pack without it still loads, just without Hudson recognition. Published
-heroes portrait packs (20261209.1) ship `hudson.png` and have 55 portraits. For the v2 hero packs and `bans-v1.tar` a stem is
+heroes portrait packs do not ship `hudson.png` yet and have 54 portraits. For the v2 hero packs and `bans-v1.tar` a stem is
 1 to 64 of `a-z`, `0-9`, `_`, `-`. For `words-v1.tar` it is 1 to 64 of `a-z`,
 `0-9`, `_` (`accolade_victory.png`, `words.json`). Glyph names are a `g` and
 four lowercase hex digits (`g003a.png`). `heroes-v1.tar` keeps its older rule:

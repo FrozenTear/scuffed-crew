@@ -1,12 +1,9 @@
 [Unit]
-Description=Daily Scuffed Crew off-host backup (03:00 Europe/Oslo)
+Description=Daily Scuffed Crew database backup
 
 [Timer]
-# The timezone is part of OnCalendar. Timezone= is not a timer key.
-OnCalendar=*-*-* 03:00:00 Europe/Oslo
-# Up to 15 minutes. Persistent so a missed 03:00 still runs after boot.
-RandomizedDelaySec=15min
-AccuracySec=1min
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=900
 Persistent=true
 
 [Install]

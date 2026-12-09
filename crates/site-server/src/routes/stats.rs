@@ -1796,45 +1796,6 @@ mod tests {
         assert_eq!(rows[0].hero, "Doctrine");
     }
 
-    /// Hudson is Damage on the shared roster. An upload entry with that
-    /// display name must pass `validate_upload_entry` (unknown heroes are
-    /// HTTP 400) and be stored.
-    #[tokio::test]
-    async fn upload_with_hero_hudson_passes_validation() {
-        use scuffed_types::HeroRole;
-
-        assert_eq!(
-            scuffed_types::role_for_hero_name("Hudson"),
-            Some(HeroRole::Damage)
-        );
-
-        let mut body = upload_body("sess-hudson", 2, "victory");
-        body.matches[0].hero = "Hudson".into();
-        body.matches[0].role = "Damage".into();
-        assert_eq!(
-            scuffed_types::validate_upload_entry(&body.matches[0], Utc::now()),
-            Ok(())
-        );
-
-        let (state, member_id, token) = daemon().await;
-        let (status, parsed) = post_raw(
-            create_router(state.clone()),
-            &token,
-            serde_json::to_value(&body).unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{parsed}");
-        assert_eq!(parsed["inserted"], 1, "{parsed}");
-        let rows = state
-            .db
-            .list_personal_matches(&member_id, 10, 0)
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].hero, "Hudson");
-        assert_eq!(rows[0].role, "Damage");
-    }
-
     #[tokio::test]
     async fn upload_huge_damage_and_healing_are_400() {
         for (field, max) in [

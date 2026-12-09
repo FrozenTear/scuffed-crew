@@ -710,12 +710,9 @@ fn a_template_of_the_wrong_size_is_refused() {
 #[test]
 fn set_reports_its_classes() {
     let s = set();
-    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
+    assert_eq!(s.hero_count(), 55);
     assert!(s.has_no_preference());
-    assert_eq!(
-        s.key(scuffed_types::HERO_PACK_ICON_HERO_COUNT),
-        NO_PREFERENCE_KEY
-    );
+    assert_eq!(s.key(55), NO_PREFERENCE_KEY);
 }
 
 #[test]
