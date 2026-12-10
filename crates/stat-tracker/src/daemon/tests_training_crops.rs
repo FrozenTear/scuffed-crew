@@ -1486,3 +1486,6 @@ mod miss;
 mod race;
 #[path = "tests_training_crops_top_band.rs"]
 mod top_band;
+
+/// Hudson through the same Tab, crop and label path as an older hero.
+mod hudson;
