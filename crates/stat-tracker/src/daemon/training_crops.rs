@@ -17,9 +17,14 @@
 //!   the card's own left and top edges ([`snap_to_card`]) and kept only
 //!   when its far edges hold and its outer tops agree with the cut's top.
 //!   A Tab where an edge is not found, a far edge does not hold, or an
-//!   outer top is off the cut keeps none. Only when the panel read passed
-//!   its gate and names the Tab's hero authority. ocr-v1 reads no panel
-//!   box, so it offers none.
+//!   outer top is off the cut keeps none. Labeled with the Tab's hero
+//!   authority when the panel read passed its gate and names it. With no
+//!   authority (no icon read passed its gate, a suspect panel read, or the
+//!   own row and the panel naming different heroes) the card is kept
+//!   unlabeled, for the site to label: a hero the packs do not recognize
+//!   is the one whose portrait is needed. The same snap decides whether a
+//!   card is there. An authority that the panel read does not name keeps
+//!   none. ocr-v1 reads no panel box, so it offers none.
 //! * `stat_digits`: the own row's six stat cells, each on its own window
 //!   under the header labels ([`training_stat_columns`]), never the name
 //!   column and never another row. Only under the new reader, when its own
@@ -39,12 +44,12 @@
 //!   row, which a hover or a party tint can light on another player's row),
 //!   so it offers none.
 //!
-//! One set per kind per game (`hero_icon`: per hero), so a game does not
-//! fill the outbox. The Tab claims that key before its save starts on the
-//! blocking thread ([`claim_offered`]), so two close Tabs cannot both
-//! save it. A `hero_icon` or `stat_digits` save that keeps nothing, or
-//! loses a digit cell, releases the claim, so a later Tab of the same
-//! game retries. Rank crops (`rank_training.rs`, PR 746) keep their claim
+//! One set per kind per game (`hero_icon`: per hero, and one unlabeled),
+//! so a game does not fill the outbox. The Tab claims that key before
+//! its save starts on the blocking thread ([`claim_offered`]), so two
+//! close Tabs cannot both save it. A `hero_icon` or `stat_digits` save
+//! that keeps nothing, or loses a digit cell, releases the claim, so a
+//! later Tab of the same game retries. Rank crops (`rank_training.rs`, PR 746) keep their claim
 //! when no region fits or some were kept: every frame of one rank screen
 //! gives about the same regions, so a retry would only spend the encodes
 //! again. A later Tab is a new board, so a hero or digit retry can come
@@ -104,10 +109,20 @@ struct HeroCrop {
     /// `(x, y, width, height)` in frame pixels, inside the frame: the
     /// card [`snap_to_card`] found, not the panel read's box.
     rect: (u32, u32, u32, u32),
-    hero: String,
+    /// The Tab's hero authority, which the panel read named. `None` for an
+    /// unlabeled crop: the authority abstained ([`hero_icon_crop`]).
+    hero: Option<String>,
     score: f32,
     lead: f32,
     pack: &'static str,
+}
+
+impl HeroCrop {
+    /// The hero in this crop's offer key: its hero, or `""` for an unlabeled
+    /// crop (no hero key is empty), so a game offers one unlabeled crop.
+    fn offer_hero(&self) -> &str {
+        self.hero.as_deref().unwrap_or("")
+    }
 }
 
 /// `(game, kind, hero)` keys already offered in this run, newest last.
@@ -206,7 +221,7 @@ pub(crate) fn archive_tab_training_crops(
     let hero = sync::training_kind_on(data_dir, HeroIcon)
         .then(|| hero_icon_crop(frame, session_id, source.panel, source.pack_hero))
         .flatten()
-        .filter(|crop| claim_offered(offer_key(session_id, HeroIcon, &crop.hero)));
+        .filter(|crop| claim_offered(offer_key(session_id, HeroIcon, crop.offer_hero())));
     // A Tab under the big stat gate claims nothing, so a later Tab of this
     // game retries.
     let digit_row = (sync::training_kind_on(data_dir, StatDigits)
@@ -316,12 +331,26 @@ pub(crate) fn stat_digits_qualify(
         .any(|n| n >= STAT_DIGITS_MIN_BIG_STAT)
 }
 
-/// The career panel's portrait card in `frame`: only when the panel read
-/// passed the panel gate and names `pack_hero`, the Tab's hero authority,
-/// the game `session_id` has not offered that hero's crop yet, the card's
-/// side is within the `hero_icon` edge cap, and [`snap_to_card`] finds the
-/// card next to the read's box. `None` for no read (ocr-v1, no hero pack),
-/// an abstain, a hero already offered, a card over the 256 px edge cap
+/// The career panel's portrait card in `frame`, labeled or unlabeled.
+///
+/// * Labeled with `pack_hero`, the Tab's hero authority, only when the
+///   panel read passed the panel gate and names that same hero. An
+///   authority the panel read does not name (the own row alone named it)
+///   cuts none, as before.
+/// * Unlabeled when there is no authority (`pack_hero` is `None`): no icon
+///   read passed its gate, the panel read was suspect, or the own row and
+///   the panel named different heroes. A hero the game has no template
+///   for (a new hero, or a pack image unlike the in-game icon) is read
+///   this way, and its portrait is what the site needs to label. One per
+///   game, under the key of no hero ([`HeroCrop::offer_hero`]).
+///
+/// Either way only when the game `session_id` has not offered that crop
+/// yet, the card's side is within the `hero_icon` edge cap, and
+/// [`snap_to_card`] finds the card next to the read's box. The snap's
+/// checks (near edges, far edges, outer tops) are what keep the card: a
+/// box off the card keeps nothing. `None` for no read (ocr-v1, no hero
+/// pack), an authority the panel did not name, a crop already offered, a
+/// card over the 256 px edge cap
 /// (a game height of 1624 or more, including 4K: skipped, not resized
 /// to fit the edge cap, so never kept), a box outside the frame, or no
 /// card found. The
@@ -334,9 +363,18 @@ fn hero_icon_crop(
     pack_hero: Option<&str>,
 ) -> Option<HeroCrop> {
     let panel = panel?;
-    let hero = panel.accepted()?;
-    if pack_hero != Some(hero) || offered(&offer_key(session_id, sync::UploadKind::HeroIcon, hero))
-    {
+    // With an authority, the panel must name it (the labeled crop). With
+    // none, the crop is unlabeled whatever the panel read named.
+    if pack_hero.is_some() && panel.accepted() != pack_hero {
+        return None;
+    }
+    let hero = pack_hero.map(str::to_string);
+    let key = offer_key(
+        session_id,
+        sync::UploadKind::HeroIcon,
+        hero.as_deref().unwrap_or(""),
+    );
+    if offered(&key) {
         return None;
     }
     let (max_w, max_h) = sync::UploadKind::HeroIcon.crop_kind().max_edges();
@@ -368,7 +406,7 @@ fn hero_icon_crop(
     };
     Some(HeroCrop {
         rect: (x, y, side, side),
-        hero: hero.to_string(),
+        hero,
         score: panel.read.score,
         lead: panel.read.lead,
         pack: panel.pack.as_str(),
@@ -924,6 +962,7 @@ pub(crate) fn keep_hero_icon_result(
 /// Keep an already-encoded `hero_icon` PNG. The hero stays marked offered
 /// only when at least one crop was actually kept; a cap refusal or a write
 /// error releases its claim, so a later Tab of the same game can retry.
+/// `hero` is the offer key's hero, `""` for an unlabeled crop.
 pub(crate) fn keep_encoded_hero_icon(
     dir: &Path,
     session: &str,
@@ -945,14 +984,20 @@ fn keep_hero_icon(
     frame: &image::DynamicImage,
     crop: HeroCrop,
 ) {
-    let Some(meta) = sync::hero_icon_meta(w, h, &crop.hero, crop.score, crop.lead, crop.pack)
-    else {
-        unmark_offered(&offer_key(session, sync::UploadKind::HeroIcon, &crop.hero));
+    let hero = crop.offer_hero();
+    let meta = match crop.hero.as_deref() {
+        Some(name) => sync::hero_icon_meta(w, h, name, crop.score, crop.lead, crop.pack),
+        None => Some(sync::unlabeled_hero_icon_meta(
+            w, h, crop.score, crop.lead, crop.pack,
+        )),
+    };
+    let Some(meta) = meta else {
+        unmark_offered(&offer_key(session, sync::UploadKind::HeroIcon, hero));
         return;
     };
     let (x, y, cw, ch) = crop.rect;
     let cut = frame.crop_imm(x, y, cw, ch);
-    keep_hero_icon_result(dir, session, &crop.hero, meta, encode_hero_icon(&cut));
+    keep_hero_icon_result(dir, session, hero, meta, encode_hero_icon(&cut));
 }
 
 /// Keep this Tab's `stat_digits` cells. Like [`keep_encoded_hero_icon`],

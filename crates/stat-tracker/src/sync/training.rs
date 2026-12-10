@@ -96,7 +96,9 @@ pub enum CropRefusal {
     /// A `meta` field out of bounds (the field name), or the `meta` JSON
     /// over its 4 KiB limit.
     Meta(&'static str),
-    /// A `hero_icon` crop without a hero.
+    /// A `hero_icon` crop without a hero that is not the career panel's
+    /// portrait. An unlabeled career panel portrait
+    /// ([`unlabeled_hero_icon_meta`]) is kept.
     NoHero,
 }
 
@@ -147,7 +149,13 @@ pub fn check_crop(kind: UploadKind, crop: &QueuedCrop) -> Result<(), CropRefusal
             return Err(CropRefusal::Meta("screen_width"));
         }
     }
-    if kind == UploadKind::HeroIcon && crop.meta.hero.is_none() {
+    // A `hero_icon` names its hero, except the career panel portrait of a
+    // Tab whose hero authority abstained, which is kept unlabeled for the
+    // site to label.
+    if kind == UploadKind::HeroIcon
+        && crop.meta.hero.is_none()
+        && crop.meta.slot_type.as_deref() != Some(HERO_ICON_SLOT)
+    {
         return Err(CropRefusal::NoHero);
     }
     if meta_json(&crop.meta).len() > TRAINING_CROP_META_MAX_BYTES {
@@ -266,12 +274,16 @@ fn tab_meta(width: u32, height: u32) -> TrainingCropUploadMeta {
     }
 }
 
+/// The `slot_type` of a `hero_icon` crop: the career panel's portrait.
+pub const HERO_ICON_SLOT: &str = "career_panel";
+
 /// `meta` for a `hero_icon` crop of the career panel's portrait on a Tab of
 /// `width` x `height`, without the game token
 /// ([`super::keep_tab_crops`] adds it). `score` is the panel read's best
 /// score and `lead` its lead over the runner-up, so `runner_up` is their
 /// difference; `icon_set` is the hero pack that read it. `None` when `hero`
-/// is not a known hero: the server requires one for this kind.
+/// is not a known hero. A Tab with no hero authority uses
+/// [`unlabeled_hero_icon_meta`] instead.
 pub fn hero_icon_meta(
     width: u32,
     height: u32,
@@ -281,17 +293,36 @@ pub fn hero_icon_meta(
     icon_set: &str,
 ) -> Option<TrainingCropUploadMeta> {
     let hero = hero_field(hero)?;
-    let finite = |v: f32| v.is_finite().then_some(f64::from(v));
-    let (score, margin) = (finite(score), finite(lead));
     Some(TrainingCropUploadMeta {
         hero: Some(hero),
-        slot_type: Some("career_panel".to_string()),
+        ..unlabeled_hero_icon_meta(width, height, score, lead, icon_set)
+    })
+}
+
+/// [`hero_icon_meta`] with no hero: the career panel portrait of a Tab whose
+/// hero authority abstained (no icon read passed its gate, or the own row
+/// and the panel named different heroes), for the site to label. The panel
+/// read's best score and lead are kept: they say how far the read was from
+/// any template in `icon_set`. The server must accept a `hero_icon` with no
+/// hero for it to be stored (see `docs/api/training-crops.md`).
+pub fn unlabeled_hero_icon_meta(
+    width: u32,
+    height: u32,
+    score: f32,
+    lead: f32,
+    icon_set: &str,
+) -> TrainingCropUploadMeta {
+    let finite = |v: f32| v.is_finite().then_some(f64::from(v));
+    let (score, margin) = (finite(score), finite(lead));
+    TrainingCropUploadMeta {
+        hero: None,
+        slot_type: Some(HERO_ICON_SLOT.to_string()),
         score,
         runner_up: score.zip(margin).map(|(s, m)| s - m),
         margin,
         icon_set_version: Some(icon_set.to_string()),
         ..tab_meta(width, height)
-    })
+    }
 }
 
 /// The stat columns of a Tab row, left to right, as a `stat_digits` crop's

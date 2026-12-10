@@ -391,6 +391,12 @@ pub fn queued_crops(data_dir: &Path, kind: UploadKind) -> Vec<QueuedCrop> {
 /// the crops in it are read from disk. On the way, crops kept at or before
 /// `deleted_at` (the delete marker the caller read), crops whose files do
 /// not parse and crops over the kind's caps are removed, never sent.
+///
+/// An unlabeled `hero_icon` ([`super::training::unlabeled_hero_icon_meta`])
+/// goes in a request of its own: the site refuses a whole request for one
+/// `meta` it does not take (a site that still requires a hero answers 400
+/// `unknown_hero`), so it never shares one with labeled crops. A labeled
+/// batch stops before it; it is the next request.
 pub(super) fn next_batch(
     data_dir: &Path,
     kind: UploadKind,
@@ -419,7 +425,15 @@ pub(super) fn next_batch(
             remove_crop(&dir, &id);
             continue;
         }
+        let alone = is_unlabeled_hero_icon(kind, &crop);
+        if alone && !batch.is_empty() {
+            // Sent on its own, in the next request.
+            break;
+        }
         batch.push(crop);
+        if alone {
+            break;
+        }
         if batch_len(&batch) < batch.len() {
             // Full: this one waits for the next request.
             batch.pop();
@@ -427,6 +441,13 @@ pub(super) fn next_batch(
         }
     }
     batch
+}
+
+/// A `hero_icon` crop with no hero: the career panel card of a Tab whose
+/// hero authority abstained, for the site to label. [`next_batch`] sends it
+/// alone.
+pub(super) fn is_unlabeled_hero_icon(kind: UploadKind, crop: &QueuedCrop) -> bool {
+    kind == UploadKind::HeroIcon && crop.meta.hero.is_none()
 }
 
 /// True when any kind has a crop waiting.
