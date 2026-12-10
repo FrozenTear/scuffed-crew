@@ -1290,13 +1290,22 @@ async fn an_unlabeled_hero_icon_refused_by_the_site_costs_only_itself() {
     }
     assert_eq!(on_disk(dir.path(), UploadKind::HeroIcon), 3);
     let data = dir.path();
-    let pass = |answer: String| async move {
-        let (url, server) = serve(vec![http(200, "", &consent_body(all_consent())), answer]);
-        let report = run_training_pass(&client(&url), data).await;
-        let seen = server.join().unwrap();
-        assert_eq!(seen.len(), 2, "consent read, then one hero_icon upload");
-        assert!(seen[1].line().contains("kind=hero_icon"));
-        (report, meta_parts(&seen[1]))
+    // One site address for every pass: a pass on another address would drop
+    // the waiting crops as kept for another website.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let pass = |answer: String| {
+        let listener = listener.try_clone().unwrap();
+        async move {
+            let (url, server) = serve_on(
+                listener,
+                vec![http(200, "", &consent_body(all_consent())), answer],
+            );
+            let report = run_training_pass(&client(&url), data).await;
+            let seen = server.join().unwrap();
+            assert_eq!(seen.len(), 2, "consent read, then one hero_icon upload");
+            assert!(seen[1].line().contains("kind=hero_icon"));
+            (report, meta_parts(&seen[1]))
+        }
     };
 
     // The labeled crop goes alone: the batch stops before the unlabeled one.

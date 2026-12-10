@@ -157,9 +157,12 @@ fn an_over_cap_or_heroless_crop_is_skipped_without_a_warning() {
         keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, heavy),
         Some(0)
     );
-    // A hero icon without a hero: skipped.
+    // A hero icon without a hero and without the career panel slot: skipped.
+    // (The career panel card of a Tab with no hero authority is kept
+    // unlabeled; see `check_crop`.)
     let heroless = TrainingCropUploadMeta {
         hero: None,
+        slot_type: None,
         ..hero_meta()
     };
     let crops = vec![(heroless, png(200, 200, false))];
