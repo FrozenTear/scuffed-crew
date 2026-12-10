@@ -1248,3 +1248,100 @@ fn a_lost_tab_crop_keeps_the_dropped_crops_warning() {
     assert_eq!(status.dropped.as_deref(), Some(dropped), "still carried");
     assert_eq!(status.delete_again_at, None);
 }
+
+/// The `meta` part names of one upload request.
+fn meta_parts(seen: &Seen) -> usize {
+    let content_type = seen.header("content-type").unwrap();
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("multipart");
+    let (names, closed) = part_names(&seen.body, boundary);
+    assert!(closed);
+    names.iter().filter(|name| *name == "meta").count()
+}
+
+/// An unlabeled `hero_icon` (a Tab with no hero authority) against a site
+/// that still requires a hero on every hero icon: it goes in a request of
+/// its own, so the 400 `unknown_hero` that refuses the whole request costs
+/// only that crop. It is dropped with no warning and no retry, and the
+/// labeled hero icons before and after it are sent as usual.
+#[tokio::test]
+async fn an_unlabeled_hero_icon_refused_by_the_site_costs_only_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    consent(dir.path(), all_consent());
+    let labeled = || TrainingCropUploadMeta {
+        hero: hero_field("Ana"),
+        game_token: Some(token()),
+        ..TrainingCropUploadMeta::default()
+    };
+    let unlabeled = TrainingCropUploadMeta {
+        game_token: Some(token()),
+        ..unlabeled_hero_icon_meta(1920, 1080, 0.6, 0.05, "heroes-v2-1080")
+    };
+    // Kept in this order (ids sort by the millisecond they were kept).
+    for meta in [labeled(), unlabeled, labeled()] {
+        assert!(keep_training_crop(
+            dir.path(),
+            UploadKind::HeroIcon,
+            meta,
+            png(64, 64, false)
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    assert_eq!(on_disk(dir.path(), UploadKind::HeroIcon), 3);
+    let data = dir.path();
+    let pass = |answer: String| async move {
+        let (url, server) = serve(vec![http(200, "", &consent_body(all_consent())), answer]);
+        let report = run_training_pass(&client(&url), data).await;
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 2, "consent read, then one hero_icon upload");
+        assert!(seen[1].line().contains("kind=hero_icon"));
+        (report, meta_parts(&seen[1]))
+    };
+
+    // The labeled crop goes alone: the batch stops before the unlabeled one.
+    let (report, parts) = pass(http(201, "", &stored("hero_icon", 1))).await;
+    assert_eq!((report.sent, parts), (1, 1));
+    assert_eq!(on_disk(dir.path(), UploadKind::HeroIcon), 2);
+
+    // The unlabeled crop alone, refused: dropped, quietly, nothing else.
+    let refused = http(400, "", r#"{"error":"unknown_hero"}"#);
+    let (report, parts) = pass(refused).await;
+    assert_eq!((report.sent, parts), (0, 1));
+    assert_eq!(report.retry, TrainingRetry::Normal);
+    assert_eq!(report.warning, None);
+    assert_eq!(training_warning(dir.path()), None);
+    let left = queued_crops(dir.path(), UploadKind::HeroIcon);
+    assert_eq!(left.len(), 1);
+    assert!(
+        left[0].meta.hero.is_some(),
+        "only the unlabeled crop is gone"
+    );
+
+    // The next labeled crop goes on the next pass.
+    let (report, parts) = pass(http(201, "", &stored("hero_icon", 1))).await;
+    assert_eq!((report.sent, parts), (1, 1));
+    assert_eq!(report.warning, None);
+    assert_eq!(on_disk(dir.path(), UploadKind::HeroIcon), 0);
+}
+
+/// A labeled `hero_icon` batch the site refuses is still dropped with a
+/// warning, as before: the quiet drop is only for a lone unlabeled crop.
+#[tokio::test]
+async fn a_refused_labeled_hero_icon_batch_still_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    consent(dir.path(), all_consent());
+    queue(dir.path(), UploadKind::HeroIcon, 2);
+    let (url, server) = serve(vec![
+        http(200, "", &consent_body(all_consent())),
+        http(400, "", r#"{"error":"unknown_hero"}"#),
+    ]);
+    let report = run_training_pass(&client(&url), dir.path()).await;
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(meta_parts(&seen[1]), 2);
+    let warning = training_warning(dir.path()).unwrap();
+    assert!(warning.contains("unknown_hero"), "{warning}");
+    assert!(report.warning.is_some());
+    assert_eq!(on_disk(dir.path(), UploadKind::HeroIcon), 0);
+}

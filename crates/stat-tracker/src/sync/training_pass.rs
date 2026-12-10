@@ -17,6 +17,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use scuffed_types::api::hero_icons::HERO_ICON_ERR_UNKNOWN_HERO;
 use scuffed_types::api::training_crops::{
     TRAINING_CROP_ERR_CONSENT_REQUIRED, TRAINING_CROP_ERR_LIMIT_REACHED,
     TRAINING_CROP_ERR_NOT_FOUND, TrainingCropConsent,
@@ -28,9 +29,9 @@ use super::client::SyncClient;
 use super::training::UploadKind;
 use super::training_client::TrainingCallError;
 use super::training_store::{
-    adopt_training_owner, deleted_again_since, drop_kind, next_batch, pending_deletes,
-    read_training_status, remove_crops, training_delete_at, training_in_use, while_owner,
-    write_cached_consent, write_pending_deletes, write_training_warning,
+    adopt_training_owner, deleted_again_since, drop_kind, is_unlabeled_hero_icon, next_batch,
+    pending_deletes, read_training_status, remove_crops, training_delete_at, training_in_use,
+    while_owner, write_cached_consent, write_pending_deletes, write_training_warning,
 };
 
 /// When the next pass may run, as the pass sees it.
@@ -249,6 +250,8 @@ pub async fn run_training_pass(client: &SyncClient, data_dir: &Path) -> Training
             continue;
         }
         let ids: Vec<String> = crops.iter().map(|crop| crop.id.clone()).collect();
+        // `next_batch` sends an unlabeled hero icon alone.
+        let unlabeled = crops.iter().all(|crop| is_unlabeled_hero_icon(kind, crop));
         let result = client.upload_training_crops(&owner, kind, &crops).await;
         drop(crops);
         match result {
@@ -290,6 +293,17 @@ pub async fn run_training_pass(client: &SyncClient, data_dir: &Path) -> Training
                         "Training crops: the website already keeps as many {} as it takes from you. Waiting ones were dropped.",
                         kind.label().to_lowercase()
                     ));
+                }
+                (Some(400), Some(HERO_ICON_ERR_UNKNOWN_HERO)) if unlabeled => {
+                    // A site that still requires a hero on every hero icon
+                    // refuses an unlabeled one. Only that crop is dropped,
+                    // with no warning: the member did nothing wrong, and
+                    // each game offers one such crop.
+                    tracing::info!(
+                        count = ids.len(),
+                        "training crops: the website does not take unlabeled hero icons yet; dropped"
+                    );
+                    on_disk(data_dir, move |dir| remove_crops(dir, kind, &ids)).await;
                 }
                 (Some(400 | 413 | 415 | 422), code) => {
                     let text = format!(

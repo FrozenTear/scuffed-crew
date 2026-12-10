@@ -38,6 +38,41 @@ fn hero_icon_meta_has_the_hero_key_the_panel_scores_and_no_token() {
     odd.validate().unwrap();
 }
 
+/// A Tab with no hero authority keeps the career panel card unlabeled:
+/// the same `meta` as a labeled card but no hero, and the store check
+/// keeps it. A `hero_icon` with no hero that is not the career panel's
+/// card is still refused.
+#[test]
+fn an_unlabeled_career_panel_hero_icon_has_no_hero_and_is_kept() {
+    let meta = unlabeled_hero_icon_meta(2560, 1440, 0.6, 0.05, "heroes-v2-1080");
+    meta.validate().unwrap();
+    let labeled = hero_icon_meta(2560, 1440, "ana", 0.6, 0.05, "heroes-v2-1080").unwrap();
+    assert_eq!(
+        meta,
+        TrainingCropUploadMeta {
+            hero: None,
+            ..labeled
+        }
+    );
+    assert_eq!(meta.slot_type.as_deref(), Some(HERO_ICON_SLOT));
+    assert!((meta.runner_up.unwrap() - 0.55).abs() < 1e-6);
+    let with_token = TrainingCropUploadMeta {
+        game_token: Some(super::tests_training::token()),
+        ..meta.clone()
+    };
+    let ok = super::tests_training::crop(with_token.clone(), png(171, 171, false));
+    assert_eq!(check_crop(UploadKind::HeroIcon, &ok), Ok(()));
+    let other_slot = TrainingCropUploadMeta {
+        slot_type: Some("hero_select".into()),
+        ..with_token
+    };
+    let refused = super::tests_training::crop(other_slot, png(171, 171, false));
+    assert_eq!(
+        check_crop(UploadKind::HeroIcon, &refused),
+        Err(CropRefusal::NoHero)
+    );
+}
+
 #[test]
 fn stat_digits_meta_names_the_column_and_the_hero_when_known() {
     for (col, name) in STAT_DIGIT_COLUMNS.iter().enumerate() {
