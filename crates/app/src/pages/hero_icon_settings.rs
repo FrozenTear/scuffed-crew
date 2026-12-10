@@ -519,7 +519,7 @@ pub fn TrainingCropSettings(member_id: String) -> Element {
                                         height: "64",
                                         loading: "lazy",
                                     }
-                                    span { "aria-hidden": "true", "{icon.hero}" }
+                                    span { "aria-hidden": "true", "{text::hero_caption(&icon.hero)}" }
                                 }
                             }
                         }
@@ -1034,5 +1034,23 @@ mod tests {
             "{choice}"
         );
         assert!(!CSS.contains("999px"));
+    }
+
+    #[test]
+    fn the_grid_captions_a_blank_hero_with_the_helper() {
+        let prod = include_str!("hero_icon_settings.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("prod");
+        let grid = prod
+            .split("ul { class: \"hero-icons__grid\",")
+            .nth(1)
+            .expect("grid");
+        assert!(
+            grid.contains("alt: \"{text::icon_alt(&icon.hero, &icon.uploaded_at)}\""),
+            "{grid}"
+        );
+        assert!(grid.contains("{text::hero_caption(&icon.hero)}"), "{grid}");
+        assert!(!grid.contains("\"{icon.hero}\""));
     }
 }
