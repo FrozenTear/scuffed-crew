@@ -238,6 +238,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             )))
             .into();
     }
+    if app.games_list_unreadable() {
+        return col.into();
+    }
     if app.heroes_page.mode == crate::heroes_banned::Mode::WhenBanned {
         return crate::heroes_banned_view::view(app, content_width);
     }

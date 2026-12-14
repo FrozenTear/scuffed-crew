@@ -85,7 +85,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     }
 
     // Capped so the controls stay near their labels. Two columns sit on
-    // the gutter; one column is centred in the space it leaves (Robert's
+    // the gutter; one column is centred in the space it leaves (FrozenTear's
     // call for narrow windows), so the gutter stays the least margin.
     let page = container(page.max_width(page_width(content_width))).width(Fill);
     if two_columns {
@@ -103,16 +103,32 @@ fn faded(c: Color, enabled: bool) -> Color {
     }
 }
 
+/// Label ink for [`primary_btn`]: dark on the fill, faded body text
+/// while the button cannot be pressed. The style's `text_color` uses the
+/// same pair; a text widget has to pass this or it paints full [`TEXT`].
+pub(crate) fn primary_ink(enabled: bool) -> Color {
+    if enabled {
+        theme::ON_ACCENT
+    } else {
+        faded(TEXT, false)
+    }
+}
+
 /// Filled accent button, dimmed while it cannot be pressed.
 pub(crate) fn primary_btn(enabled: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
+        // 0.90 keeps ON_ACCENT at 4.5:1 or better over SURFACE.
         let fill = match status {
-            button::Status::Hovered | button::Status::Pressed => Color { a: 0.85, ..ACCENT },
+            button::Status::Hovered | button::Status::Pressed => Color { a: 0.90, ..ACCENT },
             _ => ACCENT,
         };
         button::Style {
             background: Some(Background::Color(faded(fill, enabled))),
-            text_color: faded(TEXT, enabled),
+            text_color: if enabled {
+                theme::ON_ACCENT
+            } else {
+                faded(TEXT, false)
+            },
             border: Border {
                 color: faded(ACCENT, enabled),
                 width: 1.0,
@@ -260,7 +276,7 @@ fn advanced_values(app: &TrackerApp) -> AdvancedValues {
             .poll_interval(config.reader.is_new())
             .as_millis() as u64,
         cooldown_secs: config.auto_detect.cooldown_secs,
-        games: app.games.len(),
+        games: (!app.games_list_unreadable()).then_some(app.games.len()),
         store_bytes: app.page_state.opened.store_bytes,
         sync_host: config
             .sync
@@ -273,6 +289,7 @@ fn advanced_values(app: &TrackerApp) -> AdvancedValues {
             .then(|| config.debug_portal_frames_enabled()),
         extra_reader: app.settings.displayed_reader().file_flag(),
         report_pictures: config.share_report_pictures,
+        window: config.capture_mode.is_window(),
     }
 }
 
@@ -355,6 +372,26 @@ mod tests {
 
     fn app() -> (tempfile::TempDir, TrackerApp) {
         crate::fixtures::test_app()
+    }
+
+    #[test]
+    fn an_unreadable_game_list_is_named_in_the_stored_data_summary() {
+        let (_dir, mut app) = app();
+        app.snapshot_error = Some("could not parse live_snapshot.json".into());
+        app.games.clear();
+        app.page_state.opened.store_bytes = Some(38_240_000);
+        let values = advanced_values(&app);
+        assert_eq!(values.games, None);
+        assert_eq!(
+            AdvancedSection::StoredData.summary(&values),
+            "Can't read the game list, 38.2 MB. Compact, Delete"
+        );
+        app.page_state.opened.store_bytes = None;
+        let values = advanced_values(&app);
+        assert_eq!(
+            AdvancedSection::StoredData.summary(&values),
+            "Can't read the game list. Compact, Delete"
+        );
     }
 
     fn headless() -> iced::Renderer {
@@ -446,7 +483,7 @@ mod tests {
         assert!((page.bounds().width - crate::settings_model::PAGE_MAX).abs() < 0.5);
     }
 
-    /// Robert's call: on a narrow window (1024, so 976 inside the 24 px
+    /// FrozenTear's call: on a narrow window (1024, so 976 inside the 24 px
     /// gutters) the one column is centred, with equal space each side.
     /// Narrower than the cap it fills, so the gutter is the least margin.
     #[test]

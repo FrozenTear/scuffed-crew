@@ -94,6 +94,17 @@ impl PregameDump {
         self.queue.is_some()
     }
 
+    /// The queue title feed, for a newer pack ([`crate::daemon::pack_reload`]).
+    pub(crate) fn queue_feed_mut(&mut self) -> Option<&mut QueueTitleFeed> {
+        self.queue.as_mut()
+    }
+
+    /// A queue title feed made after start, once its pack is installed. The
+    /// saver keeps running as it was made ([`Self::with_readers`]).
+    pub(crate) fn set_queue_feed(&mut self, feed: QueueTitleFeed) {
+        self.queue = Some(feed);
+    }
+
     /// The pending next mode hint's text and source game (tests of other
     /// wiring that hands one over).
     #[cfg(test)]

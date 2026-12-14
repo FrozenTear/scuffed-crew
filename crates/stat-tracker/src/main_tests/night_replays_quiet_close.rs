@@ -600,6 +600,7 @@ async fn carried_board_is_not_stored_when_the_current_insert_fails() {
         split: false,
         recorded_map: Some("Busan".into()),
         replaced_text_fallback: false,
+        outcome_source: None,
     };
     write_staged_rows(
         &store,

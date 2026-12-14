@@ -71,7 +71,7 @@ fn the_row_fits_with_the_wider_rank_column() {
     let mut g = widest_rank_game();
     let lines = crate::games_rank::RankShown::from_game(&g).unwrap().lines();
     assert_eq!(lines, ["Grandmaster 5", "+100% this game"]);
-    let rank_need = natural_width(&renderer, crate::games_rank::cell(&g));
+    let rank_need = natural_width(&renderer, crate::games_rank::cell(&g, false));
     // The widest hero cell: every hero name, with the unsure sign.
     let (hero_need, hero) = scuffed_types::HERO_NAMES
         .iter()
@@ -123,4 +123,24 @@ fn the_row_fits_with_the_wider_rank_column() {
             shares.join(", ")
         );
     }
+}
+
+#[test]
+fn a_one_game_header_draws_no_form_strip() {
+    let renderer = crate::chrome::headless();
+    let head = crate::games_rows::SessionHead {
+        title: "Monday afternoon · Oct 19, 14:40".into(),
+        summary: "1 game · 1-0".into(),
+    };
+    let kids = |ticks: Vec<Tick>| {
+        lay_out(&renderer, session_header(head.clone(), ticks), 800.0)
+            .children()
+            .len()
+    };
+    assert_eq!(kids(vec![Tick::Up]), 3, "title, gap, summary");
+    assert_eq!(
+        kids(vec![Tick::Up, Tick::Down]),
+        4,
+        "the strip is the extra child"
+    );
 }

@@ -27,6 +27,9 @@ pub mod cli;
 pub mod clipboard;
 pub mod commands;
 pub mod companion_gate;
+pub mod companion_keys;
+#[cfg(test)]
+mod companion_wiring;
 #[cfg(test)]
 mod copy_rules;
 pub mod daemon;
@@ -49,11 +52,13 @@ mod games_panel;
 mod games_picker;
 mod games_queue;
 mod games_rank;
+mod games_rank_gap;
 mod games_retry;
 mod games_rows;
 mod games_sessions;
 mod games_state;
 mod games_table;
+mod health;
 mod hero_pack_hint;
 pub mod heroes;
 mod heroes_banned;
@@ -72,6 +77,9 @@ pub mod nav;
 pub mod nav_fit;
 pub mod notes;
 pub mod overlay;
+mod overlay_map_vote;
+mod overlay_marks;
+pub mod overlay_pages;
 #[cfg(feature = "companion")]
 pub mod overlay_shell;
 pub mod overview;
@@ -80,6 +88,7 @@ mod overview_heroes;
 mod overview_main;
 mod overview_page;
 mod overview_side;
+mod per_map;
 pub mod report;
 mod report_choices;
 pub mod restart_prompt;
@@ -103,6 +112,7 @@ pub mod settings_update;
 pub mod setup_guide;
 mod small_sample;
 pub mod snapshot;
+mod snapshot_notice;
 mod stat_tiles;
 mod status_pill;
 pub mod tab_bits;
@@ -122,6 +132,8 @@ mod what_leaves;
 pub mod widgets;
 mod winrate_bar;
 
+#[cfg(test)]
+mod tests_companion_autojump;
 #[cfg(test)]
 mod tests_dialog_scroll;
 #[cfg(test)]

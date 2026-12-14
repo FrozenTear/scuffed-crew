@@ -1,4 +1,5 @@
-webpki-roots 1.0.6 and 0.26.11 (the 0.26.11 crate is a semver shim of the same data).
+webpki-roots 1.0.12 and 0.26.11 (the 0.26.11 crate is a semver shim of the same data).
+The CDLA-Permissive-2.0 text in 1.0.12 matches the text shipped for 1.0.6.
 
 The crate README says the underlying data is used via the CCADB Data Usage
 Terms and that the data in the crate is a derived work of the CCADB data.

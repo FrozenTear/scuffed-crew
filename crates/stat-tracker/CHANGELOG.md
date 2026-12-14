@@ -17,23 +17,190 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
-- The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model is unchanged (#947).
+- The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model stays the pinned v1 file, with no retrain (#947).
+
+## 0.7.0-alpha.5
+
+0.7.0-alpha.5 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-09. The hero portrait packs published on 2026-12-09 include Hudson, so a full heroes portrait pack now has 55 portraits, Hudson included. The bans and picks reader is unchanged from 0.7.0-alpha.4.
+
+### Highlights
+
+- The published heroes portrait packs (heroes-v1, heroes-v2 and heroes-v2-1080, 20261209.1) ship hudson.png, and the tracker now counts 55 portraits for a full heroes portrait pack. In 0.7.0-alpha.4 it counted 54 and left Hudson out.
+- An older bans and picks icon pack without hudson.png still loads, so Read bans and picks stays on, just without Hudson recognition.
+
+A 0.7.0-alpha.4 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Hudson is no longer left out of the heroes portrait pack count: the list of portrait pack stems left out is empty, so a full heroes portrait pack has 55 portraits, the full roster. The local pack parity check for hero portrait packs expects 55 (#1212).
+- The doc for the bans and picks icon stems says hudson.png is optional in installed bans and picks packs until the published bans and picks pack is republished with it (#1214).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.5/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.5 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.0-alpha.4
+
+0.7.0-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. The bans and picks reader now recognizes Hudson once the updated hero icon pack is installed, and older icon packs without hudson.png keep working, just without Hudson recognition. Games saved as Hudson now upload, because the site was updated on 2026-12-08.
+
+### Highlights
+
+- Once the updated bans and picks icon pack with hudson.png is installed, a Hudson ban or pick is read as Hudson. In 0.7.0-alpha.3 it normally showed as Not read.
+- An older bans and picks icon pack without hudson.png still loads, so Read bans and picks stays on. Hudson is just not recognized from that pack.
+- Games saved as Hudson now upload to the site. The 0.7.0-alpha.3 notes said the site refuses them until the website's Hudson update. That update has been live since 2026-12-08. A game that was marked Upload rejected before the update can be sent with Retry all above the Games table or Retry upload on the game.
+
+A 0.7.0-alpha.3 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- The bans and picks reader now looks for a Hudson icon. When the installed bans and picks icon pack has hudson.png, Hudson is one of the heroes the reader matches, so a Hudson ban or pick is read as Hudson instead of normally showing as Not read. hudson.png is optional: an older published pack without it still loads, and Hudson is then not recognizable from that pack. A pack missing any other hero icon is still refused, and the reader stays off for it (#1212).
+- The site accepts games saved as Hudson since its Hudson update went live on 2026-12-08, so new Hudson games upload.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.4/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.4 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.0-alpha.3
+
+0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It knows Hudson, the new Damage hero for Overwatch Season 6: with New reader off, a hero name read as HUDSON is saved as Hudson, while with New reader on, the default, your hero comes from hero icons and the hero icon packs have no Hudson icon yet.
+
+### Highlights
+
+- In Games, Set hero now lists Hudson and Edit accepts him, so you can save a game as Hudson yourself. A game whose hero is still unknown stays on this PC until you set it.
+- With New reader on, a switch to Hudson during a game can leave that game on the hero you played before, because the tracker keeps the last hero it named. Check the hero in Games after a game on Hudson.
+- A Hudson ban or pick cannot be read yet and normally shows as Not read, even after a hero icon pack with Hudson ships. It also needs a later tracker build.
+- Until the website's Hudson update, due shortly after this release, the site refuses games saved as Hudson, so Games normally marks them Upload rejected. Once that update is live, Retry all above the Games table sends them, and so does Retry upload on the game.
+
+A 0.7.0-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Hudson, the new Damage hero for Overwatch Season 6, is on the tracker's hero list with his role, so Set hero and Edit in Games accept him. With New reader off, a hero name read as HUDSON is saved as Hudson. With New reader on, your hero comes from hero icons only and the hero icon packs have no Hudson icon yet, so a game on Hudson is normally saved with an unknown hero, or with the hero the tracker named earlier in that game. The bans and picks reader does not look for a Hudson icon yet, so a Hudson ban or pick normally shows as Not read. Hero icon packs without a Hudson icon still load, so Read bans and picks stays on with today's packs (#1191).
+- In What's new, the 0.7.0-alpha.2 summary no longer says the companion turns to the map vote by itself, its highlight says it does so only with New reader off, and the line on danger confirm buttons also cites #1021 (#1181).
+- With Save screens around each game on (Settings, Advanced, Troubleshooting, off by default), the tracker saves screens from around each game into one folder per game. If the tracker restarts during the map vote or the hero ban, it now keeps using that game's folder instead of starting a second one, as long as it is the same session and its last screen was no more than 5 minutes ago. The saved ban results screen is now a frame that shows all four bans when there is one, instead of an earlier frame with fewer bans (#1196, closes #1189).
+- The companion now opens Bans and picks by itself when the hero ban starts, and goes back to Tonight once the match starts. A game with no hero ban, such as Quick Play, or one where the tracker misses the hero ban screen, does not open Bans and picks by itself, and the page keys still switch pages. A new map vote takes Bans and picks back to Tonight, and map names that flicker during the vote no longer pull Map vote back up once you have moved on. After a game with a confirmed result, the next game's hero ban opens Bans and picks again (#1193, closes #1157, #1158 and #1149).
+- The companion has a Map vote page. During the map vote it shows one card per map: your win, loss and draw record and win rate there once you have 10 decided games on it, and up to three of your heroes on that map, each with a win rate once that hero has 5 decided games there. With New reader on, the default, the vote map names are not read yet, so the page shows only "Map names were not read for this vote." (#1208).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.3/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.3 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.0-alpha.2
+
+0.7.0-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-07. The companion now has pages you can step through with keys and shows W, L or D on each game of the night. The tracker now picks up new reader packs while it runs, between games, without a restart.
+
+### Highlights
+
+- The companion shows a row of four dots and the page name, and next, previous and safe-page keys (Super+Shift+N, Super+Shift+B and Super+Shift+G by default) change the page. Hold the stream page in Settings keeps it on Tonight.
+- With New reader off in Settings, the companion turns to Map vote by itself once the three vote maps are read, and goes back to Tonight when the hero ban or hero select starts. With New reader on, the default, it does not turn to Map vote by itself yet.
+- A running tracker checks for newer reader packs about once an hour and loads a new rank, queue title, hero or bans and picks pack between games. If a new pack does not load, the tracker keeps the one it has.
+
+A 0.7.0-alpha.1 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- While the tracker runs, it checks the website about once an hour for newer reader packs. A check does not start while a game is on. A new rank, queue title, hero or bans and picks pack is loaded between games, never in the middle of one, so you no longer need a restart to use it. If the new pack does not load, the tracker keeps using the pack it has and logs a warning (#1101, #1119).
+- Each square in the companion's Tonight strip now shows W, L or D, so a result no longer reads from its colour alone. After 13 games in a day the strip shows the newest 13 and a +N for the rest. A row of four dots and the page name now sits at the top of the companion. Settings can hold the companion on the stream page, and next, previous and safe-page keys (Super+Shift+N, Super+Shift+B and Super+Shift+G by default) change the page (#896, #897).
+- Text on danger confirm buttons is now dark enough to read, and the keyboard ring on the Stop and Restart confirm buttons is now light, so it shows. A purple button that cannot be pressed uses faded text. A closed dropdown uses the same grey edge as a text field. Games hides a one-mark form strip the same way Overview does, leaving out the game still being played. What leaves your PC says the tracker sends no rank when it can tell the game is not Competitive. A damaged game list in a problem report is scrubbed and no longer sits on the first line of the log (#1021, #1098).
+- Text on a purple button, a selected filter, or an "Update available" badge is now dark enough to read. A text field shows a purple edge while it is focused and a stronger grey edge when it is not; a field you cannot type in keeps the quiet edge. Selecting text in a field no longer paints it on a solid purple block. A one-game session no longer draws a single form mark, and a session that starts and ends on the same minute no longer says that minute twice or "0 min". On Maps, the Games, Win rate and Recent control wraps under the heading when the heading is too long for the row (#1021).
+- If the saved game list cannot be read, every page says so, Tracker health says "Can't read games", and the status at the top is no longer "Tracker ready". Restart the tracker; if this stays, use Report a problem. That report includes the read error. A first run with no list yet is unchanged (#983).
+- During the pre-game the screencast poll keeps reading if you switch to another window, so a map vote, hero ban or hero select that stays on screen can still be read. The pre-game flag also covers the loading screen, the roster, the ban results, and up to 3 minutes after the last of those while no scoreboard is stored. A frame is kept only when it is classed as an Overwatch pre-game screen. Anything else is dropped in memory: no picture, no text log, no outcome, no rank. A screenshot route, including Older screenshot, still pauses. A share of the Overwatch window follows the screencast rule, and a full-screen fallback in window mode is skipped like any other screenshot. On the screencast route, while another window is known to have focus, a grab that would fall back to a screenshot is skipped instead: a declined share, a stall, the start backoff, forced-stream GNOME, and a wayshot failure on niri or wlroots. No fallback screenshot is written to disk. Outside the pre-game the poll pauses as before. Tab still pauses. If the bans and picks stay incomplete, the game is still recorded and the usual warning shows. A kept pre-game screen can still be written as its own `rejected_<label>.png` when Save screens around each game is on (#1010).
+- The first Tab while a text field has the caret only leaves that field, on every screen. With a caret, the next Tab reaches the status button when nothing else wants it. An open game that is not being edited takes every Tab for its ring, Delete game then no ring and back, so the status button never takes that Tab and Enter follows the row. It does not start or restart the tracker, and it does not delete the game. Enter twice after leaving a correction keeps what you typed. Esc after that first Tab cancels the correction. With the edit form open and no caret, from opening Edit, Esc in a field, or a click outside the fields, the first Tab reaches the status button. Enter, Enter can then run Restart or Start, or open Troubleshooting, which leaves Games and drops the correction. On the unreadable status, one Enter after that Tab opens Settings and drops the correction the same way. A map or hero search that is open keeps Tab, so with no caret Enter still picks the highlighted name. Tab from the row ring a delete leaves drops that ring. Enter opens the row only while the ring is still there, and the next Tab reaches the status button. Two Tabs in the same moment, with nothing focused, land and then leave. Two Tabs while a field has the caret leave the field and then land. A mouse or touch press drops the status button's keyboard focus and the Settings bar's ring. Choosing a status menu item drops the status button's focus. While the status menu is on screen, its tooltip stays hidden so the first item stays visible (#939, #982).
+- Turning Start on login off no longer stops a tracker that is already running, and turning it on no longer starts one. The switch only changes whether the tracker starts the next time you log in. Start and Stop still start and stop it now, and Stop and Restart still ask first during a game (#942).
+- A win or loss is kept only when the tracker can name the screen it read it from (the result word, the rank screen, the end title or the scoreboard). When none did, the game is still saved, its result shows as unknown and it asks for a look, and it is not uploaded until a later read names it or you set Win or Loss. Games saved before this change keep their result (#1025).
+- A Competitive game with no rank read now says "Rank not read" in the Games Rank column, in place of "-". A game that is still being played keeps "-". The rank screen can be up for only a second or two, and the tracker keeps a rank only when two reads of that screen agree, so some games get none. The game is recorded as before. Games with no queue title, and modes that are not Competitive, keep "-" (#1087).
+- With Read my rank after Comp games on, the tracker now checks the screen about twice a second (every 0.5 seconds) for up to 12 seconds after the end-of-game accolade screen, instead of at its usual pace (1.5 seconds with the default reader), so a short rank update screen can be read twice and the game keeps its rank. Two reads still have to agree before a rank is kept, and a short dark patch inside one rank screen no longer ends it early. Setups that take a screenshot for every check (KDE direct, the screenshot portal) keep their old pace (#1095).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.2/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.2 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.0-alpha.1
+
+0.7.0-alpha.1 is a test build of the tracker and desktop app for Overwatch, and Settings can now capture the Overwatch window instead of a whole monitor. With Read my rank after Comp games on, Competitive games now show the queue they were played in. In the default top tabs layout, the Games and Heroes tabs show more of what the tracker reads, and leaving Settings with typed changes not saved asks you first.
+
+### Highlights
+
+- With Read my rank after Comp games on, the Games tab in the top tabs layout names each Competitive game's queue (5V5 ROLE QUEUE, 6V6 ROLE QUEUE, 5V5 OPEN QUEUE or 6V6 OPEN QUEUE), the same queue the upload sends.
+- In the top tabs layout, the Heroes tab has a When banned view: for each hero banned in your games, how often, your record and win rate in those games, and how many of those bans were your team's and the enemy's.
+- In the top tabs layout, the Games Rank column shows the rank read after a Comp game as text, with ±0% when it did not move, and a map name or chip that does not fit is shortened, with the full words in a tooltip.
+- In the default top tabs layout, the status at the top starts, restarts and stops the tracker, and it asks you before stopping or restarting during a match.
+
+A 0.6.1 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Settings can capture the Overwatch window instead of a whole monitor. In window mode, reading from the picked window does not pause when another window has focus. If capture falls back to a full-screen grab, that grab pauses while another window has focus, the same as a screen share (#791).
+- Settings no longer shows the tracker process id next to the tracker status, in the default top tabs layout or the classic sidebar. In the default top tabs layout it is under Troubleshooting, only while the tracker is running, and the line says it is only needed if someone helping you asks for it. The classic sidebar has no Troubleshooting section, so the id is no longer shown there. In the default top tabs layout, Share stat pictures and Report pictures stay visible but cannot be turned on, because this build does not read them yet. If one is already on, its switch still turns it off (#986).
+- In the default top tabs layout, on Overview and Seasons, the change over your last games names what it is compared with (all time or the season's name), Needs a look says "Nothing to check yet." until a game has finished, and the season dates note says the dates come from the website. The setup guide's Skip button now says Skip setup (#981).
+- In the default top tabs layout, Needs a look on Overview and Seasons counts each game once, under one reason, so the parts add up to the total and both tabs show the same number of games missing only a map (#985).
+- In the default top tabs layout, the Now badge in the Seasons table is easier to read (#984).
+- Release builds no longer train the Overwatch font reading model each time. They ship the same model as 0.6.1, checked against a stored checksum, and a release with any other copy is not published (#946).
+- An update that would install a tracker or desktop app which cannot load now stops before it replaces what you already have, tells you which library is missing, and reports failure. Uninstall, in the desktop app and from the terminal, also removes the temporary copy and any previous binaries an interrupted update left behind (#953).
 - The desktop app keeps your place on a page when a toast, the restart bar or a dialog shows up or goes away, instead of jumping back to the top, in both the default top tabs layout and the classic sidebar. In the classic sidebar the toast and the restart bar now float over the bottom of the page, as in the top tabs, instead of pushing the page down. The page keeps a fixed reserved space at the bottom, enough for a few-line toast and the restart bar, so the last control can scroll clear of them. A longer toast (a systemd or copy-command error) scrolls inside the toast, with a gutter so the scrollbar does not cover the text, and dismissing it does not move the page (#806).
-- While a dialog is open, the keyboard stays in it: it starts with the focus, Tab and Shift+Tab move only between its own fields, the page under it no longer takes typing or Enter, and Esc closes it (now What leaves your PC too) and puts you back in the field you were in, including when you opened the dialog with a click on a page button, not a field you had already left by clicking elsewhere on the page.
+- While a dialog is open, the keyboard stays in it: it starts with the focus, Tab and Shift+Tab move only between its own fields, the page under it no longer takes typing or Enter, and Esc closes it (now What leaves your PC too) and puts you back in the field you were in, including when you opened the dialog with a click on a page button, not a field you had already left by clicking elsewhere on the page (#806).
 - What leaves your PC, the first-run setup guide, Report a problem, Uninstall, and What's new no longer draw a scrollbar over the end of their lines. The text now stops a little short of the bar, as on the Settings page, including at the 720x480 minimum window, and a long path, link or message with no spaces wraps instead of running under the bar. What leaves your PC keeps its Close button in view and closes on Esc or a click outside the card (#879).
-- In the top tabs layout, the Heroes tab has a When banned view: for each hero banned in your games, how often it was banned, your record and win rate in those games, and how many of those bans were your team's and the enemy's. The classic sidebar layout does not have it yet (#779).
+- In the top tabs layout, the Heroes tab has a When banned view: for each hero banned in your games, how often it was banned, your record and win rate in those games, and how many of those bans were your team's and the enemy's. The classic sidebar does not have it yet. Ban votes are not counted. The win rate needs 10 decided games for that hero (#779).
 - In the default top tabs layout, the tracker status at the top of the desktop app is now a button. Click it, or press Tab and then Space or Enter, to start, restart or stop the tracker. While it works it says Starting..., Restarting... or Stopping... In the classic sidebar the top status is not a button (#775).
-- Stopping or restarting the tracker during a match asks first, because the current game won't be recorded. Keep tracking is the default (#775).
+- In the default top tabs layout, Stop and Restart ask first during a match, because the current game won't be recorded. Keep tracking is the marked choice, and you can answer with the keyboard. In the classic sidebar the same question, opened from Tracker service, takes no keys, so Enter, Space, Esc and Tab do nothing there. In the classic sidebar, a Save that changes the screen or the capture method restarts the tracker at once, even during a match, without that question (#775).
 - In the default top tabs layout, if the tracker could not start, the status says Couldn't start until you try again. Its menu shows why, links to Troubleshooting and offers Retry. In the classic sidebar there is no Couldn't start menu (#775).
 - In the default top tabs layout, Settings, Tracker service now points to the status at the top for Start, Restart and Stop. In the classic sidebar, Tracker service keeps its own buttons (#775).
-- In the default top tabs layout, a bar at the bottom of Settings shows while typed settings (Check every, Wait after detection, the website URL and token, the Companion shortcut) are not saved yet, or while saved changes wait for a tracker restart. It counts them, offers Discard and Save, and Save and restart (or Save and start, Restart tracker, Start tracker) when the tracker needs it. Switches still apply at once and never count as unsaved. A save the app refuses keeps your text and shows why on the bar, and the tracker is not restarted. The bar never restarts the tracker on its own (#776).
-- Leaving Settings with typed settings not saved (another tab, Run setup again, Uninstall, the app's own restart after an update, Quit, or closing the window without a tray) asks first: Discard and leave, Save, or Cancel, the default. Stop on the status at the top asks "Save changes first?". Start and Restart save them first (#776).
-- The status strip at the top of Settings is gone; the status at the top of the window has the tracker's state and its Start, Restart and Stop. After restart tags now show only on rows and folds with a change that waits for a restart (#776).
-- With Read my rank after Comp games on, a Competitive game upload now also says which queue the game was played in: role or open queue, 5v5 or 6v6, or unknown when the tracker could not tell. It comes from the queue title read before the game and the number of players per team on your scoreboard, never a picture. A game whose queue title names Quick Play, Unranked, Arcade, Stadium or Custom sends no rank at all (#654).
-- A game's report kit (the blanked scoreboard and reads a game report is built from) no longer goes missing without a trace. If the tracker cannot save the scoreboard, the reads, the player names or the rank screen pictures of a kit, the log now has a warning with the game's id, where it had only a debug line that the default log level drops. A scoreboard with a team size other than 5 or 6 still saves its reads, with no picture, and logs the size, instead of saving nothing and logging nothing. When a kit is deleted, because you deleted the game or sent it as a game report, the tracker now notes which game and why in the log and in `debug/removed_kits.jsonl` in its data folder (#811).
-- Pressing Tab on the rank screen or another end screen after a game no longer leaves a stray report kit with only rank screen pictures and no game behind it. Rank screen pictures are saved only for a game that has a stored scoreboard, or one the tracker saw start that is still waiting for its first scoreboard. Such a Tab also keeps the game open, where before it closed the game and opened an empty one, but only within 120 s of the game's last scoreboard, when the tracker read the map from the top bar or the accolade screen and read the result itself, and the game was not restored with its result after a restart and holds no held or rejoin board. In any other case (more than 120 s, a map read only from text or no map, a result you set) the Tab still opens an empty game, as before, and that game gets no report kit. A game kept open keeps its stored result; if the screen shows the other result, the log says so with the game's id and both results (#810).
-- With Read my rank after Comp games on, the tracker now keeps each rank with the queue it was played in on your PC, so a 6v6 Role Queue rank is never filed with your 5v5 Role Queue or Open Queue rank, and a game whose queue it could not tell stays apart as unknown. The queue is worked out from what is already stored, so nothing changes on disk and your rank history from 0.6 is kept as it was. A rank screen's next-mode word for 6v6 Role Queue now only confirms a following game that reads as 6v6 Role Queue, in either word order. Nothing new is sent (#654).
-- With Read my rank after Comp games on, the Games tab names each Competitive game's queue on its map line, in the list and on the open game, and in the Rank tooltip: 5V5 ROLE QUEUE, 6V6 ROLE QUEUE, 5V5 OPEN QUEUE or 6V6 OPEN QUEUE, the same queue the upload sends. When the upload could not tell the queue, it says Open queue, size unknown or Role queue, size unknown when the queue title named one but no team size could be used, 6V6 queue unknown (5V5 queue unknown) when there was no title but the scoreboard showed the team size, and Queue unknown otherwise. Games that are not Competitive, and every game with the reader off, show no queue. The open game's queue warning no longer shows when the queue is known anyway. The classic sidebar layout does not show the queue (#654).
+- In the default top tabs layout, a bar at the bottom of Settings shows while typed settings (Check every, Wait after detection, the website URL and token, the overlay Shortcut) are not saved yet, or while saved changes wait for a tracker restart. It counts them (the two timings count as one, and so do the URL and token) and offers Discard with Save, with Save and restart when the running tracker needs a restart, or with Save and Save and start when the tracker is stopped. With nothing typed it offers Restart tracker or Start tracker while saved changes wait. Switches still apply at once and never count as unsaved. A save the app refuses keeps your text and shows why on the bar, and the tracker is not restarted. The bar never restarts the tracker on its own (#776).
+- In the default top tabs layout, leaving Settings with typed settings not saved (another tab, Run setup again, Uninstall, the app's own restart after an update, Quit, or closing the window without a tray) asks first: Discard and leave, Save (Save and restart when the tracker needs it), or Cancel, the default. Save and restart applies when you leave for a tab, Run setup again or Uninstall and the running tracker needs a restart. Stop on the status at the top asks "Save changes first?". Start and Restart save them first. In the classic sidebar those leaves do not ask, so changes not saved, switches included, are lost when the app quits, closes with no tray, or restarts itself. Moving to another tab keeps them. A newer copy of the app, or any copy started after this one's installed file was replaced, quits it without that question, so unsaved typed text is lost (#928). Any other copy only brings this window forward (#776).
+- In the default top tabs layout, the status strip at the top of Settings is gone; the status at the top of the window has the tracker's state and its Start, Restart and Stop. After restart tags now show only on rows and folds with a change that waits for a restart (#776).
+- With Read my rank after Comp games on, a Competitive game upload now also says which queue the game was played in: role or open queue, 5v5 or 6v6, or unknown when the tracker could not tell. It comes from the queue title read before the game, the number of players per team on your scoreboard, or, with no title, the role icon on the rank screen of a 6v6 game, and the upload carries no picture. The tracker sends no rank when it can tell the game is not Competitive. A title it reads as only Role Queue or Open Queue is still treated as Competitive (#654).
+- With Read my rank after Comp games on, the tracker now keeps each rank with the queue it was played in on your PC, so a 6v6 Role Queue rank is never filed with your 5v5 Role Queue or Open Queue rank, and a game whose queue it could not tell stays apart as unknown. The queue is worked out from what is already stored, so nothing changes on disk and your rank history from 0.6 is kept as it was. Nothing new is sent (#654).
+- With Read my rank after Comp games on, the Games tab in the top tabs layout shows that queue on the map line, in the list and on the open game, and in the Rank tooltip. When the upload could not tell the queue, it says Open queue, size unknown or Role queue, size unknown when the queue title named one but no team size could be used, 6V6 queue unknown or 5V5 queue unknown when there was no title but the scoreboard showed the team size, and Queue unknown otherwise. Games that are not Competitive, and every game with the reader off, show no queue. The open game's queue warning no longer shows when the queue is known anyway. The rank screen is read at 2560x1440 only. The queue title is read at other 16:9 sizes too, so a 1080p game can show a queue and still have no rank. The classic sidebar layout does not show the queue (#654).
+- In the default top tabs layout, with Read my rank after Comp games on, the Games Rank column shows the rank the tracker read after a Competitive game: the tier and division on the first line, and the progress and the change for that game on the second. A change of zero is shown as ±0%, with a sign, the same as a gain or a loss. A game with no rank read still shows a dash, and Crew still shows a dash because Crew is not recorded yet. The column does not sort. The map name, or a mode or queue chip, that does not fit the Map cell is shortened to at least two letters and an ellipsis, and a chip is left out whole only when not even a two-letter name leaves room for it. Then the cell tooltip names the full map and mode, and the queue only when its chip was cut. Neither the name nor a chip is left as a bare ellipsis. The classic sidebar does not use this Rank column or this Map shortening (#890).
+- A game's report kit (the blanked scoreboard and reads a game report is built from) now leaves a trace when it cannot be saved or is deleted. If the tracker cannot save the scoreboard, the reads, the player names or the rank screen pictures of a kit, the log now has a warning with the game's id, where it had only a debug line that the default log level drops. A scoreboard with a team size other than 5 or 6 still saves its reads, with no picture, and logs the size, instead of saving nothing and logging nothing. When a kit is deleted, because you deleted the game or sent it as a game report, the app's log or the tracker's log notes which game and why, whichever one deleted it, and `debug/removed_kits.jsonl` in the data folder records it either way. A kit removed because it is too old, too big, or past the count limit still goes with no note (#811).
+- More than 75 seconds after the result, and no more than 120 seconds after the game's last scoreboard, pressing Tab on the rank screen or another end screen keeps the finished game open when that screen shows a result, the tracker read the map from the top bar or the accolade screen, and the tracker read the result itself. Within 75 seconds a Tab still joins the finished game, as before. In any other case the Tab still opens an empty game, as before, which takes any result the screen shows, and that empty game gets no report kit. Rank screen pictures are saved only for a game that already has a stored scoreboard, or one the tracker saw start and is still waiting for its first scoreboard. A game kept open keeps the result already stored. If the screen shows the other result, the log names the game and both results (#810).
+- The desktop app no longer logs "game process detected: captures active" or "game process not found: captures paused until it starts" about once a second. It notes each only when the game starts or stops, at debug, so a normal log stays quiet. The tracker still logs both at info on that change (#1039).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0-alpha.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0-alpha.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.6.1
+
+0.6.1 brings bans to 1920x1080. With Read bans and picks on, the tracker now reads the bans and your ban votes in 1080p games too, so a 1080p game no longer ends up with no bans at all.
+
+### Highlights
+
+- Picks (the hero select) are still read at 2560x1440 only. A 1080p game gets its bans and ban votes but no picks, and Tracker health says why.
+- Like at 2560x1440, only the values are sent with your game uploads, never a picture.
+- A 1080p game recorded on 0.6.0 or older is not read again and keeps its empty bans. Your next 1080p game is the first to get them.
+
+With Read bans and picks on, the bans and your ban votes are now read at 1920x1080 too, not only at 2560x1440. Before, a 1080p game got no bans at all. The tracker scales the ban screens up to 2560x1440 and reads them the same way. Picks (the hero select) are still read at 2560x1440 only, so a 1080p game stores its bans and votes with empty picks, and Tracker health says why. Like at 2560x1440, only the values are sent with the game, never a picture. Measured on 90 frames from 1080p videos, not yet on live 1080p captures (#931).
+
+Also new against the 0.6.0 tag: the app menu entry, the service description and `scuffed-stat-tracker --help` say Overwatch instead of OW2 or Overwatch 2 (#884).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.6.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.6.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
 
 ## 0.6.0
 

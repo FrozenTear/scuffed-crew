@@ -6,6 +6,7 @@ mod finished_board;
 mod grab;
 mod plan;
 mod request;
+mod retry_rank;
 mod stat_reads;
 mod vision;
 
@@ -15,5 +16,6 @@ pub(crate) use finished_board::*;
 pub(crate) use grab::*;
 pub(crate) use plan::*;
 pub(crate) use request::*;
+pub(crate) use retry_rank::*;
 pub(crate) use stat_reads::*;
 pub(crate) use vision::*;

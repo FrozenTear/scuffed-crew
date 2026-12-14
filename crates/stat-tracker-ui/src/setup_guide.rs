@@ -180,7 +180,7 @@ pub fn user_facing_copy() -> &'static [&'static str] {
         "Check token",
         "Download reader pack",
         "Open setup guide",
-        "Skip",
+        "Skip setup",
         "Continue",
         "Finish",
         "Back",
@@ -1549,7 +1549,7 @@ pub fn view(guide: &GuideUi) -> Element<'_, Message> {
         ));
     }
     footer = footer.push(guide_button(
-        "Skip",
+        "Skip setup",
         false,
         Some(Message::Setup(SetupMessage::Skip)),
     ));
@@ -1827,7 +1827,7 @@ fn guide_button(
     primary: bool,
     msg: Option<Message>,
 ) -> Element<'static, Message> {
-    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT);
+    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD);
     if primary {
         let mut btn = button(label)
             .padding(Padding::from([8, 16]))

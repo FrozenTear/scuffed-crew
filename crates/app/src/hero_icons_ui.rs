@@ -140,9 +140,26 @@ pub fn failure_text(what: &str, err: &ClientError) -> String {
     crate::client_error::join_lead(&lead, &why)
 }
 
+/// Caption under one thumbnail. A hero that is empty or only whitespace
+/// (an unlabeled career panel crop) reads "Unlabeled". Any other value is
+/// shown as the server sent it.
+pub fn hero_caption(hero: &str) -> &str {
+    if hero.trim().is_empty() {
+        "Unlabeled"
+    } else {
+        hero
+    }
+}
+
 /// Alt text for one thumbnail: the hero and the day it was sent.
+/// A blank hero reads "Unlabeled hero icon" in place of the hero name.
 pub fn icon_alt(hero: &str, uploaded_at: &DateTime<Utc>) -> String {
-    format!("{hero} icon, sent {}", uploaded_at.format("%Y-%m-%d"))
+    let sent = uploaded_at.format("%Y-%m-%d");
+    if hero.trim().is_empty() {
+        format!("Unlabeled hero icon, sent {sent}")
+    } else {
+        format!("{hero} icon, sent {sent}")
+    }
 }
 
 // Member screen ids.
@@ -328,6 +345,28 @@ mod tests {
     fn alt_text_names_the_hero_and_the_day() {
         let at = Utc.with_ymd_and_hms(2026, 11, 2, 18, 4, 5).unwrap();
         assert_eq!(icon_alt("Ana", &at), "Ana icon, sent 2026-11-02");
+    }
+
+    #[test]
+    fn empty_or_whitespace_hero_caption_reads_unlabeled() {
+        assert_eq!(hero_caption(""), "Unlabeled");
+        assert_eq!(hero_caption("   "), "Unlabeled");
+        assert_eq!(hero_caption("\n\t"), "Unlabeled");
+        assert_eq!(hero_caption("Ana"), "Ana");
+        assert_eq!(hero_caption("Lúcio"), "Lúcio");
+        assert_eq!(hero_caption("Soldier: 76"), "Soldier: 76");
+    }
+
+    #[test]
+    fn empty_hero_alt_reads_unlabeled_hero_icon() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 2, 18, 4, 5).unwrap();
+        assert_eq!(icon_alt("", &at), "Unlabeled hero icon, sent 2026-11-02");
+        assert_eq!(
+            icon_alt(" \t\n", &at),
+            "Unlabeled hero icon, sent 2026-11-02"
+        );
+        assert_eq!(icon_alt("Ana", &at), "Ana icon, sent 2026-11-02");
+        assert_eq!(icon_alt("Lúcio", &at), "Lúcio icon, sent 2026-11-02");
     }
 
     #[test]

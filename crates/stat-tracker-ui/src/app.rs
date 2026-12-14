@@ -206,6 +206,7 @@ pub enum Message {
     WindowCloseRequested(window::Id),
     Tray(TrayAction),
     ToggleOverlay,
+    CompanionPage(crate::companion_keys::PageCmd),
     OpenAbout,
     DismissNotes,
     DismissToast,
@@ -407,6 +408,11 @@ pub struct TrackerApp {
     pub ocr_switch: settings::OcrSwitchView,
     pub vacuum_busy: bool,
     pub(crate) snapshot_mtime: Option<SystemTime>,
+    /// Parse error for `live_snapshot.json` when the file is present.
+    /// `None` when it is missing or valid.
+    pub(crate) snapshot_error: Option<String>,
+    /// The game-list error already logged, so a repeat poll stays quiet.
+    snapshot_warn_logged: Option<String>,
     seasons_url: Option<String>,
     last_seasons_attempt: Option<DateTime<Utc>>,
     /// Last update check started (GUI-7). `None` in fixture mode.
@@ -421,10 +427,13 @@ pub struct TrackerApp {
     pub(crate) overlay_child: Option<CompanionChild>,
     overlay_spawn_blocked: bool,
     pub game_running: bool,
+    process_check: overlay::ProcessCheck,
     /// Open session shown as the Games in-progress card. `None` once it closes.
     pub live_game_session: Option<String>,
     pub overlay_hotkey: OverlayHotkey,
     companion_toggle_mtime: Option<SystemTime>,
+    pub page_keys: crate::companion_keys::PageKeys,
+    pub(crate) page_triggers: crate::companion_keys::TriggerMtimes,
     pub setup: crate::setup_guide::GuideUi,
     /// This process's path at launch, for [`TrackerApp::restart_target`].
     own_exe: PathBuf,
@@ -443,15 +452,8 @@ pub struct TrackerApp {
 
 impl TrackerApp {
     pub fn new(cli: Cli) -> (Self, Task<Message>) {
-        let snap = if let Some(kind) = cli.fixture {
-            snapshot::install_fixture(&cli.data_dir, kind).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "fixture install failed");
-                snapshot::load_snapshot(&cli.data_dir)
-            })
-        } else {
-            snapshot::load_snapshot(&cli.data_dir)
-        };
-        let games = games_from_snapshot(&snap);
+        let (snapshot_mtime, loaded) = snapshot::open_games(&cli.data_dir, cli.fixture);
+        let games = games_from_snapshot(&loaded.snapshot);
         let mut seasons = seasons::load_cache(&cli.data_dir);
         if seasons.seasons.is_empty()
             && let Some(json) = cli.fixture.and_then(crate::fixtures::seasons_json)
@@ -477,7 +479,6 @@ impl TrackerApp {
                 (Task::none(), None)
             };
 
-        let snapshot_mtime = snapshot::snapshot_mtime(&cli.data_dir);
         let live_status = crate::tracker_status::classic_live_status(&games);
         let config_existed = Config::config_path()
             .map(|path| path.exists())
@@ -496,8 +497,10 @@ impl TrackerApp {
                 .sync
                 .as_ref()
                 .map(|s| (s.server_url.as_str(), s.token.as_str())),
+            loaded.unreadable.is_some(),
         );
         let overlay_hotkey = seasons::load_overlay_hotkey(&cli.data_dir);
+        let page_keys = crate::companion_keys::load_page_keys(&cli.data_dir);
         let installed_version = update::current_version();
         let mut notes_seen = NotesSeen::default();
         let notes_dialog = match notes_dialog_for(&cli.data_dir, installed_version.as_deref(), None)
@@ -518,8 +521,9 @@ impl TrackerApp {
         let daemon = daemon::initial_view(&cli.data_dir);
         let live = cli.fixture.is_none();
         let (window_id, open) = window::open(window_settings());
+        let mut process_check = overlay::ProcessCheck::new(&saved_config.game_process_names);
         let process_running =
-            cli.fixture.is_some() || overlay::process_is_running(&saved_config.game_process_names);
+            cli.fixture.is_some() || process_check.is_running(&saved_config.game_process_names);
         let session_key = overlay::resolve_live_session_key(
             &cli.data_dir,
             cli.fixture.is_some(),
@@ -643,6 +647,8 @@ impl TrackerApp {
             ocr_switch: settings::OcrSwitchView::default(),
             vacuum_busy: false,
             snapshot_mtime,
+            snapshot_error: loaded.unreadable.clone(),
+            snapshot_warn_logged: None,
             seasons_url,
             last_seasons_attempt,
             last_update_check: None,
@@ -650,16 +656,17 @@ impl TrackerApp {
             update_gate: &update::LIVE_GATE,
             window_id: Some(window_id),
             tick_count: 0,
-            // Unit tests build several apps on parallel threads, and GTK's
-            // tray is not thread-safe (SIGSEGV). Tests never need it.
             tray: if cfg!(test) { None } else { tray::try_create() },
             overlay_hold,
             overlay_child: None,
             overlay_spawn_blocked: false,
             game_running,
+            process_check,
             live_game_session,
             overlay_hotkey,
             companion_toggle_mtime: None,
+            page_keys,
+            page_triggers: crate::companion_keys::TriggerMtimes::default(),
             setup,
             own_exe,
             restart_watch,
@@ -673,6 +680,7 @@ impl TrackerApp {
             page_state,
             games_tab: Default::default(),
         };
+        snapshot::log_unreadable_once(&mut app.snapshot_warn_logged, app.snapshot_error.as_deref());
         app.refresh_token_rejected();
         app.refresh_kit_sessions();
 
@@ -697,12 +705,10 @@ impl TrackerApp {
         let mut tasks = vec![fetch, open.map(Message::WindowOpened)];
         if live {
             tasks.push(check_reader_packs(app.data_dir.clone(), false));
-            stat_tracker::capture::set_prefs(stat_tracker::capture::CapturePrefs {
-                data_dir: app.data_dir.clone(),
-                route: app.saved_config.capture_route,
-                debug_frames: app.saved_config.debug_portal_frames_enabled(),
-                max_fps: app.saved_config.screencast_max_fps(),
-            });
+            stat_tracker::capture::set_prefs(stat_tracker::capture::CapturePrefs::from_config(
+                app.data_dir.clone(),
+                &app.saved_config,
+            ));
             tasks.push(Task::perform(
                 daemon::refresh_service_cache(),
                 Message::ServiceInstallRefreshed,
@@ -736,7 +742,6 @@ impl TrackerApp {
         (app, Task::batch(tasks))
     }
 
-    /// What the update plan knows about the package that owns this binary.
     pub fn package_probe(&self) -> update::PackageProbe<'_> {
         if self.package_probed {
             update::PackageProbe::Done(self.package_owner.as_ref())
@@ -755,12 +760,7 @@ impl TrackerApp {
             window::close_events().map(Message::WindowClosed),
             window::close_requests().map(Message::WindowCloseRequested),
         ];
-        if self.overlay_hotkey.enabled
-            && self.companion_enabled()
-            && let Ok(bind) = hotkey::parse_bind(&self.overlay_hotkey.bind)
-        {
-            subs.push(hotkey::subscription(bind));
-        }
+        subs.extend(crate::companion_keys::hotkey_subscriptions(self));
         // The dialog layers take Esc themselves ([`crate::dialog_focus`]),
         // but for the guide's keys; no page key listener while one is open.
         let top = crate::chrome::top_dialog(self);
@@ -773,11 +773,6 @@ impl TrackerApp {
                 subs.push(iced::event::listen_with(
                     crate::settings_update::chip_escape,
                 ));
-            } else if !pill_owns
-                && self.screen == Screen::Games
-                && crate::games_panel::listens(self)
-            {
-                subs.push(iced::event::listen_with(crate::games_panel::close_keys));
             }
         }
         crate::nav::with_clear_on_pointer(self, subs)
@@ -796,10 +791,12 @@ impl TrackerApp {
         self.companion_enabled() && overlay::overlay_visible(&self.overlay_hold, self.game_running)
     }
 
-    fn apply_overlay_policy(&mut self) {
+    fn apply_overlay_policy(&mut self) -> Option<String> {
         let now = Utc::now();
         let process_running = self.fixture.is_some()
-            || overlay::process_is_running(&self.saved_config.game_process_names);
+            || self
+                .process_check
+                .is_running(&self.saved_config.game_process_names);
         let key = overlay::resolve_live_session_key(
             &self.data_dir,
             self.fixture.is_some(),
@@ -824,6 +821,7 @@ impl TrackerApp {
             }
         }
         self.game_running = key.is_some();
+        key
     }
 
     pub fn games_filter(&self) -> GameFilter {
@@ -1667,6 +1665,7 @@ impl TrackerApp {
             Message::WindowCloseRequested(id) => window::close(id),
             Message::Tray(action) => self.apply_tray(action),
             Message::ToggleOverlay => self.toggle_overlay(),
+            Message::CompanionPage(cmd) => self.apply_companion_page(cmd),
             Message::Setup(message) => self.on_setup(message),
             Message::Report(message) => self.on_report(message),
         }
@@ -2348,17 +2347,25 @@ impl TrackerApp {
         }
     }
 
+    /// Re-read the game list. A parse error is logged once until a later
+    /// read succeeds.
+    fn reload_games(&mut self) {
+        let loaded = snapshot::load_with_status(&self.data_dir);
+        snapshot::log_unreadable_once(&mut self.snapshot_warn_logged, loaded.unreadable.as_deref());
+        self.snapshot_error = loaded.unreadable;
+        self.games = self.games_tab.games_from(&loaded.snapshot);
+        self.refresh_kit_sessions();
+        self.live_status = crate::tracker_status::classic_live_status(&self.games);
+        self.refresh_health();
+    }
+
     fn tick_rest(&mut self) -> Task<Message> {
         self.expire_refused_toast();
         if self.fixture.is_none() {
             let mtime = snapshot::snapshot_mtime(&self.data_dir);
             if mtime != self.snapshot_mtime {
                 self.snapshot_mtime = mtime;
-                let snap = snapshot::load_snapshot(&self.data_dir);
-                self.games = self.games_tab.games_from(&snap);
-                self.refresh_kit_sessions();
-                self.live_status = crate::tracker_status::classic_live_status(&self.games);
-                self.refresh_health();
+                self.reload_games();
                 self.clock = Utc::now();
             }
             self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
@@ -2409,6 +2416,7 @@ impl TrackerApp {
         if hotkey::consume_toggle(&self.data_dir, &mut self.companion_toggle_mtime) {
             return self.toggle_overlay();
         }
+        self.tick_companion_pages();
 
         self.apply_overlay_policy();
         let want_overlay = self.overlay_showing();
@@ -2528,20 +2536,13 @@ impl TrackerApp {
             self.replace_toast(crate::companion_gate::OFF_TOAST);
             return Task::none();
         }
-        self.apply_overlay_policy();
-        let key = overlay::live_session_key(
-            &self.data_dir,
-            &self.saved_config.game_process_names,
-            self.fixture.is_some(),
-            self.saved_config.session_window_secs,
-        );
+        let key = self.apply_overlay_policy();
         self.overlay_hold = overlay::toggle_hold(self.overlay_hold.clone(), key.as_deref());
         if let Err(e) =
             seasons::save_overlay_hidden_key(&self.data_dir, self.overlay_hold.persisted_key())
         {
             tracing::warn!(error = %e, "failed to persist overlay hold");
         }
-        self.game_running = key.is_some();
         let want_overlay = self.overlay_showing();
         if let Some(err) = overlay::reconcile_companion(
             &mut self.overlay_child,
@@ -2625,8 +2626,19 @@ impl TrackerApp {
         hero_pack_hint(self.sync_on(), self.ocr_switch.packs.as_ref())
     }
 
+    /// `live_snapshot.json` is present and could not be parsed.
+    pub(crate) fn games_list_unreadable(&self) -> bool {
+        self.snapshot_error.is_some()
+    }
+
     pub(crate) fn health_now(&self) -> String {
-        let base = health_with_ocr_notice(
+        [
+            self.ocr_switch.health_notice.as_deref(),
+            self.ocr_switch.share_notice.as_deref(),
+            self.ocr_switch.capture_notice.as_deref(),
+        ]
+        .into_iter()
+        .fold(
             health_status_for(
                 &self.data_dir,
                 &self.games,
@@ -2634,18 +2646,14 @@ impl TrackerApp {
                     .sync
                     .as_ref()
                     .map(|s| (s.server_url.as_str(), s.token.as_str())),
+                self.games_list_unreadable(),
             ),
-            self.ocr_switch.health_notice.as_deref(),
-        );
-        health_with_ocr_notice(base, self.ocr_switch.share_notice.as_deref())
+            health_with_ocr_notice,
+        )
     }
 
-    /// A click on "Use classic OCR (Tesseract)". Turning it on is at once.
-    /// Turning it off first looks at the reader packs in the tracker's data
-    /// dir, off the UI thread: the box changes when that look comes back
-    /// ([`Message::ReaderPacksChecked`]). With a pack missing, or a tracker
-    /// version that cannot yet, the box stays ticked and the reason is shown
-    /// next to it.
+    /// A click on "Use classic OCR (Tesseract)". On is immediate. Off checks
+    /// packs off the UI thread and stays ticked when a pack is missing.
     pub(crate) fn toggle_classic_ocr(&mut self, want_classic: bool) -> Task<Message> {
         if self.fixture.is_some() {
             // Demo mode saves nothing and has no packs to look at.
@@ -2680,26 +2688,11 @@ pub fn sync_on_for(config: &Config) -> bool {
 
 pub use crate::hero_pack_hint::hero_pack_hint;
 
-const HEALTH_READY: &str = "Ready";
-const HEALTH_WAITING: &str = "Waiting for a capture";
+#[cfg(test)]
+pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};
+pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
 
-/// Tracker health with a notice: the tracker's own (`settings::daemon_health_notice`)
-/// or a declined screen share. It takes the place of the two idle lines;
-/// after a sync problem or an earlier notice it starts a new line, as the
-/// keyboard notice ends with a shell command.
-fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    match notice {
-        None => base,
-        Some(notice) if base == HEALTH_READY || base == HEALTH_WAITING => notice.to_string(),
-        Some(notice) => format!("{base}\n{notice}"),
-    }
-}
-
-/// A pid that is already gone, or that is not the tracker, is not a running
-/// tracker. Killing it was refused on purpose. Uninstall can continue.
-/// `disable --now` inside [`crate::uninstall::apply`] stops a unit systemd
-/// restarted after the old pid exited. `apply` then refuses to delete files
-/// if a tracker process is still alive.
+/// A dead pid is not a running tracker. Uninstall can continue.
 async fn uninstall_from_app(
     req: crate::uninstall::UninstallRequest,
 ) -> Result<crate::uninstall::UninstallReport, String> {
@@ -2823,31 +2816,6 @@ fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
     }
     tracing::warn!(error = %error, "failed to remember installed version");
     seen.write_error_logged = true;
-}
-
-fn health_status_for(
-    data_dir: &std::path::Path,
-    games: &[Game],
-    sync: Option<(&str, &str)>,
-) -> String {
-    if let Some((url, token)) = sync {
-        let url = url.trim();
-        if !url.is_empty()
-            && let Err(e) = stat_tracker::config::validate_sync_server_url(url)
-        {
-            return format!("Sync paused: {}", e.message());
-        }
-        if !url.is_empty()
-            && let Some(status) = stat_tracker::sync::auth_pause_status(data_dir, url, token)
-        {
-            return status.to_string();
-        }
-    }
-    if data_dir.join("live_snapshot.json").exists() || !games.is_empty() {
-        HEALTH_READY.into()
-    } else {
-        HEALTH_WAITING.into()
-    }
 }
 
 #[cfg(test)]

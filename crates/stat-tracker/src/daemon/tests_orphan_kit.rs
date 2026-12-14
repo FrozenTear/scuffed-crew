@@ -110,6 +110,10 @@ async fn rejected_tab(
     let (fresh, probe) = (req.session_id.clone(), req.finished_game_probe.is_some());
     let mut report = rejected_report(&fresh);
     report.outcome = on_frame;
+    // A result on a rejected frame carries that frame's read, as in `grab.rs`.
+    report.outcome_source = on_frame
+        .is_decided()
+        .then(|| stat_tracker::model::OUTCOME_SOURCE_RANK_SCREEN.to_string());
     let result = Ok(report);
     let landed = press + Duration::from_millis(420);
     let sid = settle_tab_probe(st, store, data_dir, fresh.clone(), &result, landed, || {
@@ -268,6 +272,8 @@ fn probe_tab_with_change_while_capturing(
             between(&mut st);
             let mut report = rejected_report(&fresh);
             report.outcome = detect::MatchOutcome::Defeat;
+            report.outcome_source =
+                Some(stat_tracker::model::OUTCOME_SOURCE_RANK_SCREEN.to_string());
             let result = Ok(report);
             let landed = press + Duration::from_millis(420);
             let sid = settle_tab_probe(

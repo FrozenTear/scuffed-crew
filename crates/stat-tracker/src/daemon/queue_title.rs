@@ -169,7 +169,9 @@ pub(crate) struct QueueTitleFeed {
 impl QueueTitleFeed {
     /// The live feed: `None`, nothing read, unless config `rank_reader` or
     /// the env override ([`QueueTitleSetting::for_config`]) is on and the
-    /// pack loads ([`Reader::for_setting`]). Read once at start.
+    /// pack loads ([`Reader::for_setting`]). Read once at start; a newer
+    /// pack the keeper installs is taken between games
+    /// ([`super::pack_reload`]).
     pub(crate) fn for_config(rank_reader: bool, data_dir: &Path) -> Option<Self> {
         let env = QueueTitleSetting::env_override();
         let setting = QueueTitleSetting::for_config(rank_reader, env);
@@ -178,9 +180,25 @@ impl QueueTitleFeed {
         }
         let reader = Reader::for_setting(setting, data_dir)?;
         tracing::info!(target: "scuffed_stat_tracker", "queue title: reader on");
-        Some(Self::with_read(Arc::new(move |img, screen| {
-            reader.read_field(img, screen)
-        })))
+        Some(Self::with_read(read_fn(reader)))
+    }
+
+    /// Take a newer pack's read function: held frames, the unsaved read
+    /// and the pending hint stay ([`super::pack_reload`]).
+    pub(crate) fn set_read(&mut self, read: ReadFn) {
+        self.read = read;
+    }
+
+    /// The read function in use (tests of a newer pack).
+    #[cfg(test)]
+    pub(crate) fn reader(&self) -> ReadFn {
+        Arc::clone(&self.read)
+    }
+
+    /// Frames are held that a game starting now would still take
+    /// ([`frames_fit`]).
+    pub(crate) fn holds_frames(&self) -> bool {
+        !self.done && !self.frames.is_empty() && self.fits(Utc::now())
     }
 
     pub(crate) fn with_read(read: ReadFn) -> Self {
@@ -274,6 +292,12 @@ impl QueueTitleFeed {
         self.fed_at
     }
 
+    /// Hold the frames as if fed `by` earlier (tests of the game window).
+    #[cfg(test)]
+    pub(crate) fn age_frames(&mut self, by: Duration) {
+        self.fed_at = self.fed_at.map(|at| at - by);
+    }
+
     /// The held frames belong to a game first recorded at `started`.
     pub(crate) fn fits(&self, started: DateTime<Utc>) -> bool {
         frames_fit(self.fed_at, started)
@@ -297,6 +321,11 @@ impl QueueTitleFeed {
         .await
         .unwrap_or_else(|_| Field::none())
     }
+}
+
+/// A loaded pack as the feed's read function.
+pub(crate) fn read_fn(reader: Reader) -> ReadFn {
+    Arc::new(move |img, screen| reader.read_field(img, screen))
 }
 
 /// The [`POLICY`] slot a pre-game frame name (`heroban_last.png`) fills.

@@ -243,10 +243,13 @@ fn title_case(text: &str) -> String {
 }
 
 /// The Rank cell: the rank text with progress and change under it, and the
-/// sentence as its tooltip. A game with no rank draws "-" as before.
-pub fn cell(g: &Game) -> Element<'static, Message> {
+/// sentence as its tooltip. A game with no rank draws "-" as before, or
+/// "Rank not read" for a Competitive game whose rank screen gave nothing
+/// once the game has ended ([`crate::games_rank_gap`]). A game still being
+/// played keeps "-".
+pub fn cell(g: &Game, in_progress: bool) -> Element<'static, Message> {
     let Some(shown) = RankShown::from_game(g) else {
-        return text("-").size(SIZE_META).color(TEXT_3).into();
+        return crate::games_rank_gap::empty_cell(g, in_progress);
     };
     let mut lines = shown.lines().into_iter();
     let mut body = column![];

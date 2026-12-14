@@ -671,7 +671,15 @@ fn restart_on_the_pill_saves_first_and_a_refusal_holds_it() {
 // ---- keys (spec 2.8, D3) ----
 
 fn key(app: &mut TrackerApp, key: Key) {
-    let _ = app.update(Message::Pill(crate::status_pill::Msg::Key(key)));
+    let task = app.update(Message::Pill(crate::status_pill::Msg::Key(key)));
+    // These tests have no widget tree. Tab asks for the focus count, and
+    // nothing is focused, so the pill takes it.
+    if key == Key::Tab && task.units() > 0 && !app.pill.focused {
+        let _ = app.update(Message::Pill(crate::status_pill::Msg::TabFocus {
+            count: iced::advanced::widget::operation::focusable::Count::default(),
+            seq: app.pill.tab_seq,
+        }));
+    }
 }
 
 #[test]
@@ -695,6 +703,21 @@ fn tab_goes_pill_then_discard_then_the_primary() {
     key(&mut app, Key::Tab);
     key(&mut app, Key::Space);
     assert!(drafts(&app).is_empty());
+}
+
+#[test]
+fn a_press_drops_the_settings_bar_ring() {
+    let (_dir, mut app) = live_app();
+    type_text(&mut app, SettingsField::Cooldown, "45");
+    pretend_running(&mut app);
+    key(&mut app, Key::Tab);
+    key(&mut app, Key::Tab);
+    assert_eq!(app.page_state.bar.focus, Some(BarButton::Discard));
+    let _ = app.update(Message::Pill(crate::status_pill::Msg::Press));
+    assert_eq!(app.page_state.bar.focus, None);
+    key(&mut app, Key::Enter);
+    assert_eq!(app.settings.cooldown_secs, "45");
+    assert!(!drafts(&app).is_empty());
 }
 
 #[test]
@@ -822,34 +845,6 @@ fn every_bar_button_shows_its_focus_ring() {
 
 // ---- After restart on every row with a waiting change (R4 of the #921 QA) ----
 
-/// The texts of `view`, laid out at 1280 px.
-fn texts_of(view: Element<'_, Message>) -> Vec<String> {
-    use iced::advanced::widget::{Id, Operation, Tree};
-    struct Texts(Vec<String>);
-    impl Operation<()> for Texts {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
-            operate(self);
-        }
-        fn text(&mut self, _id: Option<&Id>, _bounds: iced::Rectangle, text: &str) {
-            self.0.push(text.to_string());
-        }
-    }
-    let renderer = crate::chrome::headless();
-    let mut view = view;
-    let mut tree = Tree::new(&view);
-    let limits =
-        iced::advanced::layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 4000.0));
-    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
-    let mut texts = Texts(Vec::new());
-    view.as_widget_mut().operate(
-        &mut tree,
-        iced::advanced::Layout::new(&node),
-        &renderer,
-        &mut texts,
-    );
-    texts.0
-}
-
 /// The title just before each After restart tag in `texts`.
 fn tagged_rows(texts: &[String]) -> Vec<String> {
     texts
@@ -863,14 +858,14 @@ fn tagged_rows(texts: &[String]) -> Vec<String> {
 fn watch_timings_and_debug_images_rows_tag_while_their_change_waits() {
     let (_dir, mut app) = live_app();
     let service = |app: &TrackerApp| {
-        tagged_rows(&texts_of(crate::settings_cards::tracker_service(
-            app, false,
-        )))
+        tagged_rows(&crate::chrome::texts_of(
+            crate::settings_cards::tracker_service(app, false),
+        ))
     };
     let trouble = |app: &TrackerApp| {
-        tagged_rows(&texts_of(crate::settings_cards::troubleshooting(
-            app, false,
-        )))
+        tagged_rows(&crate::chrome::texts_of(
+            crate::settings_cards::troubleshooting(app, false),
+        ))
     };
     assert!(service(&app).is_empty(), "{:?}", service(&app));
     assert!(trouble(&app).is_empty(), "{:?}", trouble(&app));

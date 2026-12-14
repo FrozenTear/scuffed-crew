@@ -70,7 +70,10 @@ pub(crate) fn action_btn(
     primary: bool,
     msg: Message,
 ) -> Element<'static, Message> {
-    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT);
+    let label = text(label)
+        .size(SIZE_META)
+        .font(FONT_SEMIBOLD)
+        .color(if primary { theme::ON_ACCENT } else { TEXT });
     if primary {
         button(label)
             .padding(Padding::from([8, 16]))

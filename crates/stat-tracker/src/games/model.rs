@@ -427,7 +427,8 @@ impl Game {
     /// without a result. `in_progress` is true for the open session
     /// ([`game_card_in_progress`]), whose result is not in yet. Fields the
     /// reader marked unsure do not count: their "unsure" marks are enough.
-    /// The top bar count, its Games filter and the card mark all use this.
+    /// The card mark calls this. The top bar count and the Games filter use
+    /// the same predicate through the UI look-reason split.
     pub fn needs_look(&self, in_progress: bool) -> bool {
         (self.outcome == Outcome::Unknown && !in_progress) || self.needs_review()
     }
@@ -595,6 +596,42 @@ mod tests {
         let cest = FixedOffset::east_opt(2 * 3600).unwrap();
         assert_eq!(hm_in(at, &cest), "00:15");
         assert_eq!(hm_in(at, &Utc), "22:15");
+    }
+
+    #[test]
+    fn an_unread_outcome_needs_a_look_once_the_game_has_closed() {
+        let row: super::PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z",
+                "outcome_source": "unread"
+            }"#,
+        )
+        .unwrap();
+        let game = super::Game::from_match(&row);
+        assert_eq!(game.outcome, super::Outcome::Unknown);
+        assert!(game.needs_look(false), "closed unread result needs a look");
+        assert!(!game.needs_look(true), "the open game is still in progress");
+    }
+
+    #[test]
+    fn an_older_game_without_a_source_still_shows_its_result() {
+        let row: super::PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        let game = super::Game::from_match(&row);
+        assert_eq!(game.outcome, super::Outcome::Win);
+        assert!(!game.needs_look(false));
     }
 
     #[test]

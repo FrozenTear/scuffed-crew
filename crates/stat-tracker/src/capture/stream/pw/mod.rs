@@ -1,20 +1,10 @@
 //! A PipeWire consumer for one portal ScreenCast node.
 //!
-//! `libpipewire-0.3.so.0` is opened at runtime. The crate does not link
-//! PipeWire, so a host without it still builds and falls back to the
-//! screenshot portal. The stream asks for at most `screencast_max_fps`
-//! frames per second (default 4). Buffers are requeued immediately. A frame
-//! is copied only while a grab is waiting, and only the newest buffer in
-//! that callback is copied.
-//!
-//! Between grabs the stream can be set inactive (`pw_stream_set_active`),
-//! so the compositor stops producing frames nobody copies. That call runs
-//! on the PipeWire loop thread through the loop's invoke queue. Health
-//! timers that used to run on the wall clock run on [`ActiveClock`]
-//! instead, which only advances while the tracker wants the stream running,
-//! so a pause the tracker asked for never looks like a stalled stream.
-//!
-//! [`ActiveClock`]: pause::ActiveClock
+//! `libpipewire-0.3.so.0` is opened at runtime, so a host without it still
+//! builds. The stream caps at `screencast_max_fps` and copies a buffer only
+//! while a grab waits. Between grabs it can go inactive on the loop thread.
+//! Health timers use [`ActiveClock`](pause::ActiveClock), which advances
+//! only while the tracker wants frames.
 
 use std::ffi::c_void;
 use std::sync::atomic::{
@@ -118,6 +108,8 @@ struct State {
     last_good: Mutex<Option<Arc<PackedFrame>>>,
     notify: tokio::sync::Notify,
     buffers_pod: Vec<u8>,
+    /// Empty unless this is a window stream. Then it is the VideoCrop meta pod.
+    meta_pod: Vec<u8>,
     rate_logged: AtomicBool,
     /// The info line for Streaming was written. Later resumes log debug.
     streaming_logged: AtomicBool,
@@ -735,7 +727,12 @@ fn next_stream_id() -> u64 {
 ///
 /// The duplicate is close-on-exec and is handed to the core opened on that
 /// fd. `fd` itself is not closed here.
-pub fn open_stream(fd: std::os::fd::RawFd, node_id: u32, max_fps: u32) -> Result<Handle, String> {
+pub fn open_stream(
+    fd: std::os::fd::RawFd,
+    node_id: u32,
+    max_fps: u32,
+    want_crop: bool,
+) -> Result<Handle, String> {
     let duped = DupFd(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) });
     if duped.0 < 0 {
         return Err("could not duplicate the pipewire fd".into());
@@ -774,6 +771,7 @@ pub fn open_stream(fd: std::os::fd::RawFd, node_id: u32, max_fps: u32) -> Result
         last_good: Mutex::new(None),
         notify: tokio::sync::Notify::new(),
         buffers_pod: pod::buffers_pod(),
+        meta_pod: want_crop.then(pod::video_crop_meta_pod).unwrap_or_default(),
         rate_logged: AtomicBool::new(false),
         streaming_logged: AtomicBool::new(false),
         fps_window: Mutex::new(FpsWindow {
@@ -1338,6 +1336,7 @@ mod tests {
                 last_good: Mutex::new(last_good.map(Arc::new)),
                 notify: tokio::sync::Notify::new(),
                 buffers_pod: pod::buffers_pod(),
+                meta_pod: Vec::new(),
                 rate_logged: AtomicBool::new(false),
                 streaming_logged: AtomicBool::new(false),
                 fps_window: Mutex::new(FpsWindow {

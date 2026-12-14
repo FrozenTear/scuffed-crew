@@ -5,8 +5,11 @@
 //! Troubleshooting), and the Read bans and picks and Extra number reader
 //! rows Capture and reading holds under READERS with the other reader
 //! switches. Rows are divided by hairlines with the control on the right;
-//! switches are On/Off. Every control applies at once
-//! ([`crate::settings_update`]).
+//! switches are On/Off. Switches, chips and dropdowns apply at once
+//! ([`crate::settings_update`]). Typed fields also save on Enter, on
+//! Apply, and from the shortcut box. Text that is still unsaved is
+//! counted on the Settings bar, which shows that count and its buttons
+//! ([`crate::settings_bar`]).
 
 use iced::widget::{Row, button, checkbox, column, container, image, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Padding, Theme};
@@ -56,6 +59,11 @@ const SYNC_HELP: &str = "Both are needed to upload. Blank either and Apply to tu
 const SHORTCUT_LABEL: &str = "Keyboard shortcut to hide or show the overlay";
 const SHORTCUT_HELP: &str = "Works in fullscreen. Overlay is click-through.";
 const SHORTCUT_FIELD_HELP: &str = "Super = Windows key. Join with +. Press Enter to apply.";
+const HOLD_STREAM_LABEL: &str = "Hold the stream page";
+const HOLD_STREAM_HELP: &str = "Pages stay on Tonight unless you change them with a key.";
+const NEXT_PAGE_LABEL: &str = "Next page";
+const PREV_PAGE_LABEL: &str = "Previous page";
+const SAFE_PAGE_LABEL: &str = "Safe page";
 
 /// A boxed toggle handler, or none when the switch is disabled.
 type Toggle<'a> = Option<Box<dyn Fn(bool) -> Message + 'a>>;
@@ -64,7 +72,7 @@ fn toggle<'a>(enabled: bool, f: impl Fn(bool) -> Message + 'a) -> Toggle<'a> {
     enabled.then(|| Box::new(f) as Box<dyn Fn(bool) -> Message + 'a>)
 }
 
-/// The status strip's check, the Website account's too.
+/// The check on a signed-in Website account.
 pub(crate) fn check_icon(size: f32) -> Element<'static, Message> {
     image(crate::icons::handle(crate::icons::Icon::Check))
         .width(size)
@@ -131,7 +139,64 @@ pub(crate) fn companion(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             .spacing(4),
         );
     }
-    divided(vec![show, shortcut.into()])
+    let mut rows = vec![show, shortcut.into()];
+    rows.extend(companion_page_rows(app, demo));
+    divided(rows)
+}
+
+/// "Hold the stream page" and the next, previous and safe-page binds.
+pub(crate) fn companion_page_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
+    use crate::companion_keys::PageBind;
+    use crate::settings_update::Msg;
+    let hold = setting_row(
+        row_title(HOLD_STREAM_LABEL),
+        vec![hint(HOLD_STREAM_HELP)],
+        switch(
+            app.page_keys.hold_stream_page,
+            toggle(!demo, |v| Message::SettingsPage(Msg::HoldStreamPage(v))),
+        ),
+    );
+    let binds = [
+        (
+            PageBind::Next,
+            NEXT_PAGE_LABEL,
+            crate::companion_keys::DEFAULT_NEXT_BIND,
+        ),
+        (
+            PageBind::Prev,
+            PREV_PAGE_LABEL,
+            crate::companion_keys::DEFAULT_PREV_BIND,
+        ),
+        (
+            PageBind::Safe,
+            SAFE_PAGE_LABEL,
+            crate::companion_keys::DEFAULT_SAFE_BIND,
+        ),
+    ];
+    let mut rows = vec![hold];
+    for (kind, label, placeholder) in binds {
+        let shown = kind.shown(&app.page_keys, &app.page_state.page_bind_drafts);
+        let mut input = text_input(placeholder, shown)
+            .padding(Padding::from([8, 10]))
+            .size(SIZE_BODY)
+            .style(theme::text_input_style)
+            .width(Fill);
+        if !demo {
+            input = input
+                .on_input(move |v| Message::SettingsPage(Msg::PageBindDraft(kind, v)))
+                .on_submit(Message::SettingsPage(Msg::PageBindCommit(kind)));
+        }
+        rows.push(
+            column![
+                field_caption(label),
+                container(input).width(Fill).max_width(FIELD_SHORT),
+            ]
+            .spacing(4)
+            .into(),
+        );
+    }
+    rows.push(hint(SHORTCUT_FIELD_HELP));
+    rows
 }
 
 /// The line under a refused token. Under `SCUFFED_TOKEN` the Website
@@ -310,9 +375,6 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     } else {
         "No login service installed. Start launches the tracker directly."
     })];
-    if let Some(pid) = d.pid {
-        state_help.push(hint(format!("Process {pid}")));
-    }
     if busy {
         state_help.push(hint("Working…"));
     }
@@ -441,10 +503,16 @@ pub(crate) fn website_connection(app: &TrackerApp, demo: bool) -> Element<'_, Me
             locked,
         ),
     );
-    let mut apply_btn = button(text("Apply").size(SIZE_META).font(FONT_BOLD).color(TEXT))
-        .padding(Padding::from([7, 16]))
-        .style(crate::settings_page::primary_btn(typed_differs && !locked));
-    if typed_differs && !locked {
+    let can_apply = typed_differs && !locked;
+    let mut apply_btn = button(
+        text("Apply")
+            .size(SIZE_META)
+            .font(FONT_BOLD)
+            .color(crate::settings_page::primary_ink(can_apply)),
+    )
+    .padding(Padding::from([7, 16]))
+    .style(crate::settings_page::primary_btn(can_apply));
+    if can_apply {
         apply_btn = apply_btn.on_press(Message::SettingsPage(Msg::Commit(Commit::Sync)));
     }
     let footer = Row::new()
@@ -472,8 +540,7 @@ pub(crate) const BANS_PICKS_LABEL: &str = "Read bans and picks";
 
 /// Help under [`BANS_PICKS_LABEL`] (UX Spec). The pictures are only held in
 /// memory for the read, none are written, and the result stays on this PC.
-pub(crate) const BANS_PICKS_HELP: &str =
-    "Reads the ban and hero select screens to fill in bans and picks. Works at 2560x1440 only.";
+pub(crate) const BANS_PICKS_HELP: &str = "Reads the ban and hero select screens to fill in bans and picks. Bans work at 2560x1440 and 1920x1080, picks at 2560x1440 only.";
 
 /// Read bans and picks. The tracker reads the key once at start: After
 /// restart. STAT_TRACKER_BANS_PICKS_RECOGNIZER set to off turns the reader
@@ -535,9 +602,13 @@ pub(crate) fn bans_picks_row(app: &TrackerApp, demo: bool) -> Element<'_, Messag
         .into()
 }
 
-/// Troubleshooting: debug images and screens around each game, then Report
-/// a problem, About and Uninstall. Demo draws them without actions. The
-/// extra number reader moved to READERS ([`shadow_reader_row`]).
+/// Under the process id in Troubleshooting, while a tracker is running.
+const TRACKER_PROCESS_HELP: &str = "Only needed if someone helping you asks for it.";
+
+/// Troubleshooting: debug images and screens around each game, the running
+/// tracker's process id, then Report a problem, About and Uninstall. Demo
+/// draws them without actions. The extra number reader moved to READERS
+/// ([`shadow_reader_row`]).
 pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     // STAT_TRACKER_DEBUG_OCR turns them on whatever the file says, so the
     // row shows On and locks, as OCR workers does.
@@ -604,7 +675,20 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
             .push(uninstall),
     ]
     .spacing(8);
-    divided(vec![debug, pregame, actions.into()])
+    let mut rows = vec![debug, pregame];
+    if let Some(pid) = app.daemon.pid {
+        rows.push(setting_row(
+            row_title("Tracker process"),
+            vec![hint(TRACKER_PROCESS_HELP)],
+            text(pid.to_string())
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_3)
+                .into(),
+        ));
+    }
+    rows.push(actions.into());
+    divided(rows)
 }
 
 /// The extra number reader (`shadow_recognizer`), under READERS in Capture
@@ -654,6 +738,7 @@ mod tests {
             SHORTCUT_LABEL,
             SHORTCUT_HELP,
             SHORTCUT_FIELD_HELP,
+            TRACKER_PROCESS_HELP,
         ] {
             assert!(!line.contains("S11"), "{line}");
         }
@@ -661,6 +746,33 @@ mod tests {
             crate::account_card::WHAT_LEAVES_LINK.ends_with(" ›"),
             "spec p6"
         );
+    }
+
+    /// The process id used to sit under Tracker ready ("Process 3"). It
+    /// belongs with the other diagnostic rows, and only while a tracker runs.
+    #[test]
+    fn the_process_id_sits_in_troubleshooting() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.fixture = None;
+        app.daemon.pid = None;
+        assert!(
+            !crate::chrome::texts_of(troubleshooting(&app, false))
+                .iter()
+                .any(|t| t == "Tracker process")
+        );
+        app.daemon.pid = Some(4242);
+        let service = crate::chrome::texts_of(tracker_service(&app, false));
+        assert!(
+            !service.iter().any(|t| t.contains("Process") || t == "4242"),
+            "{service:?}"
+        );
+        let trouble = crate::chrome::texts_of(troubleshooting(&app, false));
+        assert!(
+            trouble.iter().any(|t| t == "Tracker process"),
+            "{trouble:?}"
+        );
+        assert!(trouble.iter().any(|t| t == "4242"), "{trouble:?}");
+        assert!(trouble.iter().any(|t| t == TRACKER_PROCESS_HELP));
     }
 
     /// Under SCUFFED_TOKEN the Website connection fields are locked, so

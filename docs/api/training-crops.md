@@ -358,7 +358,7 @@ Every field is optional unless noted. Unknown fields are refused (400
 
 | Field | Type | Rule |
 |-------|------|------|
-| `hero` | string | Hero key or display name (`ana`, `lucio`, `soldier-76`, `Soldier: 76`), checked against the known heroes (`HERO_NAMES`). **Required for `hero_icon`.** Optional for other kinds. Unknown hero: 400 `unknown_hero`. Answered as the hero key, the pack file stem (`soldier-76`, `scuffed_types::hero_key`). `hero_icon` rows store the display name, as before; other kinds store the key. `/api/hero-icons` still answers with the display name |
+| `hero` | string | Hero key or display name (`ana`, `lucio`, `soldier-76`, `Soldier: 76`), checked against the known heroes (`HERO_NAMES`). **Required for `hero_icon`, except `slot_type` `career_panel`, which may omit it or send `""`.** Optional for other kinds (omitted only: an empty string is still 400 `unknown_hero`). A present name that is not a known hero is 400 `unknown_hero` on every kind, `career_panel` included. A known hero is answered as the hero key, the pack file stem (`soldier-76`, `scuffed_types::hero_key`). `hero_icon` rows store the display name, as before; other kinds store the key. `/api/hero-icons` still answers with the display name for a labeled row, and `""` when the stored hero is empty |
 | `screen` | string | 1 to 32 chars of `A-Z a-z 0-9 _ - .` |
 | `slot_type` | string | Same as `screen` |
 | `slot_index` | int | 0 to 63 |
@@ -387,10 +387,17 @@ size per kind).
 
 | Kind | `slot_type` | What the crop is |
 |------|-------------|------------------|
-| `hero_icon` | `career_panel` | The career panel's hero portrait: a `hero_icon` is shrunk to 171 px with Lanczos3 (smaller steps only if still needed) only when its PNG is over the 65,536-byte cap; otherwise stored as the native card; screen fields stay the game's. Carries `hero`, `score`, `runner_up`, `margin` and the hero pack name as `icon_set_version` |
+| `hero_icon` | `career_panel` | The career panel's hero portrait: a `hero_icon` is shrunk to 171 px with Lanczos3 (smaller steps only if still needed) only when its PNG is over the 65,536-byte cap; otherwise stored as the native card; screen fields stay the game's. Carries `score`, `runner_up`, `margin` and the hero pack name as `icon_set_version`. `hero` is set when the tracker named a known hero, and omitted (or `""`) when none was recognized. That is the only `hero_icon` slot stored with no hero |
 | `stat_digits` | `elims`, `assists`, `deaths`, `damage`, `healing`, `mitigation` | One stat cell of the member's own row, named by its column left to right, with `hero` only when that Tab's own read named it |
 | `map_name` | none | The map name banner |
 | `rank` | `rank_role`, `rank_tier`, `rank_bar` | One rank screen region at native scale (see Crop size per kind), with its rectangle in `found_spot`. No result title, mode banner, SR line or chat box, and no region where the rank screen draws a name; the bar is left out while chat shows beside it and the role unless its icon is found (the bar's change tags can say `VICTORY` or `DEFEAT`). The server takes any slot name of the label shape; `rank_sr` from a `rank-regions.2` tracker and `rank_banner` from a `rank-regions.1` tracker are not refused |
+
+A `hero_icon` with no hero is accepted only when `slot_type` is `career_panel`.
+The row is stored with an empty `hero` string, the same way other kinds
+already store a crop that omitted `hero`. Training crop answers leave
+`hero` out. `/api/hero-icons` answers `""` and does not change the fields
+of a labeled icon. A missing hero on any other `hero_icon` slot, and an
+empty `hero` string on any other kind, stay 400 `unknown_hero`.
 
 There is no colourblind filter field. It hints at a member's colour vision
 and is not in the agreed field list or the consent text, so it is not
@@ -583,7 +590,7 @@ Every error body is `{"error": "<code>"}`, except the shared 429 body
 | 422 | `full_screen_not_accepted` | Upload with `kind=full_screen`, with or without consent (wins over 403, see Check order). Nothing read or stored |
 | 403 | `crop_consent_required` | Upload of a kind the caller does not consent to. Nothing stored |
 | 400 | `invalid_crop_meta` | A `meta` part that is not JSON, over 4 KiB, has an unknown field (`colorblind_filter` included), or a value out of bounds; or a `rank` crop's `meta` without a screen size of at least 1856x1056 |
-| 400 | `unknown_hero` | `hero` not a known hero, or missing on a `hero_icon` crop |
+| 400 | `unknown_hero` | `hero` is not a known hero, or it is missing on a `hero_icon` crop whose `slot_type` is not `career_panel`, or it is `""` on any other kind or slot. A `career_panel` `hero_icon` may omit `hero` or send `""` |
 | 400 | `unexpected_field` | Part named other than `meta`/`crop`, or pairs out of order |
 | 400 | `no_crops` | No `meta`/`crop` pair |
 | 400 | `invalid_multipart` | Body is not readable multipart |
@@ -612,14 +619,16 @@ Additive only (`crates/db/src/migrations.rs`):
 - `hero` keeps its type. `hero_icon` rows keep holding the display name
   (`Soldier: 76`), as before this change; rows of the other kinds hold the
   hero key (`soldier-76`). Reads map both spellings to the key, and the hero
-  icon routes answer with the display name either way.
+  icon routes answer with the display name either way. An empty stored hero
+  reads as no hero: training crop answers omit it, and the hero icon routes
+  answer `""`. No migration: the column is already a plain string.
 - New optional `hero_icon` columns: `screen`, `slot_type`, `slot_index`,
   `game_token`, `score`, `runner_up`, `margin`, `icon_set_version`,
   `spot_version`, `vote_card_filled`, `locked_in`, `screen_width`,
   `screen_height`, `ui_scale`, `tracker_version`, `found_x`, `found_y`,
   `found_w`, `found_h`, `found_confidence`. Existing rows leave them NONE.
   There is no `colorblind_filter` column. `hero` stays a plain string; crops of other kinds
-  store it empty when no hero was sent.
+  store it empty when no hero was sent, and so does a `career_panel` `hero_icon` sent with no hero.
 - Index `hero_icon_member_kind_idx` on `(member_id, kind)`.
 - `member_settings.stat_digits_opt_in`, `map_name_opt_in`: `bool DEFAULT
   ALWAYS false`. Older rows read false. `hero_icon_opt_in` (also `DEFAULT

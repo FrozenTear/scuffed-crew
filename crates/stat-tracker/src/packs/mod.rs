@@ -59,8 +59,11 @@ use std::time::Duration;
 
 use crate::config::validate_sync_server_url;
 
+mod keeper_run;
 pub mod layout;
 mod ustar;
+
+pub use keeper_run::{RECHECK_EVERY, RECHECK_JITTER, Recheck};
 
 pub(crate) use ustar::read_ustar;
 
@@ -537,7 +540,8 @@ impl Verdict {
 /// ([`Backoff::pack_arrived`]), not when only the list got through: a
 /// tracker that can read the list and is refused every download still
 /// backs off to one request in two minutes. The failure step never starts
-/// over while the daemon runs.
+/// over while the daemon runs, except that with a check for newer packs
+/// ([`Recheck`]) every step starts over once every pack is settled.
 #[derive(Debug, Default)]
 struct Backoff {
     busy_tries: usize,
@@ -749,8 +753,9 @@ pub struct FirstTry {
     /// The packs that are still not on disk, by list name. Empty when
     /// every pack is in place or not offered by the site.
     pub missing: Vec<&'static str>,
-    /// The wait before the job's next try, or `None` when the job has
-    /// ended. A short wait (a 429, a busy lock, the paced gap) means packs
+    /// The wait before the job's next try, or `None` when every pack is
+    /// settled (the job has ended, or waits for its next check for newer
+    /// packs). A short wait (a 429, a busy lock, the paced gap) means packs
     /// can still arrive soon; a wait of a minute or more means they will
     /// not.
     pub next_try_in: Option<Duration>,
@@ -804,9 +809,12 @@ impl Tried {
 ///
 /// A pack refused for a fixed reason (size, sha256, layout, a pack that does
 /// not load, a keep that cannot happen) is downloaded once. It is fetched
-/// again only when the list shows another entry for it, or after a restart.
+/// again only when the list shows another entry for it, or after a restart,
+/// or, for bytes that did not match the list, at the next check for newer
+/// packs ([`Recheck`]).
 ///
-/// The job stops once every pack is in place or not offered; until then
+/// The job stops once every pack is in place or not offered, unless it
+/// checks for newer packs ([`Self::check_for_updates`]); until then
 /// it waits as `Backoff` says and tries again, one try at a time. Each try
 /// takes the pack sync lock, so the setup guide and a second process still
 /// take turns with it.
@@ -829,6 +837,8 @@ pub struct PackKeeper {
     paced: bool,
     first_try: Option<tokio::sync::oneshot::Sender<FirstTry>>,
     on_installed: Option<InstalledHook>,
+    /// The check for newer packs once settled ([`Self::check_for_updates`]).
+    recheck: Option<Recheck>,
 }
 
 impl PackKeeper {
@@ -853,6 +863,7 @@ impl PackKeeper {
             paced: false,
             first_try: None,
             on_installed: None,
+            recheck: None,
         };
         if let Some(startup) = startup {
             let goes_on = startup.goes_on();
@@ -877,7 +888,8 @@ impl PackKeeper {
 
     /// A channel that gets one [`FirstTry`] when the first try is over,
     /// whatever it came to. Call it before [`Self::run`]. `run` itself
-    /// returns only when every pack is settled, which can be hours later,
+    /// returns only when every pack is settled, which can be hours later
+    /// (or never, with [`Self::check_for_updates`]),
     /// so a caller that holds something up for the downloads (startup with
     /// `ocr = "off"` asked for) waits on this and not on the task:
     ///
@@ -903,43 +915,6 @@ impl PackKeeper {
     /// second call replaces the first hook.
     pub fn on_installed(&mut self, hook: impl Fn(&InstalledPack) + Send + 'static) {
         self.on_installed = Some(Box::new(hook));
-    }
-
-    /// Meant for `tokio::spawn`. Returns once every pack is settled.
-    pub async fn run(mut self) {
-        let mut backoff = Backoff::default();
-        let mut voice = Voice::default();
-        let mut first_try = self.first_try.take();
-        let mut tried = self.first_pass().await;
-        loop {
-            if voice.arrivals(&tried.report) {
-                backoff.pack_arrived();
-            }
-            let verdict = tried.verdict();
-            let wait = backoff.wait_after(verdict, self.jitter);
-            let missing = if wait.is_some() || first_try.is_some() {
-                missing_off_runtime(self.data_dir.clone(), tried.report.clone()).await
-            } else {
-                Vec::new()
-            };
-            if let Some(first) = first_try.take() {
-                // Nobody listening is fine.
-                let _ = first.send(FirstTry {
-                    missing: missing.clone(),
-                    next_try_in: wait,
-                });
-            }
-            let Some(wait) = wait else {
-                voice.done(&tried.report);
-                return;
-            };
-            voice.waiting(&tried.report, missing, verdict, wait);
-            (self.sleep)(wait).await;
-            if let Some(list) = &mut self.list {
-                list.age += wait;
-            }
-            tried = self.attempt(Scope::All).await;
-        }
     }
 
     /// The startup outcome plus, when the first try goes on from it at
@@ -6014,6 +5989,8 @@ mod tests {
     mod rank_queue_title;
     #[path = "tests_real_limit.rs"]
     mod real_limit;
+    #[path = "tests_recheck.rs"]
+    mod recheck;
 
     fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)

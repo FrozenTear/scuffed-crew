@@ -376,6 +376,10 @@ fn settings_field_in(nav: NavStyle) -> (tempfile::TempDir, TrackerApp, Ui, usize
     settings_field_in_at(nav, SIZE)
 }
 
+/// A window tall enough that the whole Settings page fits in both layouts,
+/// with the companion page rows, so an in-page button is on screen.
+const SETTINGS_TALL: Size = Size::new(1280.0, 2400.0);
+
 /// [`settings_field_in`] laid out at `size`. A taller window is used when
 /// a test needs to press a page button that sits below the 860 px fold.
 fn settings_field_in_at(nav: NavStyle, size: Size) -> (tempfile::TempDir, TrackerApp, Ui, usize) {
@@ -1031,7 +1035,7 @@ fn esc_restores_the_field_after_a_press_and_release_on_a_page_button() {
     // button, which already restored focus).
     {
         let nav = NavStyle::TopTabs;
-        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, Size::new(1280.0, 2000.0));
+        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, SETTINGS_TALL);
         let page_field = ui.focuses(&app).all[field];
         let point = ui.click_point_for(&app, "What leaves your PC", |hits| hits[0]);
         restore(
@@ -1045,7 +1049,7 @@ fn esc_restores_the_field_after_a_press_and_release_on_a_page_button() {
     }
     {
         let nav = NavStyle::ClassicSidebar;
-        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, Size::new(1280.0, 2000.0));
+        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, SETTINGS_TALL);
         let page_field = ui.focuses(&app).all[field];
         let point = ui.click_point_for(&app, "Report a problem", |hits| {
             *hits
@@ -1120,7 +1124,7 @@ fn esc_restores_the_field_after_a_click_and_moves_on_the_still_live_page() {
     // Top tabs: "What leaves your PC". Classic: in-page "Report a problem".
     {
         let nav = NavStyle::TopTabs;
-        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, Size::new(1280.0, 2000.0));
+        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, SETTINGS_TALL);
         let page_field = ui.focuses(&app).all[field];
         let point = ui.click_point_for(&app, "What leaves your PC", |hits| hits[0]);
         restore_after_moves(
@@ -1135,7 +1139,7 @@ fn esc_restores_the_field_after_a_click_and_moves_on_the_still_live_page() {
     }
     {
         let nav = NavStyle::ClassicSidebar;
-        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, Size::new(1280.0, 2000.0));
+        let (_dir, mut app, mut ui, field) = settings_field_in_at(nav, SETTINGS_TALL);
         let page_field = ui.focuses(&app).all[field];
         let point = ui.click_point_for(&app, "Report a problem", |hits| {
             *hits

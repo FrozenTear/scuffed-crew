@@ -13,8 +13,8 @@ mod report_kit;
 mod sync;
 
 pub use capture::{
-    CAPTURE_ENV, CaptureRoute, PauseOverride, SCREENCAST_MAX_FPS_DEFAULT, SCREENCAST_MAX_FPS_MAX,
-    SCREENCAST_MAX_FPS_MIN, SCREENCAST_PAUSE_ENV, clamp_screencast_max_fps,
+    CAPTURE_ENV, CaptureMode, CaptureRoute, PauseOverride, SCREENCAST_MAX_FPS_DEFAULT,
+    SCREENCAST_MAX_FPS_MAX, SCREENCAST_MAX_FPS_MIN, SCREENCAST_PAUSE_ENV, clamp_screencast_max_fps,
     environment_d_capture_files, screencast_pause_override, winning_env_assignment,
 };
 pub use edit::SetupDiskPatch;
@@ -55,6 +55,18 @@ pub struct Config {
     /// daemon passes it to `stat_tracker::capture` in `CapturePrefs`.
     #[serde(default, skip_serializing_if = "CaptureRoute::is_auto")]
     pub capture_route: CaptureRoute,
+    /// What the screen stream shares: the monitor (`screen`, also when
+    /// missing) or the Overwatch window (`window`). Remembered, so a
+    /// recording starts in the last mode. Not written while `screen`.
+    /// The daemon reads it when it starts.
+    #[serde(default, skip_serializing_if = "capture_mode_is_screen")]
+    pub capture_mode: CaptureMode,
+    /// In window mode, a failed window share may capture the full screen.
+    /// Off by default and not written while off. While it is on, the
+    /// tracker says so for as long as that shot is standing in. Off, the
+    /// failure pauses capture and says so, and the full screen is not recorded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_fullscreen_fallback: bool,
     /// Save stream/screenshot Tab pairs under `{data_dir}/debug/portal-compare/`.
     /// Off by default and not written while off. Also
     /// `STAT_TRACKER_DEBUG_PORTAL_FRAMES=1`, which is not
@@ -249,7 +261,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share_report_pictures: bool,
     /// The focus gate: poll and
-    /// Tab reads pause while a good read says another window is focused. On
+    /// Tab reads pause while a good read says another window is focused,
+    /// except a screencast poll during the pre-game, which keeps reading and
+    /// drops any frame that is not an Overwatch pre-game screen. A screenshot
+    /// route still pauses. While another window is known to have focus, a
+    /// screencast grab that would fall back to a screenshot is skipped, so
+    /// no fallback screenshot is written to a file. On
     /// ("Auto" in Settings, Only capture while Overwatch is in front, also
     /// when missing) and not written while on;
     /// `false` turns the gate off, the focused window is never read and
@@ -262,6 +279,10 @@ pub struct Config {
     /// at daemon start.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub capture_only_on_screen: bool,
+}
+
+fn capture_mode_is_screen(mode: &CaptureMode) -> bool {
+    mode.is_screen()
 }
 
 fn default_true() -> bool {
@@ -358,6 +379,8 @@ impl Default for Config {
             data_dir,
             capture_output: None,
             capture_route: CaptureRoute::Auto,
+            capture_mode: CaptureMode::Screen,
+            window_fullscreen_fallback: false,
             debug_portal_frames: false,
             screencast_max_fps: None,
             screencast_pause_between_grabs: None,

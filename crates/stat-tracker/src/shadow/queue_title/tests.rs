@@ -38,13 +38,14 @@ fn second_word() -> Vec<[u32; 4]> {
     ]
 }
 
-/// A 2560x1440 frame with title `kind` on `screen`, ink at `level`
+/// A 2560x1440 frame with `rects` on `screen`, ink at `level`
 /// (255 = full), with the pink indicator over the lower left.
-fn frame(kind: u8, screen: Screen, level: u8) -> RgbImage {
+/// Same paint as [`frame`].
+fn paint(rects: impl IntoIterator<Item = [u32; 4]>, screen: Screen, level: u8) -> RgbImage {
     let mut img = RgbImage::from_pixel(2560, 1440, Rgb(BG));
-    let (tx, ty) = (46, screen.ref_y() + 8);
+    let (tx, ty) = (TITLE_OX, screen.ref_y() + 8);
     let ink = Rgb([level, level, level.saturating_sub(4)]);
-    for [x, y, w, h] in word(kind).into_iter().chain(second_word()) {
+    for [x, y, w, h] in rects {
         for yy in ty + y..ty + y + h {
             for xx in tx + x..tx + x + w {
                 img.put_pixel(xx, yy, ink);
@@ -59,16 +60,60 @@ fn frame(kind: u8, screen: Screen, level: u8) -> RgbImage {
     img
 }
 
+/// A 2560x1440 frame with title `kind` on `screen`, ink at `level`
+/// (255 = full), with the pink indicator over the lower left.
+fn frame(kind: u8, screen: Screen, level: u8) -> RgbImage {
+    paint(word(kind).into_iter().chain(second_word()), screen, level)
+}
+
+/// Right edge of the painted title, in pixels from the title origin.
+fn ink_right(rects: impl IntoIterator<Item = [u32; 4]>) -> u32 {
+    rects.into_iter().map(|r| r[0] + r[2]).max().unwrap_or(0)
+}
+
+/// Title ink origin used by [`paint`]. The title crop starts to its left.
+const TITLE_OX: u32 = 46;
+
+/// Leading "6V6 " marks. Three blocks, then a gap for the space.
+/// [`wide_6v6_prefix_width`] is their right edge, including that gap.
+fn wide_6v6_prefix() -> Vec<[u32; 4]> {
+    vec![[0, 0, 18, 98], [26, 18, 16, 62], [50, 0, 18, 98]]
+}
+
+fn wide_6v6_prefix_width() -> u32 {
+    ink_right(wide_6v6_prefix()) + 12
+}
+
+/// "6V6 ROLE QUEUE": the prefix, then the same `word(0)` (ROLE) and
+/// `second_word` (QUEUE) rects as the known ROLE QUEUE title, both shifted
+/// right by the prefix width. That shift runs the line past the title crop.
+fn wide_6v6_role_rects() -> Vec<[u32; 4]> {
+    let shift = wide_6v6_prefix_width();
+    let mut rects = wide_6v6_prefix();
+    for [x, y, w, h] in word(0).into_iter().chain(second_word()) {
+        rects.push([x + shift, y, w, h]);
+    }
+    rects
+}
+
+fn wide_6v6_role_frame(screen: Screen, level: u8) -> RgbImage {
+    paint(wide_6v6_role_rects(), screen, level)
+}
+
 const NAMES: [&str; 3] = ["ALPHA QUEUE", "BRAVO QUEUE", "CHECK QUEUE"];
 
-fn pack(kinds: &[u8]) -> TemplateSet {
+fn pack_named(kinds: &[u8], names: &[&str]) -> TemplateSet {
     let mut l = Learner::new();
     for &k in kinds {
         for s in [Screen::MapVote, Screen::HeroBan] {
-            assert!(l.add_frame(&frame(k, s, 230), s, NAMES[k as usize]));
+            assert!(l.add_frame(&frame(k, s, 230), s, names[k as usize]));
         }
     }
     l.build()
+}
+
+fn pack(kinds: &[u8]) -> TemplateSet {
+    pack_named(kinds, &NAMES)
 }
 
 #[test]
@@ -113,6 +158,21 @@ fn reads_each_known_title() {
     }
     let read = r.read(&frame(0, Screen::HeroBan, 230), Screen::HeroBan);
     assert_eq!(read.queue_title_recognizer, RECOGNIZER_ID);
+
+    // The same two glyphs, named the way the live pack spells them.
+    let named = Reader::new(pack_named(&[0, 1], &["ROLE QUEUE", "OPEN QUEUE"]));
+    for (k, name) in [(0u8, "ROLE QUEUE"), (1u8, "OPEN QUEUE")] {
+        for s in [Screen::MapVote, Screen::HeroSelect] {
+            let native = frame(k, s, 230);
+            let f = named.read_field(&native, s);
+            assert_eq!(f.value.as_deref(), Some(name), "{name} {s:?} 2560x1440");
+            assert!(f.confidence >= MIN_SCORE, "{name} {s:?} 2560x1440");
+            let small = imageops::resize(&native, 1920, 1080, FilterType::Lanczos3);
+            let f = named.read_field(&small, s);
+            assert_eq!(f.value.as_deref(), Some(name), "{name} {s:?} 1920x1080");
+            assert!(f.confidence >= MIN_SCORE, "{name} {s:?} 1920x1080");
+        }
+    }
 }
 
 #[test]
@@ -120,6 +180,56 @@ fn unknown_title_is_none() {
     let r = Reader::new(pack(&[0, 1]));
     let f = r.read_field(&frame(2, Screen::HeroBan, 230), Screen::HeroBan);
     assert_eq!(f, Field::none());
+
+    // "6V6 ROLE QUEUE": prefix blocks, then the ROLE QUEUE ink (`word(0)`
+    // and `second_word`) shifted right by the prefix width, past the crop.
+    // Value is None and confidence is 0.
+    let role = ink_right(word(0).into_iter().chain(second_word()));
+    let open = ink_right(word(1).into_iter().chain(second_word()));
+    let shift = wide_6v6_prefix_width();
+    let wide = wide_6v6_role_rects();
+    let wide_right = ink_right(wide.iter().copied());
+    assert!(
+        wide_right > role && wide_right > open,
+        "{wide_right} {role} {open}"
+    );
+    for rect in word(0).into_iter().chain(second_word()) {
+        let shifted = [rect[0] + shift, rect[1], rect[2], rect[3]];
+        assert!(
+            wide.contains(&shifted),
+            "ROLE QUEUE ink missing at {shifted:?}"
+        );
+    }
+    let (_, [cx, _, cw, _]) = plane(&frame(0, Screen::MapVote, 230), Screen::MapVote).unwrap();
+    let crop_right = cx + cw - TITLE_OX;
+    assert!(
+        wide_right > crop_right,
+        "wide {wide_right} does not pass the crop at {crop_right}"
+    );
+
+    let named = Reader::new(pack_named(&[0, 1], &["ROLE QUEUE", "OPEN QUEUE"]));
+    for s in [Screen::MapVote, Screen::HeroSelect, Screen::HeroBan] {
+        let native = wide_6v6_role_frame(s, 230);
+        let small = imageops::resize(&native, 1920, 1080, FilterType::Lanczos3);
+        for (label, img) in [("2560x1440", &native), ("1920x1080", &small)] {
+            let f = named.read_field(img, s);
+            let scores = plane(img, s).map(|(g, _)| {
+                rank(&named.templates, &g)
+                    .into_iter()
+                    .map(|c| format!("{} whole {:.3} strip {:.3}", c.class, c.score, c.strip))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                f,
+                Field::none(),
+                "{s:?} {label} read {:?} conf {} scores {scores:?}",
+                f.value,
+                f.confidence
+            );
+            assert_ne!(f.value.as_deref(), Some("ROLE QUEUE"), "{s:?} {label}");
+            assert_ne!(f.value.as_deref(), Some("OPEN QUEUE"), "{s:?} {label}");
+        }
+    }
 }
 
 #[test]

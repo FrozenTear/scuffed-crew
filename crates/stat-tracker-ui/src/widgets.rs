@@ -91,7 +91,11 @@ pub fn sidebar(current: Screen) -> Element<'static, Message> {
                 text(screen.label())
                     .size(SIZE_BODY)
                     .font(FONT_SEMIBOLD)
-                    .color(if screen == current { TEXT } else { TEXT_2 }),
+                    .color(if screen == current {
+                        theme::ON_ACCENT
+                    } else {
+                        TEXT_2
+                    }),
             )
             .padding(Padding::from([10, 14]))
             .width(Fill)
@@ -193,7 +197,7 @@ fn segment_chip(
         text(label)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if selected { TEXT } else { TEXT_2 }),
+            .color(if selected { theme::ON_ACCENT } else { TEXT_2 }),
     )
     .padding(Padding::from([5, 12]))
     .style(theme::filter_segment(accent, selected))
@@ -306,7 +310,7 @@ pub fn toast_bar(msg: &str, action: Option<Message>) -> Element<'static, Message
                 text("Send this fix to help training")
                     .size(SIZE_META)
                     .font(FONT_SEMIBOLD)
-                    .color(TEXT),
+                    .color(theme::ON_ACCENT),
             )
             .padding(Padding::from([4, 10]))
             .style(theme::chip(true))
@@ -516,7 +520,10 @@ pub fn season_panel(
     .into()
 }
 
-pub fn maps_panel(maps: &[MapAgg]) -> Element<'static, Message> {
+pub fn maps_panel(maps: &[MapAgg], show_empty: bool) -> Element<'static, Message> {
+    if maps.is_empty() && !show_empty {
+        return column![].into();
+    }
     let mut col = column![label_text("Maps")].spacing(10);
     if maps.is_empty() {
         col = col.push(
@@ -695,7 +702,7 @@ pub fn filter_chip(label: String, selected: bool, msg: Message) -> Element<'stat
         text(label)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if selected { TEXT } else { TEXT_2 }),
+            .color(if selected { theme::ON_ACCENT } else { TEXT_2 }),
     )
     .padding(Padding::from([6, 14]))
     .style(theme::chip(selected))
@@ -860,7 +867,7 @@ fn action_row(
             })
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(if confirm_delete { TEXT } else { theme::DANGER }),
+            .color(theme::danger_ink(confirm_delete)),
         )
         .padding(Padding::from([6, 14]))
         .style(theme::danger_btn(confirm_delete))
@@ -914,12 +921,13 @@ fn segment_list(game: &Game) -> Element<'static, Message> {
                         step: crate::commands::SegmentStep::Confirm,
                     },
                 ),
-                button(
-                    text("Dismiss")
-                        .size(SIZE_META)
-                        .font(FONT_SEMIBOLD)
-                        .color(TEXT),
-                )
+                button(text("Dismiss").size(SIZE_META).font(FONT_SEMIBOLD).color(
+                    if seg.dismissed {
+                        theme::danger_ink(true)
+                    } else {
+                        TEXT
+                    }
+                ),)
                 .padding(Padding::from([6, 14]))
                 .style(theme::danger_btn(seg.dismissed))
                 .on_press(Message::ResolveSegment {
@@ -962,7 +970,7 @@ pub(crate) fn edit_form<'a>(form: &'a EditForm, _sid: &str) -> Element<'a, Messa
             text("Save corrections")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))
@@ -987,11 +995,16 @@ fn edit_input_id(field: EditField) -> iced::widget::Id {
 }
 
 fn field_input<'a>(label: &'static str, value: &'a str, field: EditField) -> Element<'a, Message> {
+    // Enter stays in the field, so the status button does not see it.
+    // EditSubmit carries no text: a character and Enter in one frame must
+    // not put back the value from when this view was built. It does not
+    // save and does not close the form.
     column![
         label_text(label),
         text_input(label, value)
             .id(edit_input_id(field))
             .on_input(move |v| Message::EditField(field, v))
+            .on_submit(Message::Games(crate::games_table::Msg::EditSubmit))
             .padding(Padding::from([8, 10]))
             .size(SIZE_BODY)
             .style(theme::text_input_style)

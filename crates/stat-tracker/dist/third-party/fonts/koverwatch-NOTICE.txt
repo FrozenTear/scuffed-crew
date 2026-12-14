@@ -5,10 +5,12 @@ tessdata_best eng model (see tessdata/NOTES.txt). The font file is not in the ta
 
 Provenance of the font the model was trained on: the file name used in
 training is BigNoodleTooKorean.ttf, fetched as
-https://font.download/dl/font/koverwatch.zip
-both by the release workflow ("Train koverwatch OCR model") and by the
-daemon flag --generate-tessdata, which copies the TTF into the user's
-font directory. The 30 Nov 2026 legal read of that font's name table
+https://font.download/dl/font/koverwatch.zip.
+The release job does not retrain. It copies the pinned v1 bytes
+(crates/stat-tracker/tessdata/koverwatch.sha256) from the public
+stat-tracker-v0.6.1 tarball. A dev run of --generate-tessdata can still
+download that zip and copy the TTF into the user's font directory.
+The 30 Nov 2026 legal read of that font's name table
 reported: "All rights reserved ... authorized for use by Sentinel Type
 licensees only & may not be copied or distributed" (vendor YoonDesign,
 designer James Arboghast / Sentinel Type). font.download listed it as

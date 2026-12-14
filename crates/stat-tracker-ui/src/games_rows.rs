@@ -574,9 +574,10 @@ where
                 if rows.is_empty() {
                     continue;
                 }
+                let settled = crate::overview_page::settled_of(group.iter().copied(), live);
                 sections.push(Section {
                     head: Some(head),
-                    ticks: form_ticks(&group),
+                    ticks: form_ticks(&settled),
                     rows,
                 });
             }
@@ -918,6 +919,31 @@ pub(crate) mod tests {
         let after = head(&games);
         assert_eq!(after.title, "Sunday evening · Oct 18, 20:00 to 20:20");
         assert_eq!(after.summary, "1 game · 0-1 · 20 min");
+    }
+
+    /// One settled game plus the game being played is one mark, so Games
+    /// hides the strip the same way Overview does.
+    #[test]
+    fn a_live_game_does_not_fill_out_the_form_strip() {
+        let settled = timed(Outcome::Win, "2026-10-18T20:00:00Z", "2026-10-18T20:20:00Z");
+        let mut live = timed(
+            Outcome::Unknown,
+            "2026-10-18T20:30:00Z",
+            "2026-10-18T20:40:00Z",
+        );
+        live.session_id = "live-one".into();
+        let games = vec![settled, live];
+        let shown: Vec<&Game> = games.iter().collect();
+        let out = layout_in(
+            &games,
+            &shown,
+            TabState::default(),
+            Grid::Wide,
+            1800,
+            Some("live-one"),
+            &utc(),
+        );
+        assert_eq!(out.sections[0].ticks, vec![Tick::Up]);
     }
 
     fn ids(games: &[&Game]) -> Vec<String> {

@@ -223,6 +223,14 @@ fn top_tabs_parts(
     if let Some(notice) = top_tabs_input_notice(app) {
         content = content.push(widgets::warn_line(notice));
     }
+    if let Some(notice) = app
+        .ocr_switch
+        .capture_notice
+        .as_deref()
+        .filter(|notice| !notice.is_empty())
+    {
+        content = content.push(widgets::warn_line(notice));
+    }
     content = with_vision_notice(app, content);
     // Settings has none; Overview, Games, Heroes, Maps and Seasons draw
     // the spec's filter chips themselves.
@@ -384,7 +392,11 @@ fn page_body<'a>(
     } else {
         Length::Shrink
     };
-    let content = content.spacing(16).width(Fill).height(height).push(
+    let mut content = content.spacing(16).width(Fill).height(height);
+    if let Some(warning) = crate::snapshot_notice::view(app) {
+        content = content.push(warning);
+    }
+    let content = content.push(
         responsive(move |size| match app.screen {
             Screen::Overview => crate::overview::view(app, size.width),
             Screen::Games => crate::games::view(app, size.width, size.width + 2.0 * pad_x),
@@ -458,7 +470,7 @@ mod tests {
 mod tree_tests;
 
 #[cfg(test)]
-pub(crate) use tree_tests::headless;
+pub(crate) use tree_tests::{headless, texts_of};
 
 #[cfg(test)]
 #[path = "chrome_focus_tests.rs"]

@@ -1,15 +1,8 @@
 //! Uninstall the tracker from this computer.
 //!
-//! The path list is `crates/stat-tracker/dist/install-paths.sh`. The installer
-//! writes a manifest of the files it installed. This module removes exactly
-//! those entries, and only when each one resolves under the home folder or
-//! the install folder. An older install with no manifest falls back to that
-//! list and shows the files that are still there.
-//!
-//! A system package is whoever owns the running program. The folder is not
-//! consulted. An AppImage is removed like any other copy, including the
-//! AppImage file. The dialog shows `sudo pacman -R <pkg>` or
-//! `sudo apt remove <pkg>` when a package owns the program.
+//! Removes manifest entries under the home folder or the install folder,
+//! plus the load-check stage and the hidden previous binaries. A package
+//! owned copy is left for its package command. No manifest uses the path list.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -27,6 +20,9 @@ use crate::theme::{
 };
 
 pub(crate) use crate::uninstall_names::is_tracker_data_name;
+
+#[path = "uninstall_leftovers.rs"]
+mod leftovers;
 
 /// Shell source of the install path list. Parsed, not executed.
 pub const INSTALL_PATHS_SH: &str = include_str!("../../stat-tracker/dist/install-paths.sh");
@@ -724,6 +720,10 @@ fn apply_with_tracker_check(
     if !skipped.is_empty() {
         return Err(partial_message(&removed, &skipped));
     }
+    if let Err(still) = leftovers::remove_updater_leftovers(&req.home, &req.prefix) {
+        left.push(still);
+        return Err(partial_message(&removed, &left));
+    }
     if let Some(lib_dir) = lib_dir(&req.home, &req.prefix) {
         rmdir_empty_tree(&lib_dir);
     }
@@ -1280,7 +1280,7 @@ fn confirm_card<'a>(
         text(if busy { "Uninstalling..." } else { "Uninstall" })
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
-            .color(TEXT),
+            .color(theme::danger_ink(true)),
     )
     .padding(Padding::from([8, 16]))
     .style(theme::danger_btn(true));
@@ -1337,7 +1337,7 @@ fn manual_card<'a>(
             text("Close")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))

@@ -162,6 +162,7 @@ fn new_match(stats: PlayerStats, hero: String, map_name: String, outcome: &str) 
         rank_update: None,
         match_times: None,
         team_size: None,
+        outcome_source: None,
     }
 }
 

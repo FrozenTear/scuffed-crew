@@ -11,8 +11,8 @@
 #   --yes     do not ask (keeps saved games unless --purge)
 #
 # Removes the files the installer recorded. It does not guess by name,
-# except a leftover libtesseract.so.4 in the private OCR directory from
-# an older release (the current bundle is libtesseract.so.5).
+# except leftover libtesseract.so.4, the load-check stage under lib/,
+# and the hidden previous binaries an interrupted update can leave.
 # A recorded path with `..`, or one that does not resolve under your home
 # folder or the install folder, is left alone. An older install with no
 # record shows the original files and asks first. Settings stay unless
@@ -377,6 +377,46 @@ if [[ ${#SKIPPED_FILES[@]} -gt 0 ]]; then
 fi
 info "Removed $removed installed file(s)."
 remove_leftover_tesseract4
+
+# A cancelled install, or one SIGKILL cut off, can leave the load-check
+# stage (a full extra copy of the binaries and libs) and the hidden
+# previous binaries. They are not on the manifest. Remove those exact
+# names when they resolve under the home folder or the install folder.
+# A symlink is unlinked and not followed.
+remove_updater_leftovers() {
+    local bin_dir stage hold resolved
+    bin_dir="$(dirname -- "$GUI_BIN")"
+    stage="$(dirname -- "$LIB_DIR")/.scuffed-stat-tracker-smoke"
+    if [[ -e "$stage" || -L "$stage" ]]; then
+        resolved=""
+        if resolved="$(confine_file "$stage")" && [[ -n "$resolved" ]]; then
+            if [[ -L "$resolved" ]]; then
+                rm -f -- "$resolved"
+            else
+                rm -rf -- "$resolved"
+            fi
+            info "Removed leftover load-check stage $resolved"
+        else
+            warn "not removing $stage (outside your home folder and the install folder)"
+        fi
+    fi
+    for hold in "$bin_dir/.scuffed-stat-tracker.previous" \
+        "$bin_dir/.stat-tracker-gui.previous"; do
+        [[ -e "$hold" || -L "$hold" ]] || continue
+        resolved=""
+        if ! resolved="$(confine_file "$hold")" || [[ -z "$resolved" ]]; then
+            warn "not removing $hold (outside your home folder and the install folder)"
+            continue
+        fi
+        if [[ -d "$resolved" && ! -L "$resolved" ]]; then
+            warn "not removing $resolved (a directory, not a saved binary)"
+            continue
+        fi
+        rm -f -- "$resolved"
+        info "Removed leftover previous binary $resolved"
+    done
+}
+remove_updater_leftovers
 
 if [[ -d "$LIB_DIR" && ! -L "$LIB_DIR" ]] && parents_are_real "$LIB_DIR"; then
     find -P "$LIB_DIR" -depth -type d -exec rmdir {} \; 2>/dev/null || true

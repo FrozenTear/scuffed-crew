@@ -36,8 +36,8 @@ use stat_tracker::report::{
 };
 
 use crate::theme::{
-    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_FEATURED,
-    SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
+    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, ON_ACCENT, SIZE_BODY,
+    SIZE_FEATURED, SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 use crate::{
     app::Message,
@@ -1104,7 +1104,7 @@ fn crash_card(last_seen: Option<DateTime<Utc>>) -> Element<'static, Message> {
             btn("No", TEXT)
                 .style(theme::ghost_btn())
                 .on_press(msg(ReportMessage::CrashNo)),
-            btn("Yes", TEXT)
+            btn("Yes", ON_ACCENT)
                 .style(theme::chip(true))
                 .on_press(msg(ReportMessage::CrashYes)),
         ]
@@ -1134,7 +1134,7 @@ fn dialog_card(d: &ReportDialog) -> Element<'_, Message> {
         let selected = d.is_picked(PickedKind::Log(category));
         let mut chip = btn(
             category_label(category),
-            if selected { TEXT } else { TEXT_2 },
+            if selected { ON_ACCENT } else { TEXT_2 },
         )
         .style(theme::chip(selected));
         if !d.busy() && !d.sent() {
@@ -1219,7 +1219,7 @@ fn game_row(d: &ReportDialog) -> Element<'_, Message> {
         let mut chips = Row::new().spacing(6);
         for category in row.iter().copied() {
             let selected = d.is_picked(PickedKind::Game(category));
-            let mut chip = btn(category.label(), if selected { TEXT } else { TEXT_2 })
+            let mut chip = btn(category.label(), if selected { ON_ACCENT } else { TEXT_2 })
                 .style(theme::chip(selected));
             if !d.busy() && !d.sent() {
                 chip = chip.on_press(msg(ReportMessage::GameCategory(category)));
@@ -1254,7 +1254,7 @@ fn game_picker(d: &ReportDialog) -> Element<'_, Message> {
         let mut chip = btn(
             &choice.label,
             if selected {
-                TEXT
+                ON_ACCENT
             } else if enabled {
                 TEXT_2
             } else {
@@ -1574,12 +1574,12 @@ fn action_btn<'a>(
     if !enabled {
         return btn(label, TEXT_3).style(theme::chip(false));
     }
-    let style = if primary {
-        theme::chip(true)
+    let (style, ink) = if primary {
+        (theme::chip(true), ON_ACCENT)
     } else {
-        theme::chip(false)
+        (theme::chip(false), TEXT)
     };
-    btn(label, TEXT).style(style).on_press(msg(on_press))
+    btn(label, ink).style(style).on_press(msg(on_press))
 }
 
 fn shell<'a>(body: Element<'a, Message>, max_height: f32) -> Element<'a, Message> {

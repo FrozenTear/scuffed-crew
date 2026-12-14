@@ -2502,3 +2502,213 @@ async fn settings_writes_work_on_rows_from_before_the_opt_in_fields() {
     );
     w.cleanup();
 }
+
+/// A career panel portrait with no hero is stored. Every other missing or
+/// unknown hero is still refused, and the lists that read the row stay 200.
+#[tokio::test]
+async fn unlabeled_career_panel_hero_icon_is_stored_and_listed() {
+    let w = world().await;
+    set_consent(
+        &w.app,
+        OWNER_SESSION,
+        json!({ "hero_icon": true, "stat_digits": true, "map_name": true, "rank": true }),
+    )
+    .await;
+
+    let panel = json!({
+        "slot_type": "career_panel",
+        "screen": "tab",
+        "score": 0.2,
+        "screen_width": 1920,
+        "screen_height": 1080
+    });
+    let stored = upload(&w.app, OWNER_TOKEN, "hero_icon", &pairs(1, panel.clone())).await;
+    assert_eq!(stored.0, StatusCode::CREATED, "{}", stored.1);
+    let unlabeled_id = crop_ids(&stored)[0].clone();
+    assert!(stored.1["crops"][0].get("hero").is_none());
+    assert_eq!(stored.1["crops"][0]["kind"], json!("hero_icon"));
+    assert_eq!(
+        stored.1["crops"][0]["meta"]["slot_type"],
+        json!("career_panel")
+    );
+
+    let mut labeled_meta = panel.clone();
+    labeled_meta["hero"] = json!("lucio");
+    let labeled = upload(&w.app, OWNER_TOKEN, "hero_icon", &pairs(1, labeled_meta)).await;
+    let labeled_id = crop_ids(&labeled)[0].clone();
+    assert_eq!(labeled.1["crops"][0]["hero"], json!("lucio"));
+    assert_eq!(
+        labeled.1["crops"][0]["meta"]["slot_type"],
+        json!("career_panel")
+    );
+
+    // Other kinds still accept a missing hero.
+    let digits = crop_ids(&upload(&w.app, OWNER_TOKEN, "stat_digits", &pairs(1, json!({}))).await);
+    let map = crop_ids(&upload(&w.app, OWNER_TOKEN, "map_name", &pairs(1, json!({}))).await);
+    let rank_meta = json!({ "screen_width": 1920, "screen_height": 1080 });
+    let rank = crop_ids(&upload(&w.app, OWNER_TOKEN, "rank", &pairs(1, rank_meta)).await);
+
+    let bad = StatusCode::BAD_REQUEST;
+    let refused = [
+        ("hero_icon", json!({ "slot_type": "ally" })),
+        (
+            "hero_icon",
+            json!({ "slot_type": "career_panel", "hero": "nobody" }),
+        ),
+        ("hero_icon", json!({ "hero": "" })),
+        ("map_name", json!({ "hero": "" })),
+        ("stat_digits", json!({ "hero": "nobody" })),
+    ];
+    for (kind, meta) in refused {
+        let got = upload(&w.app, OWNER_TOKEN, kind, &pairs(1, meta)).await;
+        assert_error(&got, bad, "unknown_hero");
+    }
+
+    let rows = w.rows_of(OWNER).await;
+    assert_eq!(rows.len(), 5, "refused uploads stored nothing");
+    let unlabeled = rows.iter().find(|row| row.id == unlabeled_id).unwrap();
+    assert_eq!(unlabeled.kind, CropKind::HeroIcon);
+    assert_eq!(unlabeled.hero, None);
+    assert_eq!(unlabeled.meta.slot_type.as_deref(), Some("career_panel"));
+    let labeled_row = rows.iter().find(|row| row.id == labeled_id).unwrap();
+    assert_eq!(labeled_row.hero.as_deref(), Some("lucio"));
+    let icon = w
+        .db()
+        .get_hero_icon(&unlabeled_id)
+        .await
+        .unwrap()
+        .expect("hero icon view");
+    assert_eq!(icon.hero, "");
+    let labeled_icon = w
+        .db()
+        .get_hero_icon(&labeled_id)
+        .await
+        .unwrap()
+        .expect("labeled icon");
+    assert_eq!(labeled_icon.hero, "Lúcio");
+
+    let (status, mine) = get(&w.app, "/api/training-crops/mine", OWNER_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    let crop = |id: &str| {
+        mine["crops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap()
+            .clone()
+    };
+    assert!(crop(&unlabeled_id).get("hero").is_none());
+    assert_eq!(crop(&labeled_id)["hero"], json!("lucio"));
+    assert!(crop(&digits[0]).get("hero").is_none());
+    assert!(crop(&map[0]).get("hero").is_none());
+    assert!(crop(&rank[0]).get("hero").is_none());
+
+    let (status, icons) = get(&w.app, "/api/hero-icons/mine", OWNER_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{icons}");
+    assert_eq!(icons["count"], json!(2));
+    let icon_hero = |id: &str| {
+        icons["icons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap()["hero"]
+            .clone()
+    };
+    assert_eq!(icon_hero(&unlabeled_id), json!(""));
+    assert_eq!(icon_hero(&labeled_id), json!("Lúcio"));
+
+    for (prefix, id) in [
+        ("/api/training-crops", &unlabeled_id),
+        ("/api/hero-icons", &unlabeled_id),
+        ("/api/hero-icons", &labeled_id),
+    ] {
+        let uri = format!("{prefix}/{id}/image");
+        let request = base_request(Method::GET, &uri, Some(OWNER_SESSION))
+            .body(Body::empty())
+            .unwrap();
+        let resp = w.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    }
+
+    let (status, page) = get(&w.app, "/api/training-crops?kind=hero_icon", ADMIN_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let items = page["data"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let staff = |id: &str| {
+        items
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap()
+            .clone()
+    };
+    let unlabeled_staff = staff(&unlabeled_id);
+    assert_eq!(unlabeled_staff["hidden"], json!(false));
+    assert!(unlabeled_staff.get("hero").is_none());
+    assert_eq!(unlabeled_staff["meta"]["slot_type"], json!("career_panel"));
+    assert_eq!(staff(&labeled_id)["hero"], json!("lucio"));
+    assert!(unlabeled_staff["size_bytes"].as_u64().unwrap() > 0);
+
+    let (status, admin_icons) = get(&w.app, "/api/hero-icons", ADMIN_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{admin_icons}");
+    let admin_hero = |id: &str| {
+        admin_icons["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap()["hero"]
+            .clone()
+    };
+    assert_eq!(admin_hero(&unlabeled_id), json!(""));
+    assert_eq!(admin_hero(&labeled_id), json!("Lúcio"));
+
+    let member_icons = format!("/api/hero-icons/members/{OWNER}");
+    let (status, member_page) = get(&w.app, &member_icons, ADMIN_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{member_page}");
+    assert_eq!(member_page["icons"].as_array().unwrap().len(), 2);
+
+    for token in [ADMIN_SESSION, OFFICER_SESSION] {
+        let (status, counts) = get(&w.app, "/api/hero-icons/members", token).await;
+        assert_eq!(status, StatusCode::OK, "{counts}");
+        let row = counts["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["member_id"] == json!(OWNER))
+            .unwrap();
+        assert_eq!(row["icon_count"], json!(2));
+        let (status, crops) = get(&w.app, "/api/training-crops/members", token).await;
+        assert_eq!(status, StatusCode::OK, "{crops}");
+        let row = crops["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["member_id"] == json!(OWNER))
+            .unwrap();
+        let hero_count = row["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["kind"] == json!("hero_icon"))
+            .unwrap();
+        assert_eq!(hero_count["count"], json!(2));
+    }
+
+    let (status, totals) = get(&w.app, "/api/training-crops/resolutions", ADMIN_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{totals}");
+    let hero_res = totals["resolutions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["kind"] == json!("hero_icon")
+                && row["screen_width"] == json!(1920)
+                && row["screen_height"] == json!(1080)
+        })
+        .unwrap();
+    assert_eq!(hero_res["count"], json!(2));
+    w.cleanup();
+}
