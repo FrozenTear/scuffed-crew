@@ -435,10 +435,10 @@ pub enum RoleLine {
 /// The role line (icon, then the role name) centred above the emblem, about
 /// rows 284 to 321 at 1440p (the band stops at 326, above the glow of a tall
 /// emblem). A line is a band of 18 to 46 rows with at least 12
-/// white pixels per row; the icon is everything left of the widest column
-/// gap. [`RoleLine::Empty`] needs fewer than 12 pixels per row even of
-/// faint ink (neutral above [`FAINT`], well under the white threshold): a
-/// role line dimmed by an overlay or still fading in is then
+/// white pixels per row; the icon is everything left of the column gap
+/// [`role_split`] picks. [`RoleLine::Empty`] needs fewer than 12 pixels per
+/// row even of faint ink (neutral above [`FAINT`], well under the white
+/// threshold): a role line dimmed by an overlay or still fading in is then
 /// [`RoleLine::Unclear`], not an open queue. Open queue bands on the
 /// saved screens hold no such pixel at all.
 pub fn role_icon(img: &RgbImage) -> RoleLine {
@@ -473,7 +473,7 @@ pub fn role_icon(img: &RgbImage) -> RoleLine {
     if cr.len() < 2 {
         return RoleLine::Unclear;
     }
-    let Some(k) = (0..cr.len() - 1).max_by_key(|&k| (cr[k + 1].0 - cr[k].1, usize::MAX - k)) else {
+    let Some(k) = role_split(&cr, band.h) else {
         return RoleLine::Unclear;
     };
     tight_glyph(
@@ -482,6 +482,28 @@ pub fn role_icon(img: &RgbImage) -> RoleLine {
         y0 + a as u32,
     )
     .map_or(RoleLine::Unclear, RoleLine::Icon)
+}
+
+/// Which column run ends the role icon. `cr` is the ink runs in the role
+/// band, left to right. The gap before the role name is usually the widest,
+/// and the icon is everything left of it. A hollow shield (the Tank mark,
+/// read through its middle) has an empty column inside it that can be wider
+/// than that gap. The ink left of that hole is only one bar, too narrow to
+/// be the icon, so the split moves to the next gap that still leaves an
+/// icon-shaped piece: at least two fifths of the band height, and at most
+/// two and a half times it. A band with no such piece keeps the widest gap,
+/// as before.
+fn role_split(cr: &[(usize, usize)], height: usize) -> Option<usize> {
+    let gap = |k: usize| (cr[k + 1].0 - cr[k].1, usize::MAX - k);
+    let min_left = (height as f32 * 0.40).ceil() as usize;
+    let max_left = (height as f32 * 2.5).floor() as usize;
+    let solid = (0..cr.len().saturating_sub(1))
+        .filter(|&k| {
+            let w = cr[k].1.saturating_sub(cr[0].0);
+            (min_left..=max_left).contains(&w)
+        })
+        .max_by_key(|&k| gap(k));
+    solid.or_else(|| (0..cr.len().saturating_sub(1)).max_by_key(|&k| gap(k)))
 }
 
 /// The division digits on the two small emblems at the ends of the progress

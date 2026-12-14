@@ -650,3 +650,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests_rank_wiring.rs"]
 mod tests_wiring;
+
+#[cfg(test)]
+#[path = "tests_rank_role.rs"]
+mod tests_role;
