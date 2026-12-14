@@ -187,6 +187,10 @@ case "${url}" in
         fi
         ;;
     */version)
+        if [[ -f "${state}/version-fail" ]]; then
+            echo "curl stub: version down" >&2
+            exit 22
+        fi
         printf 'surrealdb-3.2.3\n' > "${body}"
         ;;
     *healthchecks.example*)
@@ -315,7 +319,19 @@ case "${cmd}" in
             exit 0
         fi
         if [[ "${fmt}" == *ImageName* || "${fmt}" == *Config.Image* ]]; then
-            printf '%s\n' 'docker.io/surrealdb/surrealdb:v3.2.3'
+            if [[ -f "${state}/image-ref" ]]; then
+                cat "${state}/image-ref"
+            else
+                printf '%s\n' 'docker.io/surrealdb/surrealdb:v3.2.3'
+            fi
+            exit 0
+        fi
+        if [[ "${fmt}" == *OOMKilled* ]]; then
+            if [[ -f "${state}/oom-killed" ]]; then
+                printf 'true\n'
+            else
+                printf 'false\n'
+            fi
             exit 0
         fi
         if [[ "${fmt}" == *HostPort* ]]; then
@@ -465,7 +481,7 @@ export SCUFFED_DB_CONTAINER=scuffed-crew-surrealdb-1
 export SCUFFED_SITE_CONTAINER=scuffed-crew_site-server_1
 export RESTIC_REPOSITORY='sftp:backup@backup.example:/srv/restic/scuffed-crew'
 export RESTIC_PASSWORD_FILE="${BASE}/restic-password"
-unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO SFTP_COMMAND || true
+unset RESTIC_PASSWORD BACKUP_ALLOW_LOCAL_REPO SFTP_COMMAND SCUFFED_THROWAWAY_MEMORY || true
 export HEALTHCHECKS_URL=http://healthchecks.example/backup
 export HEALTHCHECKS_RESTORE_URL=http://healthchecks.example/restore
 export SCUFFED_BACKUP_STAGE="${BASE}/stage"
@@ -485,7 +501,8 @@ reset_logs() {
         "${STATE}/import_err" "${STATE}/count_fail" "${STATE}/export_content_length" \
         "${STATE}/export-task-failed" "${STATE}/logs-fail" "${STATE}/info-no-tables" \
         "${STATE}/live-counts" "${STATE}/live-info.json" "${STATE}/stale-throwaway" \
-        "${STATE}/rm-fail"
+        "${STATE}/rm-fail" "${STATE}/image-ref" "${STATE}/oom-killed" \
+        "${STATE}/version-fail"
     cp "${SCRIPT_DIR}/testdata/surreal-3.2.3-export.surql" "${STATE}/export.surql"
 }
 
@@ -536,6 +553,38 @@ grep -q 'http://surrealdb:8000/import' "${STATE}/curl-urls" && fail "backup impo
 grep -q 'http://127.0.0.1:18080/import' "${STATE}/curl-urls" || fail "backup did not import into the throwaway"
 grep -q 'memory' "${STATE}/podman-argv" || fail "throwaway did not use memory storage"
 grep -q '127.0.0.1::8000' "${STATE}/podman-argv" || fail "throwaway port is not bound to localhost"
+python3 -B - "${STATE}/podman-argv" <<'PY'
+import shlex, sys
+runs = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if not line.startswith("podman run "):
+        continue
+    argv = shlex.split(line)
+    if len(argv) >= 2 and argv[1] == "run":
+        runs.append(argv)
+if len(runs) != 1:
+    sys.exit(f"expected one podman run, got {len(runs)}")
+argv = runs[0]
+
+def flag(name):
+    if name not in argv:
+        sys.exit(f"missing {name} in {argv}")
+    return argv[argv.index(name) + 1]
+
+mem = flag("--memory")
+swap = flag("--memory-swap")
+if mem != swap or mem != "2g":
+    sys.exit(f"memory cap {mem!r} swap {swap!r}, want 2g and no swap")
+start = argv.index("start")
+image = argv[start - 1]
+if image != "docker.io/surrealdb/surrealdb:v3.2.3":
+    sys.exit(f"throwaway image {image}")
+if argv[start:start + 2] != ["start", "memory"]:
+    sys.exit(f"storage args {argv[start:start + 2]}")
+if "127.0.0.1::8000" not in argv:
+    sys.exit("published port is not 127.0.0.1")
+PY
 grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "backup did not remove the throwaway"
 grep -q 'scuffed-crew_internal' "${STATE}/podman-argv" && fail "throwaway joined the compose network"
 if [[ -f "${STATE}/throwaway.env.copy" ]]; then
@@ -1233,5 +1282,83 @@ for marker in absent present; do
     done
 done
 rm -f "${BASE}/backup.ok"
+
+echo "== the count container uses the running database image and the memory override =="
+reset_logs
+printf '%s\n' 'registry.example/scuffed/count:live' > "${STATE}/image-ref"
+SCUFFED_THROWAWAY_MEMORY=3g "${SCRIPT_DIR}/backup.sh" >"${STATE}/img.out" 2>"${STATE}/img.err" \
+    || fail "backup with a live image override failed: $(cat "${STATE}/img.err")"
+python3 -B - "${STATE}/snap/manifest.json" "${STATE}/podman-argv" <<'PY'
+import json, shlex, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+want = "registry.example/scuffed/count:live"
+if doc["surrealdb_image"] != want:
+    sys.exit(f"manifest image {doc['surrealdb_image']}")
+if doc["surrealdb_image_tag"] != "live":
+    sys.exit(f"manifest tag {doc['surrealdb_image_tag']}")
+runs = []
+for line in open(sys.argv[2], encoding="utf-8"):
+    line = line.strip()
+    if not line.startswith("podman run "):
+        continue
+    argv = shlex.split(line)
+    if len(argv) >= 2 and argv[1] == "run":
+        runs.append(argv)
+if len(runs) != 1:
+    sys.exit(f"expected one podman run, got {len(runs)}")
+argv = runs[0]
+start = argv.index("start")
+image = argv[start - 1]
+if image != want:
+    sys.exit(f"throwaway image {image} is not the running database image")
+pinned = "docker.io/surrealdb/surrealdb:v3.2.3"
+if image == pinned:
+    sys.exit("throwaway stayed on the pinned 3.2.3 image")
+mem = argv[argv.index("--memory") + 1]
+swap = argv[argv.index("--memory-swap") + 1]
+if mem != "3g" or swap != "3g":
+    sys.exit(f"memory override mem={mem} swap={swap}")
+if "127.0.0.1::8000" not in argv:
+    sys.exit("published port is not 127.0.0.1")
+PY
+
+echo "== a bad memory cap is refused before the throwaway starts =="
+reset_logs
+if SCUFFED_THROWAWAY_MEMORY=nope "${SCRIPT_DIR}/backup.sh" >"${STATE}/badmem.out" 2>"${STATE}/badmem.err"; then
+    fail "a bad memory cap was accepted"
+fi
+grep -q 'SCUFFED_THROWAWAY_MEMORY' "${STATE}/badmem.err" || fail "bad memory text missing: $(cat "${STATE}/badmem.err")"
+python3 -B - "${STATE}/podman-argv" <<'PY'
+import shlex, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if not line.startswith("podman run "):
+        continue
+    argv = shlex.split(line)
+    if len(argv) >= 2 and argv[1] == "run":
+        sys.exit("bad memory cap still started a throwaway")
+PY
+
+echo "== an OOM-killed throwaway names the memory cap =="
+reset_logs
+touch "${STATE}/version-fail" "${STATE}/oom-killed"
+if timeout 20 "${SCRIPT_DIR}/backup.sh" >"${STATE}/oom.out" 2>"${STATE}/oom.err"; then
+    fail "an OOM-killed throwaway was accepted"
+fi
+grep -q 'hit its memory cap' "${STATE}/oom.err" || fail "OOM text missing: $(cat "${STATE}/oom.err")"
+grep -q 'SCUFFED_THROWAWAY_MEMORY' "${STATE}/oom.err" || fail "OOM text does not name the env var: $(cat "${STATE}/oom.err")"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "OOM did not remove the throwaway"
+version_hits="$(grep -c '/version$' "${STATE}/curl-urls" || true)"
+[[ "${version_hits}" -le 2 ]] || fail "OOM readiness retried too many times (${version_hits})"
+
+echo "== an OOM during import names the memory cap =="
+reset_logs
+touch "${STATE}/import_fail" "${STATE}/oom-killed"
+if "${SCRIPT_DIR}/backup.sh" >"${STATE}/oomimp.out" 2>"${STATE}/oomimp.err"; then
+    fail "an import OOM was accepted"
+fi
+grep -q 'hit its memory cap' "${STATE}/oomimp.err" || fail "import OOM text missing: $(cat "${STATE}/oomimp.err")"
+grep -q 'Raise SCUFFED_THROWAWAY_MEMORY' "${STATE}/oomimp.err" || fail "import OOM does not say how to raise the cap: $(cat "${STATE}/oomimp.err")"
+grep -q 'scuffed-backup-count-' "${STATE}/podman-rm" || fail "import OOM did not remove the throwaway"
 
 echo "ok: backup and restore-check"
