@@ -26,9 +26,16 @@ struct DbPatchNote {
     updated_at: SurrealDatetime,
 }
 
+/// UNIQUE index on `patch_note.version`.
+const PATCH_NOTE_VERSION_INDEX: &str = "patch_note_version_idx";
+
+/// SurrealDB: "Database index `patch_note_version_idx` already contains [...]".
+fn is_version_unique_violation(e: &surrealdb::Error) -> bool {
+    crate::errors::is_unique_conflict_on(e, PATCH_NOTE_VERSION_INDEX)
+}
+
 fn map_version_unique_violation(e: surrealdb::Error) -> DbError {
-    // SurrealDB: "Database index `patch_note_version_idx` already contains [...]"
-    if e.to_string().contains("already contains") {
+    if is_version_unique_violation(&e) {
         DbError::Conflict("Patch note version already exists".into())
     } else {
         DbError::Surreal(e)
@@ -191,7 +198,7 @@ pub async fn ensure_patch_note_catalog(client: &Surreal<Any>) -> DbResult<()> {
             client.create("patch_note").content(row).await;
         match created {
             Ok(_) => {}
-            Err(e) if e.to_string().contains("already contains") => {}
+            Err(e) if is_version_unique_violation(&e) => {}
             Err(e) => return Err(DbError::Surreal(e)),
         }
     }

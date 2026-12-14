@@ -6,3 +6,10 @@
 # leptonica, which has no l_atomic at all.
 [env]
 BINDGEN_EXTRA_CLANG_ARGS = "-D__STDC_NO_ATOMICS__=1"
+# 10 MiB default stack for threads in test binaries (libtest threads and
+# test-built runtimes; std reads RUST_MIN_STACK for threads spawned without
+# an explicit size). SurrealDB 4.x recurses on the native stack and asks for
+# 10 MiB; the binaries set it on their runtimes in code
+# (scuffed_db::RUNTIME_THREAD_STACK_SIZE, stat_tracker ENGINE_STACK_SIZE).
+# A value already in the environment wins over this one.
+RUST_MIN_STACK = "10485760"
