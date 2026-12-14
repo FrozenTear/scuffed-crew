@@ -396,8 +396,10 @@ A `hero_icon` with no hero is accepted only when `slot_type` is `career_panel`.
 The row is stored with an empty `hero` string, the same way other kinds
 already store a crop that omitted `hero`. Training crop answers leave
 `hero` out. `/api/hero-icons` answers `""` and does not change the fields
-of a labeled icon. A missing hero, or an empty `hero` string, on any
-other kind or slot stays 400 `unknown_hero`.
+of a labeled icon. An empty `hero` string on any other kind or slot
+stays 400 `unknown_hero`. A missing `hero` is 400 only on a `hero_icon`
+whose `slot_type` is not `career_panel`. `stat_digits`, `map_name`, and
+`rank` may omit `hero`.
 
 There is no colourblind filter field. It hints at a member's colour vision
 and is not in the agreed field list or the consent text, so it is not

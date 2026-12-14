@@ -240,6 +240,26 @@ mod tests {
         );
     }
 
+    /// SSR does not emit `onerror` or the `StyleOnce` mount, so this reads
+    /// the component source. Deleting either line fails the test.
+    #[test]
+    fn the_component_records_a_failed_src_and_mounts_the_initial_css() {
+        let prod = include_str!("hero_icon.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("component source");
+        assert!(
+            prod.contains("onerror: move |_| failed_src.set(Some(failed.clone()))"),
+            "the image must record the src that failed"
+        );
+        assert!(
+            prod.contains(
+                "crate::styles::StyleOnce { id: HERO_ICON_INITIAL_STYLE_ID, css: HERO_ICON_INITIAL_CSS }"
+            ),
+            "the initial rules must be mounted with the icon"
+        );
+    }
+
     #[test]
     fn initial_css_sets_flex_shrink_and_a_size_per_icon_class() {
         assert!(HERO_ICON_INITIAL_CSS.contains("flex-shrink: 0"));
