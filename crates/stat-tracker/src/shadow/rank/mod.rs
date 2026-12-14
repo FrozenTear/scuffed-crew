@@ -51,11 +51,14 @@
 //! # How it reads
 //!
 //! The role (Tank, Damage, Support) is read from the role icon shown left of
-//! the role name above the emblem. The Tank mark is a hollow shield: a gap
-//! inside it is not the split between the icon and the name
-//! ([`layout::role_icon`]). Open queue screens show no role line, so
-//! a role band with no ink, not even faint ink, reads as [`Role::Open`] (at
-//! [`OPEN_CONFIDENCE`], below any accepted icon read).
+//! the role name above the emblem. An outline and a solid of the same outer
+//! mark correlate at about 0.49, under [`MIN_SCORE`], so the field is stored
+//! at confidence 0. When that match already leads by [`MIN_MARGIN`], the
+//! icons are compared again with enclosed holes filled
+//! ([`templates::TemplateSet::best_filled`]), and the same two bars apply.
+//! Open queue screens show no role line, so a role band with no ink, not
+//! even faint ink, reads as [`Role::Open`] (at [`OPEN_CONFIDENCE`], below
+//! any accepted icon read).
 //!
 //! Every field has a fixed place at the 2560x1440 reference ([`layout`]),
 //! scaled to 1080p by height/1440 (and width/2560). The hero
@@ -707,9 +710,7 @@ impl Reader {
             },
             layout::RoleLine::Unclear => Field::none(),
             layout::RoleLine::Icon(g) => self
-                .templates
-                .best(Family::Role, &g.ink, None)
-                .filter(|m| m.score >= MIN_SCORE && m.margin >= MIN_MARGIN)
+                .role_match(&g.ink)
                 .and_then(|m| Some((Role::from_class(&m.class)?, m)))
                 .map_or_else(Field::none, |(r, m)| Field {
                     value: Some(r),
@@ -717,6 +718,27 @@ impl Reader {
                     bbox: Some(g.bbox),
                 }),
         }
+    }
+
+    /// The role class for one icon cut. The direct match is kept when it
+    /// clears [`MIN_SCORE`] and [`MIN_MARGIN`]. A solid shield against an
+    /// outline template of the same outer mark (or the reverse) already
+    /// leads by [`MIN_MARGIN`] and lands near 0.49, under [`MIN_SCORE`], so
+    /// the stored confidence is 0. The same pair is then scored with
+    /// enclosed holes filled, and it has to clear both bars. A cut whose
+    /// direct match does not already lead is not retried: filling holes
+    /// would turn a ring template into a blob and accept a solid block.
+    fn role_match(&self, ink: &ink::Plane) -> Option<templates::Match> {
+        let raw = self.templates.best(Family::Role, ink, None)?;
+        if raw.score >= MIN_SCORE && raw.margin >= MIN_MARGIN {
+            return Some(raw);
+        }
+        if raw.margin < MIN_MARGIN {
+            return None;
+        }
+        self.templates
+            .best_filled(Family::Role, ink)
+            .filter(|m| m.class == raw.class && m.score >= MIN_SCORE && m.margin >= MIN_MARGIN)
     }
 
     /// Read glyphs as one string and parse it. Every cut, the `strip`

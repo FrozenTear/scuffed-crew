@@ -258,6 +258,43 @@ impl TemplateSet {
             margin: score - second,
         })
     }
+
+    /// [`Self::best`] after enclosed holes are filled in the cut and in each
+    /// template. A Tank shield learned as an outline and seen solid, or the
+    /// reverse, correlates at about 0.49, under the caller's score bar, while
+    /// the lead is already clear. The filled shapes are the same outer mark.
+    /// A region open to the edge is not a hole, so a plus is unchanged.
+    pub fn best_filled(&self, f: Family, ink: &Plane) -> Option<Match> {
+        let (w, h, k) = f.shape();
+        let query = super::ink::shifted_vectors(&super::ink::fill_holes(ink), w, h);
+        let aspect = super::ink::aspect(ink);
+        let ts = self.families.get(&f)?;
+        let mut scored: Vec<(f32, &str)> = ts
+            .iter()
+            .map(|t| {
+                let mut mask = super::ink::Plane::new(w, h);
+                for (i, &v) in t.vector.iter().enumerate() {
+                    if v > 0.0 {
+                        mask.px[i] = 1.0;
+                    }
+                }
+                let filled = super::ink::unit(super::ink::fill_holes(&mask).px);
+                let dot = query
+                    .iter()
+                    .map(|v| v.iter().zip(&filled).map(|(a, b)| a * b).sum::<f32>())
+                    .fold(f32::MIN, f32::max);
+                (dot - k * (aspect / t.aspect).ln().abs(), t.class.as_str())
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let (score, class) = *scored.first()?;
+        let second = scored.get(1).map_or(0.0, |s| s.0);
+        Some(Match {
+            class: class.to_string(),
+            score,
+            margin: score - second,
+        })
+    }
 }
 
 /// One normalised cut and its aspect.

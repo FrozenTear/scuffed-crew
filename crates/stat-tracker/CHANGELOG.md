@@ -17,7 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
-- Role Queue games played as Tank keep the rank role. The Tank shield is hollow, and a gap inside it was read as the split before the role name, so the role was dropped and the site showed "Role unknown" (#1238).
+- Role Queue games played as Tank keep the rank role. A solid shield and an outline template of the same outer mark were scoring about 0.49, under the 0.70 bar, so the role was stored at confidence 0 and the site showed "Role unknown". They are matched again with enclosed holes filled, at the same score and margin bars (#1238).
 - The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model stays the pinned v1 file, with no retrain (#947).
 
 ## 0.7.0-alpha.5
