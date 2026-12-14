@@ -182,7 +182,6 @@ struct HeroDef {
     id: &'static str,
     name: &'static str,
     role: HeroRole,
-    icon_path: String,
     abilities: Vec<AbilityDef>,
 }
 
@@ -200,7 +199,6 @@ impl From<&'static super::hero_catalog::CatalogHero> for HeroDef {
             id: hero.id.as_str(),
             name: hero.name,
             role: hero.role,
-            icon_path: super::hero_catalog::icon_path(&hero.id),
             abilities: Vec::new(),
         }
     }
@@ -380,7 +378,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing from the {role} picker"));
             assert_eq!(found.name, *name);
             assert_eq!(found.role, role);
-            assert_eq!(found.icon_path, format!("/assets/heroes/{id}/icon.webp"));
+            assert_eq!(
+                super::super::hero_catalog::icon_path(&id),
+                format!("/assets/heroes/{id}/icon.webp")
+            );
             for other in HeroRole::ALL {
                 if *other == role {
                     continue;

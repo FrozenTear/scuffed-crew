@@ -387,7 +387,7 @@ size per kind).
 
 | Kind | `slot_type` | What the crop is |
 |------|-------------|------------------|
-| `hero_icon` | `career_panel` | The career panel's hero portrait: a `hero_icon` is shrunk to 171 px with Lanczos3 (smaller steps only if still needed) only when its PNG is over the 65,536-byte cap; otherwise stored as the native card; screen fields stay the game's. Carries `score`, `runner_up`, `margin` and the hero pack name as `icon_set_version`. `hero` is set when the tracker named a known hero, and omitted (or `""`) when none was recognized. That is the only `hero_icon` slot stored with no hero |
+| `hero_icon` | `career_panel` | The career panel's hero portrait: a `hero_icon` is shrunk to 171 px with Lanczos3 (smaller steps only if still needed) only when its PNG is over the 65,536-byte cap; otherwise stored as the native card; screen fields stay the game's. Carries `score`, `runner_up`, `margin` and the hero pack name as `icon_set_version`. `hero` is set when the tracker named a known hero, and omitted (or `""`) when none was recognized. When the Tab's hero authority abstained (no icon read passed its gate, or the own row and the panel named different heroes) the tracker sends the same card with no `hero` (unlabeled), the read's best `score` and `margin` still set, for the site to label. That is the only `hero_icon` slot stored with no hero |
 | `stat_digits` | `elims`, `assists`, `deaths`, `damage`, `healing`, `mitigation` | One stat cell of the member's own row, named by its column left to right, with `hero` only when that Tab's own read named it |
 | `map_name` | none | The map name banner |
 | `rank` | `rank_role`, `rank_tier`, `rank_bar` | One rank screen region at native scale (see Crop size per kind), with its rectangle in `found_spot`. No result title, mode banner, SR line or chat box, and no region where the rank screen draws a name; the bar is left out while chat shows beside it and the role unless its icon is found (the bar's change tags can say `VICTORY` or `DEFEAT`). The server takes any slot name of the label shape; `rank_sr` from a `rank-regions.2` tracker and `rank_banner` from a `rank-regions.1` tracker are not refused |
@@ -396,8 +396,8 @@ A `hero_icon` with no hero is accepted only when `slot_type` is `career_panel`.
 The row is stored with an empty `hero` string, the same way other kinds
 already store a crop that omitted `hero`. Training crop answers leave
 `hero` out. `/api/hero-icons` answers `""` and does not change the fields
-of a labeled icon. A missing hero on any other `hero_icon` slot, and an
-empty `hero` string on any other kind, stay 400 `unknown_hero`.
+of a labeled icon. A missing hero, or an empty `hero` string, on any
+other kind or slot stays 400 `unknown_hero`.
 
 There is no colourblind filter field. It hints at a member's colour vision
 and is not in the agreed field list or the consent text, so it is not

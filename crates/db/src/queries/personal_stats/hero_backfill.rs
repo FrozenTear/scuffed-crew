@@ -308,23 +308,14 @@ mod tests {
         );
     }
 
-    /// Hudson is not listed here. A pack key rewrites only when
-    /// `hero_key_to_name` knows it, and the stored role is the shared table's.
+    /// A stale stored role on the pack key rewrites to the shared table.
+    /// Hudson is Damage, so a Tank stamp does not stick.
     #[test]
     fn hudson_follows_the_shared_hero_table() {
-        use scuffed_types::{hero_key_to_name, role_for_hero_name};
-        match hero_key_to_name("hudson") {
-            None => assert_eq!(backfill_target("hudson", "Damage"), None),
-            Some(name) => {
-                let (display, role) = backfill_target("hudson", "Tank")
-                    .expect("a pack key rewrites onto the shared display name");
-                assert_eq!(display, name);
-                let expected = role_for_hero_name(name)
-                    .map(|role| role.to_string())
-                    .unwrap_or_else(|| "Tank".to_string());
-                assert_eq!(role, expected);
-            }
-        }
+        assert_eq!(
+            backfill_target("hudson", "Tank"),
+            Some(("Hudson", "Damage".to_string()))
+        );
     }
 
     #[test]
