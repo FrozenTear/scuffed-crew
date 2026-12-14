@@ -15,6 +15,10 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## Unreleased
+
+- The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model stays the pinned v1 file, with no retrain (#947).
+
 ## 0.7.0-alpha.5
 
 0.7.0-alpha.5 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-09. The hero portrait packs published on 2026-12-09 include Hudson, so a full heroes portrait pack now has 55 portraits, Hudson included. The bans and picks reader is unchanged from 0.7.0-alpha.4.

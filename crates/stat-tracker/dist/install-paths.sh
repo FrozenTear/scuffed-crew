@@ -30,6 +30,7 @@ autostart always {home}/.config/systemd/user/graphical-session.target.wants/scuf
 helper always {prefix}/lib/scuffed-stat-tracker/import-session-env.sh
 list always {prefix}/lib/scuffed-stat-tracker/install-paths.sh
 manifest always {prefix}/share/scuffed-stat-tracker/install-manifest.txt
+licenses always {prefix}/share/licenses/scuffed-stat-tracker
 data purge {home}/.local/share/scuffed-stat-tracker
 config purge {home}/.config/scuffed-stat-tracker
 EOF
