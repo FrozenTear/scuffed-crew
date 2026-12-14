@@ -49,6 +49,46 @@ fn weak() -> f32 {
     RANK_LONE_READ_MIN_CONFIDENCE - 0.05
 }
 
+/// The monotonic time a test's poll time stands for: the same spacing on the
+/// monotonic clock, from one fixed pair of times per thread, so a test that
+/// sets its poll times sets the lone-read age the same way.
+pub(super) fn mono(now: DateTime<Utc>) -> Instant {
+    thread_local! {
+        static BASE: (Instant, DateTime<Utc>) = (Instant::now(), Utc::now());
+    }
+    BASE.with(|&(base, wall)| match (now - wall).to_std() {
+        Ok(after) => base + after,
+        Err(_) => base
+            .checked_sub((wall - now).to_std().unwrap_or_default())
+            .expect("an instant before the base"),
+    })
+}
+
+impl RankFeed {
+    /// [`RankFeed::observe`] at the monotonic time `now` stands for
+    /// ([`mono`]).
+    pub(super) fn observe_at(
+        &mut self,
+        seen: Option<Option<RankUpdate>>,
+        game: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<Settled> {
+        self.observe(seen, game, now, mono(now))
+    }
+
+    /// [`RankFeed::observe_tick`] at the monotonic time `now` stands for
+    /// ([`mono`]).
+    pub(super) fn observe_tick_at(
+        &mut self,
+        seen: Option<Option<RankUpdate>>,
+        held_back: bool,
+        game: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<Settled> {
+        self.observe_tick(seen, held_back, game, now, mono(now))
+    }
+}
+
 /// The poll time `ms` milliseconds after `t0`: the clock the feed takes
 /// from each tick ([`RankFeed::observe`]).
 fn at(t0: DateTime<Utc>, ms: i64) -> DateTime<Utc> {
@@ -80,7 +120,8 @@ fn late() -> Duration {
 fn screen(first: Option<RankUpdate>, lone: RankUpdate) -> Option<Settled> {
     let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    let mut tick = |seen, held_back, ms| feed.observe_tick(seen, held_back, Some("g1"), at(t0, ms));
+    let mut tick =
+        |seen, held_back, ms| feed.observe_tick_at(seen, held_back, Some("g1"), at(t0, ms));
     assert_eq!(tick(Some(first), false, 0), None);
     assert_eq!(tick(None, false, 1_000), None);
     assert_eq!(tick(Some(Some(lone)), true, 17_000), None);
@@ -95,7 +136,7 @@ fn screen(first: Option<RankUpdate>, lone: RankUpdate) -> Option<Settled> {
 fn steady(first: Option<RankUpdate>, lone: RankUpdate) -> Option<Settled> {
     let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    let mut tick = |seen, ms| feed.observe_tick(seen, false, Some("g1"), at(t0, ms));
+    let mut tick = |seen, ms| feed.observe_tick_at(seen, false, Some("g1"), at(t0, ms));
     assert_eq!(tick(Some(first), 0), None);
     for s in 1..17 {
         assert_eq!(tick(Some(None), s * 1_000), None);
@@ -146,7 +187,7 @@ fn a_lone_read_under_the_min_age_keeps_nothing() {
     assert!(r.is_empty() && lone.is_empty(), "{r:?}");
     // through the feed: a screen read once
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    feed.observe(Some(Some(read(40, 1.0))), Some("g1"), Utc::now());
+    feed.observe_at(Some(Some(read(40, 1.0))), Some("g1"), Utc::now());
     assert_eq!(feed.close(), None);
     // the age counts from the first read, not the previous entry
     let (r, lone) = settle_reads(&[None, Some(read(40, 1.0))], &[Duration::ZERO, late()]);
@@ -309,20 +350,20 @@ fn a_false_fire_before_the_rank_screen_does_not_start_the_lone_read_clock() {
 fn the_clock_keeps_its_start_when_the_first_read_leaves_the_held_ring() {
     let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    feed.observe(Some(Some(early())), Some("g1"), t0);
+    feed.observe_at(Some(Some(early())), Some("g1"), t0);
     // more rank screen frames rank-v1 did not read than the ring holds
     for k in 1..=RANK_HELD_READS as i64 {
-        feed.observe(Some(None), Some("g1"), at(t0, k * 500));
+        feed.observe_at(Some(None), Some("g1"), at(t0, k * 500));
     }
-    feed.observe(Some(Some(read(40, 1.0))), Some("g1"), at(t0, 17_000));
+    feed.observe_at(Some(Some(read(40, 1.0))), Some("g1"), at(t0, 17_000));
     let held = feed.held.as_ref().expect("held");
     assert_eq!(held.reads.len(), RANK_HELD_READS);
     assert!(
         held.reads.iter().all(|(r, _)| r.as_ref() != Some(&early())),
         "the first read was trimmed"
     );
-    feed.observe(None, Some("g1"), at(t0, 18_500));
-    let s = feed.observe(None, Some("g1"), at(t0, 20_000));
+    feed.observe_at(None, Some("g1"), at(t0, 18_500));
+    let s = feed.observe_at(None, Some("g1"), at(t0, 20_000));
     assert_eq!(s.expect("settled").rank, read(40, 1.0));
 }
 
@@ -336,7 +377,7 @@ fn the_first_read_after_a_pause_restarts_the_lone_read_clock() {
         let t0 = Utc::now();
         let mut feed = RankFeed::with_read(Arc::new(|_| None));
         let mut tick = |seen, held_back, s: i64| {
-            feed.observe_tick(seen, held_back, Some("g1"), at(t0, s * 1_000))
+            feed.observe_tick_at(seen, held_back, Some("g1"), at(t0, s * 1_000))
         };
         assert_eq!(tick(Some(Some(early())), false, 0), None);
         // the focus pause, then a held-back tick rank-v1 does not read
@@ -362,20 +403,20 @@ fn the_first_read_after_a_pause_restarts_the_lone_read_clock() {
     );
 }
 
-/// The poll time is the wall clock, which can go back (an NTP step, a
-/// suspend). A read whose poll time is before the first read's is age zero,
-/// not a negative age or a huge one, so it gives no lone read: the safe way.
+/// A read whose monotonic time is before the first read's (the clock
+/// does not go back, so only a test can inject one) is age zero, not a
+/// negative age or a huge one, so it gives no lone read: the safe way.
 #[test]
-fn a_read_whose_clock_went_back_before_the_first_read_has_age_zero() {
+fn a_read_timed_before_the_first_read_has_age_zero() {
     let t0 = Utc::now();
     let first = at(t0, 20_000);
     let min_age = RANK_LONE_READ_MIN_AGE.as_millis() as i64;
     // the same read 12 s after the first read is kept
     for (when, kept) in [(t0, false), (at(first, min_age), true)] {
         let mut feed = RankFeed::with_read(Arc::new(|_| None));
-        feed.observe(Some(Some(early())), Some("g1"), first);
-        feed.observe(None, Some("g1"), at(first, 1_000));
-        feed.observe(Some(Some(read(40, 1.0))), Some("g1"), when);
+        feed.observe_at(Some(Some(early())), Some("g1"), first);
+        feed.observe_at(None, Some("g1"), at(first, 1_000));
+        feed.observe_at(Some(Some(read(40, 1.0))), Some("g1"), when);
         let rank = feed.close().map(|s| s.rank);
         assert_eq!(rank, kept.then(|| read(40, 1.0)), "{when:?}");
     }
@@ -409,7 +450,7 @@ fn a_qualifying_lone_read_waits_for_the_gap_rule_to_settle() {
     assert_eq!(RANK_SETTLE_GAP, Duration::from_millis(2_500));
     let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    let mut tick = |seen, ms| feed.observe_tick(seen, false, Some("g1"), at(t0, ms));
+    let mut tick = |seen, ms| feed.observe_tick_at(seen, false, Some("g1"), at(t0, ms));
     assert_eq!(tick(Some(Some(early())), 0), None);
     // rank screen frames rank-v1 did not read, at the 500 ms fast pace
     for k in 1..27 {
@@ -593,7 +634,7 @@ fn a_late_read_is_not_kept_when_a_read_pushed_out_of_the_held_ticks_disagrees() 
     let screen = |pace: i64, late: RankUpdate| {
         let t0 = Utc::now();
         let mut feed = RankFeed::with_read(Arc::new(|_| None));
-        let mut tick = |seen, ms| feed.observe_tick(seen, false, Some("g1"), at(t0, ms));
+        let mut tick = |seen, ms| feed.observe_tick_at(seen, false, Some("g1"), at(t0, ms));
         assert_eq!(tick(Some(Some(read(40, 1.0))), 0), None);
         for ms in (pace..lone_at).step_by(pace as usize) {
             assert_eq!(tick(Some(None), ms), None);
@@ -607,4 +648,31 @@ fn a_late_read_is_not_kept_when_a_read_pushed_out_of_the_held_ticks_disagrees() 
         let s = screen(pace, read(40, sure())).expect("settled with a rank");
         assert_eq!(s.rank, read(40, sure()), "pace {pace} ms");
     }
+}
+
+/// #749 review: the lone-read age counts on the monotonic clock, not the
+/// wall clock. A wall clock that steps 60 s forward between two ticks 1 s
+/// apart (an NTP step, or a suspend, which the monotonic clock does not
+/// count) gives the late read no age, and a late read ticked 13 s after
+/// the first read is kept whatever the wall clock says. The gap rule still
+/// counts on the wall clock.
+#[test]
+fn a_wall_clock_jump_does_not_count_toward_the_lone_read_age() {
+    let lone = |wall_ms: i64, mono_ms: u64| {
+        let (t0, i0) = (Utc::now(), Instant::now());
+        let mono = |ms: u64| i0 + Duration::from_millis(ms);
+        let mut feed = RankFeed::with_read(Arc::new(|_| None));
+        feed.observe(Some(Some(early())), Some("g1"), t0, mono(0));
+        feed.observe(None, Some("g1"), at(t0, 500), mono(500));
+        let late = read(40, sure());
+        let s = feed.observe(Some(Some(late)), Some("g1"), at(t0, wall_ms), mono(mono_ms));
+        assert_eq!(s, None);
+        feed.close().map(|s| s.rank)
+    };
+    assert_eq!(lone(60_000, 1_000), None, "a wall clock jump is no age");
+    assert_eq!(
+        lone(1_000, 13_000),
+        Some(read(40, sure())),
+        "13 s later on the monotonic clock"
+    );
 }

@@ -106,7 +106,8 @@
 //! before it, at the lower confidence, so a value still counting up or one
 //! the screen replaced on its newest read is dropped. Where no such pair
 //! exists, the field still comes from a lone read whose poll tick came at
-//! least 12 s after the tick of the screen's first read, at a
+//! least 12 s after the tick of the screen's first read (on the monotonic
+//! clock), at a
 //! confidence of at least 0.7, when no other read of the screen (every
 //! read since it came up, not only the held ones) has a different value
 //! for it (`RANK_LONE_READ_MIN_AGE` and

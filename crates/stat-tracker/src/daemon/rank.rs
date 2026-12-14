@@ -49,12 +49,9 @@
 //! or the gate off) drops no history, so its time away counts. The lone
 //! read is only the fallback inside that settle: it never makes the screen
 //! settle sooner, so the misses and the gap above still decide when. Its
-//! clock is the same poll time (`now`) the gap rule uses, with no separate
-//! grab time, and a wall clock that went back gives an age of zero, so no
-//! lone read. A wall clock that jumps forward (an NTP step, or a suspend
-//! with the screen held) does count toward the age, unlike a monotonic
-//! clock; the pair rule and the no-disagreement and confidence gates still
-//! apply. A fallback frame the poll skips while another window has
+//! clock is the monotonic clock, not the wall clock the gap rule uses, so
+//! a wall clock that steps (an NTP step) or a suspend with the screen held
+//! does not count toward the age. A fallback frame the poll skips while another window has
 //! focus (`daemon::focus::skip_fallback`) is a focus pause like any other.
 //! The result is stored on that game once
 //! (`LocalStore::attach_rank_update`), which queues it for upload when the
@@ -72,7 +69,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use image::RgbImage;
@@ -110,11 +107,11 @@ pub(crate) const RANK_SETTLE_GAP: Duration = Duration::from_millis(2_500);
 
 /// A field no pair of reads agrees on may come from a lone read whose
 /// poll tick came at least this long after the tick of the screen's first
-/// read ([`settle_held`]), on the poll time each tick passes to
-/// [`RankFeed::observe`]. The poll time is taken after the tick's
-/// analysis, so it can trail the frame's grab by that analysis time; both
-/// reads trail by about the same, and the margin below covers far more
-/// than that. The values on the rank screen count up after it appears, so
+/// read ([`settle_held`]), on the monotonic time each tick passes to
+/// [`RankFeed::observe`]. That time is taken after the tick's analysis,
+/// so it can trail the frame's grab by that analysis time; both reads
+/// trail by about the same, and the margin below covers far more than
+/// that. The values on the rank screen count up after it appears, so
 /// an early read can be caught mid-animation. Measured on 54
 /// local games with 2 or more captured rank screen frames (1440p, 389
 /// frames, 1 to 6 s apart): counted from the first frame with the "RANK
@@ -167,30 +164,30 @@ impl RankStore for crate::storage::LocalStore {
 /// The reads of the rank screen on screen now.
 struct Held {
     session: String,
-    /// The poll time of the screen's first read, or of the first read
+    /// The monotonic time of the screen's first read, or of the first read
     /// after the newest pause: the lone-read clock starts here
     /// ([`settle_held`]). `None` until rank-v1 reads a
     /// frame. A frame the end detector took for the rank screen that
     /// rank-v1 did not read (a false fire on another screen, a fade-in, a
     /// frame size it does not take) never starts it. The first read after
     /// a pause starts it again ([`Self::paused`]).
-    first_read: Option<DateTime<Utc>>,
+    first_read: Option<Instant>,
     /// A held-back tick came since the newest read: the stability history
     /// was dropped, by a focus pause (an alt-tab the focus gate sees) or a
     /// failed analysis. No data shows whether the count up runs while
     /// Overwatch is in the background, so the next read restarts the clock
-    /// at its own poll time: the time away does not count, and every read
+    /// at its own tick's time: the time away does not count, and every read
     /// from before the pause then has age zero. An alt-tab the gate does
     /// not see (GNOME Wayland, or the gate off) drops no history, so it
     /// sets nothing here and its time away counts.
     paused: bool,
     /// When the newest read was taken.
     at: DateTime<Utc>,
-    /// One per rank screen tick, oldest first, each with the poll time of
-    /// its tick (the `now` of [`RankFeed::observe`]); `None` for a frame
+    /// One per rank screen tick, oldest first, each with the monotonic time
+    /// of its tick (the `mono` of [`RankFeed::observe`]); `None` for a frame
     /// read as the rank screen that gave no read, and for a break (a tick
     /// that missed the screen between two that showed it).
-    reads: VecDeque<(Option<RankUpdate>, DateTime<Utc>)>,
+    reads: VecDeque<(Option<RankUpdate>, Instant)>,
     /// Every value each field was read as on this screen, from all its
     /// reads, also those [`RANK_HELD_READS`] pushed out of `reads`: the
     /// lone read's check that no other read disagrees ([`settle_held`]).
@@ -213,14 +210,14 @@ impl Held {
         }
     }
 
-    fn push(&mut self, read: Option<RankUpdate>, at: DateTime<Utc>) {
+    fn push(&mut self, read: Option<RankUpdate>, mono: Instant) {
         if let Some(r) = &read {
             self.screen.add(r);
         }
         while self.reads.len() >= RANK_HELD_READS {
             self.reads.pop_front();
         }
-        self.reads.push_back((read, at));
+        self.reads.push_back((read, mono));
     }
 }
 
@@ -318,13 +315,16 @@ impl RankFeed {
     /// [`RANK_SETTLE_GAP`] since the newest read, or at once when `game` is
     /// `None` or another game. The result is returned when it holds any
     /// field. `now` is the tick's poll time: the gap rule
-    /// ([`RANK_SETTLE_GAP`]) and the lone-read age ([`settle_held`]) both
-    /// count from it, and a settled update carries the newest read's.
+    /// ([`RANK_SETTLE_GAP`]) counts from it, and a settled update carries
+    /// the newest read's. `mono` is the tick's time on the monotonic
+    /// clock: the lone-read age ([`settle_held`]) counts from it, so a
+    /// wall clock step or a suspend is no age.
     pub(crate) fn observe(
         &mut self,
         seen: Option<Option<RankUpdate>>,
         game: Option<&str>,
         now: DateTime<Utc>,
+        mono: Instant,
     ) -> Option<Settled> {
         let Some(game) = game else {
             return self.finish();
@@ -354,17 +354,17 @@ impl RankFeed {
         if held.missed > 0 {
             // the screen came back after a missed tick: a break, so the
             // reads on either side of it never count as a pair
-            held.push(None, now);
+            held.push(None, mono);
             held.missed = 0;
         }
         if read.is_some() {
             if std::mem::take(&mut held.paused) {
-                held.first_read = Some(now);
+                held.first_read = Some(mono);
             } else {
-                held.first_read.get_or_insert(now);
+                held.first_read.get_or_insert(mono);
             }
         }
-        held.push(read, now);
+        held.push(read, mono);
         held.at = now;
         done
     }
@@ -387,6 +387,7 @@ impl RankFeed {
         held_back: bool,
         game: Option<&str>,
         now: DateTime<Utc>,
+        mono: Instant,
     ) -> Option<Settled> {
         let other_game = self
             .held
@@ -396,7 +397,7 @@ impl RankFeed {
         if held_back && let Some(h) = self.held.as_mut().filter(|_| !other_game) {
             h.paused = true;
         }
-        self.observe(seen, game, now)
+        self.observe(seen, game, now, mono)
     }
 
     /// Settle the held reads now, whatever the misses: the game process
@@ -409,14 +410,10 @@ impl RankFeed {
     fn finish(&mut self) -> Option<Settled> {
         let held = self.held.take()?;
         // an entry before the clock's start (before the screen's first read,
-        // or a read from before the newest pause) is 0, and so is any entry
-        // when the wall clock went back: no lone read, the safe way
-        let age = |at: DateTime<Utc>| {
-            held.first_read.map_or(Duration::ZERO, |f| {
-                at.signed_duration_since(f)
-                    .to_std()
-                    .unwrap_or(Duration::ZERO)
-            })
+        // or a read from before the newest pause) is 0: no lone read
+        let age = |at: Instant| {
+            held.first_read
+                .map_or(Duration::ZERO, |f| at.saturating_duration_since(f))
         };
         let (reads, ages): (Vec<Option<RankUpdate>>, Vec<Duration>) = held
             .reads
@@ -562,7 +559,7 @@ pub(crate) fn settle(reads: &[Option<RankUpdate>]) -> RankUpdate {
 }
 
 /// The held reads (oldest first) as one update, as the feed stores it.
-/// `ages` are the entries' poll times after the lone-read clock started:
+/// `ages` are the entries' tick times after the lone-read clock started:
 /// the screen's first read, or the first read after the newest pause (zero
 /// for an entry before it, so for every read from before the pause).
 /// Per field the pair rule ([`settle`]) goes first, unchanged. When it
@@ -787,10 +784,13 @@ pub(crate) async fn tick(
     store: &impl RankStore,
     dump: Option<&mut PregameDump>,
 ) -> bool {
-    tick_at(feed, seen, held_back, game, store, dump, Utc::now()).await
+    let (now, mono) = (Utc::now(), Instant::now());
+    tick_at(feed, seen, held_back, game, store, dump, now, mono).await
 }
 
-/// [`tick`] with the time of this tick's read.
+/// [`tick`] at this tick's poll time (`now`, the wall clock) and
+/// monotonic time (`mono`), which a test sets.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn tick_at(
     feed: &mut RankFeed,
     seen: Option<Option<RankUpdate>>,
@@ -799,8 +799,9 @@ pub(crate) async fn tick_at(
     store: &impl RankStore,
     dump: Option<&mut PregameDump>,
     now: DateTime<Utc>,
+    mono: Instant,
 ) -> bool {
-    let settled = feed.observe_tick(seen, held_back, game, now);
+    let settled = feed.observe_tick(seen, held_back, game, now, mono);
     apply(feed, settled, store, dump).await
 }
 
