@@ -23,8 +23,10 @@
 //! earlier than the last saved accolade frame those figures count from. The
 //! accolade screen itself, which lasts up to about 19 s, keeps the regular
 //! pace. The settle rule, the stability wait and the held reads are
-//! untouched: two agreeing reads are still needed, and a single read still
-//! settles nothing. The miss count that ends a rank screen is also a wall
+//! untouched: a field needs two agreeing reads, or one confident read that
+//! no other read contradicts at least [`super::rank::RANK_LONE_READ_MIN_AGE`]
+//! after the screen's first read ([`super::rank::settle_held`]), so a
+//! screen read only once still settles nothing. The miss count that ends a rank screen is also a wall
 //! time here ([`super::rank::RANK_SETTLE_GAP`]), so a gap inside one screen
 //! costs the same at either pace.
 //!
