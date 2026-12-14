@@ -55,6 +55,12 @@ fn at(t0: DateTime<Utc>, ms: i64) -> DateTime<Utc> {
     t0 + chrono::Duration::milliseconds(ms)
 }
 
+/// [`settle_held`] with `reads` as every read of the screen, as when none
+/// was pushed out of the held ticks ([`ScreenReads::of`]).
+fn settle_reads(reads: &[Option<RankUpdate>], ages: &[Duration]) -> (RankUpdate, Vec<LoneField>) {
+    settle_held(reads, ages, &ScreenReads::of(reads))
+}
+
 /// An early read that gives only the role rank.
 fn early() -> RankUpdate {
     RankUpdate {
@@ -136,14 +142,14 @@ fn a_lone_read_keeps_only_its_fields_that_pass_the_confidence_gate() {
 #[test]
 fn a_lone_read_under_the_min_age_keeps_nothing() {
     let early = RANK_LONE_READ_MIN_AGE - Duration::from_secs(1);
-    let (r, lone) = settle_held(&[None, Some(read(40, 1.0))], &[Duration::ZERO, early]);
+    let (r, lone) = settle_reads(&[None, Some(read(40, 1.0))], &[Duration::ZERO, early]);
     assert!(r.is_empty() && lone.is_empty(), "{r:?}");
     // through the feed: a screen read once
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
     feed.observe(Some(Some(read(40, 1.0))), Some("g1"), Utc::now());
     assert_eq!(feed.close(), None);
     // the age counts from the first read, not the previous entry
-    let (r, lone) = settle_held(&[None, Some(read(40, 1.0))], &[Duration::ZERO, late()]);
+    let (r, lone) = settle_reads(&[None, Some(read(40, 1.0))], &[Duration::ZERO, late()]);
     assert_eq!(r, read(40, 1.0));
     assert_eq!(lone.len(), 10);
 }
@@ -166,7 +172,7 @@ fn two_reads_that_disagree_on_every_field_keep_nothing() {
     other.next_mode_hint = t("COMPETITIVE: 6V6 OPEN QUEUE", 1.0);
     let reads = [Some(other), None, Some(read(40, 1.0))];
     let ages = [late(), late(), late()];
-    let (r, lone) = settle_held(&reads, &ages);
+    let (r, lone) = settle_reads(&reads, &ages);
     assert!(r.is_empty() && lone.is_empty(), "{r:?}");
 }
 
@@ -177,16 +183,16 @@ fn a_lone_read_with_another_value_anywhere_keeps_nothing_for_that_field() {
     older.progress_pct = n(25, 1.0);
     let reads = [Some(older), None, None, Some(read(40, 1.0))];
     let ages = [Duration::ZERO, late(), late(), late()];
-    let (r, lone) = settle_held(&reads, &ages);
+    let (r, lone) = settle_reads(&reads, &ages);
     assert_eq!(r.progress_pct, None);
     assert!(!lone.iter().any(|l| l.field == "progress_pct"));
     assert_eq!(r.division, n(3, 1.0), "every other field agrees");
     // same values on both sides of a break: kept at the lower confidence
     let reads = [Some(read(40, 1.0)), None, Some(read(40, sure()))];
-    let (r, _) = settle_held(&reads, &[Duration::ZERO, late(), late()]);
+    let (r, _) = settle_reads(&reads, &[Duration::ZERO, late(), late()]);
     assert_eq!(r, read(40, sure()));
     let reads = [Some(read(40, weak())), None, Some(read(40, 1.0))];
-    let (r, _) = settle_held(&reads, &[Duration::ZERO, late(), late()]);
+    let (r, _) = settle_reads(&reads, &[Duration::ZERO, late(), late()]);
     assert!(r.is_empty(), "the lower confidence is under the gate");
 }
 
@@ -195,7 +201,7 @@ fn the_pair_rule_still_decides_where_it_keeps_a_field() {
     // an agreed pair stays as the pair rule keeps it, whatever the age
     for age in [Duration::ZERO, late()] {
         let reads = [Some(read(40, 0.3)), Some(read(40, 0.4))];
-        let (r, lone) = settle_held(&reads, &[age, age]);
+        let (r, lone) = settle_reads(&reads, &[age, age]);
         assert_eq!(r, settle(&reads));
         assert_eq!(r, read(40, 0.3));
         assert!(lone.is_empty());
@@ -207,7 +213,7 @@ fn the_pair_rule_still_decides_where_it_keeps_a_field() {
         Some(read(72, 1.0)),
         Some(read(10, 1.0)),
     ];
-    let (r, lone) = settle_held(&reads, &[late(), late(), late()]);
+    let (r, lone) = settle_reads(&reads, &[late(), late(), late()]);
     assert_eq!(r.progress_pct, None);
     assert!(lone.is_empty());
     assert_eq!(r.division, n(3, 1.0));
@@ -218,11 +224,11 @@ fn a_lone_read_at_exactly_the_min_age_is_kept_and_a_hair_under_is_not() {
     assert_eq!(RANK_LONE_READ_MIN_AGE, Duration::from_secs(12));
     let reads = [None, Some(read(40, 1.0))];
     let at = Duration::from_millis(12_000);
-    let (r, lone) = settle_held(&reads, &[Duration::ZERO, at]);
+    let (r, lone) = settle_reads(&reads, &[Duration::ZERO, at]);
     assert_eq!(r, read(40, 1.0), "at the gate");
     assert_eq!(lone.len(), 10);
     let under = Duration::from_millis(11_999);
-    let (r, lone) = settle_held(&reads, &[Duration::ZERO, under]);
+    let (r, lone) = settle_reads(&reads, &[Duration::ZERO, under]);
     assert!(r.is_empty() && lone.is_empty(), "under the gate: {r:?}");
 }
 
@@ -237,16 +243,16 @@ fn a_field_at_exactly_the_min_confidence_is_kept_and_a_hair_under_is_not() {
     lone.hero_sr = n(3412, at);
     lone.division = n(3, under);
     let reads = [None, Some(lone)];
-    let (r, kept) = settle_held(&reads, &[Duration::ZERO, late()]);
+    let (r, kept) = settle_reads(&reads, &[Duration::ZERO, late()]);
     assert_eq!(r.hero_sr, n(3412, at), "at the gate");
     assert!(kept.iter().any(|l| l.field == "hero_sr"));
     assert_eq!(r.division, None, "under the gate");
     assert!(!kept.iter().any(|l| l.field == "division"));
     // a read at the gate on every field keeps every field, a hair under
     // keeps nothing
-    let (r, _) = settle_held(&[None, Some(read(40, at))], &[Duration::ZERO, late()]);
+    let (r, _) = settle_reads(&[None, Some(read(40, at))], &[Duration::ZERO, late()]);
     assert_eq!(r, read(40, at));
-    let (r, _) = settle_held(&[None, Some(read(40, under))], &[Duration::ZERO, late()]);
+    let (r, _) = settle_reads(&[None, Some(read(40, under))], &[Duration::ZERO, late()]);
     assert!(r.is_empty(), "{r:?}");
 }
 
@@ -383,7 +389,7 @@ fn a_lone_read_never_keeps_the_open_role() {
     const { assert!(OPEN_CONFIDENCE < RANK_LONE_READ_MIN_CONFIDENCE) };
     let mut lone = read(40, 1.0);
     lone.role = t("Open", OPEN_CONFIDENCE);
-    let (r, kept) = settle_held(&[None, Some(lone)], &[Duration::ZERO, late()]);
+    let (r, kept) = settle_reads(&[None, Some(lone)], &[Duration::ZERO, late()]);
     assert_eq!(r.role, None);
     assert_eq!(r.role_rank, t("Diamond", 1.0));
     assert_eq!(kept.len(), 9);
@@ -548,4 +554,57 @@ fn the_skip_fallback_branch_pauses_before_any_rank_tick() {
     );
     let rank_tick = run_loop.find("daemon::rank::tick(").expect("the rank tick");
     assert!(skip < rank_tick, "the skip comes before the rank tick");
+}
+
+/// Every field of [`read`] read as another value.
+fn other_values() -> RankUpdate {
+    RankUpdate {
+        role: t("Tank", 1.0),
+        role_rank: t("Gold", 1.0),
+        division: n(1, 1.0),
+        progress_pct: n(10, 1.0),
+        progress_change: n(20, 1.0),
+        change_tags: Some(RankTags {
+            value: vec!["Victory".to_string()],
+            confidence: 1.0,
+        }),
+        higher_than_pct: n(40, 1.0),
+        hero_sr: n(2100, 1.0),
+        hero_sr_change: n(-3, 1.0),
+        next_mode_hint: t("COMPETITIVE: 6V6 OPEN QUEUE", 1.0),
+    }
+}
+
+/// #749 review: at the fast pace (0.5 s, [`super::rank_fast`]) the
+/// [`RANK_HELD_READS`] ticks the pair rule holds cover 7.5 s, less than
+/// [`RANK_LONE_READ_MIN_AGE`], so the screen's first read is pushed out of
+/// them before a late read can qualify. The late read still sees it: a
+/// screen read as A at 0 s, then frames rank-v1 does not read, then B at
+/// 13.5 s that disagrees with A on every field keeps nothing, at the fast
+/// and the regular pace. The same screen with a late read that agrees with
+/// A keeps it, so only the disagreement drops B.
+#[test]
+fn a_late_read_is_not_kept_when_a_read_pushed_out_of_the_held_ticks_disagrees() {
+    let lone_at = 13_500;
+    assert!(
+        lone_at / 500 > RANK_HELD_READS as i64,
+        "A leaves the held ticks"
+    );
+    let screen = |pace: i64, late: RankUpdate| {
+        let t0 = Utc::now();
+        let mut feed = RankFeed::with_read(Arc::new(|_| None));
+        let mut tick = |seen, ms| feed.observe_tick(seen, false, Some("g1"), at(t0, ms));
+        assert_eq!(tick(Some(Some(read(40, 1.0))), 0), None);
+        for ms in (pace..lone_at).step_by(pace as usize) {
+            assert_eq!(tick(Some(None), ms), None);
+        }
+        assert_eq!(tick(Some(Some(late)), lone_at), None);
+        assert_eq!(tick(None, lone_at + 500), None);
+        tick(None, lone_at + 2_500)
+    };
+    for pace in [500, 1_500] {
+        assert_eq!(screen(pace, other_values()), None, "pace {pace} ms");
+        let s = screen(pace, read(40, sure())).expect("settled with a rank");
+        assert_eq!(s.rank, read(40, sure()), "pace {pace} ms");
+    }
 }

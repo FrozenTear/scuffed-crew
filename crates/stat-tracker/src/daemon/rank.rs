@@ -36,8 +36,10 @@
 //! whose poll tick came at least [`RANK_LONE_READ_MIN_AGE`] after the
 //! tick of the screen's first read (the first frame rank-v1 read, so one
 //! that showed its "RANK PROGRESS:" label), at a confidence of at least
-//! [`RANK_LONE_READ_MIN_CONFIDENCE`], when no other held read has a
-//! different value for it. The first read on or after a held-back tick (a
+//! [`RANK_LONE_READ_MIN_CONFIDENCE`], when no other read of the screen
+//! has a different value for it: every read since the screen came up
+//! counts (`Held::screen`), not only the newest [`RANK_HELD_READS`]
+//! ticks the pair rule sees. The first read on or after a held-back tick (a
 //! focus pause or a failed analysis) restarts that clock, since the frames that
 //! set the bound were all taken with the game in focus, and every read
 //! from before the pause then has age zero. So a screen read only once, or
@@ -85,7 +87,9 @@ use super::pregame_dump::PregameDump;
 /// reads.
 pub(crate) type RankReadFn = Arc<dyn Fn(&RgbImage) -> Option<RankUpdate> + Send + Sync>;
 
-/// The most reads held for one rank screen (the newest are kept).
+/// The most ticks held for one rank screen for the pair rule (the newest
+/// are kept). The lone read's check that no other read disagrees sees
+/// every read of the screen, not only these (`Held::screen`).
 pub(crate) const RANK_HELD_READS: usize = 16;
 
 /// How many analyzed ticks in a row must miss the rank screen before its
@@ -187,6 +191,10 @@ struct Held {
     /// read as the rank screen that gave no read, and for a break (a tick
     /// that missed the screen between two that showed it).
     reads: VecDeque<(Option<RankUpdate>, DateTime<Utc>)>,
+    /// Every value each field was read as on this screen, from all its
+    /// reads, also those [`RANK_HELD_READS`] pushed out of `reads`: the
+    /// lone read's check that no other read disagrees ([`settle_held`]).
+    screen: ScreenReads,
     /// Analyzed ticks in a row that missed the screen since the newest read.
     missed: u8,
 }
@@ -206,6 +214,9 @@ impl Held {
     }
 
     fn push(&mut self, read: Option<RankUpdate>, at: DateTime<Utc>) {
+        if let Some(r) = &read {
+            self.screen.add(r);
+        }
         while self.reads.len() >= RANK_HELD_READS {
             self.reads.pop_front();
         }
@@ -337,6 +348,7 @@ impl RankFeed {
             paused: false,
             at: now,
             reads: VecDeque::new(),
+            screen: ScreenReads::default(),
             missed: 0,
         });
         if held.missed > 0 {
@@ -411,7 +423,7 @@ impl RankFeed {
             .into_iter()
             .map(|(read, at)| (read, age(at)))
             .unzip();
-        let (rank, lone) = settle_held(&reads, &ages);
+        let (rank, lone) = settle_held(&reads, &ages, &held.screen);
         if !lone.is_empty() {
             let fields: Vec<String> = lone
                 .iter()
@@ -559,9 +571,10 @@ pub(crate) fn settle(reads: &[Option<RankUpdate>]) -> RankUpdate {
 /// - the newest read that has the field was taken at least
 ///   [`RANK_LONE_READ_MIN_AGE`] after the clock started (the
 ///   screen's first read, or the first read after the newest pause);
-/// - every other held read that has the field has the same value (no
-///   disagreement anywhere in the held reads, not only next to it);
-/// - the lowest confidence among those reads is at least
+/// - every other read of the screen that has the field has the same
+///   value (`screen`: every read since the screen came up, also those
+///   pushed out of `reads`, not only the one next to it);
+/// - the lowest confidence among all those reads is at least
 ///   [`RANK_LONE_READ_MIN_CONFIDENCE`], and that lowest confidence is the
 ///   one kept.
 ///
@@ -573,6 +586,7 @@ pub(crate) fn settle(reads: &[Option<RankUpdate>]) -> RankUpdate {
 pub(crate) fn settle_held(
     reads: &[Option<RankUpdate>],
     ages: &[Duration],
+    screen: &ScreenReads,
 ) -> (RankUpdate, Vec<LoneField>) {
     let pair = settle(reads);
     let mut lone = Vec::new();
@@ -580,7 +594,8 @@ pub(crate) fn settle_held(
     macro_rules! or_lone {
         ($f:ident) => {
             pair.$f.or_else(|| {
-                let (kept, age) = lone_read(reads, ages, |r| &r.$f)?;
+                let seen = screen.agreed_on(stringify!($f), &screen.values.$f);
+                let (kept, age) = lone_read(reads, ages, |r| &r.$f, seen)?;
                 lone.push(LoneField {
                     field: stringify!($f),
                     age,
@@ -618,6 +633,7 @@ fn lone_read<X: Agree>(
     reads: &[Option<RankUpdate>],
     ages: &[Duration],
     get: impl Fn(&RankUpdate) -> &Option<X>,
+    seen: Option<&X>,
 ) -> Option<(X, Duration)> {
     let field = |i: usize| reads.get(i)?.as_ref().and_then(|r| get(r).as_ref());
     let newest = (0..reads.len()).rev().find(|&i| field(i).is_some())?;
@@ -625,14 +641,85 @@ fn lone_read<X: Agree>(
     if age < RANK_LONE_READ_MIN_AGE {
         return None;
     }
-    let mut kept = field(newest)?.clone();
-    for other in (0..newest).filter_map(field) {
-        if !other.same(&kept) {
-            return None;
-        }
-        kept = kept.lower(other);
-    }
+    // every read of the screen has this value (`seen` is `None` when two
+    // disagree), at the lowest confidence any of them gave it
+    let newest = field(newest)?;
+    let seen = seen.filter(|s| s.same(newest))?;
+    let kept = newest.lower(seen);
     (kept.confidence() >= RANK_LONE_READ_MIN_CONFIDENCE).then_some((kept, age))
+}
+
+/// Every value each field of one rank screen was read as, over all its
+/// reads, where the feed holds only the newest [`RANK_HELD_READS`] ticks:
+/// per field the value at the lowest confidence any read gave it, and the
+/// fields two reads gave different values. The lone read's check that no
+/// other read of the screen disagrees ([`settle_held`]).
+#[derive(Debug, Default)]
+pub(crate) struct ScreenReads {
+    values: RankUpdate,
+    split: Vec<&'static str>,
+}
+
+impl ScreenReads {
+    /// The record of `reads` alone, as if they were every read of the
+    /// screen.
+    #[cfg(test)]
+    pub(crate) fn of(reads: &[Option<RankUpdate>]) -> Self {
+        let mut screen = Self::default();
+        for read in reads.iter().flatten() {
+            screen.add(read);
+        }
+        screen
+    }
+
+    fn add(&mut self, read: &RankUpdate) {
+        let (values, split) = (&mut self.values, &mut self.split);
+        macro_rules! add {
+            ($($f:ident),*) => {
+                $(fold(&mut values.$f, &read.$f, stringify!($f), split);)*
+            };
+        }
+        add!(
+            role,
+            role_rank,
+            division,
+            progress_pct,
+            progress_change,
+            change_tags,
+            higher_than_pct,
+            hero_sr,
+            hero_sr_change,
+            next_mode_hint
+        );
+    }
+
+    /// The field's value when every read of the screen that has it
+    /// agrees, else `None`.
+    fn agreed_on<'a, X>(&self, field: &str, value: &'a Option<X>) -> Option<&'a X> {
+        if self.split.contains(&field) {
+            None
+        } else {
+            value.as_ref()
+        }
+    }
+}
+
+/// One read's value of a field into its [`ScreenReads`] record.
+fn fold<X: Agree>(
+    seen: &mut Option<X>,
+    read: &Option<X>,
+    field: &'static str,
+    split: &mut Vec<&'static str>,
+) {
+    let Some(read) = read else {
+        return;
+    };
+    match seen {
+        None => *seen = Some(read.clone()),
+        Some(s) if s.same(read) => *s = s.lower(read),
+        Some(_) if !split.contains(&field) => split.push(field),
+        Some(_) => {}
+    }
 }
 
 /// A rank field: whether two reads hold the same value, the field at the
