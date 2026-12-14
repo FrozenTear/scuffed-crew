@@ -97,7 +97,6 @@ jobs:
           sudo timeout 600 apt-get "${APT_OPTS[@]}" install -y --no-install-recommends \
             libwayland-dev libxkbcommon-dev \
             libegl-dev libgbm-dev \
-            libleptonica-dev libtiff-dev \
             libpng-dev zlib1g-dev \
             build-essential cmake \
             libevdev-dev libudev-dev \
@@ -111,7 +110,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.TESSERACT_PREFIX }}
-          key: tesseract-5.5.3-lept182-png-noopenmp-soname5-${{ hashFiles('crates/stat-tracker/dist/build-tesseract.sh', 'crates/stat-tracker/dist/build-leptonica.sh') }}
+          key: tesseract-5.5.3-lept182-png-noopenmp-soname5-${{ hashFiles('crates/stat-tracker/dist/build-tesseract.sh', 'crates/stat-tracker/dist/build-leptonica.sh', 'crates/stat-tracker/dist/third-party/native/leptonica-1.82.0-license.txt', 'crates/stat-tracker/dist/third-party/native/tesseract-5.5.3-LICENSE') }}
 
       - name: Build pinned Tesseract 5.5.3
         run: |

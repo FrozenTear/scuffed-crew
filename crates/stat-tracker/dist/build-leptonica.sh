@@ -19,6 +19,36 @@ SHA256="${LEPTONICA_SHA256:-155302ee914668c27b6fe3ca9ff2da63b245f6d62f3061c8f275
 URL="${LEPTONICA_SRC_URL:-https://github.com/DanBloomberg/leptonica/releases/download/${TAG}/leptonica-${TAG}.tar.gz}"
 JOBS="${LEPTONICA_BUILD_JOBS:-2}"
 STAMP="${PREFIX}/lib/liblept.png-only"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+pinned="${script_dir}/third-party/native/leptonica-1.82.0-license.txt"
+installed_license="${PREFIX}/share/leptonica/leptonica-license.txt"
+
+assert_vendored_license() {
+    local upstream="$1"
+    cmp -s "${upstream}" "${pinned}" || {
+        echo "upstream leptonica-license.txt does not match the vendored copy" >&2
+        exit 1
+    }
+}
+
+# Cache hits never reach the unpack below. Download the pinned tarball
+# just far enough to compare its license with the vendored file.
+fetch_upstream_license() {
+    local work tarball src
+    work="$(mktemp -d)"
+    tarball="${work}/leptonica.tar.gz"
+    curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 -o "${tarball}" "${URL}"
+    echo "${SHA256}  ${tarball}" | sha256sum -c -
+    tar -xzf "${tarball}" -C "${work}"
+    src="${work}/leptonica-${TAG}/leptonica-license.txt"
+    [[ -f "${src}" ]] || {
+        echo "tarball has no leptonica-license.txt" >&2
+        rm -rf "${work}"
+        exit 1
+    }
+    assert_vendored_license "${src}"
+    rm -rf "${work}"
+}
 
 verify_install() {
     local lib needed ok
@@ -54,14 +84,20 @@ verify_install() {
         echo "Leptonica still links an image codec we refuse to ship" >&2
         exit 1
     fi
-    local lic="${PREFIX}/share/leptonica/leptonica-license.txt"
-    # The install layout puts the text next to the sources we copied, or we
-    # compare the unpacked tarball copy recorded by the stamp's sibling.
+    [[ -s "${installed_license}" ]] || {
+        echo "installed leptonica license text is missing: ${installed_license}" >&2
+        exit 1
+    }
+    cmp -s "${installed_license}" "${pinned}" || {
+        echo "installed leptonica license does not match the vendored copy" >&2
+        exit 1
+    }
     echo "Leptonica ${TAG} at ${PREFIX} (SONAME ${soname}, PNG and zlib only)"
 }
 
 if [[ -f "${STAMP}" && -e "${PREFIX}/lib/liblept.so.5" ]]; then
     echo "Leptonica ${TAG} already installed at ${PREFIX}"
+    fetch_upstream_license
     verify_install
     exit 0
 fi
@@ -77,12 +113,7 @@ src="${workdir}/leptonica-${TAG}"
     echo "tarball is not Leptonica ${TAG}" >&2
     exit 1
 }
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-pinned="${script_dir}/third-party/native/leptonica-1.82.0-license.txt"
-cmp -s "${src}/leptonica-license.txt" "${pinned}" || {
-    echo "upstream leptonica-license.txt does not match the vendored copy" >&2
-    exit 1
-}
+assert_vendored_license "${src}/leptonica-license.txt"
 
 cd "${src}"
 ./configure \

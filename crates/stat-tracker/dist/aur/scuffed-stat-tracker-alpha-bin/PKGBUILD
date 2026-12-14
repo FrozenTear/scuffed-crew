@@ -1,8 +1,11 @@
 # Maintainer: Soot
 # In-repo template for the AUR package. This draft does not push it to the AUR.
-# pkgrel 2 is the license field and the license files. sha256sums are still
-# the published 0.6.1 tarball, which has no share/licenses directory. Replace
-# the checksums when a release that contains that directory exists.
+# pkgrel 2 is the license field and the license files. _tag is still the
+# stable 0.6.1 tarball, which has no share/licenses directory, and package()
+# refuses it. The published AUR alpha package points at 0.7.0-alpha.5, which
+# also predates the license directory. Point _tag at a release that contains
+# share/licenses/scuffed-stat-tracker and replace the checksums then. The
+# seed script and the install hook live next to this file.
 # Packaged by Scuffed QA. Alpha and rc builds; the stable package is scuffed-stat-tracker-bin. Installs the prebuilt release tarball as is (no compile).
 
 pkgname=scuffed-stat-tracker-alpha-bin
@@ -12,7 +15,7 @@ pkgrel=2
 pkgdesc="Overwatch personal stats tracker for Scuffed Crew (capture daemon and desktop app), alpha builds"
 arch=('x86_64')
 url="https://github.com/FrozenTear/scuffed-crew"
-license=('(MIT OR Apache-2.0) AND BUSL-1.1 AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND MPL-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND Unicode-3.0 AND Unicode-DFS-2016 AND CDLA-Permissive-2.0 AND OFL-1.1 AND libpng-2.0 AND BSL-1.0 AND CC0-1.0 AND Unlicense AND 0BSD AND MIT-0 AND OpenSSL AND Beerware')
+license=('(MIT OR Apache-2.0) AND MIT AND BUSL-1.1 AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND MPL-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND Unicode-3.0 AND Unicode-DFS-2016 AND CDLA-Permissive-2.0 AND OFL-1.1 AND libpng-2.0 AND BSL-1.0 AND CC0-1.0 AND Unlicense AND 0BSD AND MIT-0 AND OpenSSL AND Beerware')
 depends=('glibc' 'libgcc' 'libstdc++' 'zlib' 'bash' 'openssl-3' 'mesa' 'wayland' 'gtk3' 'glib2' 'gdk-pixbuf2'
          'libx11' 'libxtst' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'xdg-desktop-portal' 'libayatana-appindicator')
 optdepends=(

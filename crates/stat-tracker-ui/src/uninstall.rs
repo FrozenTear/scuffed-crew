@@ -38,6 +38,7 @@ pub enum PathClass {
     Helper,
     List,
     Manifest,
+    Licenses,
     Data,
     Config,
 }
@@ -178,6 +179,7 @@ fn parse_class(raw: &str) -> Option<PathClass> {
         "helper" => PathClass::Helper,
         "list" => PathClass::List,
         "manifest" => PathClass::Manifest,
+        "licenses" => PathClass::Licenses,
         "data" => PathClass::Data,
         "config" => PathClass::Config,
         _ => return None,
@@ -452,7 +454,7 @@ pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> Removal
             files,
         }
     } else {
-        let files = expanded_specs(home, prefix)
+        let mut files: Vec<PathBuf> = expanded_specs(home, prefix)
             .into_iter()
             .filter(|(spec, path)| {
                 spec.when == When::Always
@@ -461,6 +463,13 @@ pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> Removal
             })
             .map(|(_, path)| path)
             .collect();
+        if let Some(root) = license_dir(home, prefix) {
+            for path in files_under(&root) {
+                if keep_exact_file(&path, home, prefix) && !files.iter().any(|have| have == &path) {
+                    files.push(path);
+                }
+            }
+        }
         RemovalPlan {
             fallback: true,
             files,
@@ -481,11 +490,19 @@ fn display_paths(home: &Path, prefix: &Path) -> Vec<PathBuf> {
     let candidates = if manifest.is_file() {
         raw_manifest_lines(&manifest)
     } else {
-        expanded_specs(home, prefix)
+        let mut paths: Vec<PathBuf> = expanded_specs(home, prefix)
             .into_iter()
             .filter(|(spec, _)| spec.when == When::Always && !is_directory_class(spec.class))
             .map(|(_, path)| path)
-            .collect()
+            .collect();
+        if let Some(root) = license_dir(home, prefix) {
+            for path in files_under(&root) {
+                if !paths.iter().any(|have| have == &path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
     };
     candidates
         .into_iter()
@@ -727,6 +744,15 @@ fn apply_with_tracker_check(
     if let Some(lib_dir) = lib_dir(&req.home, &req.prefix) {
         rmdir_empty_tree(&lib_dir);
     }
+    if let Some(dir) = license_dir(&req.home, &req.prefix) {
+        rmdir_empty_tree(&dir);
+        if let Some(parent) = dir
+            .parent()
+            .filter(|parent| parent.file_name().and_then(|name| name.to_str()) == Some("licenses"))
+        {
+            let _ = fs::remove_dir(parent);
+        }
+    }
     let _ = run_systemctl(&req.systemctl, &["--user", "daemon-reload"]);
 
     // The crops of the member's own name never outlive the program, kept
@@ -963,8 +989,46 @@ fn lib_dir(home: &Path, prefix: &Path) -> Option<PathBuf> {
 fn is_directory_class(class: PathClass) -> bool {
     matches!(
         class,
-        PathClass::LibDir | PathClass::Data | PathClass::Config
+        PathClass::LibDir | PathClass::Licenses | PathClass::Data | PathClass::Config
     )
+}
+
+fn license_dir(home: &Path, prefix: &Path) -> Option<PathBuf> {
+    let path = spec_path(home, prefix, PathClass::Licenses);
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// Files under `root`. Symlinks are listed and not followed.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(child) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if child.file_type().is_symlink() || child.is_file() {
+                out.push(path);
+            } else if child.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    out
 }
 
 enum RemoveOutcome {
@@ -1515,6 +1579,7 @@ mod tests {
             PathClass::Autostart,
             PathClass::Data,
             PathClass::Config,
+            PathClass::Licenses,
         ] {
             assert!(classes.contains(&class), "missing {class:?}");
         }
@@ -1852,6 +1917,48 @@ mod tests {
                 .join("lib/scuffed-stat-tracker/keep-user.txt")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn uninstall_removes_the_license_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let prefix = home.join(".local");
+        fs::create_dir_all(&home).unwrap();
+        layout(&home, &prefix);
+        let licenses = spec_path(&home, &prefix, PathClass::Licenses);
+        let notice = licenses.join("extra/NOTICE.txt");
+        write(&notice, "license\n");
+        let manifest = spec_path(&home, &prefix, PathClass::Manifest);
+        let mut recorded = fs::read_to_string(&manifest).unwrap();
+        if !recorded.ends_with('\n') {
+            recorded.push('\n');
+        }
+        recorded.push_str(&notice.display().to_string());
+        recorded.push('\n');
+        fs::write(&manifest, recorded).unwrap();
+        let other = prefix.join("share/licenses/other-pkg.txt");
+        write(&other, "keep\n");
+        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
+        apply(&request(&home, &prefix, false, origin)).unwrap();
+        assert!(!licenses.exists(), "license tree survived");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn fallback_removes_the_license_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let prefix = home.join(".local");
+        fs::create_dir_all(&home).unwrap();
+        layout(&home, &prefix);
+        let licenses = spec_path(&home, &prefix, PathClass::Licenses);
+        let notice = licenses.join("NOTICE.txt");
+        write(&notice, "license\n");
+        fs::remove_file(spec_path(&home, &prefix, PathClass::Manifest)).unwrap();
+        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
+        apply(&request(&home, &prefix, false, origin)).unwrap();
+        assert!(!licenses.exists(), "fallback left the license tree");
     }
 
     #[test]
