@@ -51,6 +51,13 @@ Native libraries bundled in the tarball
                       native/libpng-NOTICE.txt
   libxdo.so.3         BSD-3-Clause. native/xdotool-3.20160805.1-COPYRIGHT,
                       native/xdotool-ubuntu-copyright, native/libxdo-NOTICE.txt
+  libbsd.so.0         BSD-2-Clause, BSD-3-Clause, ISC, MIT, Beerware, and
+                      public-domain parts. native/libbsd-0.11.5-copyright
+                      is the Ubuntu copyright file for libbsd 0.11.5-1.
+                      The 4-clause texts in that file cover man pages.
+  libmd.so.0          BSD-2-Clause, BSD-3-Clause, ISC, Beerware, and
+                      public-domain parts. native/libmd-1.0.4-copyright
+                      is the Ubuntu copyright file for libmd 1.0.4-1build1.
   native/MANIFEST.tsv
     Sonames copied into this tarball, and the dpkg version when the bundle
     step could see it. libgomp is not shipped. OpenMP is off in the
@@ -69,6 +76,11 @@ OCR models
 Fonts
   fonts/cantarell-NOTICE.txt and fonts/OFL-1.1.txt
     Cantarell Regular, OFL-1.1, embedded in the GUI.
+  fonts/urbanist-OFL.txt
+    Urbanist Medium, SemiBold, Bold and ExtraBold, embedded in the GUI
+    from crates/stat-tracker-ui/fonts. Copyright 2024 The Urbanist Project
+    Authors. SIL OFL-1.1. The file is the upstream OFL.txt shipped with
+    those TTFs.
   fonts/iced-icons-NOTICE.txt
     Iced-Icons, embedded in the GUI. See that file. The font file's own
     name table does not state OFL or MIT.

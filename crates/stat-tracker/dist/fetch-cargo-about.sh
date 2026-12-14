@@ -22,7 +22,9 @@ fi
 mkdir -p "${DEST}"
 tarball="${DEST}/cargo-about.tar.gz"
 curl -fsSL --retry 3 --connect-timeout 30 --max-time 180 -o "${tarball}" "${URL}"
-echo "${SHA}  ${tarball}" | sha256sum -c -
+# sha256sum prints "<file>: OK" on stdout. Callers capture this script's
+# stdout as a directory for PATH, so the check must not write there.
+echo "${SHA}  ${tarball}" | sha256sum -c --quiet - >&2
 tar -xzf "${tarball}" -C "${DEST}"
 [[ -x "${DEST}/cargo-about" ]] || {
     # Some archives nest one directory.

@@ -114,8 +114,11 @@ required=(
     native/leptonica-BUILD.txt
     native/libpng-1.6.37-LICENSE
     native/xdotool-3.20160805.1-COPYRIGHT
+    native/libbsd-0.11.5-copyright
+    native/libmd-1.0.4-copyright
     native/MANIFEST.tsv
     fonts/OFL-1.1.txt
+    fonts/urbanist-OFL.txt
     fonts/cantarell-NOTICE.txt
     fonts/iced-icons-NOTICE.txt
     fonts/koverwatch-NOTICE.txt
@@ -130,6 +133,13 @@ done
 grep -q 'Business Source License 1.1' "${out}/extra/LICENSE-SurrealDB-BUSL-1.1"
 grep -q 'Business Source License 1.1' "${out}/extra/LICENSE-surrealdb-protocol-BUSL-1.1"
 grep -q 'Mozilla Public License Version 2.0' "${out}/extra/MPL-2.0-cssparser-0.38.0.txt"
+cmp -s "${repo}/crates/stat-tracker-ui/fonts/OFL.txt" "${out}/fonts/urbanist-OFL.txt" || {
+    echo "urbanist OFL text does not match crates/stat-tracker-ui/fonts/OFL.txt" >&2
+    exit 1
+}
+grep -q 'Copyright 2024 The Urbanist Project Authors' "${out}/fonts/urbanist-OFL.txt"
+grep -q 'libbsd.so.0' "${out}/THIRD-PARTY-LICENSES"
+grep -q 'libmd.so.0' "${out}/THIRD-PARTY-LICENSES"
 grep -q 'License: unconfirmed' "${out}/fonts/koverwatch-NOTICE.txt"
 grep -q 'cssparser 0.38.0' "${out}/MPL-2.0-SOURCES.md"
 grep -q 'libjbig' "${out}/THIRD-PARTY-LICENSES"

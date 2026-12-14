@@ -78,3 +78,27 @@ grep -q 'share/licenses/scuffed-stat-tracker' "$DIST/install.sh" \
 grep -q 'share/licenses/scuffed-stat-tracker' "$DIST/install-paths.sh" \
     || fail "install path list has no licenses dir"
 pass "installer publishes the license tree"
+
+# A bundled soname with no mapped notice file must fail.
+mkdir -p "$TMP/nonotice" "$TMP/empty-notices"
+printf 'x\n' > "$TMP/nonotice/libpng16.so.16"
+if SST_LICENSE_NOTICES="$TMP/empty-notices" \
+    bash "$DIST/check-no-gpl-libs.sh" "$TMP/nonotice"; then
+    fail "libpng without a notice file was accepted"
+fi
+pass "allowed soname without a notice is rejected"
+
+mkdir -p "$TMP/gui"
+printf 'x\n' > "$TMP/gui/libxdo.so.3"
+printf 'x\n' > "$TMP/gui/libbsd.so.0"
+printf 'x\n' > "$TMP/gui/libmd.so.0"
+bash "$DIST/check-no-gpl-libs.sh" "$TMP/gui" --require gui
+grep -q 'Copyright 2024 The Urbanist Project Authors' \
+    "$LIC/fonts/urbanist-OFL.txt" || fail "Urbanist copyright missing"
+grep -q 'libbsd.so.0' "$LIC/THIRD-PARTY-LICENSES" || fail "libbsd not indexed"
+grep -q 'libmd.so.0' "$LIC/THIRD-PARTY-LICENSES" || fail "libmd not indexed"
+pass "libbsd, libmd and Urbanist notices are staged"
+
+# Fetch must not print the sha256sum OK line. Full generate needs a cargo
+# that can read edition 2024; the release GUI job runs that half.
+bash "$DIST/test-cargo-about.sh" --fetch-only

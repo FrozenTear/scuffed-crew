@@ -23,13 +23,17 @@ cargo-about generate \
     echo "cargo-about wrote an empty file" >&2
     exit 1
 }
-# The listing has to name SurrealDB's license and at least one MPL crate.
-grep -q 'BUSL-1.1' "${out}" || {
-    echo "rust notices are missing BUSL-1.1" >&2
+# cargo-about prints the license title, not the SPDX id.
+grep -q 'Business Source License 1.1' "${out}" || {
+    echo "rust notices are missing the Business Source License" >&2
     exit 1
 }
-grep -q 'MPL-2.0' "${out}" || {
-    echo "rust notices are missing MPL-2.0" >&2
+grep -q 'surrealdb 3.2.3' "${out}" || {
+    echo "rust notices are missing surrealdb 3.2.3" >&2
+    exit 1
+}
+grep -q 'Mozilla Public License' "${out}" || {
+    echo "rust notices are missing the Mozilla Public License" >&2
     exit 1
 }
 echo "wrote ${out}"

@@ -12,7 +12,7 @@ pkgrel=2
 pkgdesc="Overwatch personal stats tracker for Scuffed Crew (capture daemon and desktop app), alpha builds"
 arch=('x86_64')
 url="https://github.com/FrozenTear/scuffed-crew"
-license=('(MIT OR Apache-2.0) AND BUSL-1.1 AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND MPL-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND Unicode-3.0 AND Unicode-DFS-2016 AND CDLA-Permissive-2.0 AND OFL-1.1 AND libpng-2.0 AND BSL-1.0 AND CC0-1.0 AND Unlicense AND 0BSD AND MIT-0 AND OpenSSL')
+license=('(MIT OR Apache-2.0) AND BUSL-1.1 AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND MPL-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND Unicode-3.0 AND Unicode-DFS-2016 AND CDLA-Permissive-2.0 AND OFL-1.1 AND libpng-2.0 AND BSL-1.0 AND CC0-1.0 AND Unlicense AND 0BSD AND MIT-0 AND OpenSSL AND Beerware')
 depends=('glibc' 'libgcc' 'libstdc++' 'zlib' 'bash' 'openssl-3' 'mesa' 'wayland' 'gtk3' 'glib2' 'gdk-pixbuf2'
          'libx11' 'libxtst' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11' 'xdg-desktop-portal' 'libayatana-appindicator')
 optdepends=(

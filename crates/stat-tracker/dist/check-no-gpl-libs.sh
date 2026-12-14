@@ -5,6 +5,11 @@
 # Usage: check-no-gpl-libs.sh <lib-dir> [--require ocr|gui]
 set -euo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Each allowed soname must have a non-empty license file here. Tests can
+# point this at another tree to prove a missing notice fails the check.
+NOTICES="${SST_LICENSE_NOTICES:-${script_dir}/third-party}"
+
 dir="${1:?usage: check-no-gpl-libs.sh <lib-dir> [--require ocr|gui]}"
 require=""
 if [[ "${2:-}" == "--require" ]]; then
@@ -19,6 +24,19 @@ fi
 fail() {
     echo "check-no-gpl-libs: $*" >&2
     exit 1
+}
+
+# Relative path of the license text for one bundled soname.
+notice_for() {
+    case "$1" in
+        libtesseract.so.5*) printf '%s\n' native/tesseract-5.5.3-LICENSE ;;
+        liblept.so.5*) printf '%s\n' native/leptonica-1.82.0-license.txt ;;
+        libpng16.so.16*) printf '%s\n' native/libpng-1.6.37-LICENSE ;;
+        libxdo.so.3*) printf '%s\n' native/xdotool-3.20160805.1-COPYRIGHT ;;
+        libbsd.so.0*) printf '%s\n' native/libbsd-0.11.5-copyright ;;
+        libmd.so.0*) printf '%s\n' native/libmd-1.0.4-copyright ;;
+        *) return 1 ;;
+    esac
 }
 
 shopt -s nullglob
@@ -50,6 +68,8 @@ for path in "${files[@]}"; do
     if ! [[ "${base}" =~ ${allow} ]]; then
         fail "soname ${base} is not on the allowlist"
     fi
+    rel="$(notice_for "${base}")" || fail "no license notice mapped for ${base}"
+    [[ -s "${NOTICES}/${rel}" ]] || fail "license notice missing for ${base}: ${rel}"
     case "${base}" in
         libtesseract.so.5*) saw_tess=1 ;;
         liblept.so.5*) saw_lept=1 ;;

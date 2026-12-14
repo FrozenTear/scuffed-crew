@@ -457,7 +457,7 @@ jobs:
       - name: Rust third-party notices (cargo-about 0.9.3)
         run: |
           set -euo pipefail
-          bash crates/stat-tracker/dist/generate-rust-notices.sh \
+          bash crates/stat-tracker/dist/test-cargo-about.sh \
             out/third-party-rust/THIRD-PARTY-LICENSES
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
