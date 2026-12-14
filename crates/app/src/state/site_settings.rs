@@ -14,8 +14,8 @@
 //!
 //! Two admin pages send `PUT /api/settings`: Admin Settings (everything but
 //! the brand, except that it writes both accents when an applied identity
-//! pack's pair is pending) and brand settings (the accent, and the display
-//! font once the server stores it). Each hands a successful response to
+//! pack's pair is pending) and brand settings (the accent and the display
+//! font). Each hands a successful response to
 //! [`SiteSettingsState::apply_saved`]. The saved value paints at once and a
 //! refetch revalidates it, so nav, accent, org name and the strategies gate
 //! follow the save without a reload.
@@ -167,7 +167,7 @@ async fn load_public_settings() -> Result<SiteSettings, String> {
     ApiClient::web()
         .fetch::<SiteSettings>("/api/settings")
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| crate::client_error::logged_message("site settings load", &err))
 }
 
 #[cfg(test)]

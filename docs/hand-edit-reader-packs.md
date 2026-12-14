@@ -164,7 +164,7 @@ you start the app from, then restart the tracker.
    from Settings, **Run setup again** (**Open setup guide** on the older
    layout). That step is the last one. Use **Skip this step** on the
    Capture and Overwatch steps, and **Continue** on Sign in. The footer
-   **Skip** closes the whole guide.
+   **Skip setup** closes the whole guide.
 2. Copy the folder, or at least the file you will change, to a backup
    outside `<data_dir>/templates/`. A backup `.png` left inside a hero
    folder is loaded as a hero. The tracker itself keeps a copy only for
@@ -402,7 +402,7 @@ nothing is installed.
      **Run setup again** (**Open setup guide** on the older layout), and
      run its last step, **Download reader pack**. Use **Skip this step**
      on the Capture and Overwatch steps, and **Continue** on Sign in.
-     The footer **Skip** closes the whole guide. Then start the tracker.
+     The footer **Skip setup** closes the whole guide. Then start the tracker.
      The pack is in place before the tracker starts, so every reader
      loads it at that start.
    - Or start the tracker, wait for the `reader pack installed` line for

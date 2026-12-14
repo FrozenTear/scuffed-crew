@@ -151,3 +151,10 @@ pub(crate) fn keeps_frame(want: PregameWant, seen: Seen) -> bool {
 pub(crate) fn keeps_checked(want: PregameWant, c: &Classified) -> bool {
     keeps_frame(want, c.seen) || c.rejects.labels().any(|l| want.rejected & l.bit() != 0)
 }
+
+/// An unfocused pre-game read keeps a frame only when the classifier marks
+/// an Overwatch pre-game screen. A near miss is not that screen, so it is
+/// dropped instead of written as `rejected_<label>.png`.
+pub(crate) fn keeps_unfocused_pregame(want: PregameWant, c: &Classified) -> bool {
+    keeps_frame(want, c.seen)
+}

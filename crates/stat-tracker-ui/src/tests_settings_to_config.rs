@@ -24,6 +24,8 @@ fn every_key_set() -> Config {
         data_dir: PathBuf::from("/guard/data"),
         capture_output: Some("DP-1".to_string()),
         capture_route: CaptureRoute::Kwin,
+        capture_mode: stat_tracker::config::CaptureMode::Window,
+        window_fullscreen_fallback: true,
         debug_portal_frames: true,
         screencast_max_fps: Some(2),
         screencast_pause_between_grabs: Some(false),
@@ -95,6 +97,8 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         debug_save_pregame_screens,
         screencast_max_fps,
         screencast_pause_between_grabs,
+        capture_mode,
+        window_fullscreen_fallback,
         finished_game_close_secs,
         report_kit_max_games,
         report_kit_max_mb,
@@ -144,6 +148,8 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         screencast_pause_between_grabs,
         file.screencast_pause_between_grabs
     );
+    assert_eq!(capture_mode, file.capture_mode);
+    assert_eq!(window_fullscreen_fallback, file.window_fullscreen_fallback);
     assert_eq!(finished_game_close_secs, file.finished_game_close_secs);
     assert_eq!(report_kit_max_games, file.report_kit_max_games);
     assert_eq!(report_kit_max_mb, file.report_kit_max_mb);
@@ -366,7 +372,7 @@ fn the_reader_keys_sit_together_in_capture_and_reading() {
     );
     assert_eq!(
         crate::settings_cards::BANS_PICKS_HELP,
-        "Reads the ban and hero select screens to fill in bans and picks. Works at 2560x1440 only."
+        "Reads the ban and hero select screens to fill in bans and picks. Bans work at 2560x1440 and 1920x1080, picks at 2560x1440 only."
     );
 }
 

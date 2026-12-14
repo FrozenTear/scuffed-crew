@@ -621,12 +621,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // Tessdata generation is triggered manually via --generate-tessdata or the GUI button.
     // Don't run it at daemon startup, it can take minutes and blocks Tab capture.
 
-    capture::set_prefs(capture::CapturePrefs {
-        data_dir: config.data_dir.clone(),
-        route: config.capture_route,
-        debug_frames: config.debug_portal_frames_enabled(),
-        max_fps: config.screencast_max_fps(),
-    });
+    capture::set_prefs(capture::CapturePrefs::from_config(
+        config.data_dir.clone(),
+        &config,
+    ));
     // Pause the screen stream between grabs where the compositor handles it.
     // Decided next to the backend probe: on KDE the KWin version read can
     // take a few seconds (D-Bus, a 3 s retry, the binary). No stream is
@@ -1003,7 +1001,7 @@ pub(crate) fn handle_preinit_flags() -> bool {
     }
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!(
-            "scuffed-stat-tracker {}: Overwatch 2 scoreboard OCR daemon\n\n\
+            "scuffed-stat-tracker {}: Overwatch scoreboard reader daemon\n\n\
              USAGE: scuffed-stat-tracker [FLAGS]\n\n\
              FLAGS:\n\
              \x20 --version, -V         print version and exit\n\
@@ -1268,11 +1266,11 @@ pub(crate) async fn log_selected_output(backend: capture::CaptureBackend, config
     if let Ok(outputs) = capture::list_outputs(backend).await {
         // `.first()`, not `[0]`: zero outputs (headless / compositor hiccup)
         // must not panic the daemon at startup.
-        let selected = config
-            .capture_output
-            .as_deref()
-            .or_else(|| outputs.first().map(String::as_str))
-            .unwrap_or("<none>");
+        let selected = capture::selected_output_log(
+            config.capture_mode,
+            config.capture_output.as_deref(),
+            outputs.first().map(String::as_str),
+        );
         tracing::info!(
             target: "scuffed_stat_tracker",
             available = ?outputs,

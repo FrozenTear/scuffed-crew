@@ -3,8 +3,11 @@
 //! after the screen's first read that no other read disagrees with, and
 //! nothing else changes.
 
-use super::tests::{MENU, PROGRESSION, RANK, first_seen_on, lit_word_crop, poll, shows};
+use super::tests::{MENU, PROGRESSION, RANK, first_seen_on, lit_word_crop, poll_at, shows};
 use super::*;
+use crate::SessionState;
+use crate::daemon::focus::{GateDecision, poll_pause};
+use crate::main_tests::{session, test_now};
 use stat_tracker::detect::stability::FrameStability;
 use stat_tracker::shadow::rank::OPEN_CONFIDENCE;
 
@@ -46,8 +49,10 @@ fn weak() -> f32 {
     RANK_LONE_READ_MIN_CONFIDENCE - 0.05
 }
 
-fn secs(s: u64) -> Duration {
-    Duration::from_secs(s)
+/// The poll time `ms` milliseconds after `t0`: the clock the feed takes
+/// from each tick ([`RankFeed::observe`]).
+fn at(t0: DateTime<Utc>, ms: i64) -> DateTime<Utc> {
+    t0 + chrono::Duration::milliseconds(ms)
 }
 
 /// An early read that gives only the role rank.
@@ -64,35 +69,34 @@ fn late() -> Duration {
 
 /// A rank screen as the feed holds it: the first entry (`first`, a frame
 /// the end detector read as the rank screen), a break, then the held-back
-/// frame after the focus pause read once at +17 s, then the screen is gone.
+/// frame after the focus pause read once at +17 s, then the screen is gone
+/// (two misses 1.5 s apart, the second one past [`RANK_SETTLE_GAP`]).
 fn screen(first: Option<RankUpdate>, lone: RankUpdate) -> Option<Settled> {
-    let t0 = Instant::now();
-    let now = Utc::now();
+    let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    let mut tick =
-        |seen, held_back, at| feed.observe_tick(seen, held_back, Some("g1"), now, t0 + secs(at));
+    let mut tick = |seen, held_back, ms| feed.observe_tick(seen, held_back, Some("g1"), at(t0, ms));
     assert_eq!(tick(Some(first), false, 0), None);
-    assert_eq!(tick(None, false, 1), None);
-    assert_eq!(tick(Some(Some(lone)), true, 17), None);
-    assert_eq!(tick(None, false, 18), None);
-    tick(None, false, 19)
+    assert_eq!(tick(None, false, 1_000), None);
+    assert_eq!(tick(Some(Some(lone)), true, 17_000), None);
+    assert_eq!(tick(None, false, 18_500), None);
+    tick(None, false, 20_000)
 }
 
 /// A rank screen watched without a pause: the first entry (`first`), rank
 /// screen frames rank-v1 did not read every second, the one full read at
-/// +17 s, then the screen is gone. No tick is held back.
+/// +17 s, then the screen is gone (two misses 1.5 s apart, the second one
+/// past [`RANK_SETTLE_GAP`]). No tick is held back.
 fn steady(first: Option<RankUpdate>, lone: RankUpdate) -> Option<Settled> {
-    let t0 = Instant::now();
-    let now = Utc::now();
+    let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    let mut tick = |seen, at| feed.observe_tick(seen, false, Some("g1"), now, t0 + secs(at));
+    let mut tick = |seen, ms| feed.observe_tick(seen, false, Some("g1"), at(t0, ms));
     assert_eq!(tick(Some(first), 0), None);
-    for at in 1..17 {
-        assert_eq!(tick(Some(None), at), None);
+    for s in 1..17 {
+        assert_eq!(tick(Some(None), s * 1_000), None);
     }
-    assert_eq!(tick(Some(Some(lone)), 17), None);
-    assert_eq!(tick(None, 18), None);
-    tick(None, 19)
+    assert_eq!(tick(Some(Some(lone)), 17_000), None);
+    assert_eq!(tick(None, 18_500), None);
+    tick(None, 20_000)
 }
 
 /// Dorado 2026-11-17: the first entry is a frame rank-v1 did not read, so
@@ -104,6 +108,9 @@ fn dorado(lone: RankUpdate) -> Option<Settled> {
 #[test]
 fn the_dorado_case_keeps_nothing_as_its_one_read_starts_the_clock() {
     assert_eq!(dorado(read(40, 1.0)), None);
+    // with no pause at all, a first entry rank-v1 did not read still does
+    // not start the clock: the one read at +17 s is the first read, age zero
+    assert_eq!(steady(None, read(40, 1.0)), None);
     // with an earlier read that does not disagree, the late read is still
     // the first read after the pause: the clock starts again there
     assert_eq!(screen(Some(early()), read(40, 1.0)), None);
@@ -133,12 +140,7 @@ fn a_lone_read_under_the_min_age_keeps_nothing() {
     assert!(r.is_empty() && lone.is_empty(), "{r:?}");
     // through the feed: a screen read once
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    feed.observe(
-        Some(Some(read(40, 1.0))),
-        Some("g1"),
-        Utc::now(),
-        Instant::now(),
-    );
+    feed.observe(Some(Some(read(40, 1.0))), Some("g1"), Utc::now());
     assert_eq!(feed.close(), None);
     // the age counts from the first read, not the previous entry
     let (r, lone) = settle_held(&[None, Some(read(40, 1.0))], &[Duration::ZERO, late()]);
@@ -252,7 +254,8 @@ fn a_field_at_exactly_the_min_confidence_is_kept_and_a_hair_under_is_not() {
 /// progression frame for the rank screen (rank-v1 rejects it), the next
 /// tick missed, the focus pause, then the first tick back is held back on
 /// the real rank screen 12 s after the false fire and reads values still
-/// counting up, then the player leaves the screen. Through the loop's own
+/// counting up, then the player leaves the screen (two misses 1.5 s apart,
+/// the second one past [`RANK_SETTLE_GAP`]). Through the loop's own
 /// held-back gate, as `numbani` in the rank tests runs it.
 #[test]
 fn a_false_fire_before_the_rank_screen_does_not_start_the_lone_read_clock() {
@@ -272,50 +275,48 @@ fn a_false_fire_before_the_rank_screen_does_not_start_the_lone_read_clock() {
     rank.put_pixel(0, 0, image::Rgb([RANK, 0, 0]));
     let progression = shows(PROGRESSION);
     let menu = shows(MENU);
-    let t0 = Instant::now();
-    let mut tick = |feed: &mut RankFeed, source, img: &RgbImage, at| {
-        if at == RANK_LONE_READ_MIN_AGE {
+    let t0 = Utc::now();
+    let back = RANK_LONE_READ_MIN_AGE.as_millis() as i64;
+    let mut tick = |feed: &mut RankFeed, source, img: &RgbImage, ms| {
+        if ms == back {
             // the focus pause before this tick: no tick reached the feed,
             // and the pause edge dropped the stability history
             stability.reset();
         }
         let first_seen = first_seen_on(img, &mut stability);
-        poll(feed, source, first_seen, img, true, t0 + at)
+        poll_at(feed, source, first_seen, img, at(t0, ms))
     };
     let mut out = vec![
-        tick(&mut feed, rank_screen, &progression, secs(0)),
-        tick(&mut feed, None, &progression, secs(1)),
+        tick(&mut feed, rank_screen, &progression, 0),
+        tick(&mut feed, None, &progression, 1_000),
     ];
     assert!(feed.holds_screen(), "the false fire is held");
-    let at = RANK_LONE_READ_MIN_AGE;
-    out.push(tick(&mut feed, None, &rank, at));
+    out.push(tick(&mut feed, None, &rank, back));
     assert!(feed.holds_screen(), "the held-back frame was read");
-    out.push(tick(&mut feed, None, &menu, at + secs(1)));
-    out.push(tick(&mut feed, None, &menu, at + secs(2)));
+    out.push(tick(&mut feed, None, &menu, back + 1_500));
+    out.push(tick(&mut feed, None, &menu, back + 3_000));
     assert!(!feed.holds_screen(), "settled");
     assert!(out.iter().all(Option::is_none), "{out:?}");
 }
 
 #[test]
 fn the_clock_keeps_its_start_when_the_first_read_leaves_the_held_ring() {
-    let t0 = Instant::now();
-    let now = Utc::now();
+    let t0 = Utc::now();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    feed.observe(Some(Some(early())), Some("g1"), now, t0);
+    feed.observe(Some(Some(early())), Some("g1"), t0);
     // more rank screen frames rank-v1 did not read than the ring holds
-    for k in 1..=RANK_HELD_READS as u64 {
-        let at = t0 + Duration::from_millis(k * 500);
-        feed.observe(Some(None), Some("g1"), now, at);
+    for k in 1..=RANK_HELD_READS as i64 {
+        feed.observe(Some(None), Some("g1"), at(t0, k * 500));
     }
-    feed.observe(Some(Some(read(40, 1.0))), Some("g1"), now, t0 + secs(17));
+    feed.observe(Some(Some(read(40, 1.0))), Some("g1"), at(t0, 17_000));
     let held = feed.held.as_ref().expect("held");
     assert_eq!(held.reads.len(), RANK_HELD_READS);
     assert!(
         held.reads.iter().all(|(r, _)| r.as_ref() != Some(&early())),
         "the first read was trimmed"
     );
-    feed.observe(None, Some("g1"), now, t0 + secs(18));
-    let s = feed.observe(None, Some("g1"), now, t0 + secs(19));
+    feed.observe(None, Some("g1"), at(t0, 18_500));
+    let s = feed.observe(None, Some("g1"), at(t0, 20_000));
     assert_eq!(s.expect("settled").rank, read(40, 1.0));
 }
 
@@ -324,13 +325,12 @@ fn the_clock_keeps_its_start_when_the_first_read_leaves_the_held_ring() {
 /// later read counts its age from there, not from the screen's first read.
 #[test]
 fn the_first_read_after_a_pause_restarts_the_lone_read_clock() {
-    // the late read's grab time, in seconds after the screen's first read
-    let run = |late_at: u64| {
-        let t0 = Instant::now();
-        let now = Utc::now();
+    // the late read's poll time, in seconds after the screen's first read
+    let run = |late_at: i64| {
+        let t0 = Utc::now();
         let mut feed = RankFeed::with_read(Arc::new(|_| None));
-        let mut tick = |seen, held_back, at| {
-            feed.observe_tick(seen, held_back, Some("g1"), now, t0 + secs(at))
+        let mut tick = |seen, held_back, s: i64| {
+            feed.observe_tick(seen, held_back, Some("g1"), at(t0, s * 1_000))
         };
         assert_eq!(tick(Some(Some(early())), false, 0), None);
         // the focus pause, then a held-back tick rank-v1 does not read
@@ -341,32 +341,37 @@ fn the_first_read_after_a_pause_restarts_the_lone_read_clock() {
             assert_eq!(tick(Some(None), false, at), None);
         }
         assert_eq!(tick(Some(Some(read(40, 1.0))), false, late_at), None);
+        // three misses 1 s apart: the second is still under
+        // RANK_SETTLE_GAP, the third is past it
         assert_eq!(tick(None, false, late_at + 1), None);
-        tick(None, false, late_at + 2).map(|s| s.rank)
+        assert_eq!(tick(None, false, late_at + 2), None, "under the gap");
+        tick(None, false, late_at + 3).map(|s| s.rank)
     };
     // 27 s after the screen's first read, but 11 s after the restart
     assert_eq!(run(27), None);
     // 12 s after the restart
     assert_eq!(
-        run(16 + RANK_LONE_READ_MIN_AGE.as_secs()),
+        run(16 + RANK_LONE_READ_MIN_AGE.as_secs() as i64),
         Some(read(40, 1.0))
     );
 }
 
+/// The poll time is the wall clock, which can go back (an NTP step, a
+/// suspend). A read whose poll time is before the first read's is age zero,
+/// not a negative age or a huge one, so it gives no lone read: the safe way.
 #[test]
-fn a_read_grabbed_before_the_first_read_has_age_zero() {
-    let t0 = Instant::now();
-    let now = Utc::now();
-    let first = t0 + secs(20);
-    // a grab time before the first read is age zero, not a negative age;
-    // the same read 12 s after it is kept
-    for (at, kept) in [(t0, false), (first + RANK_LONE_READ_MIN_AGE, true)] {
+fn a_read_whose_clock_went_back_before_the_first_read_has_age_zero() {
+    let t0 = Utc::now();
+    let first = at(t0, 20_000);
+    let min_age = RANK_LONE_READ_MIN_AGE.as_millis() as i64;
+    // the same read 12 s after the first read is kept
+    for (when, kept) in [(t0, false), (at(first, min_age), true)] {
         let mut feed = RankFeed::with_read(Arc::new(|_| None));
-        feed.observe(Some(Some(early())), Some("g1"), now, first);
-        feed.observe(None, Some("g1"), now, first + secs(1));
-        feed.observe(Some(Some(read(40, 1.0))), Some("g1"), now, at);
+        feed.observe(Some(Some(early())), Some("g1"), first);
+        feed.observe(None, Some("g1"), at(first, 1_000));
+        feed.observe(Some(Some(read(40, 1.0))), Some("g1"), when);
         let rank = feed.close().map(|s| s.rank);
-        assert_eq!(rank, kept.then(|| read(40, 1.0)), "{at:?}");
+        assert_eq!(rank, kept.then(|| read(40, 1.0)), "{when:?}");
     }
 }
 
@@ -384,4 +389,163 @@ fn a_lone_read_never_keeps_the_open_role() {
     assert_eq!(kept.len(), 9);
     // what the log line names: the read's age and the confidence kept
     assert!(kept.iter().all(|l| l.age == late() && l.confidence == 1.0));
+}
+
+/// Design point: the lone read is only the fallback inside the settle the
+/// gap rule already makes. A read that would qualify (13.5 s after the
+/// screen's first read, confident, no other read disagrees) is not used
+/// while the screen is still held: two misses under [`RANK_SETTLE_GAP`]
+/// settle nothing, and the screen settles with the lone fields only once
+/// the gap has passed, exactly when it would without the lone read.
+#[test]
+fn a_qualifying_lone_read_waits_for_the_gap_rule_to_settle() {
+    assert_eq!(RANK_SETTLE_MISSES, 2);
+    assert_eq!(RANK_SETTLE_GAP, Duration::from_millis(2_500));
+    let t0 = Utc::now();
+    let mut feed = RankFeed::with_read(Arc::new(|_| None));
+    let mut tick = |seen, ms| feed.observe_tick(seen, false, Some("g1"), at(t0, ms));
+    assert_eq!(tick(Some(Some(early())), 0), None);
+    // rank screen frames rank-v1 did not read, at the 500 ms fast pace
+    for k in 1..27 {
+        assert_eq!(tick(Some(None), k * 500), None);
+    }
+    let lone_at = 13_500;
+    assert!(Duration::from_millis(lone_at as u64) >= RANK_LONE_READ_MIN_AGE);
+    assert_eq!(tick(Some(Some(read(40, sure()))), lone_at), None);
+    // two misses at the fast pace: still under the gap, nothing settles
+    assert_eq!(tick(None, lone_at + 500), None, "one miss");
+    assert_eq!(
+        tick(None, lone_at + 1_000),
+        None,
+        "two misses, but under RANK_SETTLE_GAP"
+    );
+    assert_eq!(
+        tick(None, lone_at + 2_499),
+        None,
+        "three misses, a hair under RANK_SETTLE_GAP"
+    );
+    let s = tick(None, lone_at + 2_500).expect("settled at the gap");
+    assert_eq!(s.session, "g1");
+    assert_eq!(s.rank, read(40, sure()), "the lone read's fields");
+    assert_eq!(s.at, at(t0, lone_at), "the newest read's time");
+}
+
+/// #1010 with the lone read: a fallback frame `focus::skip_fallback` drops
+/// while another window has focus calls `focus::poll_pause` with
+/// [`GateDecision::Pause`] and skips the tick. Every tick that reaches the
+/// grab first passed `poll_pause` with a read (`focus::poll_skip`), so the
+/// skip is always a pause edge and drops the stability history. The next
+/// analyzed tick on the held screen is then held back on a first sighting,
+/// and its read restarts the lone-read clock ([`Held::paused`]). So a read
+/// 13.5 s after the screen's first read but 1.5 s after the skip keeps
+/// nothing; the same ticks with no skip keep it. Through the real
+/// `poll_pause`, the session's own `ocr_stability`, the outcome detector's
+/// stability step and the loop's held-back gate.
+#[test]
+fn a_skipped_fallback_frame_restarts_the_lone_read_clock() {
+    const EARLY: u8 = 4;
+    const UNREAD: u8 = 5;
+    // lit bars in the rank word crop on every rank screen frame, so the
+    // stability gate has history for the crop; pixel (0, 0) (outside the
+    // crop) says what rank-v1 reads
+    let lit = |what: u8| {
+        let mut img = lit_word_crop();
+        img.put_pixel(0, 0, image::Rgb([what, 0, 0]));
+        img
+    };
+    let run = |skip: bool| {
+        let mut feed =
+            RankFeed::with_read(Arc::new(|img: &RgbImage| match img.get_pixel(0, 0).0[0] {
+                RANK => Some(read(40, 1.0)),
+                EARLY => Some(early()),
+                _ => None,
+            }));
+        let mut st = session(None, test_now());
+        let mut paused = false;
+        let t0 = Utc::now();
+        // one analyzed tick: the poll's focus read, then the stability step
+        // and the rank tick. The detector classifies the rank screen only
+        // when the gate let the word through (no first sighting), as on a
+        // real rank screen.
+        let tick = |feed: &mut RankFeed,
+                    st: &mut SessionState,
+                    paused: &mut bool,
+                    img: &RgbImage,
+                    rank_screen: bool,
+                    ms| {
+            assert!(!poll_pause(paused, GateDecision::Read, st));
+            let first_seen = first_seen_on(img, &mut st.ocr_stability);
+            let source = (rank_screen && !first_seen).then_some(OutcomeSource::RankScreen);
+            (
+                first_seen,
+                poll_at(feed, source, first_seen, img, at(t0, ms)),
+            )
+        };
+        // the screen's first frame: a first sighting, so the detector does
+        // not classify it yet and, with no screen held, nothing is read
+        let (first_seen, out) = tick(&mut feed, &mut st, &mut paused, &lit(UNREAD), true, -1_500);
+        assert!(first_seen);
+        assert_eq!(out, None);
+        assert!(!feed.holds_screen());
+        let (first_seen, out) = tick(&mut feed, &mut st, &mut paused, &lit(EARLY), true, 0);
+        assert!(!first_seen, "the second sighting is classified");
+        assert_eq!(out, None);
+        assert!(feed.holds_screen(), "the first read is held");
+        for k in 1..=7 {
+            let (first_seen, out) = tick(
+                &mut feed,
+                &mut st,
+                &mut paused,
+                &lit(UNREAD),
+                true,
+                k * 1_500,
+            );
+            assert!(!first_seen, "the crop has history, tick {k}");
+            assert_eq!(out, None);
+        }
+        if skip {
+            // the event loop's skip_fallback branch at 12 s: the pause edge,
+            // then `continue` before any analysis or rank tick
+            assert!(poll_pause(&mut paused, GateDecision::Pause, &mut st));
+        }
+        let (first_seen, out) = tick(&mut feed, &mut st, &mut paused, &lit(RANK), true, 13_500);
+        assert_eq!(out, None);
+        assert_eq!(first_seen, skip, "held back only after the skip");
+        assert!(feed.holds_screen(), "the late frame was read");
+        // the player leaves the screen: two misses past RANK_SETTLE_GAP
+        let menu = shows(MENU);
+        assert_eq!(
+            tick(&mut feed, &mut st, &mut paused, &menu, false, 15_000).1,
+            None
+        );
+        tick(&mut feed, &mut st, &mut paused, &menu, false, 16_500).1
+    };
+    // with no skip the read is 13.5 s after the screen's first read: kept
+    let kept = run(false).expect("settled with a rank");
+    assert_eq!(kept.rank, read(40, 1.0));
+    // with the skip at 12 s the read restarts the clock itself (age zero,
+    // 1.5 s after the skip): nothing
+    assert_eq!(run(true), None);
+}
+
+/// The event loop's skip_fallback branch is the pause the test above runs:
+/// `poll_pause` with [`GateDecision::Pause`], then `continue` before the
+/// tick reaches the analysis or the rank wiring.
+#[test]
+fn the_skip_fallback_branch_pauses_before_any_rank_tick() {
+    let run_loop = crate::main_tests::source_text::fn_source("run_loop");
+    let skip = run_loop
+        .find("if daemon::focus::skip_fallback(")
+        .expect("the skip_fallback branch");
+    let branch = &run_loop[skip..];
+    let branch = &branch[..branch.find("continue;").expect("the branch continues")];
+    let pause = branch
+        .find("daemon::focus::poll_pause(")
+        .expect("the branch calls poll_pause");
+    assert!(
+        branch[pause..].contains("daemon::focus::GateDecision::Pause"),
+        "{branch}"
+    );
+    let rank_tick = run_loop.find("daemon::rank::tick(").expect("the rank tick");
+    assert!(skip < rank_tick, "the skip comes before the rank tick");
 }

@@ -43,14 +43,10 @@ pub(crate) const FIELD_SHORT: f32 = 280.0;
 /// URL, token, process list. Capped so they do not become a full-pane bar.
 pub(crate) const FIELD_TEXT: f32 = 480.0;
 
-/// Help copy follows the card up to this width (about 130 characters at
-/// `SIZE_LABEL`). At 520 px the two-line hints on a 760-790 px card ended in
-/// a line of one or two words.
+/// Help copy follows the card up to this width (about 130 characters at `SIZE_LABEL`).
 pub(crate) const HELP_MEASURE: f32 = 640.0;
 /// Widest a "text … button" row gets inside a card that spans the pane
-/// (Report a problem, Uninstall, the Save strip). Past this the button was
-/// 2200-3000 px from its label on a wide window. It equals the one-column
-/// pane cap, so those rows are unchanged on a narrow or portrait window.
+/// (Report a problem, Uninstall, the Save strip). Equals the one-column pane cap.
 pub(crate) const ACTION_ROW_MAX: f32 = SETTINGS_SINGLE_MAX;
 
 const _: () = {
@@ -1140,7 +1136,8 @@ fn daemon_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     settings_card("Tracker service", body.into())
 }
 
-/// Status, pid and the start, stop and login buttons.
+/// Status and the start, stop and login buttons. The process id is on
+/// the 0.6 Troubleshooting row, not here.
 pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let d = &app.daemon;
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
@@ -1178,22 +1175,10 @@ pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message>
     }
 
     let mut body = column![
-        row![
-            text(d.status_label())
-                .size(SIZE_BODY)
-                .font(FONT_SEMIBOLD)
-                .color(if d.running() { theme::OK } else { TEXT_2 }),
-            space().width(Fill),
-            text(if let Some(pid) = d.pid {
-                format!("process {pid}")
-            } else {
-                String::new()
-            })
-            .size(SIZE_META)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-        ]
-        .align_y(Alignment::Center),
+        text(d.status_label())
+            .size(SIZE_BODY)
+            .font(FONT_SEMIBOLD)
+            .color(if d.running() { theme::OK } else { TEXT_2 }),
         text(if d.service_installed {
             if d.autostart {
                 "Starts with this computer"
@@ -1292,6 +1277,7 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         );
     }
     body = capture_shared::push_route_notes(body, app);
+    body = body.push(capture_shared::classic_window_toggles(app, demo));
     body = body.push(field_caption("Monitor")).push(chips.wrap()).push(
         text(format!(
             "Detected: {}",
@@ -1301,7 +1287,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         .font(FONT_MEDIUM)
         .color(TEXT_3),
     );
-
     if let Some(note) = app.capture_env_note() {
         body = body.push(
             text(note)
@@ -1310,10 +1295,9 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .color(theme::DANGER),
         );
     }
-
     if !demo {
         let label = capture_shared::capture_button_label(app.backend.is_some(), app.capturing);
-        let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT))
+        let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD))
             .padding(Padding::from([8, 16]))
             .style(theme::chip(true));
         if capture_shared::can_capture(app) {
@@ -1321,7 +1305,6 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         }
         body = body.push(btn);
     }
-
     if let Some(err) = capture_shared::preview_error(app) {
         body = body.push(err);
     }
@@ -1339,10 +1322,12 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .height(iced::Length::Fixed(280.0)),
         );
         body = body.push(
-            text(capture_shared::PREVIEW_CAPTION)
-                .size(SIZE_LABEL)
-                .font(FONT_MEDIUM)
-                .color(TEXT_3),
+            text(capture_shared::preview_caption(
+                app.saved_config.capture_mode.is_window(),
+            ))
+            .size(SIZE_LABEL)
+            .font(FONT_MEDIUM)
+            .color(TEXT_3),
         );
     }
 
@@ -1371,6 +1356,9 @@ pub(crate) fn companion_body(app: &TrackerApp, demo: bool) -> Element<'_, Messag
             demo,
             Some("Super = Windows key. Join with +."),
         ));
+    }
+    for row in crate::settings_cards::companion_page_rows(app, demo) {
+        body = body.push(row);
     }
 
     body.into()
@@ -1859,6 +1847,7 @@ fn field_input<'a>(
     hint_copy: Option<&'static str>,
 ) -> Element<'a, Message> {
     let mut input = text_input(placeholder, value)
+        .id(crate::settings_rows::field_id(field))
         .padding(Padding::from([8, 10]))
         .size(SIZE_BODY)
         .style(theme::text_input_style)
@@ -1874,7 +1863,7 @@ fn field_input<'a>(
     if let Some(copy) = hint_copy {
         col = col.push(hint(copy));
     }
-    // No max width on the column: a row ignores it (see `field_fill_portion`).
+    // No max width on the column (a row ignores it; see `field_fill_portion`).
     // The input is capped above and the hint by `HELP_MEASURE`.
     col.width(Length::FillPortion(field_fill_portion(field)))
         .into()
@@ -2095,7 +2084,6 @@ mod tests {
     }
 
     // ---- Headless layout -------------------------------------------------
-    //
     // Iced's own layout pass on the real view pieces, with the software
     // renderer and the app fonts. No window is opened. None of these build a
     // `TrackerApp`, so no tray icon is made and no companion is started.

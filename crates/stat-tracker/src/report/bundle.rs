@@ -89,6 +89,37 @@ pub struct SystemInfo {
     pub host: Option<String>,
 }
 
+/// A damaged game list is not in `daemon.log`. The report says so in
+/// `log.txt` so "Report a problem" carries the parse error.
+fn with_snapshot_note(log_dir: &std::path::Path, log_text: String) -> String {
+    match crate::storage::read_snapshot(log_dir) {
+        Err(crate::storage::SnapshotReadError::Unreadable(message)) => {
+            format!("{message}\n{log_text}")
+        }
+        _ => log_text,
+    }
+}
+
+#[cfg(test)]
+mod snapshot_note_tests {
+    use super::with_snapshot_note;
+
+    #[test]
+    fn an_unreadable_game_list_is_named_in_the_report_log() {
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let text = with_snapshot_note(broken.path(), "log\n".into());
+        assert!(
+            text.starts_with("could not parse live_snapshot.json"),
+            "{text}"
+        );
+        assert!(text.ends_with("log\n"), "{text}");
+
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(with_snapshot_note(missing.path(), "log\n".into()), "log\n");
+    }
+}
+
 /// `log.txt` with the scrubbed `host` line first, when there is one.
 fn with_host_line(ctx: &ScrubContext, host: Option<&str>, log_text: String) -> String {
     match host.map(str::trim).filter(|h| !h.is_empty()) {
@@ -350,6 +381,7 @@ pub fn build_log_report(input: &LogReportInput) -> Result<ReportZip, ReportError
         scrub::scrub_log(&input.scrub, &input.window, &raw_log)
     };
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
+    let log_text = with_snapshot_note(&input.log_dir, log_text);
     let reason_text = scrub_reason_text(&input.scrub, &input.text);
 
     let files = vec![ReportFile {
@@ -618,6 +650,7 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
         scrub::read_daemon_logs_since(&input.log_dir, input.window.start(), input.window.end());
     let log_text = scrub::scrub_log(&input.scrub, &input.window, &raw_log);
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
+    let log_text = with_snapshot_note(&input.log_dir, log_text);
     let reason_text = scrub_reason_text(&input.scrub, &input.text);
 
     let mut images = Vec::new();

@@ -52,9 +52,9 @@ pub use client::{
 };
 pub use errors::{SyncUploadError, server_error_text};
 pub use training::{
-    CropRefusal, QueuedCrop, STAT_DIGIT_COLUMNS, UploadKind, batch_len, check_crop, game_token_ok,
-    hero_field, hero_icon_meta, map_name_meta, meta_json, multipart_body, png_size, random_token,
-    stat_digits_meta,
+    CropRefusal, QueuedCrop, RANK_SCREEN, RANK_SLOTS, RANK_SPOT_VERSION, STAT_DIGIT_COLUMNS,
+    UploadKind, batch_len, check_crop, game_token_ok, hero_field, hero_icon_meta, map_name_meta,
+    meta_json, multipart_body, png_size, random_token, rank_meta, stat_digits_meta,
 };
 pub use training_client::TrainingCallError;
 pub use training_collect::{keep_tab_crops, training_kind_on, warn_crop_lost};
@@ -66,8 +66,8 @@ pub use training_store::{
     read_training_status, record_training_delete_ok, training_warning,
 };
 pub use visibility::{StatsVisibility, parse_hero_icon_consent, parse_stats_visibility};
-pub(crate) use wire::rank_update_changes_upload;
-pub use wire::{UploadEntry, UploadRequest, row_needs_review, upload_request};
+pub use wire::{UploadEntry, UploadRequest, rank_slot, row_needs_review, upload_request};
+pub(crate) use wire::{queue_title_changes_upload, rank_update_changes_upload};
 
 // Names the test files saw through `use super::*` before the split: two of
 // the old file's imports and two private items.
@@ -91,6 +91,9 @@ mod tests_bans_picks;
 
 #[cfg(test)]
 mod tests_queue_title;
+
+#[cfg(test)]
+mod tests_rank_queue;
 
 #[cfg(test)]
 mod tests_rank_update;

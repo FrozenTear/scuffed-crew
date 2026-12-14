@@ -178,14 +178,23 @@ fn inactive_panel(what: &str) -> Element {
     }
 }
 
-/// The load failed for a reason a retry may fix. The raw client error is not
-/// shown. While `retrying`, the card stays up and its button stays focusable
-/// (`aria-disabled`, not `disabled`), so focus is not dropped to the page.
-fn retry_panel(what: &str, retrying: bool, mut refresh: Signal<u64>) -> Element {
+/// The load failed for a reason a retry may fix. The lead is the mapped
+/// reason (`ApiResource::error`, never the raw client error), so no answer
+/// reads as the unreachable sentence and a server answer as its reason (QA
+/// on 748). The hook clears the error while a Retry runs, so the lead then
+/// says it is trying again. While `retrying`, the card stays up and its
+/// button stays focusable (`aria-disabled`, not `disabled`), so focus is not
+/// dropped to the page.
+fn retry_panel(what: &str, reason: &str, retrying: bool, mut refresh: Signal<u64>) -> Element {
+    let lead = if reason.trim().is_empty() && retrying {
+        "Trying again.".to_string()
+    } else {
+        crate::client_error::reason_or_fallback(reason)
+    };
     rsx! {
         Wall {
             title: "Couldn't load {what}",
-            lead: "Check your connection and try again.",
+            lead,
             actions: rsx! {
                 button {
                     r#type: "button",
@@ -218,10 +227,12 @@ enum GateView {
     },
 }
 
-/// `error` is the last fetch error. `failed_before` is true when the slot
-/// holds a failed load; `pending` when a fetch is in flight. `use_api` clears
-/// the error when a refetch starts, so a failed slot that is pending again is
-/// a retry, and the error card stays up for it.
+/// `error` is the last fetch error. `failed_before` is true when the last
+/// finished fetch failed (`ApiResource::failed`); `pending` when a fetch is in
+/// flight. `use_api` clears the error when a refetch starts, so a failed load
+/// that is pending again is a retry, and the error card stays up for it. A
+/// skipped fetch (empty URL) is not a failure: the fetch after it is a first
+/// load.
 fn gate_view(
     auth: &AuthState,
     error: Option<&str>,
@@ -250,13 +261,29 @@ fn gate_view(
 }
 
 /// Text of the gate's status line. It is rendered in every state; only this
-/// text changes, so loading, a failure and a retry are each announced.
-fn gate_status(view: GateView, what: &str) -> String {
+/// text changes, so loading, a failure and a retry are each announced. A
+/// failure carries the mapped `reason`.
+fn gate_status(view: GateView, what: &str, reason: &str) -> String {
     match view {
         GateView::Loading | GateView::Failed { retrying: true } => format!("Loading {what}"),
-        GateView::Failed { retrying: false } => format!("Couldn't load {what}."),
+        GateView::Failed { retrying: false } => {
+            crate::client_error::join_lead(&format!("Couldn't load {what}."), reason)
+        }
         GateView::SignIn | GateView::Apply | GateView::Inactive => String::new(),
     }
+}
+
+/// [`gate_view`] of a live resource, with its last error.
+fn resource_view<T: 'static>(
+    auth: &AuthState,
+    resource: &ApiResource<T>,
+) -> (GateView, Option<String>) {
+    let error = resource.error.read().as_ref().cloned();
+    // Not "the slot holds `None`": a skipped fetch leaves that too (issue 821).
+    let failed_before = *resource.failed.read();
+    let pending = resource.data.state()() == UseResourceState::Pending;
+    let view = gate_view(auth, error.as_deref(), failed_before, pending);
+    (view, error)
 }
 
 /// Pending UI for a member-only `use_api*` whose `data` holds no rows yet.
@@ -266,11 +293,9 @@ pub fn member_pending<T: 'static>(
     resource: &ApiResource<T>,
     what: &str,
 ) -> Element {
-    let error = resource.error.read().as_ref().cloned();
-    let failed_before = matches!(resource.data.read().as_ref(), Some(None));
-    let pending = resource.data.state()() == UseResourceState::Pending;
-    let view = gate_view(auth, error.as_deref(), failed_before, pending);
-    let status = gate_status(view, what);
+    let (view, error) = resource_view(auth, resource);
+    let reason = error.as_deref().unwrap_or_default();
+    let status = gate_status(view, what, reason);
     // The line is the visible content while loading. Next to a card it only
     // speaks: the card already shows the words.
     let status_class = if view == GateView::Loading {
@@ -282,7 +307,7 @@ pub fn member_pending<T: 'static>(
         GateView::SignIn => sign_in_panel(what),
         GateView::Apply => apply_panel(what),
         GateView::Inactive => inactive_panel(what),
-        GateView::Failed { retrying } => retry_panel(what, retrying, resource.refresh),
+        GateView::Failed { retrying } => retry_panel(what, reason, retrying, resource.refresh),
         GateView::Loading => rsx! {},
     };
 
@@ -484,19 +509,159 @@ mod tests {
         assert_eq!(gate_view(&member, None, false, true), GateView::Loading);
     }
 
+    thread_local! {
+        /// Fetches the probe has started. The first one ends like the hook's
+        /// skip or failure; later ones stay in flight.
+        static PROBE_RUN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static PROBE_FIRST_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PROBE_REFRESH: std::cell::Cell<Option<Signal<u64>>> =
+            const { std::cell::Cell::new(None) };
+        /// What the gate decided on the probe's latest render.
+        static PROBE_VIEW: std::cell::Cell<Option<GateView>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// A member page whose first fetch finishes with no rows, as a skip
+    /// (empty URL) or as a failure, recorded the way the `use_api*` hooks
+    /// record them. Any later fetch never finishes. It records the gate's
+    /// decision for its resource on every render.
+    fn pending_probe() -> Element {
+        let auth = member();
+        let refresh = use_signal(|| 0u64);
+        PROBE_REFRESH.with(|slot| slot.set(Some(refresh)));
+        let mut error = use_signal(|| None::<String>);
+        let mut failed = use_signal(|| false);
+        let truncated = use_signal(|| false);
+        let shown = use_signal(|| 0usize);
+        let page_budget = use_signal(|| 1usize);
+        let data = use_resource(move || async move {
+            let _ = refresh();
+            error.set(None);
+            if PROBE_RUN.with(|run| run.replace(run.get() + 1)) > 0 {
+                return std::future::pending::<Option<()>>().await;
+            }
+            if PROBE_FIRST_FAILS.with(|fails| fails.get()) {
+                error.set(Some("The server had a problem.".to_string()));
+                failed.set(true);
+            } else {
+                failed.set(false);
+            }
+            None
+        });
+        let resource = ApiResource {
+            data,
+            refresh,
+            error,
+            failed,
+            truncated,
+            shown,
+            page_budget,
+        };
+        let (view, _) = resource_view(&auth, &resource);
+        PROBE_VIEW.with(|slot| slot.set(Some(view)));
+        rsx! {}
+    }
+
+    /// The gate's decision after the probe's first fetch finished, then
+    /// after a second fetch started (the URL resolved, or Retry was pressed).
+    fn first_fetch_then_pending(first_fails: bool) -> (GateView, GateView) {
+        fn pump(dom: &mut VirtualDom) -> GateView {
+            for _ in 0..8 {
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
+            PROBE_VIEW.with(|slot| slot.get()).expect("probe rendered")
+        }
+        PROBE_RUN.with(|run| run.set(0));
+        PROBE_FIRST_FAILS.with(|fails| fails.set(first_fails));
+        let mut dom = VirtualDom::new(pending_probe);
+        dom.rebuild_in_place();
+        let settled = pump(&mut dom);
+        assert_eq!(PROBE_RUN.with(|run| run.get()), 1, "one fetch finished");
+
+        // Restart the fetch the way a dependency change or Retry does.
+        let mut refresh = PROBE_REFRESH
+            .with(|slot| slot.get())
+            .expect("probe mounted");
+        dom.in_runtime(|| refresh += 1);
+        let pending = pump(&mut dom);
+        assert_eq!(PROBE_RUN.with(|run| run.get()), 2, "a second fetch began");
+        (settled, pending)
+    }
+
+    /// Issue 821: /stats starts with an empty URL while auth or the saved season
+    /// resolves. That skip leaves `None` in the slot like a failure does; the
+    /// real fetch after it is a first load, not a retry.
+    #[test]
+    fn a_skip_followed_by_a_pending_fetch_renders_loading_not_the_error_card() {
+        let (settled, pending) = first_fetch_then_pending(false);
+        assert_eq!(settled, GateView::Loading);
+        assert_eq!(pending, GateView::Loading);
+        assert_eq!(gate_status(pending, "stats", ""), "Loading stats");
+    }
+
+    /// The gate's retry rule still holds for a real failure: the card stays
+    /// up, as retrying, while the refetch is in flight.
+    #[test]
+    fn a_failure_followed_by_a_pending_fetch_keeps_the_card_as_retrying() {
+        let (settled, pending) = first_fetch_then_pending(true);
+        assert_eq!(settled, GateView::Failed { retrying: false });
+        assert_eq!(pending, GateView::Failed { retrying: true });
+        assert_eq!(gate_status(pending, "stats", ""), "Loading stats");
+    }
+
+    /// The same two cases on the pure decision.
+    #[test]
+    fn only_a_recorded_failure_makes_a_pending_fetch_a_retry() {
+        let member = member();
+        // Skip, then the real fetch: nothing failed.
+        assert_eq!(gate_view(&member, None, false, true), GateView::Loading);
+        // A skip no fetch has followed yet.
+        assert_eq!(gate_view(&member, None, false, false), GateView::Loading);
+        // Failure, then a refetch in flight.
+        assert_eq!(
+            gate_view(&member, None, true, true),
+            GateView::Failed { retrying: true }
+        );
+        // The gate asks the hook's flag, not whether the slot is empty.
+        let src = include_str!("member_gate.rs");
+        let src = src.split("pub(crate) mod test_route").next().unwrap();
+        assert!(src.contains("let failed_before = *resource.failed.read();"));
+        assert!(
+            !src.contains("Some(None)"),
+            "an empty slot is not a failure"
+        );
+        // The status line is rendered in every state, not mounted per state.
+        assert_eq!(src.matches("role: \"status\"").count(), 1);
+        assert!(src.contains("p { class: status_class, role: \"status\", \"{status}\" }"));
+    }
+
     #[test]
     fn gate_status_text_changes_with_the_state() {
-        assert_eq!(gate_status(GateView::Loading, "polls"), "Loading polls");
+        let net = crate::client_error::NETWORK_ERROR_MESSAGE;
+        assert_eq!(gate_status(GateView::Loading, "polls", ""), "Loading polls");
         assert_eq!(
-            gate_status(GateView::Failed { retrying: false }, "polls"),
+            gate_status(GateView::Failed { retrying: false }, "polls", ""),
             "Couldn't load polls."
         );
+        // QA on 748: the failure carries the mapped reason.
         assert_eq!(
-            gate_status(GateView::Failed { retrying: true }, "polls"),
+            gate_status(GateView::Failed { retrying: false }, "stats", net),
+            format!("Couldn't load stats. {net}")
+        );
+        assert_eq!(
+            gate_status(
+                GateView::Failed { retrying: false },
+                "stats",
+                "The server's answer could not be read. Reload to see the current state."
+            ),
+            "Couldn't load stats. The server's answer could not be read. Reload to see the current state."
+        );
+        assert_eq!(
+            gate_status(GateView::Failed { retrying: true }, "polls", ""),
             "Loading polls"
         );
         for view in [GateView::SignIn, GateView::Apply, GateView::Inactive] {
-            assert_eq!(gate_status(view, "polls"), "");
+            assert_eq!(gate_status(view, "polls", net), "");
         }
     }
 
@@ -508,7 +673,13 @@ mod tests {
     #[allow(non_snake_case)]
     fn RetryProbe(props: RetryProps) -> Element {
         let refresh = use_signal(|| 0u64);
-        retry_panel("polls", props.retrying, refresh)
+        // The hook clears the error while a Retry runs.
+        let reason = if props.retrying {
+            ""
+        } else {
+            crate::client_error::NETWORK_ERROR_MESSAGE
+        };
+        retry_panel("polls", reason, props.retrying, refresh)
     }
 
     fn retry_card(retrying: bool) -> String {
@@ -525,9 +696,11 @@ mod tests {
             card.contains("<h2 class=\"wall-title\">Couldn&#39;t load polls</h2>"),
             "{card}"
         );
-        // No raw client error in the lead.
+        // No raw client error in the lead: the mapped unreachable sentence.
         assert!(
-            card.contains("<p class=\"wall-lead\">Check your connection and try again.</p>"),
+            card.contains(
+                "<p class=\"wall-lead\">Could not reach the server. Check your connection and try again.</p>"
+            ),
             "{card}"
         );
         assert!(!card.contains("HTTP error"), "{card}");

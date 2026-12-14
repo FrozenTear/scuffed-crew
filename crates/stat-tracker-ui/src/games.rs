@@ -55,7 +55,9 @@ pub fn view(app: &TrackerApp, content_width: f32, window_width: f32) -> Element<
     col = col.push(filter_bar(app, &heroes, &maps));
 
     if groups.is_empty() {
-        col = col.push(widgets::empty_surface("No games match these filters"));
+        if !app.games_list_unreadable() {
+            col = col.push(widgets::empty_surface("No games match these filters"));
+        }
         return col.into();
     }
 

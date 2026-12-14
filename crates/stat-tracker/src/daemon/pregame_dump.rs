@@ -961,9 +961,14 @@ impl<F: Clone> PregameTracker<F> {
         );
     }
 
-    /// Whether a pre-game is on at `now`, for the log lines only: the last
-    /// tick saw a pre-game screen, or a game folder is open and no match
-    /// read came after it.
+    /// Whether a pre-game is on at `now`. The focus gate reads this to decide
+    /// whether a screencast poll runs while another window is focused. It is
+    /// the last fed tick not being a plain frame, or a game folder still open
+    /// (last pre-game event within [`PREGAME_GAME_GAP`]) with no match
+    /// scoreboard read newer than the last end or pre-game phase. The poll
+    /// samples it before the tick, so a game reopened or a scoreboard stored
+    /// on this tick shows up on the next one. A frame is still dropped unless
+    /// the classifier keeps it.
     pub(crate) fn in_pregame(&self, now: Instant) -> bool {
         self.last_seen != Seen::Other || (self.game_open(now).is_some() && !self.match_running())
     }

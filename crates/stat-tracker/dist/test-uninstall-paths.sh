@@ -288,6 +288,30 @@ env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     || fail "neighbor library was removed with the tesseract 4 leftover"
 pass "uninstall removes leftover libtesseract.so.4 that the manifest omitted"
 
+# SIGKILL cannot trap the installer's stage removal. Uninstall removes
+# that stage and the hidden previous binaries, and leaves other names.
+run_install "$HOME_DIR" "$PREFIX"
+mkdir -p "$PREFIX/lib/.scuffed-stat-tracker-smoke/bin"
+printf 'staged\n' > "$PREFIX/lib/.scuffed-stat-tracker-smoke/bin/scuffed-stat-tracker"
+printf 'held-daemon\n' > "$PREFIX/bin/.scuffed-stat-tracker.previous"
+printf 'held-gui\n' > "$PREFIX/bin/.stat-tracker-gui.previous"
+printf 'neighbor\n' > "$PREFIX/bin/neighbor-tool"
+printf 'keep\n' > "$PREFIX/lib/.keep-me"
+env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    bash "$UNINSTALL" --yes >/dev/null
+[[ ! -e "$PREFIX/lib/.scuffed-stat-tracker-smoke" ]] \
+    || fail "load-check stage survived uninstall"
+[[ ! -e "$PREFIX/bin/.scuffed-stat-tracker.previous" ]] \
+    || fail "previous daemon survived uninstall"
+[[ ! -e "$PREFIX/bin/.stat-tracker-gui.previous" ]] \
+    || fail "previous desktop app survived uninstall"
+[[ "$(cat "$PREFIX/bin/neighbor-tool")" == "neighbor" ]] \
+    || fail "neighbor next to a previous binary was removed"
+[[ "$(cat "$PREFIX/lib/.keep-me")" == "keep" ]] \
+    || fail "unrelated dotfile under lib was removed"
+pass "uninstall removes the load-check stage and the previous binaries"
+
 # No manifest: show the fixed list, remove those paths, leave the neighbor
 # and config.toml.
 run_install "$HOME_DIR" "$PREFIX"

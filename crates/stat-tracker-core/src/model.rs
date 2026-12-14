@@ -275,7 +275,7 @@ pub struct PersonalMatch {
     /// JSON the tracker writes (`daemon::bans_picks::Stored`): the bans, the
     /// lobby ban, the six picks, the ban vote picks and the recognizer id.
     /// `None` when nothing was read (the reader off, no pack, a frame that
-    /// was not 2560x1440). Kept on every snapshot of the match. The upload
+    /// the reader does not take). Kept on every snapshot of the match. The upload
     /// sends the values of it (no confidences) when it holds any, and omits
     /// the key otherwise. Omitted from JSON when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +318,26 @@ pub struct PersonalMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
     pub match_times: Option<MatchTimes>,
+    /// Players per team on this game's Tab board (5 or 6). Set on each Tab
+    /// capture when the board size is known, before a best guess is cloned
+    /// from that row, and carried onto later snapshots. `None` on games
+    /// recorded before the field existed, on a game first stored with no
+    /// Tab, and when the board size was not 5 or 6. Used with the queue
+    /// title to decide `rank.queue` on upload. Omitted from JSON when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[surreal(default)]
+    pub team_size: Option<u8>,
+    /// The read behind [`Self::outcome`], when this row was written with one.
+    ///
+    /// `result_word`, `rank_screen`, `end_title`, `result_crop`, `manual`,
+    /// or `outcome_screen` (the seal) names that read. `unread` means a win
+    /// or loss was withheld because nothing named a read: [`Self::outcome`]
+    /// is `unknown` and the game is still stored. `None` is a game recorded
+    /// before this field existed. Those rows still load, and the outcome
+    /// string they already have is kept. Omitted from JSON when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[surreal(default)]
+    pub outcome_source: Option<String>,
 }
 
 /// A game's real start and end ([`PersonalMatch::match_times`]). Either is
@@ -372,7 +392,7 @@ pub struct RankTags {
 pub struct RankUpdate {
     /// `Tank`, `Damage`, `Support` or `Open`, spelled as the site's
     /// `RankRole`. The upload sends `Open` only when the game's queue title
-    /// names open queue ([`queue_key`]).
+    /// names open queue (`rank_queue::title_is_open`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
     pub role: Option<RankText>,
@@ -510,13 +530,6 @@ impl QueueTitle {
             .map(str::trim)
             .filter(|v| sure && !v.is_empty())
     }
-
-    /// The confident title names open queue: its [`queue_key`] ends in the
-    /// word `OPEN` (`OPEN QUEUE`, `COMPETITIVE: 6V6 OPEN QUEUE`).
-    pub fn is_open_queue(&self) -> bool {
-        self.confident_value()
-            .is_some_and(|v| queue_key(v).rsplit(' ').next() == Some("OPEN"))
-    }
 }
 
 /// A screen of the pre-game the bans and picks reader had no frame for.
@@ -544,7 +557,8 @@ pub enum BansPicksStatus {
     Partial { missing: Vec<BansPicksMissing> },
     /// None of this game's pre-game screens were seen.
     NoFrames,
-    /// A frame was not the size the reader needs (2560x1440).
+    /// A frame was not a size the reader takes: 2560x1440, or 1920x1080 for
+    /// the ban vote and ban results (a 1080p hero select alone is this too).
     FrameSize { width: u32, height: u32 },
     /// The pack is not installed; `linked` is whether this install has a
     /// site account, which is what fetches it.
@@ -684,7 +698,15 @@ impl PersonalMatch {
         self.corrected_map_name.as_deref().unwrap_or(&self.map_name)
     }
     pub fn display_outcome(&self) -> &str {
-        self.corrected_outcome.as_deref().unwrap_or(&self.outcome)
+        if let Some(corrected) = self.corrected_outcome.as_deref() {
+            return corrected;
+        }
+        // A withheld automatic result is not a win or a loss. A row from
+        // before `outcome_source` existed has `None` and keeps its outcome.
+        if self.outcome_source.as_deref() == Some(OUTCOME_SOURCE_UNREAD) {
+            return "unknown";
+        }
+        &self.outcome
     }
     pub fn display_elims(&self) -> u32 {
         self.corrected_elims.unwrap_or(self.elims)
@@ -784,3 +806,217 @@ pub fn primary_hero_role(segments: &[HeroSegment]) -> Option<(&str, &str)> {
 ///   would take that read, instead of the game's older accepted value
 ///   (report a6f3). Stored stats can differ from `cv-v7` rows.
 pub const RECOGNIZER_ID: &str = "cv-v8";
+
+/// A stored win, loss, or draw had no named result read behind it.
+/// The outcome is `unknown`. The game row stays.
+pub const OUTCOME_SOURCE_UNREAD: &str = "unread";
+
+/// The member set the result in the app.
+pub const OUTCOME_SOURCE_MANUAL: &str = "manual";
+
+/// Accolade result word.
+pub const OUTCOME_SOURCE_RESULT_WORD: &str = "result_word";
+
+/// Rank-update screen result word.
+pub const OUTCOME_SOURCE_RANK_SCREEN: &str = "rank_screen";
+
+/// Centered end-title word.
+pub const OUTCOME_SOURCE_END_TITLE: &str = "end_title";
+
+/// Scoreboard result crop or header line.
+pub const OUTCOME_SOURCE_RESULT_CROP: &str = "result_crop";
+
+/// The end-screen word a boundary seal required. Not the rank screen.
+pub const OUTCOME_SOURCE_OUTCOME_SCREEN: &str = "outcome_screen";
+
+/// What to store for an automatic outcome and the read that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOutcome {
+    pub outcome: String,
+    pub source: Option<String>,
+}
+
+/// Map a detector or words-pack layout id onto a stored source name.
+/// End-title variants (`end_title`, `end_title_plain`) are `end_title`.
+/// An id that is not one of those reads is dropped.
+pub fn canonical_outcome_source(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case(OUTCOME_SOURCE_UNREAD) {
+        return None;
+    }
+    let mapped = if layout_stem(raw, "accolade") {
+        OUTCOME_SOURCE_RESULT_WORD
+    } else if layout_stem(raw, "rank_screen") {
+        OUTCOME_SOURCE_RANK_SCREEN
+    } else if layout_stem(raw, "end_title") {
+        OUTCOME_SOURCE_END_TITLE
+    } else if raw == "tab_header" || raw == "scoreboard_header" {
+        OUTCOME_SOURCE_RESULT_CROP
+    } else if is_stored_source_name(raw) {
+        raw
+    } else {
+        return None;
+    };
+    Some(mapped.to_string())
+}
+
+fn layout_stem(id: &str, stem: &str) -> bool {
+    id.strip_prefix(stem)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+}
+
+fn is_stored_source_name(name: &str) -> bool {
+    matches!(
+        name,
+        OUTCOME_SOURCE_MANUAL
+            | OUTCOME_SOURCE_RESULT_WORD
+            | OUTCOME_SOURCE_RANK_SCREEN
+            | OUTCOME_SOURCE_END_TITLE
+            | OUTCOME_SOURCE_RESULT_CROP
+            | OUTCOME_SOURCE_OUTCOME_SCREEN
+    )
+}
+
+/// A stored source name: one of the reads, or the member's correction.
+/// Empty, [`OUTCOME_SOURCE_UNREAD`], and unknown ids are not reads.
+pub fn named_outcome_source(source: Option<&str>) -> Option<String> {
+    canonical_outcome_source(source?)
+}
+
+/// Store a decided outcome only when `source` names the read.
+/// With no source the outcome is unread (`unknown` plus
+/// [`OUTCOME_SOURCE_UNREAD`]). An outcome that is already unknown stays
+/// unknown and is not marked unread. The caller still stores the game.
+pub fn stored_outcome(label: &str, source: Option<&str>) -> StoredOutcome {
+    if source.is_some_and(|s| s.trim().eq_ignore_ascii_case(OUTCOME_SOURCE_UNREAD)) {
+        return StoredOutcome {
+            outcome: MatchOutcome::Unknown.to_string(),
+            source: Some(OUTCOME_SOURCE_UNREAD.to_string()),
+        };
+    }
+    let parsed = MatchOutcome::parse_lenient(label);
+    if !parsed.is_decided() {
+        return StoredOutcome {
+            outcome: MatchOutcome::Unknown.to_string(),
+            source: None,
+        };
+    }
+    match named_outcome_source(source) {
+        Some(source) => StoredOutcome {
+            outcome: parsed.to_string(),
+            source: Some(source),
+        },
+        None => StoredOutcome {
+            outcome: MatchOutcome::Unknown.to_string(),
+            source: Some(OUTCOME_SOURCE_UNREAD.to_string()),
+        },
+    }
+}
+
+/// [`stored_outcome`], except a restored pre-PR skeleton (`keep_unsourced`):
+/// a decided label with no named read stays, and the source stays absent.
+pub fn gate_stored_outcome(
+    label: &str,
+    source: Option<&str>,
+    keep_unsourced: bool,
+) -> StoredOutcome {
+    let parsed = MatchOutcome::parse_lenient(label);
+    if keep_unsourced && parsed.is_decided() && named_outcome_source(source).is_none() {
+        return StoredOutcome {
+            outcome: parsed.to_string(),
+            source: None,
+        };
+    }
+    stored_outcome(label, source)
+}
+
+#[cfg(test)]
+mod outcome_source_tests {
+    use super::*;
+
+    #[test]
+    fn a_decided_outcome_without_a_source_is_unread_and_the_game_stays() {
+        let stored = stored_outcome("victory", None);
+        assert_eq!(stored.outcome, "unknown");
+        assert_eq!(stored.source.as_deref(), Some(OUTCOME_SOURCE_UNREAD));
+    }
+
+    #[test]
+    fn a_named_source_keeps_the_result() {
+        let stored = stored_outcome("defeat", Some(OUTCOME_SOURCE_END_TITLE));
+        assert_eq!(stored.outcome, "defeat");
+        assert_eq!(stored.source.as_deref(), Some(OUTCOME_SOURCE_END_TITLE));
+    }
+
+    #[test]
+    fn an_unknown_outcome_is_not_marked_as_a_withheld_result() {
+        let stored = stored_outcome("unknown", None);
+        assert_eq!(stored.outcome, "unknown");
+        assert_eq!(stored.source, None);
+    }
+
+    #[test]
+    fn unread_is_not_a_source_that_keeps_a_win() {
+        let stored = stored_outcome("victory", Some(OUTCOME_SOURCE_UNREAD));
+        assert_eq!(stored.outcome, "unknown");
+        assert_eq!(stored.source.as_deref(), Some(OUTCOME_SOURCE_UNREAD));
+    }
+
+    #[test]
+    fn an_end_title_variant_maps_and_an_unknown_id_is_dropped() {
+        assert_eq!(
+            canonical_outcome_source("end_title_plain").as_deref(),
+            Some(OUTCOME_SOURCE_END_TITLE)
+        );
+        assert_eq!(canonical_outcome_source("legacy"), None);
+        assert_eq!(
+            stored_outcome("victory", Some("end_title_plain"))
+                .source
+                .as_deref(),
+            Some(OUTCOME_SOURCE_END_TITLE)
+        );
+        let kept = gate_stored_outcome("victory", None, true);
+        assert_eq!(kept.outcome, "victory");
+        assert_eq!(kept.source, None);
+    }
+
+    #[test]
+    fn an_older_game_without_a_source_still_loads_its_result() {
+        let raw = r#"{
+            "hero": "Ana",
+            "map_name": "Ilios",
+            "game_mode": "Control",
+            "role": "Support",
+            "outcome": "victory",
+            "elims": 10,
+            "deaths": 2,
+            "assists": 8,
+            "damage": 1000,
+            "healing": 4000,
+            "mitigation": 0,
+            "played_at": "2026-11-01T12:00:00Z"
+        }"#;
+        let row: PersonalMatch = serde_json::from_str(raw).unwrap();
+        assert!(row.outcome_source.is_none());
+        assert_eq!(row.outcome, "victory");
+        assert_eq!(row.display_outcome(), "victory");
+    }
+
+    #[test]
+    fn an_unread_mark_hides_a_stored_win_unless_the_member_corrected_it() {
+        let mut row: PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z",
+                "outcome_source": "unread"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(row.display_outcome(), "unknown");
+        row.corrected_outcome = Some("victory".into());
+        assert_eq!(row.display_outcome(), "victory");
+    }
+}

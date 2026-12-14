@@ -105,8 +105,8 @@
 //! is kept when the newest read that has it agrees with the read right
 //! before it, at the lower confidence, so a value still counting up or one
 //! the screen replaced on its newest read is dropped. Where no such pair
-//! exists, the field still comes from a lone read whose frame was grabbed
-//! at least 12 s after the frame of the screen's first read, at a
+//! exists, the field still comes from a lone read whose poll tick came at
+//! least 12 s after the tick of the screen's first read, at a
 //! confidence of at least 0.7, when no other held read has a different
 //! value for it (`RANK_LONE_READ_MIN_AGE` and
 //! `RANK_LONE_READ_MIN_CONFIDENCE` in the wiring); a screen read only once
