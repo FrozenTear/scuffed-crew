@@ -510,7 +510,7 @@ pub fn TrainingCropSettings(member_id: String) -> Element {
                     } else {
                         ul { class: "hero-icons__grid",
                             for icon in list.icons.iter() {
-                                {icon_tile(icon)}
+                                IconTile { key: "{icon.id}", icon: icon.clone() }
                             }
                         }
                     }
@@ -568,14 +568,16 @@ pub fn TrainingCropSettings(member_id: String) -> Element {
     }
 }
 
-/// One thumbnail in the member grid. The caption is hidden from assistive
-/// tech because the image alt already names the hero and the day.
-fn icon_tile(icon: &scuffed_types::api::HeroIconEntry) -> Element {
+/// One thumbnail in the member grid. The list key stays on the call in the
+/// loop (`key: "{icon.id}"`). The caption is hidden from assistive tech
+/// because the image alt already names the hero and the day.
+#[component]
+fn IconTile(icon: scuffed_types::api::HeroIconEntry) -> Element {
     let thumb = text::thumb_id(&icon.id);
     let alt = text::icon_alt(&icon.hero, &icon.uploaded_at);
     let caption = text::hero_caption(&icon.hero);
     rsx! {
-        li { class: "hero-icons__tile", key: "{icon.id}",
+        li { class: "hero-icons__tile",
             img {
                 id: "{thumb}",
                 src: "{icon.thumbnail_url}",
@@ -1059,8 +1061,8 @@ mod tests {
             .nth(1)
             .expect("grid");
         assert!(
-            grid.contains("{icon_tile(icon)}"),
-            "the grid renders icon_tile: {grid}"
+            grid.contains("IconTile { key: \"{icon.id}\", icon: icon.clone() }"),
+            "the grid keys each tile by icon id: {grid}"
         );
 
         fn tile() -> Element {
@@ -1073,7 +1075,7 @@ mod tests {
                 uploaded_at: chrono::Utc.with_ymd_and_hms(2026, 11, 2, 18, 4, 5).unwrap(),
                 thumbnail_url: "/api/hero-icons/abc/image".into(),
             };
-            icon_tile(&icon)
+            rsx! { IconTile { icon } }
         }
         let html = render(tile);
         assert!(html.contains("aria-hidden=\"true\""), "{html}");
