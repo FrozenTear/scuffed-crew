@@ -17,6 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
+- The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model stays the pinned v1 file, with no retrain (#947).
 - After a failed Start or Restart, the tooltip on the status at the top now ends with "Menu: open Troubleshooting or retry", which matches that menu. It used to say "Menu: start or stop the tracker" (#917).
 - When Stop, Restart or Start cannot stop a running tracker, the message now reads "Tracker is still running (PID n). It did not stop when asked." After a plain Stop it no longer says another copy was not started (#917).
 - After the hero ban or hero select screen leaves, the companion takes about 4.5 to 12 seconds to return to Tonight with Reader in Settings on either New reader choice (New reader with OCR backup is the default), and about 6 to 16 seconds with Classic OCR only (New reader off in the classic sidebar), at the default check rate (#1206).
