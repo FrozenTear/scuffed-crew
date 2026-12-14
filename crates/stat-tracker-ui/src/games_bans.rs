@@ -329,12 +329,14 @@ fn reason(status: &BansPicksStatus) -> Option<(String, bool)> {
         // 1920x1080 is stored for two cases the line cannot tell apart: a
         // game recorded at 1080p before 1080p bans were read (0.6.0 or
         // older), and since issue #931 a game whose only screen seen was a
-        // 1080p hero select. The words fit both; the tip says more.
+        // 1080p hero select. The words fit both: picks (the hero select)
+        // are read at 2560x1440 only, and bans at 1080p since 0.6.1. The tip
+        // says more.
         BansPicksStatus::FrameSize {
             width: 1920,
             height: 1080,
         } => (
-            "Not read at 1920x1080: hero select and older games need 2560x1440.".to_string(),
+            "Not read at 1920x1080: picks need 2560x1440 (bans did before 0.6.1).".to_string(),
             false,
         ),
         BansPicksStatus::FrameSize { width, height } if *width > 0 && *height > 0 => (

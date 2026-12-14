@@ -318,8 +318,10 @@ pub fn stat_box(_theme: &Theme) -> container::Style {
     }
 }
 
-/// Ink on a [`chip`] fill: dark on the accent chip, body text when the
-/// chip cannot be pressed.
+/// Ink on a [`chip`] fill: dark on the accent chip. The quiet arm is
+/// [`TEXT`], the update banner's body text, not the [`TEXT_2`] that
+/// `chip(false)` sets as its `text_color`, so a label that takes this ink
+/// paints full body text on a chip that cannot be pressed.
 pub fn chip_ink(on: bool) -> Color {
     if on { ON_ACCENT } else { TEXT }
 }
@@ -512,6 +514,15 @@ pub fn danger_btn(armed: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
         },
         shadow: Shadow::default(),
         snap: false,
+    }
+}
+
+/// The edge of a dropdown (a pick list): [`BORDER_STRONG`] at rest, so the
+/// field shows on the surface, and [`ACCENT`] while hovered or open.
+pub fn pick_list_edge(status: iced::widget::pick_list::Status) -> Color {
+    match status {
+        iced::widget::pick_list::Status::Active => BORDER_STRONG,
+        _ => ACCENT,
     }
 }
 
@@ -742,5 +753,17 @@ mod tests {
             "selected text on the field is {:.3}:1",
             contrast(TEXT, wash)
         );
+    }
+
+    /// The filter chip, Overview chip and Settings row dropdowns all take
+    /// their edge from [`pick_list_edge`] (#1145 nit 5).
+    #[test]
+    fn dropdowns_rest_on_the_strong_edge_and_show_accent_when_live() {
+        use iced::widget::pick_list::Status;
+
+        assert_eq!(pick_list_edge(Status::Active), BORDER_STRONG);
+        assert_eq!(pick_list_edge(Status::Hovered), ACCENT);
+        assert_eq!(pick_list_edge(Status::Opened { is_hovered: false }), ACCENT);
+        assert_eq!(pick_list_edge(Status::Opened { is_hovered: true }), ACCENT);
     }
 }

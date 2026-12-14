@@ -226,7 +226,7 @@ impl<F: Clone> PregameTracker<F> {
             game = %v.folder,
             session = self.session.as_deref().unwrap_or("none"),
             reason = why,
-            "map vote end not seen: game folder marked incomplete"
+            "map vote end not seen: incomplete marker queued for the game folder"
         );
         shots.push(PregameOp::Mark {
             folder: v.folder,

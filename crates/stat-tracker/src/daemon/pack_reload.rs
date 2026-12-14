@@ -221,8 +221,11 @@ pub(crate) fn between_games(
 /// Whether the open game can still take a read: Overwatch runs, and the
 /// game has no result yet or is inside the post-match grace, when its
 /// post-match scoreboard still belongs to it. A finished game stays open
-/// until the quiet close (minutes), and a game with no result read for
-/// hours; neither holds a reload back.
+/// until the quiet close (minutes), but past the grace it does not hold a
+/// reload back. A game with no result does, while Overwatch runs: it holds
+/// the swap and the keeper's check for newer packs until the next game
+/// boundary closes it, Overwatch closes, or the command tick closes it
+/// (`UNFINISHED_SESSION_MAX`, 6 h with no activity).
 fn takes_reads(finished: bool, outcome_at: Option<Instant>, running: bool, now: Instant) -> bool {
     running
         && (!finished

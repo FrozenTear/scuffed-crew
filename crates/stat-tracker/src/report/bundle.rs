@@ -92,7 +92,8 @@ pub struct SystemInfo {
 /// A damaged game list is not in `daemon.log`. The report says so in
 /// `log.txt` so "Report a problem" carries the parse error. The note is
 /// scrubbed, and it follows the host line when that line is already first
-/// (`SystemInfo.host` stays line 1).
+/// (`SystemInfo.host` stays line 1). `log_dir` finds `live_snapshot.json`
+/// because both `from_config` inputs set it to `config.data_dir`.
 fn with_snapshot_note(ctx: &ScrubContext, log_dir: &std::path::Path, log_text: String) -> String {
     let Err(crate::storage::SnapshotReadError::Unreadable(message)) =
         crate::storage::read_snapshot(log_dir)
@@ -111,7 +112,10 @@ fn with_snapshot_note(ctx: &ScrubContext, log_dir: &std::path::Path, log_text: S
 
 #[cfg(test)]
 mod snapshot_note_tests {
-    use super::with_snapshot_note;
+    use super::{
+        LogOnlyCategory, LogReportInput, Resolution, SessionType, SystemInfo, build_log_report,
+        with_snapshot_note,
+    };
     use crate::report::scrub::ScrubContext;
 
     fn scrub() -> ScrubContext {
@@ -154,6 +158,47 @@ mod snapshot_note_tests {
             with_snapshot_note(&scrub(), missing.path(), "log\n".into()),
             "log\n"
         );
+    }
+
+    /// A Performance report carries the performance log and nothing else,
+    /// so a damaged game list adds no note to its `log.txt`. A crash report
+    /// from the same folder does carry it (#1080 nit 1, #1145 nit 9).
+    #[test]
+    fn a_performance_report_leaves_the_game_list_note_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let mut input = LogReportInput {
+            category: LogOnlyCategory::Crash,
+            text: String::new(),
+            resolution: Resolution {
+                width: 2560,
+                height: 1440,
+            },
+            ui_scale: None,
+            system: SystemInfo {
+                session_type: SessionType::X11,
+                capture_backend: crate::capture::CaptureBackend::X11,
+                cpu_threads: 16,
+                ocr_threads: 4,
+                reader: crate::config::ReaderSetting::New,
+                ocr: crate::config::OcrSetting::On,
+                ocr_blocked_calls: Vec::new(),
+                shadow_recognizer: false,
+                prerelease: true,
+                daemon_running: true,
+                last_exit: crate::report::marker::LastExit::Crashed,
+                host: None,
+            },
+            training: false,
+            scrub: scrub(),
+            window: crate::report::scrub::LogWindow::log_only(chrono::Utc::now()),
+            log_dir: dir.path().to_path_buf(),
+        };
+        let crash = build_log_report(&input).unwrap().log_text;
+        assert!(crash.contains("live_snapshot.json"), "{crash}");
+        input.category = LogOnlyCategory::Performance;
+        let performance = build_log_report(&input).unwrap().log_text;
+        assert!(!performance.contains("live_snapshot.json"), "{performance}");
     }
 }
 

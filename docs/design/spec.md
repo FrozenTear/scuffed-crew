@@ -97,7 +97,7 @@ Until then:
 - The pill is in the tab order, after the nav tabs and before the "needs a look" chip.
 - Space or Enter opens the menu (or, on the focus-unknown "?" button, opens Settings, as today).
 - Arrow keys move through menu items. Enter chooses. Escape closes the menu or the confirm.
-- iced 0.14 has no accessibility API (`nav.rs:423`). Put the full state in the visible words, and set the tooltip (and any widget label the toolkit allows) to the long words plus the time, plus "Menu: start or stop the tracker" when the menu can open. Colour is never the only cue.
+- iced 0.14 has no accessibility API (`nav.rs:423`). Put the full state in the visible words, and set the tooltip (and any widget label the toolkit allows) to the long words plus the time, plus "Menu: start or stop the tracker" when the menu can open ("Menu: open Troubleshooting or retry" after a failed verb, when the menu offers Troubleshooting and Retry). Colour is never the only cue.
 - Confirm buttons: Keep tracking is the default focus. Stop tracker / Restart tracker is reached by Tab.
 
 ### 1.7 Starting, Restarting, Stopping, Error

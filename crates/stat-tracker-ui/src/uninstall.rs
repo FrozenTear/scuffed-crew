@@ -1279,8 +1279,7 @@ fn confirm_card<'a>(
     let mut confirm = button(
         text(if busy { "Uninstalling..." } else { "Uninstall" })
             .size(SIZE_META)
-            .font(FONT_SEMIBOLD)
-            .color(theme::danger_ink(true)),
+            .font(FONT_SEMIBOLD),
     )
     .padding(Padding::from([8, 16]))
     .style(theme::danger_btn(true));

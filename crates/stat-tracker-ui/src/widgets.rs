@@ -866,8 +866,7 @@ fn action_row(
                 "Delete session"
             })
             .size(SIZE_META)
-            .font(FONT_SEMIBOLD)
-            .color(theme::danger_ink(confirm_delete)),
+            .font(FONT_SEMIBOLD),
         )
         .padding(Padding::from([6, 14]))
         .style(theme::danger_btn(confirm_delete))
@@ -921,13 +920,12 @@ fn segment_list(game: &Game) -> Element<'static, Message> {
                         step: crate::commands::SegmentStep::Confirm,
                     },
                 ),
-                button(text("Dismiss").size(SIZE_META).font(FONT_SEMIBOLD).color(
-                    if seg.dismissed {
-                        theme::danger_ink(true)
-                    } else {
-                        TEXT
-                    }
-                ),)
+                button(
+                    text("Dismiss")
+                        .size(SIZE_META)
+                        .font(FONT_SEMIBOLD)
+                        .color(dismiss_ink(seg.dismissed)),
+                )
                 .padding(Padding::from([6, 14]))
                 .style(theme::danger_btn(seg.dismissed))
                 .on_press(Message::ResolveSegment {
@@ -941,6 +939,17 @@ fn segment_list(game: &Game) -> Element<'static, Message> {
         );
     }
     col.into()
+}
+
+/// Label ink on a segment's Dismiss button: the armed danger ink once the
+/// segment is dismissed, body [`TEXT`] before. The quiet `danger_btn(false)`
+/// style paints [`theme::DANGER`], so the label keeps its own colour.
+fn dismiss_ink(dismissed: bool) -> Color {
+    if dismissed {
+        theme::danger_ink(true)
+    } else {
+        TEXT
+    }
 }
 
 pub(crate) fn edit_form<'a>(form: &'a EditForm, _sid: &str) -> Element<'a, Message> {
@@ -1391,9 +1400,27 @@ fn card_shell(
 
 #[cfg(test)]
 mod tests {
-    use super::{map_stripe_outcome, win_bar_portions};
+    use super::{dismiss_ink, map_stripe_outcome, win_bar_portions};
     use crate::aggregate::Record;
     use crate::model::Outcome;
+    use crate::theme;
+
+    /// The armed Dismiss label matches its danger fill's own ink; the quiet
+    /// one stays body text, not the quiet style's DANGER (#1145 nit 5).
+    #[test]
+    fn the_dismiss_label_ink_follows_the_segment() {
+        let look = theme::iced_theme();
+        let active = iced::widget::button::Status::Active;
+        assert_eq!(
+            dismiss_ink(true),
+            theme::danger_btn(true)(&look, active).text_color
+        );
+        assert_eq!(dismiss_ink(false), theme::TEXT);
+        assert_ne!(
+            dismiss_ink(false),
+            theme::danger_btn(false)(&look, active).text_color
+        );
+    }
 
     #[test]
     fn win_bar_portions_match_rate() {

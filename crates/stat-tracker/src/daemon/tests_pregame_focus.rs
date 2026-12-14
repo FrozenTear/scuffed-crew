@@ -364,7 +364,7 @@ fn a_tabbed_out_pregame_screen_share_stream_frame_is_classified() {
         arm[pause..cont].contains("GateDecision::Pause"),
         "only a dropped frame pauses, which is what resets the thumbnail"
     );
-    let skip = fn_source("skip_fallback");
+    let skip = fn_source("skip_fallback_with");
     let early = skip
         .find("pregame && from_stream")
         .expect("stream frames during the pre-game return before the pause");

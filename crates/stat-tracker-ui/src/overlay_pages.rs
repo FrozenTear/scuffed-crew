@@ -5,12 +5,13 @@
 //! stream page and the default.
 //!
 //! - Auto-advance (on unless "Hold the stream page" is on): Map vote when the
-//!   three vote maps were read, then Bans and picks when the map locks. A
-//!   vote whose three maps were not read does not advance.
+//!   three vote maps were read, then Bans and picks when the map locks (a
+//!   current hero ban; a current hero select is no stage). A vote whose
+//!   three maps were not read does not advance.
 //! - Auto-return to Tonight at match start, always, whatever the hold or
 //!   the setting says. Match start also sets an in-match flag. While that
-//!   flag is set, a later locked-map stage does not auto-advance (a hero
-//!   select mid-match must not put Bans and picks up on stream). Match end
+//!   flag is set, a later locked-map stage does not auto-advance (a hero ban
+//!   read mid-match must not put Bans and picks up on stream). Match end
 //!   or the next map-vote stage clears the flag, so the next game can
 //!   auto-advance again, with or without a vote read in between.
 //! - Match end also returns to Tonight (once, on the change).
@@ -39,13 +40,16 @@
 //! - `hero_ban`, current: [`Stage::MapLocked`] with `map_read: true`. The
 //!   recognized ban screen is the lock; C3 carries no map name, and
 //!   detect cannot read one before the first Tab.
-//! - `hero_select`, current: [`Stage::None`] (a no-op). On ocr-v1 it can
-//!   be the in-match Assemble Your Team screen, so it never raises Bans
-//!   and picks.
+//! - `hero_select`, current: [`Stage::None`] (a no-op). On ocr-v1, and on
+//!   the default reader without a `select_a_preferred_hero` mask (it falls
+//!   back to the OCR phrases while OCR is on), it can be the in-match
+//!   Assemble Your Team screen, so it never raises Bans and picks.
 //! - `hero_select` / `hero_ban` no longer current: [`Stage::MatchStart`].
-//!   Detect has no loading or live-match phase, so the lock screen going
-//!   away with no known screen after it is the match start. That errs
-//!   toward Tonight: a gap between pre-game screens returns early.
+//!   Detect publishes no loading or live-match phase (its loading-screen
+//!   check feeds only the opt-in screen saves), so the select or ban
+//!   screen going away with no known screen after it is the match start.
+//!   That errs toward Tonight: a gap between pre-game screens returns
+//!   early.
 //! - `in_game`: [`Stage::MatchStart`] (not produced by detect yet).
 //! - `match_end`, current: [`Stage::MatchEnd`].
 //! - any other stage no longer current: [`Stage::None`].
@@ -60,7 +64,10 @@ pub enum Page {
     #[default]
     Tonight,
     MapVote,
-    PicksAndBans,
+    /// "Bans and picks". Written to the page file as `picks_and_bans`, the
+    /// name earlier builds use, so a page file reads across versions.
+    #[serde(rename = "picks_and_bans")]
+    BansAndPicks,
     Matchup,
     /// Before a match or between games only. Not one of the in-match dots.
     Tip,
@@ -71,7 +78,7 @@ impl Page {
     pub const IN_MATCH: [Page; 4] = [
         Page::Tonight,
         Page::MapVote,
-        Page::PicksAndBans,
+        Page::BansAndPicks,
         Page::Matchup,
     ];
 
@@ -80,7 +87,7 @@ impl Page {
         match self {
             Page::Tonight => "Tonight",
             Page::MapVote => "Map vote",
-            Page::PicksAndBans => "Bans and picks",
+            Page::BansAndPicks => "Bans and picks",
             Page::Matchup => "Matchup",
             Page::Tip => "Tip",
         }
@@ -102,9 +109,10 @@ pub enum Stage {
     None,
     /// The map vote. `maps_read`: the three candidate maps were read.
     MapVote { maps_read: bool },
-    /// Hero select or hero ban: the map is locked. `map_read`: the lock
-    /// was recognized, so the page can advance. C3 lock stages map to
-    /// `true`; `false` is for a caller that saw a lock it cannot trust.
+    /// The map is locked: a current hero ban. `map_read`: the lock was
+    /// recognized, so the page can advance. A current C3 `hero_ban` maps to
+    /// `true` (a current `hero_select` maps to no stage at all); `false` is
+    /// for a caller that saw a lock it cannot trust.
     MapLocked { map_read: bool },
     /// The match is on: the lock screen went away, or a future match-start
     /// phase.
@@ -122,7 +130,10 @@ pub fn vote_maps_read(maps: &[String]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PageState {
     pub page: Page,
-    /// The safe-page hold: Tonight stays up and auto-advance is off.
+    /// The safe-page hold: Tonight stays up and auto-advance is off. The
+    /// page functions here only set it with the page on Tonight and keep
+    /// Tonight while it is set; a state built by hand with `held` on
+    /// another page is not one they can reach.
     pub held: bool,
     /// The stage last applied, so only a change acts. [`Stage::None`]
     /// never writes this field. A stage this build does not know (a page
@@ -168,8 +179,8 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
         Stage::MatchStart | Stage::MatchEnd => Page::Tonight,
         Stage::MapVote { maps_read: true } if advance => Page::MapVote,
         // A new vote: the lock behind Bans and picks is over.
-        Stage::MapVote { .. } if state.page == Page::PicksAndBans => Page::Tonight,
-        Stage::MapLocked { map_read: true } if advance && !in_match => Page::PicksAndBans,
+        Stage::MapVote { .. } if state.page == Page::BansAndPicks => Page::Tonight,
+        Stage::MapLocked { map_read: true } if advance && !in_match => Page::BansAndPicks,
         // The vote page went up for maps that are no longer the question,
         // and the locked map was not read: back to Tonight.
         Stage::MapLocked { map_read: false } if state.page == Page::MapVote => Page::Tonight,
@@ -292,10 +303,11 @@ mod tests {
         let s = run(&[VOTE], false);
         assert_eq!(s.page, Page::MapVote);
         let s = on_stage(s, LOCKED, false);
-        assert_eq!(s.page, Page::PicksAndBans);
-        // Hero select then hero ban: both are the locked map, no change.
+        assert_eq!(s.page, Page::BansAndPicks);
+        // The same lock on a later tick (the hero ban still on screen) is
+        // no change.
         let s = on_stage(s, LOCKED, false);
-        assert_eq!(s.page, Page::PicksAndBans);
+        assert_eq!(s.page, Page::BansAndPicks);
     }
 
     #[test]
@@ -323,7 +335,7 @@ mod tests {
         // Vote read, locked map not: the vote page does not stay up.
         assert_eq!(run(&[VOTE, LOCKED_UNREAD], false).page, Page::Tonight);
         // Vote not read, locked map read: Bans and picks.
-        assert_eq!(run(&[VOTE_UNREAD, LOCKED], false).page, Page::PicksAndBans);
+        assert_eq!(run(&[VOTE_UNREAD, LOCKED], false).page, Page::BansAndPicks);
         assert!(vote_maps_read(&["A".into(), "B".into(), "C".into()]));
         assert!(!vote_maps_read(&["A".into(), "B".into()]));
         assert!(!vote_maps_read(&["A".into(), " ".into(), "C".into()]));
@@ -363,7 +375,7 @@ mod tests {
         // advances again. A None blip would not re-arm the last lock.
         let s = on_stage(s, VOTE, false);
         let s = on_stage(s, LOCKED, false);
-        assert_eq!(s.page, Page::PicksAndBans);
+        assert_eq!(s.page, Page::BansAndPicks);
     }
 
     #[test]
@@ -394,7 +406,7 @@ mod tests {
             seen,
             [
                 Page::MapVote,
-                Page::PicksAndBans,
+                Page::BansAndPicks,
                 Page::Matchup,
                 Page::Tonight
             ]
@@ -406,6 +418,27 @@ mod tests {
         };
         assert_eq!(next_page(tip).page, Page::Tonight);
         assert_eq!(previous_page(tip).page, Page::Tonight);
+    }
+
+    #[test]
+    fn page_file_names_stay_the_same() {
+        let names: Vec<String> = Page::IN_MATCH
+            .iter()
+            .chain([&Page::Tip])
+            .map(|p| serde_json::to_string(p).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                r#""tonight""#,
+                r#""map_vote""#,
+                r#""picks_and_bans""#,
+                r#""matchup""#,
+                r#""tip""#
+            ]
+        );
+        let read: Page = serde_json::from_str(r#""picks_and_bans""#).unwrap();
+        assert_eq!(read, Page::BansAndPicks);
     }
 
     #[test]
@@ -441,7 +474,7 @@ mod tests {
         assert_eq!(s.page, Page::MapVote);
         assert!(!s.in_match);
         let s = on_stage(s, LOCKED, false);
-        assert_eq!(s.page, Page::PicksAndBans);
+        assert_eq!(s.page, Page::BansAndPicks);
     }
 
     #[test]
@@ -482,7 +515,7 @@ mod tests {
         // unread vote still clears the flag, and the following lock can
         // auto-advance.
         let s = run(&[Stage::MatchStart, VOTE_UNREAD, LOCKED], false);
-        assert_eq!(s.page, Page::PicksAndBans);
+        assert_eq!(s.page, Page::BansAndPicks);
         assert!(!s.in_match);
     }
 }

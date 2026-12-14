@@ -117,9 +117,11 @@ impl PackSpec {
 /// result words), names-v1 (the name reader's letter pack),
 /// bans-picks-v1 (the cv-v1 bans and picks reader), rank-v1 (the rank
 /// update reader) and queue-title-v1 (the queue title reader). bans-v1 is
-/// not opened by a reader yet. rank-v1 and queue-title-v1 are read once,
-/// when the daemon starts, so a pack that lands later is used from the
-/// next start.
+/// not opened by a reader yet. Once every pack is settled, the daemon's
+/// keeper checks the site for newer versions about once an hour
+/// ([`super::Recheck::hourly`]). A newer rank-v1, queue-title-v1, hero or
+/// bans-picks-v1 pack it installs is taken between games, without a
+/// restart (the daemon's `pack_reload`).
 pub const PACKS: &[PackSpec] = &[
     PackSpec {
         name: HEROES_PACK_NAME,

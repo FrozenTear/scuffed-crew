@@ -49,8 +49,8 @@ pub struct RankShown {
     pub progress: Option<i32>,
     /// Progress points gained or lost this game, -100..=100.
     pub change: Option<i32>,
-    /// The queue in the chip's words (`games_queue::label`), when the
-    /// upload sends one.
+    /// The queue in the chip's words ([`crate::games_detail::queue_value`],
+    /// through [`crate::games_queue::of_game`]), when the upload sends one.
     pub queue: Option<String>,
 }
 

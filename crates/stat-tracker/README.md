@@ -853,7 +853,9 @@ and also the loading screen, the roster and the ban results, and for up to
 3 minutes after the last of those while no scoreboard is stored) the poll
 keeps reading and logs `focus gate: pre-game read while another window is
 focused` once per stretch. It keeps only a frame classed as an Overwatch
-pre-game screen. A screenshot route still pauses. A share of the Overwatch window follows the screencast rule, and a full-screen fallback in window mode is skipped like any other screenshot. Tab still pauses, and logs
+pre-game screen. A screenshot route still pauses. A share of the Overwatch
+window follows the screencast rule, and a full-screen fallback in window
+mode is skipped like any other screenshot. Tab still pauses, and logs
 `Tab ignored: another window is focused`. If it
 pauses while Overwatch is in front, the game window's app id or class is not
 one the tracker knows (`overwatch.exe`, `steam_app_2357570`); please send a

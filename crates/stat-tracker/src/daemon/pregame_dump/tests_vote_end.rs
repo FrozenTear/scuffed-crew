@@ -228,30 +228,25 @@ fn without_the_selecting_map_mask_nothing_is_marked() {
     v.other(24_000 + gap_ms(), 30_000 + gap_ms());
     assert!(v.marks().is_empty());
 
-    // The same ticks fed as before the vote was read: the same ops.
-    let mut plain = PregameTracker::<u32>::new(POLL);
-    let start = v.start;
-    let mut ops = Vec::new();
-    let mut games = 0;
-    let mut feed = |ms: u64, seen: Seen, frame: u32| {
-        let now = start + Duration::from_millis(ms);
-        let frame = keeps_frame(plain.want(now), seen).then_some(frame);
-        ops.extend(plain.observe(now, seen, frame, || {
-            games += 1;
-            format!("game{games}")
-        }));
+    // Every op, written out: the saves a game with no vote read always
+    // made (the vote's first frame, the ban's first and last), and nothing
+    // else.
+    let save = |name: &'static str, frame: u32| {
+        PregameOp::Save(PregameShot {
+            folder: "game1".to_string(),
+            name,
+            frame,
+        })
     };
-    feed(0, VOTE, 1);
-    for ms in (1_500..=18_000).step_by(1_500) {
-        feed(ms, OTHER, 0);
-    }
-    feed(19_500, BAN, 2);
-    feed(21_000, BAN, 3);
-    feed(22_500, OTHER, 0);
-    for ms in (24_000 + gap_ms()..=30_000 + gap_ms()).step_by(1_500) {
-        feed(ms, OTHER, 0);
-    }
-    assert_eq!(v.ops, ops);
+    assert_eq!(
+        v.ops,
+        vec![
+            save(PregamePhase::MapVote.first_name(), 1),
+            save(PregamePhase::HeroBan.first_name(), 2),
+            save(PregamePhase::HeroBan.last_name(), 3),
+        ]
+    );
+    assert_eq!(v.games, 1);
 }
 
 #[test]

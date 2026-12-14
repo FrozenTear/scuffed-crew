@@ -3,9 +3,10 @@
 //! One card per candidate map, in the order the status file lists the
 //! names, never re-sorted here. Today the reader lists them in its own
 //! catalog order, not left to right on screen; the page follows whatever
-//! order it publishes. Each card: the map name with the map record pill, the mode as muted text, then the
-//! player's best heroes on that map as pills. The maths is
-//! [`crate::per_map`]; this file turns it into words and draws them.
+//! order it publishes. Each card: the map name with the map record pill,
+//! the mode as muted text, then the player's best heroes on that map as
+//! pills. The maths is [`crate::per_map`]; this file turns it into words
+//! and draws them.
 //!
 //! Fail safe: the page draws cards only for a vote of exactly three
 //! distinct, known map names that the status file holds for the live
@@ -71,6 +72,8 @@ fn with_arrow(base: String, band: Band) -> String {
 pub struct RecordPill {
     pub text: String,
     pub band: Band,
+    /// "Your record on Havana: 5-6-1, 42%". Not drawn: iced 0.14 has no
+    /// accessibility API, so this is kept for a later accessibility layer.
     pub accessible: String,
 }
 
@@ -89,7 +92,10 @@ pub struct HeroPill {
     /// "63% \u{2191}", "50%", or "3 of 5" under the floor.
     pub value: String,
     pub band: Option<Band>,
-    /// The full name, and the rate or the small-sample phrase.
+    /// The full name, and the rate or the small-sample phrase. Not drawn:
+    /// iced 0.14 has no accessibility API, so this is kept for a later
+    /// accessibility layer, and the full names behind the short names are
+    /// not shown anywhere today.
     pub accessible: String,
 }
 
@@ -391,8 +397,9 @@ const UNITS_PER_EM: f32 = 2000.0;
 
 /// Horizontal advance of `c` in Urbanist, in font units: (Medium, Bold).
 /// Read from the hmtx tables of the bundled fonts at
-/// crates/stat-tracker-ui/fonts. The list covers every character in a hero
-/// display name (after the short-name map) and in a pill value.
+/// crates/stat-tracker-ui/fonts, except the down mark (see its row). The
+/// list covers every character in a hero display name (after the
+/// short-name map) and in a pill value.
 fn urbanist_units(c: char) -> (u32, u32) {
     match c {
         ' ' => (480, 480),
@@ -408,6 +415,8 @@ fn urbanist_units(c: char) -> (u32, u32) {
         '8' => (1067, 1092),
         '9' => (1071, 1099),
         '%' => (1372, 1520),
+        // The up mark's advances. The down mark is 1179 and 1227 in the
+        // fonts, so sharing the row makes it 1 unit wide, never narrow.
         '\u{2191}' | '\u{2193}' => (1180, 1228),
         'A' => (1394, 1463),
         'B' => (1139, 1177),
@@ -457,6 +466,9 @@ fn urbanist_units(c: char) -> (u32, u32) {
         'z' => (1014, 1014),
         // Anything else: the widest glyph in the font plus the largest
         // positive kerning pair, so an unknown hero name is never narrow.
+        // That bound is Urbanist's own. A character Urbanist lacks is drawn
+        // by a system fallback font, whose advance it does not cover; no
+        // hero name today has such a character.
         _ => (2130 + 191, 2175 + 219),
     }
 }
@@ -481,9 +493,12 @@ const PILL_CHROME: f32 = 5.0 + 2.0 * 10.0;
 
 /// Width of a hero pill as laid out: the name in Medium, the value in
 /// Bold, both at 13 px, plus [`PILL_CHROME`]. Uses the font's own
-/// advances, so it is never narrower than the drawn pill (kerning in
-/// Urbanist only tightens the hero names and values; for any other
-/// character the table already allows for positive kerning).
+/// advances and leaves out kerning. Urbanist has positive kerning pairs
+/// (up to +191 units in Medium, +219 in Bold), so this is never narrower
+/// than the drawn pill only for the shipped names and values (checked by
+/// the test, which allows f32 rounding of a few millionths of a pixel).
+/// For a character not in the table, the fallback allows for the largest
+/// positive pair.
 fn pill_width(h: &HeroPill) -> f32 {
     text_width(&h.name, false) + text_width(&h.value, true) + PILL_CHROME
 }

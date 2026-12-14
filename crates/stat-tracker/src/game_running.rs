@@ -169,20 +169,20 @@ mod tests {
     #[test]
     fn repeated_checks_keep_the_cache_and_log_once() {
         let names = ["no-such-process-zzz.exe".to_string()];
+        // The stamp is checked only when the second check surely came inside
+        // [`CACHE_TTL`]: a runner stalled past it rescans, as it should. A
+        // rescan that finds the same result logs nothing either way.
+        let check_twice = |gate: &mut GameProcessGate, what: &str| {
+            assert!(!gate.is_running());
+            let cached = gate.cached.expect("the first check scanned");
+            assert!(!gate.is_running());
+            if cached.0.elapsed() < CACHE_TTL {
+                assert_eq!(gate.cached, Some(cached), "{what} gate reused its cache");
+            }
+        };
         let log = capture_log(|| {
-            let mut daemon = GameProcessGate::new(&names);
-            assert!(!daemon.is_running());
-            let cached = daemon.cached;
-            assert!(cached.is_some());
-            assert!(!daemon.is_running());
-            assert_eq!(daemon.cached, cached, "daemon gate reused its cache");
-
-            let mut gui = GameProcessGate::for_gui(&names);
-            assert!(!gui.is_running());
-            let cached = gui.cached;
-            assert!(cached.is_some());
-            assert!(!gui.is_running());
-            assert_eq!(gui.cached, cached, "gui gate reused its cache");
+            check_twice(&mut GameProcessGate::new(&names), "daemon");
+            check_twice(&mut GameProcessGate::for_gui(&names), "gui");
         });
         let lines: Vec<_> = log
             .lines()
@@ -222,7 +222,8 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .finish();
         // A second dispatcher stays alive so a callsite is not frozen off by
-        // a thread that logged with no subscriber. See `Logged::during`.
+        // a thread that logged with no subscriber. See `Logged::during` in
+        // src/daemon/tests_report_kit.rs.
         static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         KEEP_TWO
             .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
