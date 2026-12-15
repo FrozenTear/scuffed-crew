@@ -181,21 +181,18 @@ mod tests {
         assert_eq!(find("ana")["role"], "support");
     }
 
-    /// The id is the pack stem. TODO: no Hudson portrait is shipped, so the
-    /// row keeps an empty `portrait_url` and the page shows the initial.
+    /// Hudson's id, display name and role come from the shared table.
+    /// `portrait_url` stays empty: the strategy list does not ship hero art.
     #[test]
     fn hudson_stem_comes_from_the_shared_table_with_no_portrait_file() {
-        assert_eq!(pack_file_stem("hudson.png"), "hudson");
-        let Some(hero) = HERO_NAMES
+        let hero = HERO_NAMES
             .iter()
             .find(|hero| pack_file_stem(hero.file) == "hudson")
-        else {
-            return;
-        };
+            .expect("hudson is in the shared hero table");
         let row = StrategyHero::from(hero);
         assert_eq!(row.id, "hudson");
-        assert_eq!(row.name, hero.display);
+        assert_eq!(row.name, "Hudson");
         assert_eq!(row.portrait_url, "");
-        assert_eq!(row.role, hero.role);
+        assert_eq!(row.role, HeroRole::Damage);
     }
 }

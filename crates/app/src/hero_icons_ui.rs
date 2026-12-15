@@ -140,23 +140,28 @@ pub fn failure_text(what: &str, err: &ClientError) -> String {
     crate::client_error::join_lead(&lead, &why)
 }
 
+/// Caption and alt text for a hero that is empty or only whitespace.
+pub const UNLABELED: &str = "Unlabeled";
+
+/// True when `hero` is empty or only whitespace, including Unicode
+/// spaces. Zero-width characters are not whitespace and stay visible.
+pub fn is_unlabeled(hero: &str) -> bool {
+    hero.trim().is_empty()
+}
+
 /// Caption under one thumbnail. A hero that is empty or only whitespace
-/// (an unlabeled career panel crop) reads "Unlabeled". Any other value is
+/// (an unlabeled career panel crop) reads [`UNLABELED`]. Any other value is
 /// shown as the server sent it.
 pub fn hero_caption(hero: &str) -> &str {
-    if hero.trim().is_empty() {
-        "Unlabeled"
-    } else {
-        hero
-    }
+    if is_unlabeled(hero) { UNLABELED } else { hero }
 }
 
 /// Alt text for one thumbnail: the hero and the day it was sent.
 /// A blank hero reads "Unlabeled hero icon" in place of the hero name.
 pub fn icon_alt(hero: &str, uploaded_at: &DateTime<Utc>) -> String {
     let sent = uploaded_at.format("%Y-%m-%d");
-    if hero.trim().is_empty() {
-        format!("Unlabeled hero icon, sent {sent}")
+    if is_unlabeled(hero) {
+        format!("{UNLABELED} hero icon, sent {sent}")
     } else {
         format!("{hero} icon, sent {sent}")
     }
@@ -367,6 +372,41 @@ mod tests {
         );
         assert_eq!(icon_alt("Ana", &at), "Ana icon, sent 2026-11-02");
         assert_eq!(icon_alt("Lúcio", &at), "Lúcio icon, sent 2026-11-02");
+        assert_eq!(
+            icon_alt("Soldier: 76", &at),
+            "Soldier: 76 icon, sent 2026-11-02"
+        );
+    }
+
+    #[test]
+    fn unicode_whitespace_is_unlabeled_and_zero_width_is_kept() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 2, 18, 4, 5).unwrap();
+        let spaces = [
+            '\u{00A0}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}',
+            '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{3000}',
+        ];
+        for ch in spaces {
+            let hero = format!("{ch}{ch}");
+            assert!(is_unlabeled(&hero), "U+{:04X} should trim", u32::from(ch));
+            assert_eq!(hero_caption(&hero), UNLABELED);
+            assert_eq!(icon_alt(&hero, &at), "Unlabeled hero icon, sent 2026-11-02");
+        }
+        assert!(is_unlabeled(" \u{00A0}\t"));
+        assert!(!is_unlabeled("Ana\u{00A0}"));
+        assert_eq!(hero_caption("Ana\u{00A0}"), "Ana\u{00A0}");
+        for ch in ['\u{200B}', '\u{FEFF}'] {
+            let hero = ch.to_string();
+            assert!(
+                !is_unlabeled(&hero),
+                "U+{:04X} is not trimmed",
+                u32::from(ch)
+            );
+            assert_eq!(hero_caption(&hero), hero.as_str());
+            assert_eq!(
+                icon_alt(&hero, &at),
+                format!("{hero} icon, sent 2026-11-02")
+            );
+        }
     }
 
     #[test]
@@ -473,6 +513,7 @@ mod tests {
             ADMIN_INTRO,
             ADMIN_EMPTY,
             ADMIN_LOADING,
+            UNLABELED,
         ];
         for text in all {
             assert!(
@@ -480,12 +521,15 @@ mod tests {
                 "{text}"
             );
         }
+        let at = Utc.with_ymd_and_hms(2026, 11, 2, 18, 4, 5).unwrap();
         for text in [
             opt_out_question(3),
             delete_all_title(2),
             opt_out_detail(OptOutChoice::Keep, 2).unwrap(),
             admin_delete_title("FrozenTear", 2),
             admin_loaded(2, 1),
+            icon_alt("", &at),
+            icon_alt("Soldier: 76", &at),
         ] {
             assert!(
                 !text.chars().any(|c| matches!(c, '\u{2014}' | '\u{2013}')),

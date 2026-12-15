@@ -510,17 +510,7 @@ pub fn TrainingCropSettings(member_id: String) -> Element {
                     } else {
                         ul { class: "hero-icons__grid",
                             for icon in list.icons.iter() {
-                                li { class: "hero-icons__tile", key: "{icon.id}",
-                                    img {
-                                        id: "{text::thumb_id(&icon.id)}",
-                                        src: "{icon.thumbnail_url}",
-                                        alt: "{text::icon_alt(&icon.hero, &icon.uploaded_at)}",
-                                        width: "64",
-                                        height: "64",
-                                        loading: "lazy",
-                                    }
-                                    span { "aria-hidden": "true", "{text::hero_caption(&icon.hero)}" }
-                                }
+                                IconTile { key: "{icon.id}", icon: icon.clone() }
                             }
                         }
                     }
@@ -578,9 +568,33 @@ pub fn TrainingCropSettings(member_id: String) -> Element {
     }
 }
 
+/// One thumbnail in the member grid. The list key stays on the call in the
+/// loop (`key: "{icon.id}"`). The caption is hidden from assistive tech
+/// because the image alt already names the hero and the day.
+#[component]
+fn IconTile(icon: scuffed_types::api::HeroIconEntry) -> Element {
+    let thumb = text::thumb_id(&icon.id);
+    let alt = text::icon_alt(&icon.hero, &icon.uploaded_at);
+    let caption = text::hero_caption(&icon.hero);
+    rsx! {
+        li { class: "hero-icons__tile",
+            img {
+                id: "{thumb}",
+                src: "{icon.thumbnail_url}",
+                alt: "{alt}",
+                width: "64",
+                height: "64",
+                loading: "lazy",
+            }
+            span { "aria-hidden": "true", "{caption}" }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn render(root: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(root);
@@ -1037,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_captions_a_blank_hero_with_the_helper() {
+    fn a_blank_hero_tile_reads_unlabeled_and_hides_the_caption() {
         let prod = include_str!("hero_icon_settings.rs")
             .split("#[cfg(test)]\nmod tests")
             .next()
@@ -1047,10 +1061,30 @@ mod tests {
             .nth(1)
             .expect("grid");
         assert!(
-            grid.contains("alt: \"{text::icon_alt(&icon.hero, &icon.uploaded_at)}\""),
-            "{grid}"
+            grid.contains("IconTile { key: \"{icon.id}\", icon: icon.clone() }"),
+            "the grid keys each tile by icon id: {grid}"
         );
-        assert!(grid.contains("{text::hero_caption(&icon.hero)}"), "{grid}");
-        assert!(!grid.contains("\"{icon.hero}\""));
+
+        fn tile() -> Element {
+            let icon = scuffed_types::api::HeroIconEntry {
+                id: "abc".into(),
+                hero: String::new(),
+                size_bytes: 12,
+                width: 64,
+                height: 64,
+                uploaded_at: chrono::Utc.with_ymd_and_hms(2026, 11, 2, 18, 4, 5).unwrap(),
+                thumbnail_url: "/api/hero-icons/abc/image".into(),
+            };
+            rsx! { IconTile { icon } }
+        }
+        let html = render(tile);
+        assert!(html.contains("aria-hidden=\"true\""), "{html}");
+        assert!(html.contains(">Unlabeled<"), "{html}");
+        assert!(
+            html.contains("alt=\"Unlabeled hero icon, sent 2026-11-02\""),
+            "{html}"
+        );
+        assert!(html.contains("id=\"hero-icon-abc-image\""), "{html}");
+        assert!(!html.contains("alt=\" icon"), "{html}");
     }
 }
