@@ -1,17 +1,18 @@
-//! A solid Tank shield against an outline template of the same outer mark.
-//! On the saved rank crops the shield is one solid run, about 31 by 33 at
-//! 1440p. The direct correlation of that solid cut with an outline template
-//! is about 0.49, under the 0.70 score bar, so the field is stored at
-//! confidence 0. There is no size gate on a 31 by 33 box.
+//! Tank role reads that the direct template match drops.
+//!
+//! A solid 31 by 33 shield against its own outline scores about 0.49, under
+//! the score bar. A solid shield against a thick-outline Tank template and a
+//! thick Support plus clears the score bar and leads by less than the margin
+//! bar, which is what the saved crops do against the installed pack (Tank
+//! about 0.74, lead about 0.05). Neither case is a size gate: the cut is kept.
 
 use image::imageops::{self, FilterType};
 
+use super::ink::Plane;
 use super::layout::{RoleLine, role_icon};
 use super::tests_synth::{self, Scene, draw, paint};
 use super::*;
 
-/// The saved crop's Tank icon, placed where QA measured it: [1212, 285,
-/// 1243, 318], 31 by 33.
 const SHIELD_X: u32 = 1212;
 const SHIELD_Y: u32 = 285;
 const SHIELD_W: u32 = 31;
@@ -38,7 +39,6 @@ fn paint_solid() -> RgbImage {
     img
 }
 
-/// The same outer rectangle as [`paint_solid`], four pixels thick, hollow.
 fn paint_outline() -> RgbImage {
     let mut img = paint(&Scene::default());
     let (x0, y0) = (SHIELD_X, SHIELD_Y);
@@ -66,54 +66,35 @@ fn reader_with_tank(tank: &RgbImage) -> Reader {
     Reader::new(learner.build())
 }
 
-fn icon_box(img: &RgbImage) -> [u32; 4] {
-    match role_icon(img) {
-        RoleLine::Icon(g) => g.bbox,
-        other => panic!("role line was {other:?}, not an icon"),
-    }
-}
-
-/// The direct match of a solid 31 by 33 shield against its outline is Tank
-/// but under the score bar, so the old reader stored confidence 0. Filling
-/// enclosed holes clears the same bars. A solid block that is not this
-/// shield stays unread, and Damage and Support are unchanged.
+/// Direct match under the score bar, lead already clear. Holes filled, same
+/// bars, reads Tank. Damage and Support stay on the direct match.
 #[test]
 fn a_solid_31x33_tank_shield_reads_against_its_outline_template() {
     let outline = paint_outline();
     let solid = paint_solid();
-    let box_ = icon_box(&solid);
-    assert_eq!(
-        [box_[2] - box_[0], box_[3] - box_[1]],
-        [SHIELD_W, SHIELD_H],
-        "cut {box_:?}"
-    );
-
-    let reader = reader_with_tank(&outline);
     let RoleLine::Icon(g) = role_icon(&solid) else {
         panic!("no icon");
     };
+    assert_eq!(
+        [g.bbox[2] - g.bbox[0], g.bbox[3] - g.bbox[1]],
+        [SHIELD_W, SHIELD_H]
+    );
+    let reader = reader_with_tank(&outline);
     let raw = reader
         .templates()
         .best(Family::Role, &g.ink, None)
         .expect("a class");
     assert_eq!(raw.class, "Tank");
-    assert!(
-        raw.score < MIN_SCORE,
-        "direct score {} is under the bar, not a zero from a size gate",
-        raw.score
-    );
-    assert!(
-        raw.margin >= MIN_MARGIN,
-        "the lead is already clear: {}",
-        raw.margin
-    );
+    assert!(raw.score < MIN_SCORE, "direct score {}", raw.score);
+    assert!(raw.margin >= MIN_MARGIN, "direct margin {}", raw.margin);
 
     let read = reader.read(&solid).expect("rank screen");
     assert_eq!(read.role.value, Some(Role::Tank), "{read:?}");
     assert!(read.role.confidence > OPEN_CONFIDENCE);
 
-    let reader = reader_with_tank(&solid);
-    let read = reader.read(&outline).expect("rank screen");
+    let read = reader_with_tank(&solid)
+        .read(&outline)
+        .expect("rank screen");
     assert_eq!(read.role.value, Some(Role::Tank), "{read:?}");
 
     for role in [Role::Damage, Role::Support] {
@@ -128,8 +109,6 @@ fn a_solid_31x33_tank_shield_reads_against_its_outline_template() {
     }
 }
 
-/// The same shield at 1080p, three quarters of 31 by 33. The template stays
-/// the 1440p outline.
 #[test]
 fn a_solid_tank_shield_at_1080p_reads_against_its_outline_template() {
     let reader = reader_with_tank(&paint_outline());
@@ -137,4 +116,67 @@ fn a_solid_tank_shield_at_1080p_reads_against_its_outline_template() {
     let read = reader.read(&small).expect("1080p rank screen");
     assert_eq!(read.role.value, Some(Role::Tank), "{read:?}");
     assert!(read.role.confidence > OPEN_CONFIDENCE);
+}
+
+fn plane_fill(w: usize, h: usize, ink_at: impl Fn(usize, usize) -> bool) -> Plane {
+    let mut p = Plane::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            if ink_at(x, y) {
+                p.set(x, y, 1.0);
+            }
+        }
+    }
+    p
+}
+
+/// A thick outline of the 31 by 33 shield. Against the solid shield the mass
+/// correlation clears 0.70 and leads a thick plus by less than 0.08, the
+/// shape of the installed-pack reads. The outline of the shield still leads.
+#[test]
+fn a_solid_shield_with_a_short_lead_over_support_reads_tank() {
+    let solid = plane_fill(31, 33, |_, _| true);
+    let frame = plane_fill(31, 33, |x, y| x < 8 || y < 8 || x >= 23 || y >= 25);
+    let plus = plane_fill(38, 37, |x, y| (10..28).contains(&x) || (8..29).contains(&y));
+    let damage = plane_fill(36, 34, |x, y| {
+        (14..22).contains(&x) || (12..22).contains(&y)
+    });
+    let mut learner = Learner::new();
+    for scene in tests_synth::training() {
+        if matches!(scene.role, Some(Role::Tank | Role::Support | Role::Damage)) {
+            continue;
+        }
+        learner.add_frame(&paint(&scene), &tests_synth::labels(&scene));
+    }
+    learner.add(Family::Role, "Tank", &frame);
+    learner.add(Family::Role, "Support", &plus);
+    learner.add(Family::Role, "Damage", &damage);
+    let reader = Reader::new(learner.build());
+    let raw = reader
+        .templates()
+        .best(Family::Role, &solid, None)
+        .expect("a class");
+    assert_eq!(raw.class, "Tank", "{raw:?}");
+    assert!(
+        raw.score >= MIN_SCORE,
+        "the crops clear the score bar: {}",
+        raw.score
+    );
+    assert!(
+        raw.margin < MIN_MARGIN,
+        "the crops are short of margin, not of score: {}",
+        raw.margin
+    );
+
+    let img = paint_solid();
+    let read = reader.read(&img).expect("rank screen");
+    assert_eq!(read.role.value, Some(Role::Tank), "{read:?}");
+    assert!(read.role.confidence > OPEN_CONFIDENCE);
+
+    let support = reader
+        .templates()
+        .best(Family::Role, &plus, None)
+        .expect("support");
+    assert_eq!(support.class, "Support");
+    assert!(support.score >= MIN_SCORE && support.margin >= MIN_MARGIN);
 }

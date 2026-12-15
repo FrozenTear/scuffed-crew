@@ -259,6 +259,39 @@ impl TemplateSet {
         })
     }
 
+    /// The role mark by its outline, not its filled mass. A solid shield and a
+    /// thick plus both correlate near 0.7 as blobs, so the mass lead stays
+    /// under the margin bar. Their edges do not: the shield's outline leads
+    /// the plus by a wide gap. Same bars as [`Self::best`], with no aspect
+    /// term, because the direct match already cleared the score bar.
+    pub fn best_silhouette(&self, f: Family, ink: &Plane) -> Option<Match> {
+        let (w, h, _) = f.shape();
+        let queries: Vec<Vec<f32>> = super::ink::shifted_vectors(ink, w, h)
+            .iter()
+            .map(|v| edge_unit(v, w))
+            .collect();
+        let ts = self.families.get(&f)?;
+        let mut scored: Vec<(f32, &str)> = ts
+            .iter()
+            .map(|t| {
+                let te = edge_unit(&t.vector, w);
+                let dot = queries
+                    .iter()
+                    .map(|q| q.iter().zip(&te).map(|(a, b)| a * b).sum::<f32>())
+                    .fold(f32::MIN, f32::max);
+                (dot, t.class.as_str())
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let (score, class) = *scored.first()?;
+        let second = scored.get(1).map_or(0.0, |s| s.0);
+        Some(Match {
+            class: class.to_string(),
+            score,
+            margin: score - second,
+        })
+    }
+
     /// [`Self::best`] after enclosed holes are filled in the cut and in each
     /// template. A Tank shield learned as an outline and seen solid, or the
     /// reverse, correlates at about 0.49, under the caller's score bar, while
@@ -295,6 +328,36 @@ impl TemplateSet {
             margin: score - second,
         })
     }
+}
+
+/// Ink pixels of `v` (positive after the zero mean) that touch a non-ink
+/// pixel, as a zero-mean unit vector. `w` is the row width.
+fn edge_unit(v: &[f32], w: usize) -> Vec<f32> {
+    let h = v.len() / w.max(1);
+    let mut edge = vec![0.0f32; v.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if v.get(i).copied().unwrap_or(0.0) <= 0.0 {
+                continue;
+            }
+            let boundary = [(-1i32, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|(dx, dy)| {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                        true
+                    } else {
+                        v[ny as usize * w + nx as usize] <= 0.0
+                    }
+                });
+            if boundary {
+                edge[i] = 1.0;
+            }
+        }
+    }
+    super::ink::unit(edge)
 }
 
 /// One normalised cut and its aspect.
