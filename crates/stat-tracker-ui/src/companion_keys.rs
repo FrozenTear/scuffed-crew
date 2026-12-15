@@ -134,11 +134,21 @@ pub fn load_page_state(data_dir: &Path) -> PageState {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
+/// Written to a temporary file in the same folder and renamed into place,
+/// so the companion, which reads the file every tick, never sees a half
+/// written file (a torn read loads as the default page).
 pub fn save_page_state(data_dir: &Path, state: PageState) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let bytes = serde_json::to_vec_pretty(&state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(page_file(data_dir), bytes)
+    let path = page_file(data_dir);
+    let tmp = data_dir.join("companion_page.json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn load_page_keys(data_dir: &Path) -> PageKeys {
@@ -721,5 +731,32 @@ mod tests {
         );
         let within = apply_now(start, dir.path(), false);
         assert_eq!(within.page, Page::MapVote);
+    }
+
+    /// The page file is replaced by a rename, never rewritten in place: a
+    /// reader holding the old file still sees the old, whole state, and no
+    /// temporary file is left behind.
+    #[test]
+    fn the_page_file_is_replaced_by_a_rename() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let first = PageState {
+            page: Page::BansAndPicks,
+            held: false,
+            ..PageState::default()
+        };
+        save_page_state(dir.path(), first).unwrap();
+        let mut old = std::fs::File::open(page_file(dir.path())).unwrap();
+        let second = PageState {
+            page: Page::Matchup,
+            ..PageState::default()
+        };
+        save_page_state(dir.path(), second).unwrap();
+        let mut text = String::new();
+        old.read_to_string(&mut text).unwrap();
+        let held: PageState = serde_json::from_str(&text).unwrap();
+        assert_eq!(held, first, "the old file was rewritten in place");
+        assert_eq!(load_page_state(dir.path()), second);
+        assert!(!dir.path().join("companion_page.json.tmp").exists());
     }
 }

@@ -262,9 +262,10 @@ fn a_folder_name_from_the_file_is_checked() {
     assert!(restore_game(&saved, Some("s1"), &root, Instant::now(), now_w).is_ok());
 }
 
-/// A failed open-game write does not panic and is tried again on the next
-/// call, with the same key and times, since nothing was written. Once a
-/// write goes through, no temporary file is left behind.
+/// A failed open-game write does not panic and is tried again, with the
+/// same key and times, since nothing was written, once
+/// [`OPEN_GAME_REFRESH`] has passed since the failure, not on every tick.
+/// Once a write goes through, no temporary file is left behind.
 #[test]
 fn a_failed_open_game_write_is_tried_again() {
     let t = Instant::now();
@@ -281,7 +282,13 @@ fn a_failed_open_game_write_is_tried_again() {
     r.note(Some(open()), t, false);
     assert!(!data.exists(), "a failed write makes no dir");
     std::fs::create_dir(&data).unwrap();
-    r.note(Some(open()), t, false);
+    // Right after the failure: not tried again yet.
+    r.note(Some(open()), t + Duration::from_secs(1), false);
+    assert!(
+        !data.join(OPEN_GAME_FILE).exists(),
+        "retried before the refresh"
+    );
+    r.note(Some(open()), t + OPEN_GAME_REFRESH, false);
     assert_eq!(saved_file(&data).game.folder, FOLDER);
     let tmp = data.join(OPEN_GAME_FILE).with_extension("json.tmp");
     assert!(!tmp.exists(), "no temporary file is left");
@@ -297,7 +304,7 @@ fn a_failed_open_game_write_is_tried_again() {
         "the failed write changed nothing in its place"
     );
     std::fs::remove_dir(&path).unwrap();
-    r.note(Some(open()), t, false);
+    r.note(Some(open()), t + OPEN_GAME_REFRESH, false);
     assert_eq!(saved_file(dir.path()).game.folder, FOLDER);
     let tmp = path.with_extension("json.tmp");
     assert!(!tmp.exists(), "the retry renamed its temporary file");
@@ -307,6 +314,11 @@ fn a_failed_open_game_write_is_tried_again() {
 fn the_phase_on_screen_at_the_stop_is_no_late_return() {
     let dir = tempfile::tempdir().unwrap();
     let root = root_with_folder(dir.path());
+    std::fs::write(
+        root.join(FOLDER).join(PregamePhase::MapVote.first_name()),
+        b"png",
+    )
+    .unwrap();
     let now_i = Instant::now();
     let now_w = Utc::now();
     let at = now_w - chrono::Duration::seconds(20);
@@ -340,6 +352,14 @@ fn the_phase_on_screen_at_the_stop_is_no_late_return() {
 fn saved_once_flags_survive_the_restart() {
     let dir = tempfile::tempdir().unwrap();
     let root = root_with_folder(dir.path());
+    for name in [
+        PregamePhase::MapVote.first_name(),
+        PregamePhase::HeroBan.first_name(),
+        LOADING_NAME,
+        BAN_RESULTS_NAME,
+    ] {
+        std::fs::write(root.join(FOLDER).join(name), b"png").unwrap();
+    }
     let now_i = Instant::now();
     let now_w = Utc::now();
     let firsts = PregamePhase::MapVote.bit() | PregamePhase::HeroBan.bit();
@@ -496,6 +516,7 @@ fn the_game_stays_open_through_a_long_restart_only_with_a_screen_on() {
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
     assert_eq!(restored.ban_ended_at, Some(now_i));
     saved.game.ban_results_saved = true;
+    std::fs::write(root.join(FOLDER).join(BAN_RESULTS_NAME), b"png").unwrap();
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
     assert_eq!(restored.ban_ended_at, None);
 }
@@ -615,4 +636,54 @@ async fn a_vote_result_back_after_a_cover_across_the_restart_ends_that_vote() {
     let (folder, width) = vote_last_width(dir.path());
     assert_eq!(width, 48);
     assert!(!folder.join(MAPVOTE_INCOMPLETE_NAME).exists());
+}
+
+/// A saved-once flag whose file never reached the folder (the writer had
+/// not written it before the stop) is cleared on restore, so the save is
+/// made again. A flag whose file is there stays.
+#[test]
+fn a_saved_once_flag_without_its_file_is_cleared_on_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_with_folder(dir.path());
+    let now_i = Instant::now();
+    let now_w = Utc::now();
+    let vote = PregamePhase::MapVote;
+    let ban = PregamePhase::HeroBan;
+    let firsts = vote.bit() | ban.bit();
+    let mut saved = saved_game(FOLDER, firsts, None, now_w - chrono::Duration::seconds(5));
+    saved.game.loading_saved = true;
+    saved.game.ban_results_saved = true;
+    // Only the map vote first frame reached disk.
+    std::fs::write(root.join(FOLDER).join(vote.first_name()), b"png").unwrap();
+    let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
+    assert_eq!(restored.game.firsts, vote.bit());
+    assert!(!restored.game.loading_saved);
+    assert!(!restored.game.ban_results_saved);
+
+    std::fs::write(root.join(FOLDER).join(ban.first_name()), b"png").unwrap();
+    std::fs::write(root.join(FOLDER).join(LOADING_NAME), b"png").unwrap();
+    std::fs::write(root.join(FOLDER).join(BAN_RESULTS_NAME), b"png").unwrap();
+    let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
+    assert_eq!(restored.game.firsts, firsts);
+    assert!(restored.game.loading_saved);
+    assert!(restored.game.ban_results_saved);
+}
+
+/// After a failed write, a changed key is written at once: the wait is
+/// only for the same key.
+#[test]
+fn a_failed_open_game_write_does_not_hold_back_a_changed_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("gone");
+    let mut r = PregameResume::load(&data);
+    let t = Instant::now();
+    let open = |firsts: u8| OpenGame {
+        key: saved_game(FOLDER, firsts, None, Utc::now()).game,
+        last_event: t,
+        last_seen: [Some(t), None, None],
+    };
+    r.note(Some(open(1)), t, false);
+    std::fs::create_dir(&data).unwrap();
+    r.note(Some(open(3)), t + Duration::from_secs(1), false);
+    assert_eq!(saved_file(&data).game.firsts, 3);
 }

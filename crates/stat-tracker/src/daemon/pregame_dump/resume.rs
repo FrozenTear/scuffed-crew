@@ -81,6 +81,10 @@ pub(crate) struct PregameResume {
     written: Option<(GameKey, Instant)>,
     /// The file may be on disk.
     on_disk: bool,
+    /// When the last write failed and what it tried to write. After a
+    /// failure the same key is tried again only once
+    /// [`OPEN_GAME_REFRESH`] has passed, not on every tick.
+    failed: Option<(GameKey, Instant)>,
 }
 
 impl PregameResume {
@@ -107,6 +111,7 @@ impl PregameResume {
             saved,
             written: None,
             on_disk,
+            failed: None,
         }
     }
 
@@ -124,8 +129,16 @@ impl PregameResume {
                 self.on_disk = false;
             }
             self.written = None;
+            self.failed = None;
             return;
         };
+        if !force
+            && let Some((key, at)) = &self.failed
+            && *key == open.key
+            && now < *at + OPEN_GAME_REFRESH
+        {
+            return;
+        }
         let due = force
             || self.written.as_ref().is_none_or(|(key, at)| {
                 *key != open.key || open.last_event >= *at + OPEN_GAME_REFRESH
@@ -153,8 +166,10 @@ impl PregameResume {
             Ok(()) => {
                 self.written = Some((open.key, open.last_event));
                 self.on_disk = true;
+                self.failed = None;
             }
             Err(e) => {
+                self.failed = Some((open.key, now));
                 tracing::debug!(target: "scuffed_stat_tracker", error = %e, "pre-game open game not persisted");
             }
         }
@@ -205,21 +220,39 @@ pub(super) fn restore_game(
         .last_seen
         .map(|w| w.and_then(|w| now_i.checked_sub((now_w - w).to_std().ok()?)));
     let mut ban_ended_at = None;
+    let mut ban_on_screen = false;
     if let Some(phase) = key.on_screen {
         last_seen[phase.index()] = Some(now_i);
         last_event = now_i;
-        if phase == PregamePhase::HeroBan && !key.ban_results_saved {
-            ban_ended_at = Some(now_i);
+        ban_on_screen = phase == PregamePhase::HeroBan;
+    }
+    // The saved-once flags are written when their save is queued, before
+    // the writer thread puts the file on disk. A flag whose file is not in
+    // the folder is cleared, so the save is made again instead of never.
+    let folder = root.join(&key.folder);
+    let mut firsts = key.firsts & 0b111;
+    for phase in [
+        PregamePhase::MapVote,
+        PregamePhase::HeroBan,
+        PregamePhase::HeroSelect,
+    ] {
+        if !folder.join(phase.first_name()).is_file() {
+            firsts &= !phase.bit();
         }
+    }
+    let loading_saved = key.loading_saved && folder.join(LOADING_NAME).is_file();
+    let ban_results_saved = key.ban_results_saved && folder.join(BAN_RESULTS_NAME).is_file();
+    if ban_on_screen && !ban_results_saved {
+        ban_ended_at = Some(now_i);
     }
     Ok(Restored {
         game: PregameGame {
             folder: key.folder.clone(),
             last_event,
-            firsts: key.firsts & 0b111,
+            firsts,
             last_seen,
-            loading_saved: key.loading_saved,
-            ban_results_saved: key.ban_results_saved,
+            loading_saved,
+            ban_results_saved,
             roster_done: key.roster_done,
         },
         ban_ended_at,

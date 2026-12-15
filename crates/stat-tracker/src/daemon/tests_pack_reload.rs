@@ -676,3 +676,31 @@ fn a_hero_pack_that_does_not_load_keeps_the_working_matcher() {
     assert_eq!(warned.len(), 1, "{:?}", log.all());
     assert!(warned[0].contains("no hero portrait loaded"), "{warned:?}");
 }
+
+/// A queue title read the reload takes says so in the log. The saver here
+/// can be made, so the read is taken.
+#[test]
+fn a_late_queue_title_pack_that_is_taken_logs_that_it_was_taken() {
+    use daemon::tests_report_kit::Logged;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let live = LivePacks::new();
+    live.set_rank_reader(true);
+    publish(dir, "queue", "late queue");
+    live.mark_installed(QUEUE_TITLE_PACK_NAME);
+    let (mut dump, mut rank) = (None, None);
+    let log = Logged::at(tracing::Level::INFO);
+    log.during(|| reload_between_games(&live, dir, &mut dump, &mut rank));
+    assert!(dump.as_ref().is_some_and(PregameDump::has_queue_reader));
+    assert_eq!(queue_of(&mut dump), "late queue");
+    let all = log.all();
+    assert!(
+        all.iter()
+            .any(|l| l.contains("queue title: newer pack taken between games")),
+        "{all:?}"
+    );
+    assert!(
+        !all.iter().any(|l| l.contains("no saver could be made")),
+        "{all:?}"
+    );
+}
