@@ -719,7 +719,7 @@ impl Voice {
         self.said = Some((why, missing));
     }
 
-    fn done(&self, report: &PackReport) {
+    fn done(&self, report: &PackReport, next: &str) {
         for status in &report.packs {
             if status.outcome == PackSync::Missing {
                 tracing::debug!(pack = status.name, "reader pack not listed by the server");
@@ -734,7 +734,7 @@ impl Voice {
             tracing::info!(
                 tries = self.waits + 1,
                 arrived = arrived.as_deref(),
-                "reader pack sync finished; the tracker stopped retrying"
+                "reader pack sync finished; {next}"
             );
         }
     }

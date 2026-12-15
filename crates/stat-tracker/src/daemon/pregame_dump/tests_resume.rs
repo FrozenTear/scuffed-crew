@@ -246,8 +246,61 @@ fn a_folder_name_from_the_file_is_checked() {
             "{folder}"
         );
     }
+    // An absolute path, even one to the real folder: `root.join` would take
+    // it as it is, so the name check must turn it down first.
+    let absolute = root.join(FOLDER);
+    assert!(absolute.is_dir());
+    for folder in [absolute.to_str().unwrap(), "/20261207_221222"] {
+        let saved = saved_game(folder, 1, None, now_w);
+        assert_eq!(
+            restore_game(&saved, Some("s1"), &root, Instant::now(), now_w).err(),
+            Some("not a game folder name"),
+            "{folder}"
+        );
+    }
     let saved = saved_game(FOLDER, 1, None, now_w);
     assert!(restore_game(&saved, Some("s1"), &root, Instant::now(), now_w).is_ok());
+}
+
+/// A failed open-game write does not panic and is tried again on the next
+/// call, with the same key and times, since nothing was written. Once a
+/// write goes through, no temporary file is left behind.
+#[test]
+fn a_failed_open_game_write_is_tried_again() {
+    let t = Instant::now();
+    let open = || OpenGame {
+        key: saved_game(FOLDER, 1, None, Utc::now()).game,
+        last_event: t,
+        last_seen: [Some(t), None, None],
+    };
+
+    // The data dir is missing: the temporary file cannot be written.
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("gone");
+    let mut r = PregameResume::load(&data);
+    r.note(Some(open()), t, false);
+    assert!(!data.exists(), "a failed write makes no dir");
+    std::fs::create_dir(&data).unwrap();
+    r.note(Some(open()), t, false);
+    assert_eq!(saved_file(&data).game.folder, FOLDER);
+    let tmp = data.join(OPEN_GAME_FILE).with_extension("json.tmp");
+    assert!(!tmp.exists(), "no temporary file is left");
+
+    // A directory in the file's place: the rename fails.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(OPEN_GAME_FILE);
+    std::fs::create_dir(&path).unwrap();
+    let mut r = PregameResume::load(dir.path());
+    r.note(Some(open()), t, false);
+    assert!(
+        path.is_dir(),
+        "the failed write changed nothing in its place"
+    );
+    std::fs::remove_dir(&path).unwrap();
+    r.note(Some(open()), t, false);
+    assert_eq!(saved_file(dir.path()).game.folder, FOLDER);
+    let tmp = path.with_extension("json.tmp");
+    assert!(!tmp.exists(), "the retry renamed its temporary file");
 }
 
 #[test]

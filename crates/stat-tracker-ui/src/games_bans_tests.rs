@@ -812,7 +812,7 @@ fn nothing_read_shows_the_reason_and_never_hides_the_game() {
     };
     assert_eq!(
         line,
-        "Not read at 1920x1080: hero select and older games need 2560x1440."
+        "Not read at 1920x1080: picks need 2560x1440 (bans did before 0.6.1)."
     );
     assert_eq!(
         tip,

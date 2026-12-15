@@ -33,6 +33,17 @@ fn site_with_a_newer_heroes_v2(
     published: &Arc<AtomicBool>,
     newer_body: impl Fn(usize, &[u8]) -> Vec<u8> + Send + 'static,
 ) -> (Served, PackContents) {
+    site_answering_a_newer_heroes_v2(published, move |nth, tar| {
+        Some((200, newer_body(nth, tar), None))
+    })
+}
+
+/// [`site_with_a_newer_heroes_v2`], with the n-th download of the newer
+/// tar answered by `answer(n, tar)`: status, body and `Retry-After`.
+fn site_answering_a_newer_heroes_v2(
+    published: &Arc<AtomicBool>,
+    answer: impl Fn(usize, &[u8]) -> Answer + Send + 'static,
+) -> (Served, PackContents) {
     let (list, files, contents) = all_packs();
     let newer_tar = build_pack("heroes-v2.tar", NEWER, &contents["heroes-v2.tar"]);
     let newer_list: Vec<serde_json::Value> = list
@@ -60,7 +71,7 @@ fn site_with_a_newer_heroes_v2(
         }
         if path.ends_with("/heroes-v2.tar") {
             let first = *newer_from.lock().unwrap().get_or_insert(asked);
-            return Some((200, newer_body(asked - first, &newer_tar), None));
+            return answer(asked - first, &newer_tar);
         }
         healthy(&list, &files, path)
     });
@@ -260,3 +271,116 @@ async fn a_check_sooner_than_the_list_max_age_still_reads_the_list() {
     assert_all_installed(dir.path(), &contents);
     assert_eq!(stored_versions(dir.path())["heroes-v2.tar"], NEWER);
 }
+
+/// A keeper with a check every `every` and no jitter, whose naps set
+/// `published` and are over at once.
+fn publishing_rig(
+    served: &Served,
+    dir: &Path,
+    every: Duration,
+    max_naps: usize,
+    published: &Arc<AtomicBool>,
+) -> Rig {
+    let now_published = Arc::clone(published);
+    let on_nap = move |_| -> Nap {
+        now_published.store(true, SeqCst);
+        Box::pin(std::future::ready(()))
+    };
+    let mut rig = rig(&served.base, dir, None, max_naps, on_nap);
+    rig.keeper.check_for_updates(Recheck {
+        every,
+        jitter: Duration::ZERO,
+        game_on: Box::new(|| false),
+    });
+    rig
+}
+
+#[tokio::test]
+async fn a_429_during_a_check_keeps_its_wait_past_the_next_check() {
+    let published = Arc::new(AtomicBool::new(false));
+    // the first download of the newer pack is a 429 that asks for 100 s
+    let (served, contents) = site_answering_a_newer_heroes_v2(&published, |nth, tar| {
+        if nth == 0 {
+            let body = br#"{"error":"rate_limited","retry_after":100}"#.to_vec();
+            Some((429, body, None))
+        } else {
+            Some((200, tar.to_vec(), None))
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (finished, waits) = publishing_rig(&served, dir.path(), secs(60), 3, &published)
+        .run()
+        .await;
+
+    assert!(!finished);
+    // the 429's wait is the site's, though a check falls due 60 s after
+    // the last one; then one request per try: the list, and the paced gap
+    // before the download
+    assert_eq!(
+        waits,
+        [secs(60), secs(100) + TEST_JITTER, secs(10), secs(60)]
+    );
+    assert_all_installed(dir.path(), &contents);
+    assert_eq!(stored_versions(dir.path())["heroes-v2.tar"], NEWER);
+}
+
+#[tokio::test]
+async fn a_retry_cut_short_to_meet_a_check_still_waits_the_floor() {
+    let published = Arc::new(AtomicBool::new(false));
+    // the first download of the newer pack is cut short, the next is whole
+    let (served, contents) = site_with_a_newer_heroes_v2(&published, |nth, tar| {
+        if nth == 0 {
+            tar[..tar.len() / 2].to_vec()
+        } else {
+            tar.to_vec()
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (finished, waits) = publishing_rig(&served, dir.path(), secs(62), 3, &published)
+        .run()
+        .await;
+
+    assert!(!finished);
+    // the second retry would wait 300 s, cut to the 2 s left before the
+    // check falls due, and no wait is under RETRY_FLOOR_SECS
+    assert_eq!(
+        waits,
+        [secs(62), secs(60), secs(RETRY_FLOOR_SECS), secs(62)]
+    );
+    assert_eq!(fetched(&served, "heroes-v2.tar"), 3);
+    assert_all_installed(dir.path(), &contents);
+    assert_eq!(stored_versions(dir.path())["heroes-v2.tar"], NEWER);
+}
+
+#[tokio::test]
+async fn after_a_settled_check_the_next_failure_waits_the_first_step() {
+    // the list read of the first and of the second check fails
+    let (list, files, _) = all_packs_for_script();
+    let served = serve_script(move |path, asked| {
+        if path == LIST_PATH && (asked == 1 || asked == 3) {
+            return Some((500, br#"{"error":"internal"}"#.to_vec(), None));
+        }
+        healthy(&list, &files, path)
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game_on = Arc::new(AtomicBool::new(false));
+    let logs = capture_logs();
+    let (finished, waits) = checking_rig(&served.base, dir.path(), 3, no_nap, &game_on)
+        .run()
+        .await;
+    let logs = logs.text();
+
+    assert!(!finished);
+    // each failure is the first since the keeper last settled: 1 min,
+    // not the 5 min a second failure in a row waits
+    assert_eq!(waits, [HOUR, secs(60), HOUR, secs(60)]);
+    assert_eq!(list_requests(&served), 4);
+    // the keeper goes on checking, and its log line says so
+    let done = lines_with(&logs, SAID_DONE_CHECKING);
+    assert_eq!(done.len(), 1, "{logs}");
+    assert!(done[0].contains("tries=2"), "{logs}");
+    assert!(lines_with(&logs, "stopped retrying").is_empty(), "{logs}");
+}
+
+const SAID_DONE_CHECKING: &str =
+    "reader pack sync finished; every listed pack is current; the next check is in about an hour";

@@ -434,11 +434,81 @@ fn the_fallback_is_regated_after_the_grab() {
         .find("skip_fallback(captured.stream.is_some())")
         .expect("re-gate after the grab");
     assert!(again > 0);
+    // The post-grab skip notes the pause for the pre-game dump before it
+    // moves on (#1040 nit 49).
+    let skip = &poll[grab_at + again..];
+    let next = skip.find("continue;").expect("the skip moves on");
+    assert!(
+        skip[..next].contains("note_focus_pause_of(pregame_dump.as_mut()"),
+        "a post-grab skip notes the focus pause"
+    );
     let tab = include_str!("tab/grab.rs");
     let attempt = tab.find("grab_tab_attempt(backend").expect("tab grab");
     assert!(
         tab[attempt..].contains("skip_fallback(captured.stream.is_some())"),
         "a tab fallback is gated after the grab"
+    );
+}
+
+/// The startup `capture outputs` line names the share dialog only while the
+/// stream route is on (#1040 nit 41). At startup that is the route flag, not
+/// an open stream: see `selected_output_log` in capture/stream/window.rs.
+#[test]
+fn the_startup_output_line_takes_the_stream_route_flag() {
+    let lifecycle: String = include_str!("lifecycle.rs").split_whitespace().collect();
+    assert!(lifecycle.contains(
+        "capture::selected_output_log(config.capture_mode,capture::stream_route_active(),"
+    ));
+}
+
+/// The post-grab gate takes the real pre-game flag (#1054). Another window
+/// is focused and the window-share exception said read before the grab.
+/// During the pre-game a stream frame is kept and no pause is published.
+/// With the flag false the same frame follows the share rule, so a
+/// hardcoded `pregame = false` fails here.
+#[tokio::test]
+async fn the_post_grab_gate_takes_the_real_pregame_flag() {
+    let guard = FocusGuard::new(true, Some(FakeSource::new(window("Alacritty"))), None);
+    assert_eq!(
+        guard.check_for(Instant::now(), true).await,
+        GateDecision::Read
+    );
+    assert!(
+        guard.raw_paused(),
+        "another window is focused before the grab"
+    );
+    assert!(
+        !skip_fallback_with(Some(&guard), true, true),
+        "a pre-game stream frame reaches the classifier"
+    );
+    assert_ne!(
+        guard.status(),
+        FocusGateStatus::NotFocused,
+        "a pre-game stream frame publishes no pause"
+    );
+    let window_mode = stat_tracker::capture::window_capture_on();
+    assert_eq!(
+        skip_fallback_with(Some(&guard), false, true),
+        !window_mode,
+        "outside the pre-game a screen stream drops and a window stream reads"
+    );
+    assert!(
+        skip_fallback_with(Some(&guard), true, false),
+        "a pre-game fallback frame still drops"
+    );
+    assert_eq!(guard.status(), FocusGateStatus::NotFocused);
+    assert!(
+        !skip_fallback_with(None, true, false),
+        "no gate set up drops nothing"
+    );
+
+    // The daemon's entry passes the process-wide pre-game flag, not a constant.
+    let entry: String = crate::main_tests::source_text::fn_source("skip_fallback")
+        .split_whitespace()
+        .collect();
+    assert!(
+        entry.contains("skip_fallback_with(GUARD.get(),in_pregame(),from_stream)"),
+        "skip_fallback must pass the real pre-game flag: {entry}"
     );
 }
 

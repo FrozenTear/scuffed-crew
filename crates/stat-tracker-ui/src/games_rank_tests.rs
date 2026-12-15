@@ -490,10 +490,12 @@ fn upload_cases() -> Vec<(RankUpdate, Option<QueueTitle>)> {
 /// site's `resolve_rank` and its badge rules ([`site_shown`]). The cell
 /// shows the same values, or "-" when the site would have no rank text,
 /// progress or change to show. The queue is left out of the compare (see
-/// [`site_shown`]); here it must be the chip's words.
+/// [`site_shown`]); here it must be the chip's words for the `rank.queue`
+/// the upload sent ([`sent_queue_words`]).
 #[test]
 fn the_cell_matches_what_the_upload_sends_the_site() {
     let mut shown_count = 0;
+    let mut queues_seen = std::collections::BTreeSet::new();
     for (r, q) in upload_cases() {
         let mut m = upload_base();
         m.rank_update = Some(r);
@@ -519,11 +521,42 @@ fn the_cell_matches_what_the_upload_sends_the_site() {
             m.queue_title
         );
         if let Some(c) = &cell {
-            assert_eq!(c.queue.as_deref(), crate::games_detail::queue_value(&g));
+            let want = sent_queue_words(&sent["rank"]);
+            assert_eq!(c.queue.as_deref(), want, "{sent}");
+            queues_seen.extend(want);
         }
         shown_count += usize::from(cell.is_some());
     }
     assert!(shown_count > 100, "most cases show a rank: {shown_count}");
+    // The cases reach a known queue and each kind of unknown one.
+    for words in [
+        "6V6 OPEN QUEUE",
+        "Role queue, size unknown",
+        "Open queue, size unknown",
+        "Queue unknown",
+    ] {
+        assert!(queues_seen.contains(words), "{words}: {queues_seen:?}");
+    }
+}
+
+/// The queue chip's words for the `rank` object the upload sent (`None`
+/// when it sent none), spelled out here and not taken from `games_queue`,
+/// so a chip that says another queue than the upload fails. Every upload
+/// case has no board size ([`upload_base`]), so an `unknown` queue is
+/// named from the sent title alone.
+fn sent_queue_words(sent_rank: &serde_json::Value) -> Option<&'static str> {
+    let queue = sent_rank["queue"]["value"].as_str()?;
+    let title = sent_rank["queue_title"]["value"].as_str();
+    Some(match (queue, title) {
+        ("role_5v5", _) => "5V5 ROLE QUEUE",
+        ("open_5v5", _) => "5V5 OPEN QUEUE",
+        ("role_6v6", _) => "6V6 ROLE QUEUE",
+        ("open_6v6", _) => "6V6 OPEN QUEUE",
+        ("unknown", Some("ROLE QUEUE")) => "Role queue, size unknown",
+        ("unknown", Some("OPEN QUEUE")) => "Open queue, size unknown",
+        ("unknown", _) => "Queue unknown",
+        (other, _) => panic!("a sent queue this test does not name: {other}"),
+    })
 }
 
 /// The tiny-skia renderer's width of `element`, laid out with no width

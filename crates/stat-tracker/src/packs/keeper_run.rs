@@ -49,6 +49,18 @@ pub(super) fn random_up_to(max: Duration) -> Duration {
     Duration::from_millis(random % max_ms.saturating_add(1))
 }
 
+/// How the log line for settled tries ends: a keeper with a check for
+/// newer packs keeps running ([`Recheck::hourly`]). Settled also covers a
+/// pack the list does not name and a server without the pack routes, so
+/// the line speaks of listed packs only.
+fn after_settle(rechecking: bool) -> &'static str {
+    if rechecking {
+        "every listed pack is current; the next check is in about an hour"
+    } else {
+        "the tracker stopped retrying"
+    }
+}
+
 impl PackKeeper {
     /// Keep checking for newer packs once every pack is settled, as
     /// `recheck` says, instead of returning. A pack it installs goes
@@ -110,7 +122,7 @@ impl PackKeeper {
                 }
                 None => {
                     if !settled_before || voice.waits > 0 {
-                        voice.done(&tried.report);
+                        voice.done(&tried.report, after_settle(self.recheck.is_some()));
                     }
                     settled_before = true;
                     let Some(recheck) = &self.recheck else {

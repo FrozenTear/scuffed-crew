@@ -47,9 +47,12 @@
 //! - sees only ticks whose analysis ran: a failed one neither opens, moves
 //!   nor closes it, and keeps the regular tick.
 //!
-//! It opens after every accolade read, Quick Play and Arcade too, as the
-//! daemon does not know the mode then (the queue title read comes later):
-//! those games get about 16 extra grabs that read no rank screen.
+//! It opens after every accolade read, Quick Play and Arcade too. A
+//! confident Competitive title is usually read by then, but the title pack
+//! knows only Competitive titles, so a Quick Play or Arcade title reads as
+//! unsure, the same as a Competitive title the read missed, and the window
+//! does not gate on the queue: those games get about 16 extra grabs that
+//! read no rank screen.
 //!
 //! Nothing here reads, keeps or writes a frame, and the state is two small
 //! fields, so memory stays flat. The ticks are ordinary polls: a Tab press,

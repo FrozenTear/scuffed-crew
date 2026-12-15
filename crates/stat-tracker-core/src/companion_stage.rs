@@ -11,8 +11,11 @@
 //!   default reader (`reader = "new"`) always publishes an empty `maps`
 //!   list.
 //! - `hero_select`: Select a preferred hero (the map is locked). On
-//!   `ocr-v1` the same detector also confirms Assemble Your Team, which
-//!   can come after the ban, and that is published as `hero_select` too.
+//!   `ocr-v1`, and on the default reader when the words pack has no
+//!   `select_a_preferred_hero` mask (the detector falls back to its OCR
+//!   phrases while OCR is on), the same detector also confirms Assemble
+//!   Your Team, which can come after the ban or mid-match, and that is
+//!   published as `hero_select` too.
 //! - `hero_ban`: the hero ban vote (the map is still locked).
 //! - `match_end`: a confirmed match result (two agreeing reads of an end
 //!   title, accolade or rank screen), on a tick with no known pre-game
@@ -21,9 +24,9 @@
 //! `in_game` is in the type for when detect produces a match-start phase.
 //! Nothing outside tests produces `GamePhase::InGame` today,
 //! so the daemon does not write `in_game` on a live run. A reader that
-//! needs match start can take a lock stage (`hero_select` or `hero_ban`)
-//! that is no longer current: the lock screen has gone and no other known
-//! screen replaced it.
+//! needs match start can take a `hero_select` or `hero_ban` stage that is
+//! no longer current: that screen has gone and no other known screen
+//! replaced it.
 //!
 //! An unknown phase with no confirmed result publishes nothing, so the
 //! last stage stays in the file.
@@ -98,8 +101,9 @@ pub fn stage_is_current(seen: i64, now: i64, poll_interval: std::time::Duration)
 pub enum StageKind {
     /// The map vote. [`CompanionStage::maps`] holds the names read there.
     MapVote,
-    /// Select a preferred hero: the map is locked. On `ocr-v1` this also
-    /// covers Assemble Your Team.
+    /// Select a preferred hero: the map is locked. On `ocr-v1`, and on the
+    /// default reader with no `select_a_preferred_hero` mask and OCR on,
+    /// this also covers Assemble Your Team.
     HeroSelect,
     /// The hero ban vote: the map is still locked.
     HeroBan,

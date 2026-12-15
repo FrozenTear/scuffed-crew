@@ -134,11 +134,11 @@ pub(crate) fn companion(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             column![
                 field_caption("Shortcut"),
                 container(input).width(Fill).max_width(FIELD_SHORT),
-                hint(SHORTCUT_FIELD_HELP),
             ]
             .spacing(4),
         );
     }
+    // The page rows end with the one bind hint, after every bind field.
     let mut rows = vec![show, shortcut.into()];
     rows.extend(companion_page_rows(app, demo));
     divided(rows)
@@ -504,14 +504,10 @@ pub(crate) fn website_connection(app: &TrackerApp, demo: bool) -> Element<'_, Me
         ),
     );
     let can_apply = typed_differs && !locked;
-    let mut apply_btn = button(
-        text("Apply")
-            .size(SIZE_META)
-            .font(FONT_BOLD)
-            .color(crate::settings_page::primary_ink(can_apply)),
-    )
-    .padding(Padding::from([7, 16]))
-    .style(crate::settings_page::primary_btn(can_apply));
+    // No label colour: the label takes the style's text colour.
+    let mut apply_btn = button(text("Apply").size(SIZE_META).font(FONT_BOLD))
+        .padding(Padding::from([7, 16]))
+        .style(crate::settings_page::primary_btn(can_apply));
     if can_apply {
         apply_btn = apply_btn.on_press(Message::SettingsPage(Msg::Commit(Commit::Sync)));
     }
@@ -746,6 +742,25 @@ mod tests {
             crate::account_card::WHAT_LEAVES_LINK.ends_with(" ›"),
             "spec p6"
         );
+    }
+
+    /// With the hide shortcut on, the bind hint shows once, after every
+    /// bind field, in both layouts.
+    #[test]
+    fn the_bind_hint_shows_once() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.settings.overlay_hotkey_enabled = true;
+        for texts in [
+            crate::chrome::texts_of(companion(&app, false)),
+            crate::chrome::texts_of(settings::companion_body(&app, false)),
+        ] {
+            let hints = texts
+                .iter()
+                .filter(|t| t.starts_with("Super = Windows key"))
+                .count();
+            assert_eq!(hints, 1, "{texts:?}");
+            assert!(texts.iter().any(|t| t == SHORTCUT_FIELD_HELP), "{texts:?}");
+        }
     }
 
     /// The process id used to sit under Tracker ready ("Process 3"). It

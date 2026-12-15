@@ -44,9 +44,12 @@ pub(crate) const FIELD_SHORT: f32 = 280.0;
 pub(crate) const FIELD_TEXT: f32 = 480.0;
 
 /// Help copy follows the card up to this width (about 130 characters at `SIZE_LABEL`).
+/// At 520 px the two-line hints on a 760-790 px card ended in a line of one or two words.
 pub(crate) const HELP_MEASURE: f32 = 640.0;
 /// Widest a "text … button" row gets inside a card that spans the pane
-/// (Report a problem, Uninstall, the Save strip). Equals the one-column pane cap.
+/// (Report a problem, Uninstall, the Save strip). Past this the button was
+/// 2200-3000 px from its label on a wide window. It equals the one-column
+/// pane cap, so those rows are unchanged on a narrow or portrait window.
 pub(crate) const ACTION_ROW_MAX: f32 = SETTINGS_SINGLE_MAX;
 
 const _: () = {
@@ -1354,14 +1357,11 @@ pub(crate) fn companion_body(app: &TrackerApp, demo: bool) -> Element<'_, Messag
             SettingsField::OverlayHotkey,
             false,
             demo,
-            Some("Super = Windows key. Join with +."),
+            None,
         ));
     }
-    for row in crate::settings_cards::companion_page_rows(app, demo) {
-        body = body.push(row);
-    }
-
-    body.into()
+    let page_rows = crate::settings_cards::companion_page_rows(app, demo);
+    body.extend(page_rows).into()
 }
 
 /// In-game name and session window, side by side.
@@ -1694,8 +1694,7 @@ pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                     button(
                         text("Yes, delete everything")
                             .size(SIZE_META)
-                            .font(FONT_SEMIBOLD)
-                            .color(theme::danger_ink(true)),
+                            .font(FONT_SEMIBOLD),
                     )
                     .padding(Padding::from([8, 16]))
                     .style(theme::danger_btn(true))

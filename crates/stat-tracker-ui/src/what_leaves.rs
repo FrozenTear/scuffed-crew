@@ -93,7 +93,7 @@ pub(crate) fn layer(app: &TrackerApp) -> Option<crate::dialog_focus::Dialog<'_>>
     open.then(|| crate::dialog_focus::Dialog::new(dialog(), Some(close())))
 }
 
-pub(crate) fn close() -> Message {
+fn close() -> Message {
     Message::SettingsPage(Msg::Open(OpenMsg::WhatLeaves(false)))
 }
 

@@ -295,7 +295,9 @@ struct ActiveGame {
     result_evidence: shadow::result::ResultEvidence,
     /// The recorded result may not be cleared by a Tab past the grace window
     /// (R9-2, [`finished_game_tab_probe`]): a member set it in the app, or it
-    /// came back from a previous run whose source is not known. Memory only.
+    /// came back from a previous run, with its saved source or, on a
+    /// skeleton written before the source was saved, none
+    /// ([`ActiveGame::keeps_unsourced_result`]). Memory only.
     outcome_locked: bool,
     /// When Tab was pressed for the board in [`Self::gate`]. A result
     /// confirmed while that capture ran lands before its report, so

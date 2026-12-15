@@ -826,7 +826,8 @@ pub const OUTCOME_SOURCE_END_TITLE: &str = "end_title";
 /// Scoreboard result crop or header line.
 pub const OUTCOME_SOURCE_RESULT_CROP: &str = "result_crop";
 
-/// The end-screen word a boundary seal required. Not the rank screen.
+/// The end-screen word a boundary seal required. The seal's own name:
+/// that word can have come from any end screen, the rank screen too.
 pub const OUTCOME_SOURCE_OUTCOME_SCREEN: &str = "outcome_screen";
 
 /// What to store for an automatic outcome and the read that produced it.

@@ -104,8 +104,9 @@ fn faded(c: Color, enabled: bool) -> Color {
 }
 
 /// Label ink for [`primary_btn`]: dark on the fill, faded body text
-/// while the button cannot be pressed. The style's `text_color` uses the
-/// same pair; a text widget has to pass this or it paints full [`TEXT`].
+/// while the button cannot be pressed. It is the style's `text_color`, and
+/// a label with no colour of its own paints that, so call sites leave
+/// `.color(...)` off and the theme tests pin what is painted.
 pub(crate) fn primary_ink(enabled: bool) -> Color {
     if enabled {
         theme::ON_ACCENT
@@ -124,11 +125,7 @@ pub(crate) fn primary_btn(enabled: bool) -> impl Fn(&Theme, button::Status) -> b
         };
         button::Style {
             background: Some(Background::Color(faded(fill, enabled))),
-            text_color: if enabled {
-                theme::ON_ACCENT
-            } else {
-                faded(TEXT, false)
-            },
+            text_color: primary_ink(enabled),
             border: Border {
                 color: faded(ACCENT, enabled),
                 width: 1.0,

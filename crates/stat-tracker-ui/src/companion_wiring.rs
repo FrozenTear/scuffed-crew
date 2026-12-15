@@ -5,7 +5,8 @@
 use crate::app::Message;
 use crate::cli::{Cli, FixtureKind};
 use crate::companion_keys::{
-    NEXT_TRIGGER, PageCmd, load_page_state, save_page_state, trigger_path,
+    NEXT_TRIGGER, PageCmd, PageKeys, hotkey_subscriptions, load_page_state, save_page_keys,
+    save_page_state, trigger_path,
 };
 use crate::fixtures::test_app;
 use crate::overlay::OverlayApp;
@@ -39,7 +40,7 @@ fn companion_page_message_and_tick_write_the_page_file() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(&next, b"").unwrap();
     let _ = app.update(Message::Tick);
-    assert_eq!(load_page_state(dir.path()).page, Page::PicksAndBans);
+    assert_eq!(load_page_state(dir.path()).page, Page::BansAndPicks);
 
     app.daemon.pid = Some(7);
     let seen = chrono::Utc::now().timestamp();
@@ -61,7 +62,7 @@ fn companion_page_message_and_tick_write_the_page_file() {
 fn new_companion_starts_on_tonight_and_keeps_hold() {
     let dir = tempfile::tempdir().unwrap();
     let saved = PageState {
-        page: Page::PicksAndBans,
+        page: Page::BansAndPicks,
         held: true,
         stage: Stage::MapLocked { map_read: false },
         in_match: true,
@@ -94,4 +95,53 @@ fn live_refresh_loads_the_page_file() {
     save_page_state(dir.path(), stepped).unwrap();
     app.refresh();
     assert_eq!(app.model.pages.page, Page::MapVote);
+}
+
+/// The hide bind and the three page binds listen only while the companion
+/// is on. With it off there is no evdev listener at all.
+#[test]
+fn hotkey_subscriptions_follow_the_companion_switch() {
+    let (_dir, mut app) = test_app();
+    app.nav_style = crate::nav::NavStyle::TopTabs;
+    app.overlay_hotkey = crate::hotkey::OverlayHotkey::default();
+    app.page_state.companion_during_games = false;
+    assert!(!app.companion_enabled());
+    assert!(hotkey_subscriptions(&app).is_empty());
+    app.page_state.companion_during_games = true;
+    assert!(app.companion_enabled());
+    assert_eq!(
+        hotkey_subscriptions(&app).len(),
+        4,
+        "hide bind and three page binds"
+    );
+    app.overlay_hotkey.enabled = false;
+    assert_eq!(hotkey_subscriptions(&app).len(), 3, "the three page binds");
+}
+
+/// A safe-page bind saved in Settings reaches the companion's hold
+/// footer, not the default bind.
+#[test]
+fn a_custom_safe_bind_reaches_the_hold_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = PageKeys {
+        safe_bind: "Super+Shift+J".into(),
+        ..PageKeys::default()
+    };
+    save_page_keys(dir.path(), &keys).unwrap();
+    save_page_state(dir.path(), overlay_pages::safe_page(PageState::default())).unwrap();
+    let app = OverlayApp::load(&companion_cli(dir.path(), Some(FixtureKind::Empty)));
+    assert!(app.model.pages.held);
+    assert_eq!(app.model.safe_bind, "Super+Shift+J");
+    let view = crate::overlay::view(&app.model).map(|_| Message::Tick);
+    let texts = crate::chrome::texts_of(view);
+    assert!(
+        texts.iter().any(|t| t == "Safe page with Super+Shift+J"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains(overlay_pages::DEFAULT_SAFE_BIND)),
+        "{texts:?}"
+    );
 }

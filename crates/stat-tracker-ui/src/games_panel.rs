@@ -220,11 +220,12 @@ fn section_label(label: &'static str) -> Element<'static, Message> {
 }
 
 /// The map, EDITED when set by hand, then its chips ([`detail::map_chips`]:
-/// the mode, then the confident queue), and "Set map" (or the open picker)
-/// when the field offers Set. Under the line: the read vs set note for a
-/// hand fix, then the queue warning ([`detail::queue_warning`]) when the
-/// game has a queue title with no confident value. With the reader off
-/// there is neither the queue chip nor the warning.
+/// the mode, then the queue the upload sends, known or unknown), and "Set
+/// map" (or the open picker) when the field offers Set. Under the line: the
+/// read vs set note for a hand fix, then the queue warning
+/// ([`detail::queue_warning`]) when the game has a queue title with no
+/// confident value and the upload does not know its queue. With the readers
+/// off there is neither the queue chip nor the warning.
 fn map_line(g: &Game, ctx: Ctx, picker: Option<&Picker>) -> Element<'static, Message> {
     if let Some(p) = picker.filter(|p| p.field == Field::Map) {
         return games_picker::view(g, p, ctx.in_progress, ctx.sync_on);
@@ -908,51 +909,6 @@ pub fn listens(app: &TrackerApp) -> bool {
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs
 }
 
-/// The row-key mapping, checked here. The status button forwards these
-/// keys itself. Nothing subscribes to this. Esc, Enter, Space, Delete,
-/// Up or Down that no widget took (so never while a text input has the
-/// focus; Up and Down move the picker's highlight). Tab is not here: the
-/// status button hands an open row its ring when that row wants it. Esc closes the
-/// picker, cancels the delete strip or an edit, else closes the row.
-/// Enter and Space press the focused button, Enter else closes the row.
-/// Delete opens the delete confirm ([`crate::games_table::update`]). The
-/// picker's search box takes Esc, so a taken Esc cancels the picker (a
-/// no-op when none is open). An edit field's Enter is
-/// [`crate::games_table::Msg::EditSubmit`], not this Enter.
-#[cfg(test)]
-pub fn close_keys(
-    event: iced::Event,
-    status: iced::event::Status,
-    _window: iced::window::Id,
-) -> Option<Message> {
-    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) = event else {
-        return None;
-    };
-    key_msg(&key, status).map(Message::Games)
-}
-
-#[cfg(test)]
-fn key_msg(key: &iced::keyboard::Key, status: iced::event::Status) -> Option<Msg> {
-    use iced::keyboard::{Key, key::Named};
-    if status != iced::event::Status::Ignored {
-        return matches!(key, Key::Named(Named::Escape))
-            .then_some(Msg::Picker(crate::games_picker::Msg::Cancel));
-    }
-    match key {
-        Key::Named(Named::Escape) => Some(Msg::Escape),
-        Key::Named(Named::Enter) => Some(Msg::Enter),
-        // The status button decides Tab, then may forward it to the row.
-        Key::Named(Named::Tab) => None,
-        Key::Named(Named::Space) => Some(Msg::Space),
-        Key::Named(Named::Delete) => Some(Msg::DeleteKey),
-        // The search box leaves Up and Down: they move the picker's
-        // highlight (a no-op when none is open).
-        Key::Named(Named::ArrowUp) => Some(Msg::Picker(crate::games_picker::Msg::Move(-1))),
-        Key::Named(Named::ArrowDown) => Some(Msg::Picker(crate::games_picker::Msg::Move(1))),
-        _ => None,
-    }
-}
-
 /// The kit's scoreboard picture, opened in the desktop's image viewer.
 /// The error is the toast's words.
 pub fn open_scoreboard(data_dir: &std::path::Path, sid: &str) -> Result<(), String> {
@@ -971,38 +927,10 @@ pub fn open_scoreboard(data_dir: &std::path::Path, sid: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::event::Status;
-    use iced::keyboard::{Key, key::Named};
 
-    #[test]
-    fn the_keys_count_only_when_nothing_took_them() {
-        let esc = Key::Named(Named::Escape);
-        let enter = Key::Named(Named::Enter);
-        assert_eq!(key_msg(&esc, Status::Ignored), Some(Msg::Escape));
-        // The picker's search box takes Esc: that one cancels the picker.
-        let cancel = Msg::Picker(crate::games_picker::Msg::Cancel);
-        assert_eq!(key_msg(&esc, Status::Captured), Some(cancel));
-        assert_eq!(key_msg(&enter, Status::Ignored), Some(Msg::Enter));
-        assert_eq!(key_msg(&enter, Status::Captured), None);
-        let tab = Key::Named(Named::Tab);
-        assert_eq!(
-            key_msg(&tab, Status::Ignored),
-            None,
-            "Tab is the status button's"
-        );
-        assert_eq!(key_msg(&tab, Status::Captured), None);
-        let space = Key::Named(Named::Space);
-        assert_eq!(key_msg(&space, Status::Ignored), Some(Msg::Space));
-        assert_eq!(key_msg(&Key::Character("d".into()), Status::Ignored), None);
-        // A focused text input takes Delete, so it never reaches the tab.
-        let delete = Key::Named(Named::Delete);
-        assert_eq!(key_msg(&delete, Status::Ignored), Some(Msg::DeleteKey));
-        assert_eq!(key_msg(&delete, Status::Captured), None);
-        let mouse = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
-            position: iced::Point::ORIGIN,
-        });
-        assert!(close_keys(mouse, Status::Ignored, iced::window::Id::unique()).is_none());
-    }
+    // The row-key mapping is tested where the app runs it, on the status
+    // button: `status_pill_key_tests.rs`
+    // (the_status_button_forwards_each_row_key_to_its_own_action).
 
     /// Esc cancels the edit first, then closes; Enter never closes over
     /// the form; the classic layout keeps its own keys.

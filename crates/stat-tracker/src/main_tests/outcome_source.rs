@@ -38,7 +38,8 @@ async fn a_poll_confirm_stores_the_result_word() {
     }));
 }
 
-/// A boundary seal names the outcome screen, which is not the rank screen.
+/// A boundary seal stores its own name, the outcome screen, whichever end
+/// screen (the rank screen too) read the word it required.
 #[tokio::test]
 async fn a_seal_stores_the_outcome_screen() {
     let dir = tempfile::tempdir().unwrap();
@@ -493,6 +494,52 @@ async fn a_rejected_frame_with_no_read_is_not_adopted() {
     let rows = store.get_session_snapshots("bare-rej").await.unwrap();
     assert_eq!(rows.len(), 1, "the game is not dropped");
     assert_eq!(rows[0].outcome, "unknown");
+}
+
+/// A restored win with no read takes the read of a later rejected frame
+/// (the rank screen, no board) that agrees, and not one of another result
+/// (#1083).
+#[tokio::test]
+async fn a_rejected_frame_names_a_restored_result_with_no_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let now = test_now();
+    open_session(&store, "skel-rej").await;
+    // A pre-PR skeleton: a win with no read, restored after a crash.
+    let mut g = game(detect::MatchOutcome::Victory, Some(5), now);
+    g.session_id = "skel-rej".into();
+    g.outcome_locked = true;
+    g.outcome_source = None;
+    assert!(g.keeps_unsourced_result());
+    let mut st = session(Some(g), now);
+    st.tab_press = Some(now);
+    let rank = Some(stat_tracker::model::OUTCOME_SOURCE_RANK_SCREEN.to_string());
+    let mut report = rejected_report("skel-rej");
+    report.outcome = detect::MatchOutcome::Defeat;
+    report.outcome_source = rank.clone();
+    apply_capture_report(&mut st, &store, dir.path(), "skel-rej", Ok(report), now).await;
+    let g = st.active_game.as_ref().unwrap();
+    assert_eq!(g.outcome, detect::MatchOutcome::Victory);
+    assert_eq!(g.outcome_source, None, "another result is not taken");
+    assert_eq!(
+        session_result(&store, "skel-rej").await,
+        ("unknown".to_string(), None)
+    );
+    let mut report = rejected_report("skel-rej");
+    report.outcome = detect::MatchOutcome::Victory;
+    report.outcome_source = rank.clone();
+    apply_capture_report(&mut st, &store, dir.path(), "skel-rej", Ok(report), now).await;
+    let g = st.active_game.as_ref().unwrap();
+    assert_eq!(g.outcome, detect::MatchOutcome::Victory);
+    assert_eq!(g.outcome_source, rank);
+    assert_eq!(
+        session_result(&store, "skel-rej").await,
+        ("victory".to_string(), rank.clone())
+    );
+    let rows = store.get_session_snapshots("skel-rej").await.unwrap();
+    assert_eq!(rows.len(), 1, "the game is not dropped");
+    assert!(rows.iter().all(|row| row.outcome == "victory"));
+    assert!(rows.iter().all(|row| row.outcome_source == rank));
 }
 
 /// At shutdown an imported hold of a win with no read is stored unread.

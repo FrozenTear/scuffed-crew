@@ -170,3 +170,32 @@ fn rank_heroes_is_the_one_order() {
         .collect();
     assert!(!all.contains(&"Brigitte"), "no decided game, no pill");
 }
+
+#[test]
+fn rank_heroes_breaks_a_full_tie_by_name() {
+    // Same rate and same decided count, given in reverse name order, both
+    // above the floor and under it.
+    let heroes = [
+        hero("Zarya", 3, 2, 0),
+        hero("Ana", 3, 2, 0),
+        hero("Tracer", 1, 1, 0),
+        hero("Lucio", 1, 1, 0),
+    ];
+    let order: Vec<&str> = rank_heroes(&heroes)
+        .iter()
+        .map(|h| h.hero.as_str())
+        .collect();
+    assert_eq!(order, ["Ana", "Zarya", "Lucio", "Tracer"]);
+}
+
+#[test]
+fn straight_pct_can_be_one_over_the_maps_tab_rate_on_a_half() {
+    // The documented difference: halves up in integers here, f32 rounding
+    // on the Maps tab. Neither side of the pair is on a band edge.
+    for (wins, losses) in [(21, 19), (42, 38)] {
+        let r = rec(wins, losses, 0);
+        assert_eq!(straight_pct(&r), Some(53), "{wins}-{losses}");
+        assert_eq!(small_sample::rate(&r), Some(52), "{wins}-{losses}");
+        assert_eq!(band(53), band(52));
+    }
+}
