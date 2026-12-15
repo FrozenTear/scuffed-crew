@@ -262,8 +262,10 @@ pub(crate) struct FocusGuard {
     /// A read still running (a hung source): the next check does not start
     /// another one and counts as unreadable.
     in_flight: Arc<std::sync::atomic::AtomicBool>,
-    /// The last completed read, before the window-share exception. A
-    /// fallback frame uses this after the grab.
+    /// The last completed read, before the window-share exception. The
+    /// poll reads it before the grab ([`poll_skip_with`], through
+    /// [`Self::raw_paused`]), and a fallback frame uses it after the grab
+    /// ([`Self::pauses_non_stream`]).
     raw_pause: std::sync::atomic::AtomicBool,
     data_dir: Option<std::path::PathBuf>,
     /// The last read's window label ([`window_of`]), for the pre-game log.
@@ -769,13 +771,22 @@ pub(crate) fn tab_ignored_is_info_with(
 /// false without publishing a pause, so the thumbnail stays and the pause
 /// log does not flap. A full-screen fallback still drops.
 pub(crate) fn skip_fallback(from_stream: bool) -> bool {
-    let pregame = in_pregame();
+    skip_fallback_with(GUARD.get(), in_pregame(), from_stream)
+}
+
+/// [`skip_fallback`] on a given gate and pre-game flag, so a test can pass
+/// both without the process-wide ones.
+pub(crate) fn skip_fallback_with(
+    guard: Option<&FocusGuard>,
+    pregame: bool,
+    from_stream: bool,
+) -> bool {
     // Asking the gate publishes a pause. A stream frame we will classify
     // must not do that, and must not reset the phase thumbnail.
     let pauses = if pregame && from_stream {
         false
     } else {
-        match GUARD.get() {
+        match guard {
             Some(guard) => {
                 guard.pauses_non_stream(from_stream, stat_tracker::capture::window_capture_on())
             }

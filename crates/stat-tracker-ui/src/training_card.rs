@@ -304,15 +304,10 @@ pub(crate) fn section(app: &TrackerApp) -> Option<Element<'_, Message>> {
         let actions = if state.confirm_delete {
             row![
                 action_btn("Cancel", false, page(TrainingMsg::CancelDelete)),
-                button(
-                    text("Yes, delete them")
-                        .size(SIZE_META)
-                        .font(FONT_SEMIBOLD)
-                        .color(theme::danger_ink(true)),
-                )
-                .padding(Padding::from([8, 16]))
-                .style(theme::danger_btn(true))
-                .on_press(page(TrainingMsg::ConfirmDelete)),
+                button(text("Yes, delete them").size(SIZE_META).font(FONT_SEMIBOLD))
+                    .padding(Padding::from([8, 16]))
+                    .style(theme::danger_btn(true))
+                    .on_press(page(TrainingMsg::ConfirmDelete)),
             ]
         } else {
             row![

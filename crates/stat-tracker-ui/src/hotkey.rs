@@ -455,6 +455,18 @@ pub enum HotkeyAction {
     SafePage,
 }
 
+impl HotkeyAction {
+    /// The message one press of this action's bind sends.
+    pub fn message(self) -> Message {
+        match self {
+            HotkeyAction::Toggle => Message::ToggleOverlay,
+            HotkeyAction::NextPage => Message::CompanionPage(crate::companion_keys::PageCmd::Next),
+            HotkeyAction::PrevPage => Message::CompanionPage(crate::companion_keys::PageCmd::Prev),
+            HotkeyAction::SafePage => Message::CompanionPage(crate::companion_keys::PageCmd::Safe),
+        }
+    }
+}
+
 pub fn subscription(bind: Keybind) -> Subscription<Message> {
     subscription_with(bind, HotkeyAction::Toggle)
 }
@@ -475,12 +487,7 @@ fn listen_stream((bind, action): &(Keybind, HotkeyAction)) -> BoxStream<'static,
             tracing::warn!(error = %e, "companion shortcut thread failed to start");
             return;
         }
-        let message = match action {
-            HotkeyAction::Toggle => Message::ToggleOverlay,
-            HotkeyAction::NextPage => Message::CompanionPage(crate::companion_keys::PageCmd::Next),
-            HotkeyAction::PrevPage => Message::CompanionPage(crate::companion_keys::PageCmd::Prev),
-            HotkeyAction::SafePage => Message::CompanionPage(crate::companion_keys::PageCmd::Safe),
-        };
+        let message = action.message();
         while rx.recv().await.is_some() {
             if output.send(message.clone()).await.is_err() {
                 break;
@@ -639,6 +646,27 @@ mod tests {
             bind: DEFAULT_BIND.into(),
         };
         assert_eq!(off.footer_hint(), None);
+    }
+
+    #[test]
+    fn each_action_sends_its_own_message() {
+        use crate::companion_keys::PageCmd;
+        assert!(matches!(
+            HotkeyAction::Toggle.message(),
+            Message::ToggleOverlay
+        ));
+        assert!(matches!(
+            HotkeyAction::NextPage.message(),
+            Message::CompanionPage(PageCmd::Next)
+        ));
+        assert!(matches!(
+            HotkeyAction::PrevPage.message(),
+            Message::CompanionPage(PageCmd::Prev)
+        ));
+        assert!(matches!(
+            HotkeyAction::SafePage.message(),
+            Message::CompanionPage(PageCmd::Safe)
+        ));
     }
 
     #[test]

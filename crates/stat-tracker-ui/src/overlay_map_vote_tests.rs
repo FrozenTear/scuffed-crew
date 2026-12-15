@@ -269,7 +269,7 @@ fn cards_keep_the_published_order() {
 #[test]
 fn unread_partial_or_unknown_names_show_the_empty_state() {
     let stats = sample_stats();
-    let bad: [Option<Vec<String>>; 8] = [
+    let bad: [Option<Vec<String>>; 9] = [
         None,
         Some(Vec::new()),
         Some(names(&["Havana"])),
@@ -278,6 +278,8 @@ fn unread_partial_or_unknown_names_show_the_empty_state() {
         Some(names(&["Havana", "Dorado", "Ilio5"])),
         Some(names(&["Havana", "Dorado", "Havana"])),
         Some(names(&["Havana", "Dorado", "Busan", "Ilios"])),
+        // The catalog match is exact-case.
+        Some(names(&["havana", "Dorado", "Busan"])),
     ];
     for names in bad {
         let page = build_page(&stats, names.as_deref());
@@ -286,6 +288,13 @@ fn unread_partial_or_unknown_names_show_the_empty_state() {
         assert!(strings.contains(&NOT_READ.to_string()));
         assert_eq!(strings.len(), 2, "the intro and the one line");
     }
+    // A padded name is trimmed and read.
+    let padded = cards(build_page(
+        &stats,
+        Some(&names(&[" Havana ", "Dorado", "Busan"])),
+    ));
+    let got: Vec<&str> = padded.iter().map(|c| c.map.as_str()).collect();
+    assert_eq!(got, ["Havana", "Dorado", "Busan"]);
     assert_eq!(MapVotePage::default(), MapVotePage::NotRead);
     assert_eq!(NOT_READ, "Map names were not read for this vote.");
 }
@@ -410,6 +419,27 @@ fn vote_names_need_the_map_vote_page_and_a_current_stage() {
     assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
     write(7, "hero_select", now);
     assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+    // A companion_stage of a bad shape reads as no stage: no names.
+    std::fs::write(&status, r#"{"pid":7,"companion_stage":5}"#).unwrap();
+    assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+    std::fs::write(
+        &status,
+        r#"{"pid":7,"companion_stage":{"kind":"map_vote","maps":"Havana"}}"#,
+    )
+    .unwrap();
+    assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+    // A status file that does not parse, is missing, or cannot be read (a
+    // directory in its place): no names.
+    std::fs::write(&status, "{not json").unwrap();
+    assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+    std::fs::remove_file(&status).unwrap();
+    assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+    std::fs::create_dir(&status).unwrap();
+    assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+    std::fs::remove_dir(&status).unwrap();
+    // A good file reads again, so each `None` above came from its own case.
+    write(7, "map_vote", now);
+    assert!(vote_names(dir.path(), &on_vote, now, poll).is_some());
     // No pid file: no names.
     write(7, "map_vote", now);
     std::fs::remove_file(crate::daemon::pid_file(dir.path())).unwrap();
@@ -553,14 +583,32 @@ fn pill_width_is_never_under_the_drawn_urbanist_width() {
                 "{name} {value}: estimate {est} under drawn {drawn}"
             );
             // No upper bound: the table leaves out Urbanist kerning, which
-            // only tightens pairs, so the estimate runs a few px over. Over
-            // only makes the surface taller and cannot cut it, and the
-            // one-row Circuit Royal case in pills_never_overflow_two_rows
-            // catches an estimate that wraps too early.
+            // for these names and values nets to tightening (the assert
+            // above), so the estimate runs a few px over. Over only makes
+            // the surface taller and cannot cut it. An estimate that wraps
+            // too early is caught only on the one-row Circuit Royal card in
+            // pills_never_overflow_two_rows, not on every combination of
+            // names and values.
             checked += 1;
         }
     }
     assert!(checked > 10_000, "{checked}");
+}
+
+#[test]
+fn pill_width_covers_a_character_not_in_the_advance_table() {
+    let _renderer = crate::games_bans_view::tests::headless();
+    // "Æ" is in Urbanist but not in the table, so it takes the fallback
+    // arm: the widest glyph plus the largest positive kerning pair.
+    assert_eq!(urbanist_units('\u{c6}'), (2130 + 191, 2175 + 219));
+    for (name, value) in [("\u{c6}", "50%"), ("Mauga", "5\u{c6}%")] {
+        let p = hero_pill_with(name, value);
+        let (est, drawn) = (pill_width(&p), drawn_pill_width(&p));
+        assert!(
+            est + FLOAT_SLACK_PX >= drawn,
+            "{name} {value}: estimate {est} under drawn {drawn}"
+        );
+    }
 }
 
 #[test]

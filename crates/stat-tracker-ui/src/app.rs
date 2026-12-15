@@ -656,6 +656,8 @@ impl TrackerApp {
             update_gate: &update::LIVE_GATE,
             window_id: Some(window_id),
             tick_count: 0,
+            // Unit tests build several apps on parallel threads, and GTK's
+            // tray is not thread-safe (SIGSEGV). Tests never need it.
             tray: if cfg!(test) { None } else { tray::try_create() },
             overlay_hold,
             overlay_child: None,
@@ -742,6 +744,7 @@ impl TrackerApp {
         (app, Task::batch(tasks))
     }
 
+    /// What the update plan knows about the package that owns this binary.
     pub fn package_probe(&self) -> update::PackageProbe<'_> {
         if self.package_probed {
             update::PackageProbe::Done(self.package_owner.as_ref())
@@ -2678,15 +2681,8 @@ fn check_reader_packs(data_dir: PathBuf, turn_off: bool) -> Task<Message> {
     )
 }
 
-/// Site sync is set up in `config`: a URL and a token, neither blank.
-pub fn sync_on_for(config: &Config) -> bool {
-    config
-        .sync
-        .as_ref()
-        .is_some_and(|s| !s.server_url.trim().is_empty() && !s.token.trim().is_empty())
-}
-
 pub use crate::hero_pack_hint::hero_pack_hint;
+pub use crate::tracker_status::sync_on_for;
 
 #[cfg(test)]
 pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};

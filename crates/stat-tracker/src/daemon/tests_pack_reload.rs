@@ -139,6 +139,23 @@ fn only_reader_packs_are_marked() {
     );
 }
 
+/// Each reader pack, marked alone, marks its own group.
+#[test]
+fn each_reader_pack_marks_its_group() {
+    for (pack, group) in [
+        (HEROES_PACK_NAME, HEROES),
+        (HEROES_PORTRAIT_PACK_NAME, HEROES),
+        (HEROES_PORTRAIT_1080_PACK_NAME, HEROES),
+        (BANS_PICKS_PACK_NAME, BANS_PICKS),
+        (RANK_PACK_NAME, RANK),
+        (QUEUE_TITLE_PACK_NAME, QUEUE_TITLE),
+    ] {
+        let live = LivePacks::new();
+        live.mark_installed(pack);
+        assert_eq!(live.changed.load(Ordering::SeqCst), group, "{pack}");
+    }
+}
+
 #[test]
 fn a_newer_pack_installed_mid_run_is_taken_between_games() {
     let dir = tempfile::tempdir().unwrap();
@@ -342,6 +359,32 @@ fn a_rank_or_queue_title_pack_that_came_after_start_makes_its_feed() {
     assert_eq!(rank_of(&rank), 5);
     assert!(dump.as_ref().is_some_and(PregameDump::has_queue_reader));
     assert_eq!(queue_of(&mut dump), "open queue");
+
+    // a saver made for the bans and picks reader alone takes the feed of
+    // a queue title pack that came later, and keeps its bans feed
+    let bans = BansPicksFeed::with_loader(dir.to_path_buf(), true, blank_loader());
+    let mut bans_only = PregameDump::with_readers(false, Some(bans), None, dir, POLL);
+    assert!(
+        !bans_only
+            .as_ref()
+            .is_some_and(PregameDump::has_queue_reader)
+    );
+    publish(dir, "queue", "late queue");
+    live.mark_installed(QUEUE_TITLE_PACK_NAME);
+    reload_between_games(&live, dir, &mut bans_only, &mut rank);
+    assert!(
+        bans_only
+            .as_ref()
+            .is_some_and(PregameDump::has_queue_reader)
+    );
+    assert_eq!(queue_of(&mut bans_only), "late queue");
+    assert!(
+        bans_only
+            .as_ref()
+            .and_then(PregameDump::bans_feed)
+            .is_some(),
+        "the bans and picks feed stays"
+    );
 }
 
 /// A bans and picks reader that reads nothing, one per pack version.
@@ -357,6 +400,11 @@ impl Engine for Blank {
     fn bans(&self, _: &RgbImage, _: &[[u8; 3]]) -> Option<BanResults> {
         None
     }
+}
+
+/// A bans and picks loader that hands out a [`Blank`] reader.
+fn blank_loader() -> Loader {
+    Arc::new(|| -> Result<Arc<dyn Engine>, LoadFailure> { Ok(Arc::new(Blank)) })
 }
 
 #[tokio::test]
@@ -484,6 +532,45 @@ fn held_queue_title_frames_hold_the_reload_inside_the_game_window_only() {
 
     // past the window no game starting now takes them
     let feed = dump.queue_feed_mut().unwrap();
+    feed.age_frames(chrono::Duration::minutes(2));
+    assert!(!dump.holds_reader_frames());
+    assert!(is_between_games(false, true, Some(&dump), None, now));
+    assert!(is_between_games(false, false, Some(&dump), None, now));
+}
+
+#[test]
+fn held_bans_and_picks_frames_hold_the_reload_inside_the_game_window_only() {
+    use daemon::bans_picks::GAME_WINDOW_MINUTES;
+    use daemon::pregame_dump::{PregameOp, PregamePhase, PregameShot};
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let feed = BansPicksFeed::with_loader(dir.path().to_path_buf(), true, blank_loader());
+    let mut dump = PregameDump::with_readers(false, Some(feed), None, dir.path(), POLL)
+        .expect("a saver for the bans and picks reader");
+    // no queue title feed: only the bans and picks half can hold
+    assert!(!dump.has_queue_reader());
+    assert!(!dump.holds_reader_frames(), "no frame was fed");
+    assert!(is_between_games(false, true, Some(&dump), None, now));
+    let ban = PregameOp::Save(PregameShot {
+        folder: "20261207_1200_g1".to_string(),
+        name: PregamePhase::HeroBan.last_name(),
+        frame: Arc::new(image::DynamicImage::new_rgb8(64, 36)),
+    });
+    dump.bans_feed_mut().unwrap().observe(&[ban]);
+    assert!(dump.holds_reader_frames(), "the hero ban frame is held");
+    assert!(!dump.in_pregame(now), "no pre-game on screen");
+    // a game starting now would take them, Overwatch open or closed
+    assert!(!is_between_games(false, true, Some(&dump), None, now));
+    assert!(!is_between_games(false, false, Some(&dump), None, now));
+
+    // still inside the window a minute before it ends
+    let feed = dump.bans_feed_mut().unwrap();
+    feed.age_frames(chrono::Duration::minutes(GAME_WINDOW_MINUTES - 1));
+    assert!(dump.holds_reader_frames());
+    assert!(!is_between_games(false, false, Some(&dump), None, now));
+
+    // past the window no game starting now takes them
+    let feed = dump.bans_feed_mut().unwrap();
     feed.age_frames(chrono::Duration::minutes(2));
     assert!(!dump.holds_reader_frames());
     assert!(is_between_games(false, true, Some(&dump), None, now));

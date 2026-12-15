@@ -169,8 +169,23 @@ pub fn item_label(item: Item) -> &'static str {
     }
 }
 
-/// The tooltip line that says the pill has a menu (spec 1.6).
+/// The tooltip line that says the pill has a menu (spec 1.6), while that
+/// menu offers Start, or Restart and Stop.
 pub const MENU_HINT: &str = "Menu: start or stop the tracker";
+/// The same line after a verb failed, while the menu offers
+/// Troubleshooting and Retry (see [`items`]).
+pub const MENU_HINT_FAILED: &str = "Menu: open Troubleshooting or retry";
+
+/// The menu line for the tooltip: [`MENU_HINT_FAILED`] while the menu
+/// offers Troubleshooting and Retry, [`MENU_HINT`] otherwise.
+pub fn menu_hint(app: &TrackerApp) -> &'static str {
+    if app.pill.failure.is_some() {
+        MENU_HINT_FAILED
+    } else {
+        MENU_HINT
+    }
+}
+
 /// The confirm's body, the same for Stop and Restart (spec 1.4).
 pub const CONFIRM_BODY: &str = "The current game won't be recorded.";
 /// The confirm's default button.
@@ -596,6 +611,11 @@ fn settled_tab(app: &mut TrackerApp) -> Task<Message> {
 
 /// Esc, Enter, Space, Delete and the arrows for an open Games row. The
 /// status button is the only listener, so each key is forwarded once.
+/// Only keys no widget took get here (a taken Esc is [`Msg::FieldTook`]).
+/// In [`crate::games_table::update`], Esc closes the picker, cancels the
+/// delete strip or an edit, else closes the row; Enter and Space press
+/// the focused button, Enter else closes the row; Delete opens the delete
+/// confirm; Up and Down move the picker's highlight.
 fn forward_row_key(app: &mut TrackerApp, key: Key) -> Task<Message> {
     if !crate::games_panel::listens(app) {
         return Task::none();
@@ -967,22 +987,10 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
     .padding(Padding::from([9, 18]))
     .style(with_ring(theme::ghost_btn(), !confirm.on_action))
     .on_press(Message::Pill(Msg::Keep));
-    let go_ink = if confirm.verb == DaemonVerb::Stop {
-        theme::danger_ink(true)
-    } else {
-        theme::ON_ACCENT
-    };
-    let go = button(
-        text(action)
-            .size(SIZE_BODY)
-            .font(FONT_SEMIBOLD)
-            .color(go_ink),
-    )
-    .padding(Padding::from([9, 18]))
-    .style(go_style(
-        confirm.verb == DaemonVerb::Stop,
-        confirm.on_action,
-    ));
+    // No label colour: the label takes `go_style`'s text colour.
+    let go = button(text(action).size(SIZE_BODY).font(FONT_SEMIBOLD))
+        .padding(Padding::from([9, 18]))
+        .style(go_style(confirm.verb, confirm.on_action));
     let card = container(
         column![
             text(title)
@@ -1022,11 +1030,11 @@ pub(crate) fn confirm_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
 }
 
 /// Stop and Restart share this. Stop is the danger fill. Restart is the
-/// accent fill. Both rings are [`TEXT`], because an accent ring on the
-/// accent fill does not show.
-fn go_style(stop: bool, ring: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// accent fill. Both labels are [`theme::ON_ACCENT`], and both rings are
+/// [`TEXT`], because an accent ring on the accent fill does not show.
+fn go_style(verb: DaemonVerb, ring: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme_, status| {
-        if stop {
+        if verb == DaemonVerb::Stop {
             ringed(theme::danger_btn(true), ring, TEXT)(theme_, status)
         } else {
             ringed(crate::settings_page::primary_btn(true), ring, TEXT)(theme_, status)

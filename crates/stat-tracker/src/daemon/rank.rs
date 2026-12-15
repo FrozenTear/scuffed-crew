@@ -79,7 +79,9 @@ pub(crate) const RANK_SETTLE_MISSES: u8 = 2;
 /// settle the reads from before a dark or misread gap of 0.5 to 2 s inside
 /// one screen, and the store keeps the first rank of a game, so the reads
 /// after the gap would be refused. Both must hold: at a poll of 1.25 s or
-/// slower the count is the later one and nothing changes.
+/// slower the count is mostly the later one, so the screen settles on the
+/// same tick as before. The clock is read after the tick's read and frame
+/// saves, so a long tick can still settle one regular tick later.
 pub(crate) const RANK_SETTLE_GAP: Duration = Duration::from_millis(2_500);
 
 /// On how many ticks in all a settled update the store refused is tried:

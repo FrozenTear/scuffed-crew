@@ -582,7 +582,9 @@ pub(crate) fn active_game_from_persisted(
         restored_with_result: hint_recovered,
         restart_recovered_at: None,
         rejoin_carry: p.rejoin_carry,
-        // The source of a restored result is not saved: never un-latched.
+        // A restored result stays latched whatever its source. Its source
+        // comes back above; a skeleton written before the source was saved
+        // has none, and keeps its result (`keeps_unsourced_result`).
         outcome_locked: p.outcome.is_decided(),
         last_board_pressed_at: None,
         match_times: p.match_times,

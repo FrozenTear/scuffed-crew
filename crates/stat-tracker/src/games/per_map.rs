@@ -48,6 +48,12 @@ pub fn band(pct: i64) -> Band {
 /// Wins over decided games (draws included) as a whole percent, halves
 /// rounded up, in integers so a band edge never wobbles. `None` with no
 /// decided game.
+///
+/// The Maps tab rounds [`small_sample::rate`] in f32 instead, so on an
+/// exact half the two can differ by one point: 21-19 is 53% here and 52%
+/// on the Maps tab (42-38 too). None of those up to 2000 decided games
+/// crosses a band edge. Moving the Maps tab to this function, when it
+/// adopts these records, ends the difference.
 pub fn straight_pct(r: &Record) -> Option<i64> {
     let d = decided(r);
     (d > 0).then(|| ((200 * r.wins + d) / (2 * d)) as i64)

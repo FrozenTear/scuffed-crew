@@ -278,6 +278,14 @@ pub(crate) fn header_status_for(app: &TrackerApp) -> HeaderStatus {
     }
 }
 
+/// Site sync is set up in `config`: a URL and a token, neither blank.
+pub fn sync_on_for(config: &stat_tracker::config::Config) -> bool {
+    config
+        .sync
+        .as_ref()
+        .is_some_and(|s| !s.server_url.trim().is_empty() && !s.token.trim().is_empty())
+}
+
 /// The website answered 401 or 403 for the saved token. The top bar and
 /// the Website account card read this. It is the value [`TrackerApp::refresh_token_rejected`] last read, so a frame does
 /// not read `auth_pause.json`.

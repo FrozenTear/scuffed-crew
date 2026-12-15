@@ -452,6 +452,26 @@ fn too_few_breaks_only_before_the_count() {
     assert_eq!(too_few_stays_whole(&all, &fit, 1232.0), [true, true]);
 }
 
+/// Windows from 860 px to 1099 px give Win rate its 150 px column (no
+/// rail, not compact). Across that band "Too few games" and "(n of 10)"
+/// share one line; only under 860 px does the count move to a second.
+#[test]
+fn too_few_stays_on_one_line_from_860_to_1099() {
+    let (_dir, app) = app_720();
+    // 24 px gutters below 1440 px: the content is the window less 48.
+    for window in [860.0_f32, 960.0, 1099.0] {
+        let width = window - 48.0;
+        assert_eq!(crate::overview_page::window_for(width), window);
+        assert_eq!(cols(width).rate, 150.0, "at window {window}");
+        let (all, fit) = lay_out(crate::heroes_page::view(&app, width), width);
+        assert_eq!(
+            too_few_stays_whole(&all, &fit, width),
+            [true, true],
+            "at window {window}"
+        );
+    }
+}
+
 #[test]
 fn neither_too_few_part_breaks_even_squeezed() {
     // A cell narrower than either part: each still keeps one line (a

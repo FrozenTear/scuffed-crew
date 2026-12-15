@@ -883,12 +883,10 @@ fn tab_enter_enter_from_settings_or_the_picker_does_not_run_a_verb() {
     app.expanded = Some(NORMAL.into());
     app.editing = false;
     app.games_tab.picker = Some(picker);
+    // The status button is the one listener: it takes Enter itself when
+    // it owns the keys, else forwards it to the open row.
     for _ in 0..2 {
-        if owns_keys(&app) {
-            key(&mut app, Key::Enter);
-        } else {
-            let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
-        }
+        key(&mut app, Key::Enter);
     }
     assert_eq!(
         app.pill.in_flight, None,
@@ -1136,7 +1134,8 @@ fn a_failed_start_keeps_the_error_until_the_next_verb() {
     // including the menu hint, is hidden while that menu is open.
     let tip = crate::nav::pill_tip(&app, HeaderStatus::StartFailed, StatusForm::Long, None);
     assert!(tip.iter().any(|(line, _)| line == "tracker exited at once"));
-    assert!(tip.iter().any(|(line, _)| line == MENU_HINT));
+    assert!(tip.iter().any(|(line, _)| line == MENU_HINT_FAILED));
+    assert!(!tip.iter().any(|(line, _)| line == MENU_HINT));
     send(&mut app, Msg::Toggle);
     assert!(menu_layer(&app).is_some());
     assert_eq!(items(&app), [Item::Troubleshooting, Item::Retry]);
@@ -1464,18 +1463,22 @@ fn classic_settings_stop_asks_first_mid_game() {
 }
 
 #[test]
-fn the_restart_confirm_ring_is_text_not_accent() {
+fn the_confirm_fill_follows_the_verb_and_both_rings_are_text() {
     let theme = crate::theme::iced_theme();
     let active = iced::widget::button::Status::Active;
-    let restart = super::go_style(false, true);
+    let fill = |c| Some(iced::Background::Color(c));
+    let restart = super::go_style(DaemonVerb::Restart, true);
     let got = restart(&theme, active);
     assert_eq!(got.border.color, crate::theme::TEXT);
     assert_ne!(got.border.color, crate::theme::ACCENT);
     assert!((got.border.width - 2.0).abs() < f32::EPSILON);
-    let stop = super::go_style(true, true);
+    assert_eq!(got.background, fill(crate::theme::ACCENT));
+    assert_eq!(got.text_color, crate::theme::ON_ACCENT);
+    let stop = super::go_style(DaemonVerb::Stop, true);
     let got = stop(&theme, active);
     assert_eq!(got.border.color, crate::theme::TEXT);
     assert_eq!(got.text_color, crate::theme::ON_ACCENT);
+    assert_eq!(got.background, fill(crate::theme::DANGER));
 }
 
 #[path = "status_pill_key_tests.rs"]

@@ -24,8 +24,8 @@ use crate::settings_model::{
 use crate::settings_save::Commit;
 use crate::settings_update::{Msg, apply, chip_input_id};
 use crate::theme::{
-    self, ACCENT, BORDER, BORDER_STRONG, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY,
-    SIZE_LABEL, SIZE_META, SURFACE, TEXT, TEXT_2, TEXT_3,
+    self, ACCENT, BORDER, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL, SIZE_META,
+    SURFACE, TEXT, TEXT_2, TEXT_3,
 };
 
 /// Space above and below each divided row (spec about 12 px).
@@ -554,10 +554,7 @@ where
             handle_color: TEXT_2,
             background: Background::Color(SURFACE),
             border: Border {
-                color: match status {
-                    iced::widget::pick_list::Status::Active => BORDER_STRONG,
-                    _ => ACCENT,
-                },
+                color: theme::pick_list_edge(status),
                 width: 1.0,
                 radius: 8.0.into(),
             },

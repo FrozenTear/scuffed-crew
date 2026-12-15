@@ -159,7 +159,9 @@ fn reads_each_known_title() {
     let read = r.read(&frame(0, Screen::HeroBan, 230), Screen::HeroBan);
     assert_eq!(read.queue_title_recognizer, RECOGNIZER_ID);
 
-    // The same two glyphs, named the way the live pack spells them.
+    // The same two glyphs, named the way the live pack spells them. The
+    // 2560x1440 reads re-read the pixels the pack was trained on (hero select
+    // is the hero ban frame: same title row); the 1920x1080 resize is new.
     let named = Reader::new(pack_named(&[0, 1], &["ROLE QUEUE", "OPEN QUEUE"]));
     for (k, name) in [(0u8, "ROLE QUEUE"), (1u8, "OPEN QUEUE")] {
         for s in [Screen::MapVote, Screen::HeroSelect] {
@@ -182,17 +184,16 @@ fn unknown_title_is_none() {
     assert_eq!(f, Field::none());
 
     // "6V6 ROLE QUEUE": prefix blocks, then the ROLE QUEUE ink (`word(0)`
-    // and `second_word`) shifted right by the prefix width, past the crop.
-    // Value is None and confidence is 0.
+    // and `second_word`) shifted right by the prefix width, so the line ends
+    // at 520 px from the title origin, past the crop (482), where the known
+    // titles end at 440, inside it. Value is None and confidence is 0. A
+    // suffix title ("ROLE QUEUE 6V6") still reads as ROLE QUEUE: its first
+    // two words sit where the known title's do, and no test claims otherwise.
     let role = ink_right(word(0).into_iter().chain(second_word()));
     let open = ink_right(word(1).into_iter().chain(second_word()));
     let shift = wide_6v6_prefix_width();
     let wide = wide_6v6_role_rects();
     let wide_right = ink_right(wide.iter().copied());
-    assert!(
-        wide_right > role && wide_right > open,
-        "{wide_right} {role} {open}"
-    );
     for rect in word(0).into_iter().chain(second_word()) {
         let shifted = [rect[0] + shift, rect[1], rect[2], rect[3]];
         assert!(
@@ -200,15 +201,24 @@ fn unknown_title_is_none() {
             "ROLE QUEUE ink missing at {shifted:?}"
         );
     }
-    let (_, [cx, _, cw, _]) = plane(&frame(0, Screen::MapVote, 230), Screen::MapVote).unwrap();
-    let crop_right = cx + cw - TITLE_OX;
+    let (cx, _, cw, _) = title_crop(2560, 1440, Screen::MapVote).unwrap();
+    let crop_right = cx + cw as u32 - TITLE_OX;
     assert!(
         wide_right > crop_right,
         "wide {wide_right} does not pass the crop at {crop_right}"
     );
+    assert!(
+        role <= crop_right && open <= crop_right,
+        "the known titles {role} {open} fit the crop at {crop_right}"
+    );
 
+    // `frame(2)` above already fails first when the accept gates loosen; this
+    // None is the only check in the file that fails for a reader that
+    // tolerates the shift. Hero ban has hero select's title row, so its
+    // frame is the same pixels and is not read again.
+    assert_eq!(Screen::HeroBan.ref_y(), Screen::HeroSelect.ref_y());
     let named = Reader::new(pack_named(&[0, 1], &["ROLE QUEUE", "OPEN QUEUE"]));
-    for s in [Screen::MapVote, Screen::HeroSelect, Screen::HeroBan] {
+    for s in [Screen::MapVote, Screen::HeroSelect] {
         let native = wide_6v6_role_frame(s, 230);
         let small = imageops::resize(&native, 1920, 1080, FilterType::Lanczos3);
         for (label, img) in [("2560x1440", &native), ("1920x1080", &small)] {
@@ -219,6 +229,8 @@ fn unknown_title_is_none() {
                     .map(|c| format!("{} whole {:.3} strip {:.3}", c.class, c.score, c.strip))
                     .collect::<Vec<_>>()
             });
+            // the frame was read and refused, not turned away before the read
+            assert!(scores.is_some(), "{s:?} {label}: no title plane");
             assert_eq!(
                 f,
                 Field::none(),
@@ -226,8 +238,6 @@ fn unknown_title_is_none() {
                 f.value,
                 f.confidence
             );
-            assert_ne!(f.value.as_deref(), Some("ROLE QUEUE"), "{s:?} {label}");
-            assert_ne!(f.value.as_deref(), Some("OPEN QUEUE"), "{s:?} {label}");
         }
     }
 }

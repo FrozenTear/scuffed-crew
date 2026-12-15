@@ -247,10 +247,14 @@ mod tests {
         assert!(!portrait_ready(false, 0));
         // A 404 finishes as complete with no pixels.
         assert!(!portrait_ready(true, 0));
-        // TODO: no /assets/heroes/hudson.png. The marker stays a chip.
+        assert!(!portrait_ready(false, 128));
+    }
+
+    #[test]
+    fn hudson_chip_uses_its_role_fill() {
         let hudson = hero_chip("hudson", &BLUE);
         assert_eq!(hudson.label, "HU");
-        assert!(!portrait_ready(false, 128));
+        assert_eq!(hudson.fill, HeroRole::Damage.color_hex());
     }
 
     #[test]

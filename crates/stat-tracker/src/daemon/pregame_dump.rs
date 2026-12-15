@@ -96,6 +96,7 @@ mod folders;
 mod pending;
 mod post;
 mod queue;
+mod queue_held;
 mod rejects;
 mod resume;
 mod roster;
@@ -103,6 +104,8 @@ mod roster;
 mod tests_bans;
 #[cfg(test)]
 mod tests_queue;
+#[cfg(test)]
+mod tests_queue_held;
 mod tick_scores;
 mod trail;
 mod vote_end;
@@ -1440,6 +1443,10 @@ impl PregameDump {
         let (post, mut sink) = self.post_sink();
         post.release(now, super::postgame_dump::PostEnd::Shutdown, &mut sink);
         self.release_at_stop(now);
+        // The last frame of the phase on screen is held now. A confident
+        // title from those frames is kept for the process that resumes
+        // this game (a stop during pre-game, queue_held).
+        self.persist_held_queue_read().await;
         // The final sidecar note waits for room, within the same deadline.
         if let Some(note) = self.post_log.pending.take() {
             let job = WriterJob {

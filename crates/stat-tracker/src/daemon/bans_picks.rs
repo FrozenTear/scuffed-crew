@@ -390,6 +390,12 @@ impl BansPicksFeed {
         self.engine.clone()
     }
 
+    /// Hold the frames as if fed `by` earlier (tests of the game window).
+    #[cfg(test)]
+    pub(crate) fn age_frames(&mut self, by: Duration) {
+        self.fed_at = self.fed_at.map(|at| at - by);
+    }
+
     /// Take a newer pack's reader ([`super::pack_reload`]): held frames
     /// stay and are read with it.
     pub(crate) fn set_engine(&mut self, engine: Arc<dyn Engine>) {

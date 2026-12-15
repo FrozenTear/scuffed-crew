@@ -17,6 +17,7 @@ pub mod toolbar;
 
 #[cfg(feature = "desktop")]
 pub use desktop_map_canvas::DesktopMapCanvas as MapCanvas;
+pub(crate) use hero_catalog::hero_letter;
 pub use hero_picker::{HeroPicker, HeroWinRate};
 #[cfg(feature = "web")]
 pub use map_canvas::MapCanvas;

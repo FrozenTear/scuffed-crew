@@ -18,6 +18,10 @@ summary, then the highlights, and tucks the remaining text under Details.
 ## Unreleased
 
 - The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model stays the pinned v1 file, with no retrain (#947).
+- After a failed Start or Restart, the tooltip on the status at the top now ends with "Menu: open Troubleshooting or retry", which matches that menu. It used to say "Menu: start or stop the tracker" (#917).
+- When Stop, Restart or Start cannot stop a running tracker, the message now reads "Tracker is still running (PID n). It did not stop when asked." After a plain Stop it no longer says another copy was not started (#917).
+- After the hero ban or hero select screen leaves, the companion takes about 4.5 to 12 seconds to return to Tonight with Reader in Settings on either New reader choice (New reader with OCR backup is the default), and about 6 to 16 seconds with Classic OCR only (New reader off in the classic sidebar), at the default check rate (#1206).
+- The info line for a map vote whose end was not seen now reads `map vote end not seen: incomplete marker queued for the game folder` (was `map vote end not seen: game folder marked incomplete`): the marker is queued for the writer, not yet on disk. A new page, `crates/stat-tracker/docs/debug-logging.md`, gives the `RUST_LOG` recipe for tuning the pre-game checks (`stat_tracker::detect::match_start` needs its own directive) and the volume of the two per-tick debug lines (#1207).
 
 ## 0.7.0-alpha.5
 
@@ -45,7 +49,7 @@ Or extract the tarball and run `./install.sh`.
 
 ## 0.7.0-alpha.4
 
-0.7.0-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. The bans and picks reader now recognizes Hudson once the updated hero icon pack is installed, and older icon packs without hudson.png keep working, just without Hudson recognition. Games saved as Hudson now upload, because the site was updated on 2026-12-08.
+0.7.0-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. The bans and picks reader now recognizes Hudson once the updated bans and picks icon pack is installed, and older icon packs without hudson.png keep working, just without Hudson recognition. Games saved as Hudson now upload, because the site was updated on 2026-12-08.
 
 ### Highlights
 
@@ -70,7 +74,7 @@ Or extract the tarball and run `./install.sh`.
 
 ## 0.7.0-alpha.3
 
-0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It knows Hudson, the new Damage hero for Overwatch Season 6: with New reader off, a hero name read as HUDSON is saved as Hudson, while with New reader on, the default, your hero comes from hero icons and the hero icon packs have no Hudson icon yet.
+0.7.0-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-08. It knows Hudson, the new Damage hero for Overwatch Season 6: with New reader off, a hero name read as HUDSON is saved as Hudson, while with New reader on, the default, your hero comes from hero icons and the hero icon packs have no Hudson icon yet. The companion now opens Bans and picks by itself when the hero ban starts, unless Hold the stream page is on, and goes back to Tonight once the match starts.
 
 ### Highlights
 
@@ -86,8 +90,8 @@ Every change in this build:
 - Hudson, the new Damage hero for Overwatch Season 6, is on the tracker's hero list with his role, so Set hero and Edit in Games accept him. With New reader off, a hero name read as HUDSON is saved as Hudson. With New reader on, your hero comes from hero icons only and the hero icon packs have no Hudson icon yet, so a game on Hudson is normally saved with an unknown hero, or with the hero the tracker named earlier in that game. The bans and picks reader does not look for a Hudson icon yet, so a Hudson ban or pick normally shows as Not read. Hero icon packs without a Hudson icon still load, so Read bans and picks stays on with today's packs (#1191).
 - In What's new, the 0.7.0-alpha.2 summary no longer says the companion turns to the map vote by itself, its highlight says it does so only with New reader off, and the line on danger confirm buttons also cites #1021 (#1181).
 - With Save screens around each game on (Settings, Advanced, Troubleshooting, off by default), the tracker saves screens from around each game into one folder per game. If the tracker restarts during the map vote or the hero ban, it now keeps using that game's folder instead of starting a second one, as long as it is the same session and its last screen was no more than 5 minutes ago. The saved ban results screen is now a frame that shows all four bans when there is one, instead of an earlier frame with fewer bans (#1196, closes #1189).
-- The companion now opens Bans and picks by itself when the hero ban starts, and goes back to Tonight once the match starts. A game with no hero ban, such as Quick Play, or one where the tracker misses the hero ban screen, does not open Bans and picks by itself, and the page keys still switch pages. A new map vote takes Bans and picks back to Tonight, and map names that flicker during the vote no longer pull Map vote back up once you have moved on. After a game with a confirmed result, the next game's hero ban opens Bans and picks again (#1193, closes #1157, #1158 and #1149).
-- The companion has a Map vote page. During the map vote it shows one card per map: your win, loss and draw record and win rate there once you have 10 decided games on it, and up to three of your heroes on that map, each with a win rate once that hero has 5 decided games there. With New reader on, the default, the vote map names are not read yet, so the page shows only "Map names were not read for this vote." (#1208).
+- The companion now opens Bans and picks by itself when the hero ban starts, and goes back to Tonight once the match starts. A game with no hero ban, such as Quick Play, or one where the tracker misses the hero ban screen, does not open Bans and picks by itself, and the page keys still switch pages. A new map vote takes Bans and picks back to Tonight, or to Map vote when all three vote maps are read (New reader off only), and map names that flicker during the vote no longer pull Map vote back up once you have moved on. After a game with a confirmed result, the next game's hero ban opens Bans and picks again (#1193, closes #1157, #1158 and #1149).
+- The companion has a Map vote page. During the map vote it shows one card per map: your win, loss and draw record and win rate there once you have 10 decided games on it, and up to three of your heroes on that map, each with a win rate once that hero has 5 decided games there. With New reader on, the default, the vote map names are not read yet, so the page shows no cards, just "Map names were not read for this vote." (#1208).
 
 ### Install
 
@@ -104,7 +108,7 @@ Or extract the tarball and run `./install.sh`.
 ### Highlights
 
 - The companion shows a row of four dots and the page name, and next, previous and safe-page keys (Super+Shift+N, Super+Shift+B and Super+Shift+G by default) change the page. Hold the stream page in Settings keeps it on Tonight.
-- With New reader off in Settings, the companion turns to Map vote by itself once the three vote maps are read, and goes back to Tonight when the hero ban or hero select starts. With New reader on, the default, it does not turn to Map vote by itself yet.
+- With Reader set to Classic OCR only in Settings (New reader off in the classic sidebar), the companion turns to Map vote by itself once the three vote maps are read, and goes back to Tonight when the hero ban or hero select starts. With either New reader choice (New reader with OCR backup is the default), it does not turn to Map vote by itself yet.
 - A running tracker checks for newer reader packs about once an hour and loads a new rank, queue title, hero or bans and picks pack between games. If a new pack does not load, the tracker keeps the one it has.
 
 A 0.7.0-alpha.1 install is offered this build only when Get alpha updates is on in Settings.
@@ -112,7 +116,7 @@ A 0.7.0-alpha.1 install is offered this build only when Get alpha updates is on 
 Every change in this build:
 
 - While the tracker runs, it checks the website about once an hour for newer reader packs. A check does not start while a game is on. A new rank, queue title, hero or bans and picks pack is loaded between games, never in the middle of one, so you no longer need a restart to use it. If the new pack does not load, the tracker keeps using the pack it has and logs a warning (#1101, #1119).
-- Each square in the companion's Tonight strip now shows W, L or D, so a result no longer reads from its colour alone. After 13 games in a day the strip shows the newest 13 and a +N for the rest. A row of four dots and the page name now sits at the top of the companion. Settings can hold the companion on the stream page, and next, previous and safe-page keys (Super+Shift+N, Super+Shift+B and Super+Shift+G by default) change the page (#896, #897).
+- Each square in the companion's Tonight strip now shows W, L or D, so a result no longer reads from its colour alone. After 13 games in a day the strip shows the newest 13 and a +N for the rest. A row of four dots and the page name now sits at the top of the companion. The companion now sits in the bottom right corner of the screen, 24 px from the edges, clear of the map name on hero select and hero ban. Settings can hold the companion on the stream page, and next, previous and safe-page keys (Super+Shift+N, Super+Shift+B and Super+Shift+G by default) change the page. With Reader set to Classic OCR only (New reader off in the classic sidebar), the companion turns to Map vote by itself once the three vote maps are read, and goes back to Tonight when the hero ban or hero select starts (#893, #896, #897).
 - Text on danger confirm buttons is now dark enough to read, and the keyboard ring on the Stop and Restart confirm buttons is now light, so it shows. A purple button that cannot be pressed uses faded text. A closed dropdown uses the same grey edge as a text field. Games hides a one-mark form strip the same way Overview does, leaving out the game still being played. What leaves your PC says the tracker sends no rank when it can tell the game is not Competitive. A damaged game list in a problem report is scrubbed and no longer sits on the first line of the log (#1021, #1098).
 - Text on a purple button, a selected filter, or an "Update available" badge is now dark enough to read. A text field shows a purple edge while it is focused and a stronger grey edge when it is not; a field you cannot type in keeps the quiet edge. Selecting text in a field no longer paints it on a solid purple block. A one-game session no longer draws a single form mark, and a session that starts and ends on the same minute no longer says that minute twice or "0 min". On Maps, the Games, Win rate and Recent control wraps under the heading when the heading is too long for the row (#1021).
 - If the saved game list cannot be read, every page says so, Tracker health says "Can't read games", and the status at the top is no longer "Tracker ready". Restart the tracker; if this stays, use Report a problem. That report includes the read error. A first run with no list yet is unchanged (#983).

@@ -24,6 +24,10 @@ use stat_tracker::game_running::GameProcessGate;
 use crate::aggregate::{Record, aggregate};
 use crate::cli::{Cli, FixtureKind};
 use crate::model::{Game, Outcome, Role, SeasonSel, display_hero_name};
+use crate::overlay_marks::{
+    indicator_labels, page_indicator_dots, safe_page_footer_label, tonight_strip_cells,
+    tonight_strip_labels,
+};
 use crate::overlay_pages::{self, Page, PageState};
 use crate::overview::tonight_games;
 use crate::seasons;
@@ -242,11 +246,12 @@ impl ProcessCheck {
     }
 }
 
-/// One-shot process scan. Empty names mean not running.
+/// One-shot process scan, for tests only. Empty names mean not running.
 ///
 /// A poll must keep a [`ProcessCheck`] and call it again. This builds a
 /// fresh debug gate, so it logs the change every time it is called.
-pub fn process_is_running(names: &[String]) -> bool {
+#[cfg(test)]
+fn process_is_running(names: &[String]) -> bool {
     if names.is_empty() {
         return false;
     }
@@ -803,8 +808,6 @@ pub fn outcome_letter(outcome: Outcome) -> &'static str {
     }
 }
 
-use crate::overlay_marks::{page_indicator_labels, tonight_strip_cells, tonight_strip_labels};
-
 fn tonight_strip(outcomes: &[Outcome]) -> Element<'static, OverlayViewMessage> {
     let labels = tonight_strip_labels(outcomes);
     let mut row = row![label("Tonight")].spacing(6).align_y(Alignment::Center);
@@ -846,50 +849,41 @@ fn tonight_strip(outcomes: &[Outcome]) -> Element<'static, OverlayViewMessage> {
 /// is spelled out, so colour is never the only cue. Tip shows only its
 /// name. The hold adds its tag beside the name.
 fn page_indicator(pages: &PageState) -> Element<'static, OverlayViewMessage> {
-    let ind = overlay_pages::indicator(pages);
-    let labels = page_indicator_labels(pages);
+    let labels = indicator_labels(pages);
     let mut row = row![].spacing(6).align_y(Alignment::Center);
-    let mut label_i = 0;
-    if let Some(lit) = ind.dot {
-        for i in 0..Page::IN_MATCH.len() {
-            let dot = page_dot(i == lit);
-            row = if i == 0 {
-                let pip = text(labels[label_i])
-                    .size(SIZE_LABEL)
-                    .font(FONT_BOLD)
-                    .color(if lit == 0 { TEXT } else { TEXT_3 });
-                label_i += 1;
+    for (i, lit) in page_indicator_dots(pages).into_iter().enumerate() {
+        let dot = page_dot(lit);
+        row = match labels.pip {
+            Some(pip) if i == 0 => {
+                let pip = text(pip).size(SIZE_LABEL).font(FONT_BOLD).color(if lit {
+                    TEXT
+                } else {
+                    TEXT_3
+                });
                 row.push(row![pip, dot].spacing(3).align_y(Alignment::Center))
-            } else {
-                row.push(dot)
-            };
-        }
+            }
+            _ => row.push(dot),
+        };
     }
     row = row.push(
-        text(labels[label_i])
+        text(labels.name)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
             .color(TEXT),
     );
-    label_i += 1;
-    if ind.held {
+    if let Some(tag) = labels.tag {
         row = row.push(
-            container(
-                text(labels[label_i])
-                    .size(SIZE_LABEL)
-                    .font(FONT_SEMIBOLD)
-                    .color(TEXT),
-            )
-            .padding(Padding::from([2, 8]))
-            .style(|_t| container::Style {
-                background: Some(Background::Color(theme::ACCENT_SOFT)),
-                border: Border {
-                    color: theme::ACCENT,
-                    width: 1.0,
-                    radius: theme::RADIUS_CHIP.into(),
-                },
-                ..container::Style::default()
-            }),
+            container(text(tag).size(SIZE_LABEL).font(FONT_SEMIBOLD).color(TEXT))
+                .padding(Padding::from([2, 8]))
+                .style(|_t| container::Style {
+                    background: Some(Background::Color(theme::ACCENT_SOFT)),
+                    border: Border {
+                        color: theme::ACCENT,
+                        width: 1.0,
+                        radius: theme::RADIUS_CHIP.into(),
+                    },
+                    ..container::Style::default()
+                }),
         );
     }
     container(row).height(18).center_y(18).into()
@@ -910,11 +904,18 @@ fn page_dot(lit: bool) -> Element<'static, OverlayViewMessage> {
         .into()
 }
 
+/// Whether the Top heroes block is left out: only for an empty hero list
+/// read from an unreadable games list, where "No heroes yet" would be
+/// wrong. The warning card above already says the list cannot be read.
+fn heroes_hidden(heroes: &[OverlayHero], list_unreadable: bool) -> bool {
+    heroes.is_empty() && list_unreadable
+}
+
 fn heroes_block(
     heroes: &[OverlayHero],
     list_unreadable: bool,
 ) -> Element<'static, OverlayViewMessage> {
-    if heroes.is_empty() && list_unreadable {
+    if heroes_hidden(heroes, list_unreadable) {
         return column![].into();
     }
     let mut col = column![label("Top heroes tonight")].spacing(8).width(Fill);
@@ -969,7 +970,7 @@ fn footer_row(model: &OverlayModel) -> Element<'_, OverlayViewMessage> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let safe = crate::overlay_marks::safe_page_footer_label(&model.pages, &model.safe_bind);
+    let safe = safe_page_footer_label(&model.pages, &model.safe_bind);
     let mut col = column![chips].spacing(6).width(Fill);
     for hint in [model.hotkey_hint.clone(), safe].into_iter().flatten() {
         col = col.push(

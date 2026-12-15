@@ -111,7 +111,8 @@ impl PregameResume {
     }
 
     /// The open game at `now` (`None`: no game open, the file is deleted,
-    /// unless the last run's game is still to be decided). Written when its key changed, `force` is set, or its last event is
+    /// unless the last run's game is still to be decided). Written when its
+    /// key changed, `force` is set, or its last event is
     /// [`OPEN_GAME_REFRESH`] past the one written. A failed write is logged
     /// at debug and tried again on the next call.
     pub(super) fn note(&mut self, open: Option<OpenGame>, now: Instant, force: bool) {
