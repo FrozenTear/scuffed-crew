@@ -32,6 +32,8 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_3,
 };
 
+/// Next to About. The texts are the installed copy of the tarball's license tree.
+const LICENSES_HINT: &str = "Open-source licenses, including SurrealDB's Business Source License 1.1, are in share/licenses/scuffed-stat-tracker.";
 /// Help under "Show Companion during games" (spec).
 const COMPANION_HELP: &str = "A small click-through card with your live stats.";
 /// What the switch gates ([`crate::companion_gate`]).
@@ -659,6 +661,7 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     );
     let actions = column![
         hint(REPORT_HINT),
+        hint(LICENSES_HINT),
         Row::new()
             .spacing(8)
             .align_y(Alignment::Center)

@@ -65,6 +65,7 @@ require_path() {
 
 GUI_BIN="$(require_path "GUI binary" bin stat-tracker-gui)"
 LIB_DIR="$(require_path "library directory" libdir scuffed-stat-tracker)"
+LICENSE_DIR="$(require_path "license texts" licenses scuffed-stat-tracker)"
 DATA_DIR="$(require_path "data directory" data scuffed-stat-tracker)"
 CONFIG_DIR="$(require_path "config directory" config scuffed-stat-tracker)"
 MANIFEST="$(require_path "install manifest" manifest install-manifest.txt)"
@@ -244,6 +245,19 @@ else
     while read -r cat when path; do
         case "$cat" in
             libdir|data|config) continue ;;
+            licenses)
+                # The spec is the directory. List the files inside it so
+                # the sweep does not skip the directory and leave the tree.
+                if [[ -d "$path" && ! -L "$path" ]]; then
+                    while IFS= read -r -d '' lic_file; do
+                        resolved=""
+                        if resolved="$(confine_file "$lic_file")"; then
+                            REMOVE_FILES+=("$resolved")
+                        fi
+                    done < <(find -P "$path" \( -type f -o -type l \) -print0)
+                fi
+                continue
+                ;;
         esac
         [[ "$when" == "always" ]] || continue
         resolved=""
@@ -420,6 +434,16 @@ remove_updater_leftovers
 
 if [[ -d "$LIB_DIR" && ! -L "$LIB_DIR" ]] && parents_are_real "$LIB_DIR"; then
     find -P "$LIB_DIR" -depth -type d -exec rmdir {} \; 2>/dev/null || true
+fi
+# License texts are files on the manifest (or, with no manifest, the files
+# listed above). rmdir only empty directories, so a file we did not list stays.
+if [[ -d "$LICENSE_DIR" && ! -L "$LICENSE_DIR" ]] && parents_are_real "$LICENSE_DIR"; then
+    find -P "$LICENSE_DIR" -depth -type d -exec rmdir {} \; 2>/dev/null || true
+fi
+license_parent="$(dirname "$LICENSE_DIR")"
+if [[ -d "$license_parent" && ! -L "$license_parent" \
+    && "$(basename "$license_parent")" == "licenses" ]]; then
+    rmdir -- "$license_parent" 2>/dev/null || true
 fi
 
 if [[ -x "$SYSTEMCTL_BIN" ]] || command -v "$SYSTEMCTL_BIN" >/dev/null 2>&1; then

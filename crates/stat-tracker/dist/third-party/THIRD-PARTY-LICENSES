@@ -88,6 +88,20 @@ Fonts
     Training font for koverwatch.traineddata. License: unconfirmed.
     The font file is not in the tarball. The alpha keeps the model.
 
+Template images compiled into the daemon
+  These PNGs are include_bytes in the daemon. install.sh does not copy
+  them, so the tarball does not contain the files. They are glyph
+  canvases, not font files.
+  assets/blank-letters/letters_1440.png and letters_1080.png
+    Rendered by scripts/gen_blank_letters.py from 18 openly licensed sans
+    fonts: Noto Sans and Liberation Sans (SIL Open Font License 1.1) and
+    DejaVu Sans (Bitstream Vera license). The font files are not in the
+    tarball.
+  assets/shadow-digits/digits_1440.png and digits_1080.png
+    Digit templates for the shadow reader (src/shadow/digits.rs), a port
+    of the Scuffed Vision prototype matcher. The repository does not name
+    the font those canvases were rendered from. No font file ships for them.
+
 Other
   sctk-adwaita 0.10.1 is MIT. Its src/lib.rs says the rounded header bar
   path is inspired by snui and "should be licensed under MPL-2.0". The

@@ -68,11 +68,43 @@ verify_install() {
         echo "pkg-config tesseract is ${mod}, want ${TAG}" >&2
         exit 1
     }
+    local installed="${PREFIX}/share/tesseract/tesseract-${TAG}-LICENSE"
+    [[ -s "${installed}" ]] || {
+        echo "installed Tesseract license text is missing: ${installed}" >&2
+        exit 1
+    }
+    cmp -s "${installed}" "${script_dir}/third-party/native/tesseract-${TAG}-LICENSE" || {
+        echo "installed Tesseract license does not match the vendored copy" >&2
+        exit 1
+    }
     echo "Tesseract ${mod} at ${PREFIX} (SONAME ${soname}, leptonica ${lept_ver}, OpenMP off)"
+}
+
+# Cache hits return before the unpack. Compare the upstream LICENSE anyway.
+fetch_upstream_license() {
+    local work tarball src
+    work="$(mktemp -d)"
+    tarball="${work}/tesseract.tar.gz"
+    curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 -o "${tarball}" "${URL}"
+    echo "${SHA256}  ${tarball}" | sha256sum -c -
+    tar -xzf "${tarball}" -C "${work}"
+    src="$(find "${work}" -mindepth 1 -maxdepth 1 -type d -name 'tesseract-*' | head -n 1)"
+    [[ -n "${src}" && -f "${src}/LICENSE" ]] || {
+        echo "tarball has no LICENSE" >&2
+        rm -rf "${work}"
+        exit 1
+    }
+    cmp -s "${src}/LICENSE" "${script_dir}/third-party/native/tesseract-${TAG}-LICENSE" || {
+        echo "upstream Tesseract LICENSE does not match the vendored copy" >&2
+        rm -rf "${work}"
+        exit 1
+    }
+    rm -rf "${work}"
 }
 
 if [[ -f "${PREFIX}/lib/pkgconfig/tesseract.pc" && -e "${PREFIX}/lib/libtesseract.so.5" ]]; then
     echo "Tesseract ${TAG} already installed at ${PREFIX}"
+    fetch_upstream_license
     verify_install
     exit 0
 fi
@@ -142,4 +174,6 @@ fi
 
 cmake --build "${build}" --parallel "${JOBS}"
 cmake --install "${build}"
+install -d "${PREFIX}/share/tesseract"
+install -m644 "${src}/LICENSE" "${PREFIX}/share/tesseract/tesseract-${TAG}-LICENSE"
 verify_install

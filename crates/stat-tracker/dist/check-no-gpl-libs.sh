@@ -39,9 +39,15 @@ notice_for() {
     esac
 }
 
-shopt -s nullglob
+# A missing readelf used to skip the NEEDED checks and still exit 0.
+if ! command -v readelf >/dev/null 2>&1; then
+    fail "readelf is required to read NEEDED entries"
+fi
+
+# dotglob: a hidden name such as .libjbig.so.0 is still a bundled library.
+shopt -s nullglob dotglob
 files=("${dir}"/*)
-shopt -u nullglob
+shopt -u nullglob dotglob
 [[ ${#files[@]} -gt 0 ]] || fail "no libraries in ${dir}"
 
 allowed_ocr='^(libtesseract\.so\.5(\..*)?|liblept\.so\.5(\..*)?|libpng16\.so\.16(\..*)?)$'
@@ -60,7 +66,9 @@ saw_xdo=0
 
 for path in "${files[@]}"; do
     base="$(basename "${path}")"
-    case "${base}" in
+    # One leading dot still names the soname: `.libjbig.so.0` is libjbig.
+    denied="${base#.}"
+    case "${denied}" in
         libjbig*|libgomp*|libtiff*|libjpeg*|libwebp*|libgif*|libopenjp*|libdeflate*|liblzma*|libzstd*)
             fail "refusing to ship ${base}"
             ;;
@@ -76,20 +84,25 @@ for path in "${files[@]}"; do
         libpng16.so.16*) saw_png=1 ;;
         libxdo.so.3*) saw_xdo=1 ;;
     esac
-    if [[ -f "${path}" ]] && readelf -d "${path}" >/dev/null 2>&1; then
-        needed="$(readelf -d "${path}" | awk -F'[][]' '/NEEDED/ {print $2}')"
-        if printf '%s\n' "${needed}" | grep -E 'libjbig|libgomp|libtiff|libjpeg|libwebp|libgif|libopenjp'; then
-            fail "${base} NEEDED a library we do not ship"
-        fi
-        if [[ "${base}" == liblept.so.5* ]]; then
-            while IFS= read -r name; do
-                [[ -n "${name}" ]] || continue
-                case "${name}" in
-                    libpng16.so.16|libz.so.1|libm.so.6|libc.so.6) ;;
-                    *) fail "liblept NEEDED ${name}" ;;
-                esac
-            done <<< "${needed}"
-        fi
+    if [[ ! -f "${path}" ]]; then
+        fail "${base} is not a regular file"
+    fi
+    # A non-ELF file used to skip the NEEDED check and still pass.
+    if ! readelf -d "${path}" >/dev/null 2>&1; then
+        fail "${base} is not an ELF file"
+    fi
+    needed="$(readelf -d "${path}" | awk -F'[][]' '/NEEDED/ {print $2}')"
+    if printf '%s\n' "${needed}" | grep -q -E 'libjbig|libgomp|libtiff|libjpeg|libwebp|libgif|libopenjp'; then
+        fail "${base} NEEDED a library we do not ship"
+    fi
+    if [[ "${base}" == liblept.so.5* ]]; then
+        while IFS= read -r name; do
+            [[ -n "${name}" ]] || continue
+            case "${name}" in
+                libpng16.so.16|libz.so.1|libm.so.6|libc.so.6) ;;
+                *) fail "liblept NEEDED ${name}" ;;
+            esac
+        done <<< "${needed}"
     fi
 done
 
@@ -100,6 +113,13 @@ case "${require}" in
         ;;
     gui)
         [[ "${saw_xdo}" -eq 1 ]] || fail "gui bundle is missing libxdo"
+        ;;
+    "")
+        # No flag used to accept the merged allowlist, so a GUI-only
+        # directory exited 0. That directory is not an OCR check.
+        if [[ "${saw_tess}" -eq 0 && "${saw_lept}" -eq 0 && "${saw_png}" -eq 0 ]]; then
+            fail "no --require was given and ${dir} has no OCR libraries; pass --require gui to check a GUI bundle"
+        fi
         ;;
 esac
 

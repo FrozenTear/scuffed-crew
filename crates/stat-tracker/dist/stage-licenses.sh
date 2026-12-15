@@ -51,15 +51,55 @@ else
     bash "${script_dir}/generate-rust-notices.sh" "${rust_out}"
 fi
 
-python3 - "${repo}/Cargo.lock" "${out}/MPL-2.0-SOURCES.md" <<'PY'
-import pathlib, sys
+python3 - "${repo}/Cargo.lock" "${out}/MPL-2.0-SOURCES.md" "${rust_out}" "${out}/extra" <<'PY'
+import pathlib, re, sys
 lock = pathlib.Path(sys.argv[1]).read_text()
 out = pathlib.Path(sys.argv[2])
-want = {
-    ("cssparser", "0.38.0"),
-    ("dtoa-short", "0.3.5"),
-    ("option-ext", "0.2.0"),
-}
+notices = pathlib.Path(sys.argv[3]).read_text()
+extra = pathlib.Path(sys.argv[4])
+
+# The crate list comes from the cargo-about notices, not a hardcoded set.
+# A new MPL-2.0 crate shows up there and must have a vendored text.
+want = []
+in_mpl = False
+seen_crate = False
+for line in notices.splitlines():
+    if line.startswith("## "):
+        in_mpl = "Mozilla Public License" in line or "MPL-2.0" in line
+        seen_crate = False
+        continue
+    if not in_mpl:
+        continue
+    if line.startswith("- "):
+        seen_crate = True
+        parts = line[2:].split()
+        if len(parts) < 2:
+            sys.exit(f"MPL notice line has no crate version: {line}")
+        want.append((parts[0], parts[1]))
+        continue
+    # The license text follows the crate list. A "- " line inside that
+    # text is not another crate.
+    if seen_crate and line.strip():
+        in_mpl = False
+if not want:
+    sys.exit("rust notices list no MPL-2.0 crates")
+want_set = set(want)
+if len(want_set) != len(want):
+    sys.exit(f"rust notices repeat an MPL crate: {want}")
+
+name_re = re.compile(r"MPL-2.0-(.+)-(\d+\.\d+\.\d+)\.txt")
+shipped = {}
+for path in extra.glob("MPL-2.0-*.txt"):
+    match = name_re.fullmatch(path.name)
+    if not match:
+        sys.exit(f"cannot parse MPL notice name {path.name}")
+    shipped[(match.group(1), match.group(2))] = path
+if set(shipped) != want_set:
+    sys.exit(
+        "MPL notice files do not match the rust notices: "
+        f"files {sorted(set(shipped))} notices {sorted(want_set)}"
+    )
+
 found = {}
 for block in lock.split("[[package]]"):
     name = ver = ck = None
@@ -70,13 +110,13 @@ for block in lock.split("[[package]]"):
             ver = line.split("=", 1)[1].strip().strip('"')
         elif line.startswith("checksum = "):
             ck = line.split("=", 1)[1].strip().strip('"')
-    if (name, ver) in want and ck:
+    if (name, ver) in want_set and ck:
         found[(name, ver)] = ck
-missing = sorted(want - set(found))
+missing = sorted(want_set - set(found))
 if missing:
     sys.exit(f"Cargo.lock is missing MPL crates: {missing}")
 lines = [
-    "MPL-2.0 source for the three crates compiled into the stat tracker.",
+    "MPL-2.0 source for the crates compiled into the stat tracker.",
     "Unmodified. Each file below is the crate's own license text.",
     "",
 ]
@@ -104,6 +144,8 @@ required=(
     extra/MPL-2.0-dtoa-short-0.3.5.txt
     extra/MPL-2.0-option-ext-0.2.0.txt
     extra/aws-lc-LICENSE
+    extra/aws-lc-sys-LICENSE
+    extra/webpki-roots-CCADB.txt
     extra/object_store-NOTICE.txt
     extra/rav1e-PATENTS
     extra/CDLA-Permissive-2.0.txt
@@ -113,7 +155,10 @@ required=(
     native/leptonica-1.82.0-license.txt
     native/leptonica-BUILD.txt
     native/libpng-1.6.37-LICENSE
+    native/libpng-NOTICE.txt
     native/xdotool-3.20160805.1-COPYRIGHT
+    native/libxdo-NOTICE.txt
+    native/xdotool-ubuntu-copyright
     native/libbsd-0.11.5-copyright
     native/libmd-1.0.4-copyright
     native/MANIFEST.tsv
@@ -147,4 +192,59 @@ if grep -q 'libjbig.so' "${out}/native/MANIFEST.tsv"; then
     echo "native manifest still lists libjbig" >&2
     exit 1
 fi
+
+# Distro sonames: the notice filename's version must appear in the dpkg
+# version MANIFEST.tsv recorded. Tesseract and Leptonica are compiled here
+# and recorded as built-from-source, so they have no dpkg version to compare.
+# The placeholder manifest written when SST_NATIVE_MANIFEST is unset skips
+# this check.
+python3 - "${out}/native" "${out}/native/MANIFEST.tsv" <<'PY'
+import pathlib, re, sys
+native = pathlib.Path(sys.argv[1])
+manifest = pathlib.Path(sys.argv[2]).read_text()
+if "# no bundle manifest was passed" in manifest:
+    raise SystemExit(0)
+prefixes = (
+    ("libpng16.so.", "libpng-"),
+    ("libxdo.so.", "xdotool-"),
+    ("libbsd.so.", "libbsd-"),
+    ("libmd.so.", "libmd-"),
+)
+ver_re = re.compile(r"(\d+(?:\.\d+)+)")
+pins = {}
+for soname_prefix, file_prefix in prefixes:
+    hits = [
+        path.name
+        for path in native.iterdir()
+        if path.is_file() and path.name.startswith(file_prefix)
+    ]
+    versions = []
+    for name in hits:
+        match = ver_re.search(name[len(file_prefix):])
+        if match:
+            versions.append(match.group(1))
+    versions = sorted(set(versions))
+    if len(versions) != 1:
+        sys.exit(f"{file_prefix} notice filenames have versions {versions}")
+    pins[soname_prefix] = versions[0]
+rows = []
+for line in manifest.splitlines():
+    if not line or line.startswith("soname\t") or line.startswith("#"):
+        continue
+    parts = line.split("\t")
+    if len(parts) < 6:
+        sys.exit(f"manifest row is short: {line}")
+    rows.append(parts)
+for soname_prefix, version in pins.items():
+    matched = [row for row in rows if row[0].startswith(soname_prefix)]
+    if not matched:
+        sys.exit(f"manifest has no {soname_prefix}* row to compare with {version}")
+    for row in matched:
+        recorded = row[3] + " " + row[5]
+        if version not in recorded:
+            sys.exit(
+                f"{row[0]} notice is {version} but manifest has "
+                f"version {row[3]!r} source_version {row[5]!r}"
+            )
+PY
 echo "staged ${out}"

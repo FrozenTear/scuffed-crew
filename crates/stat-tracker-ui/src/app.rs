@@ -1307,7 +1307,7 @@ impl TrackerApp {
                 self.dialog_show_older = false;
                 self.notes_dialog = Some(NotesDialog {
                     subtitle:
-                        "Release notes bundled with this app. Install steps stay on the GitHub page."
+                        "Release notes bundled with this app. Install steps stay on the GitHub page. Open-source licenses, including SurrealDB's Business Source License 1.1, are in share/licenses/scuffed-stat-tracker."
                             .into(),
                     sections: notes::render(notes::all_notes(notes::BUNDLED_CHANGELOG)),
                     remember,

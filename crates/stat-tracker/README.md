@@ -571,16 +571,19 @@ screen.
 
 ### OCR CPU use (`OMP_THREAD_LIMIT`)
 
-The daemon runs Tesseract with `OMP_THREAD_LIMIT=1`. Tesseract is built
-with OpenMP, and with no limit each OCR call also spins up its own thread
-team on top of the `ocr_threads` workers. The fields are still read in
-parallel by the `ocr_threads` workers.
+The daemon sets `OMP_THREAD_LIMIT=1` before Tesseract runs. The release
+build of Tesseract 5.5.3 has OpenMP off, so the bundled library does not
+load libgomp. The limit still applies when a build does link an OpenMP
+runtime: with no limit, each OCR call spins up its own thread team on
+top of the `ocr_threads` workers. The fields are still read in parallel
+by the `ocr_threads` workers.
 
-Measured with Tesseract 5 on the development machine: the reads are
-identical on 10,784 + 816 samples, text and confidence, for about a third
-of the CPU time. Release builds bundle Tesseract 5.5.3 (also built with
-OpenMP). The game-font model is still trained with Tesseract 4.1.1 tools.
-That bundled 5.5.3 library has not been measured on the game-font model yet.
+Measured with Tesseract 5 built with OpenMP, on the development machine:
+the reads are identical on 10,784 + 816 samples, text and confidence, for
+about a third of the CPU time. Release builds bundle Tesseract 5.5.3
+with OpenMP off. The game-font model is still trained with Tesseract
+4.1.1 tools. That bundled 5.5.3 library has not been measured on the
+game-font model yet.
 
 - The systemd unit sets it (`Environment=OMP_THREAD_LIMIT=1`). An update
   rewrites the unit and restarts a running tracker. The app's Start button
@@ -866,6 +869,16 @@ for **Only capture while Overwatch is in front** in Settings (or set
 focused window cannot be read, reads go on` means the gate is unreadable on
 this desktop: capture works as without the gate. On KDE Plasma Wayland that
 line names why the KWin script did not load or report.
+
+## Licenses
+
+Our own code is MIT OR Apache-2.0. SurrealDB, which the tracker links, is
+Business Source License 1.1 (BUSL-1.1). The Linux tarball ships the texts
+at `share/licenses/scuffed-stat-tracker/`, including
+`extra/LICENSE-SurrealDB-BUSL-1.1`. An install copies that directory to
+`~/.local/share/licenses/scuffed-stat-tracker/` (or the same path under
+whatever prefix you passed). The desktop app's About and Settings name
+that directory.
 
 ## Dev tools
 
