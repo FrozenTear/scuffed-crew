@@ -73,6 +73,9 @@ pub(crate) struct LivePacks {
     /// The portrait matcher taken after start; `None` until one is.
     portraits: RwLock<Option<Arc<PortraitMatcher>>>,
     stage: Mutex<Stage>,
+    /// The reload thread failed to start and its WARN was logged. Logged
+    /// once until a thread starts.
+    spawn_warned: AtomicBool,
 }
 
 enum Stage {
@@ -145,6 +148,7 @@ impl LivePacks {
             rank_reader: AtomicBool::new(false),
             portraits: RwLock::new(None),
             stage: Mutex::new(Stage::Idle),
+            spawn_warned: AtomicBool::new(false),
         }
     }
 
@@ -320,9 +324,14 @@ fn start_load(
             queue_title: queue.then(|| (loaders.queue_title)(&dir)),
         });
     match started {
-        Ok(load) => Some(load),
+        Ok(load) => {
+            live.spawn_warned.store(false, Ordering::Relaxed);
+            Some(load)
+        }
         Err(e) => {
-            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "reader packs: the reload thread did not start; the tracker tries again");
+            if !live.spawn_warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(target: "scuffed_stat_tracker", error = %e, "reader packs: the reload thread did not start; the tracker tries again");
+            }
             live.changed.fetch_or(groups, Ordering::SeqCst);
             None
         }
@@ -375,8 +384,11 @@ fn apply(
     }
     match loaded.queue_title {
         Some(Ok(read)) => {
-            set_queue_read(env, read, pregame_dump);
-            tracing::info!(target: "scuffed_stat_tracker", "queue title: newer pack taken between games");
+            if set_queue_read(env, read, pregame_dump) {
+                tracing::info!(target: "scuffed_stat_tracker", "queue title: newer pack taken between games");
+            } else {
+                tracing::warn!(target: "scuffed_stat_tracker", "queue title: the newer pack loaded, but no saver could be made for it; the read is not taken");
+            }
         }
         Some(Err(e)) => {
             tracing::warn!(target: "scuffed_stat_tracker", error = %e, "queue title: the new pack did not load; {KEPT}");
@@ -386,8 +398,9 @@ fn apply(
 }
 
 /// The queue title feed takes `read`; with no feed (its pack came after
-/// start) one is made, and with no saver a saver for it alone.
-fn set_queue_read(env: &Env<'_>, read: ReadFn, pregame_dump: &mut Option<PregameDump>) {
+/// start) one is made, and with no saver a saver for it alone. False when
+/// that saver could not be made, so the read was dropped.
+fn set_queue_read(env: &Env<'_>, read: ReadFn, pregame_dump: &mut Option<PregameDump>) -> bool {
     match pregame_dump {
         Some(dump) => match dump.queue_feed_mut() {
             Some(feed) => feed.set_read(read),
@@ -401,8 +414,10 @@ fn set_queue_read(env: &Env<'_>, read: ReadFn, pregame_dump: &mut Option<Pregame
                 env.data_dir,
                 env.poll,
             );
+            return pregame_dump.is_some();
         }
     }
+    true
 }
 
 #[cfg(test)]

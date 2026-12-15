@@ -3,11 +3,15 @@
 //! The feed comes in through [`PregameDump::with_readers`].
 //!
 //! A stop during pre-game keeps a confident read of the frames this process
-//! held ([`super::queue_held`]). When this process held no frames, that read
-//! is the title, for the same session only. Anything else is the warning.
+//! held ([`super::queue_held`]). When this process has no confident title of
+//! its own for the game (no frames held, frames that read weak, or frames
+//! that are not this game), that read is the title, for the same session
+//! only. Anything else is the warning.
 
 use super::*;
-use crate::daemon::queue_title::{HintOutcome, PendingHint, QueueTitleFeed, ReadGame, apply_read};
+use crate::daemon::queue_title::{
+    HintOutcome, PendingHint, QueueTitleFeed, ReadGame, apply_read, confident,
+};
 use chrono::{DateTime, Utc};
 use stat_tracker::model::QueueTitle;
 use stat_tracker::shadow::queue_title::Field;
@@ -221,6 +225,17 @@ impl PregameDump {
             feed.drop_frames();
             read
         };
+        // A read kept before a restart is used whenever this process has no
+        // confident title of its own for the game: no frames held, frames
+        // that read weak, or frames that are not this game. A
+        // confident read of this process wins.
+        let mut read = read;
+        if confident(&read).is_none()
+            && let Some(kept) = super::queue_held::recover(&root, session_id, started)
+        {
+            tracing::info!(target: "scuffed_stat_tracker", session = session_id, queue = kept.value.as_deref().unwrap_or(""), "queue title: this process has no confident title, using the read kept before the restart");
+            read = kept;
+        }
         let game = ReadGame {
             session: session_id,
             started,

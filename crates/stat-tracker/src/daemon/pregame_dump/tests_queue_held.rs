@@ -234,3 +234,125 @@ async fn a_restart_with_no_readable_title_still_records_the_game_and_warns() {
     assert_eq!((t.value.as_deref(), t.unsure), (None, true));
     assert_eq!(t.warning(), Some(QUEUE_TITLE_WARNING));
 }
+
+/// Stop during pre-game, then the new process holds `frames` of its own
+/// (session `sid`) and records `sid`.
+async fn restart_holding(
+    dir: &std::path::Path,
+    sid: &str,
+    read: ReadFn,
+    frames: ShotBatch,
+    age: Option<chrono::Duration>,
+) -> QueueTitle {
+    let mut dump = saver(dir, read);
+    dump.set_session(Some(sid));
+    dump.send(frames);
+    if let Some(by) = age {
+        dump.queue_feed_mut().expect("queue feed").age_frames(by);
+    }
+    let store = storage::LocalStore::open(dir).await.expect("store");
+    record(&store, sid).await;
+    dump.attach_queue_title(&store, sid, Some(sid)).await;
+    title(&store, sid).await
+}
+
+#[tokio::test]
+async fn a_kept_title_is_used_when_the_new_frames_read_weak() {
+    let dir = tempfile::tempdir().unwrap();
+    stop_during_pregame(
+        dir.path(),
+        "s1",
+        reads("ROLE QUEUE", 0.93),
+        pregame("20261210_075510"),
+    )
+    .await;
+    let held = dir.path().join(super::queue_held::HELD_READ_FILE);
+    assert!(held.is_file());
+    // The new process holds this game frames, but its read is weak.
+    let t = restart_holding(
+        dir.path(),
+        "s1",
+        reads("ROLE QUEUE", 0.2),
+        pregame("20261210_080000"),
+        None,
+    )
+    .await;
+    assert_eq!(t.value.as_deref(), Some("ROLE QUEUE"));
+    assert_eq!(t.confidence, 0.93);
+    assert!(!t.unsure);
+    assert_eq!(t.warning(), None);
+    assert!(!held.exists(), "a stored title uses up the kept read");
+}
+
+#[tokio::test]
+async fn a_kept_title_is_used_when_the_new_frames_do_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    stop_during_pregame(
+        dir.path(),
+        "s1",
+        reads("ROLE QUEUE", 0.93),
+        pregame("20261210_075511"),
+    )
+    .await;
+    let held = dir.path().join(super::queue_held::HELD_READ_FILE);
+    assert!(held.is_file());
+    // The new process holds frames older than the game window.
+    let t = restart_holding(
+        dir.path(),
+        "s1",
+        reads("OPEN QUEUE", 0.95),
+        pregame("20261210_070000"),
+        Some(chrono::Duration::minutes(
+            crate::daemon::bans_picks::GAME_WINDOW_MINUTES + 1,
+        )),
+    )
+    .await;
+    assert_eq!(t.value.as_deref(), Some("ROLE QUEUE"));
+    assert!(!t.unsure);
+    assert_eq!(t.warning(), None);
+    assert!(!held.exists(), "a stored title uses up the kept read");
+}
+
+#[tokio::test]
+async fn a_confident_new_read_wins_over_the_kept_title() {
+    let dir = tempfile::tempdir().unwrap();
+    stop_during_pregame(
+        dir.path(),
+        "s1",
+        reads("ROLE QUEUE", 0.93),
+        pregame("20261210_075512"),
+    )
+    .await;
+    let t = restart_holding(
+        dir.path(),
+        "s1",
+        reads("OPEN QUEUE", 0.95),
+        pregame("20261210_080001"),
+        None,
+    )
+    .await;
+    assert_eq!(t.value.as_deref(), Some("OPEN QUEUE"));
+    assert!(!t.unsure);
+}
+
+#[tokio::test]
+async fn weak_new_frames_of_another_session_do_not_take_the_kept_title() {
+    let dir = tempfile::tempdir().unwrap();
+    stop_during_pregame(
+        dir.path(),
+        "s1",
+        reads("ROLE QUEUE", 0.93),
+        pregame("20261210_075513"),
+    )
+    .await;
+    let t = restart_holding(
+        dir.path(),
+        "s2",
+        reads("ROLE QUEUE", 0.2),
+        pregame("20261210_080002"),
+        None,
+    )
+    .await;
+    assert_eq!((t.value.as_deref(), t.unsure), (None, true));
+    assert_eq!(t.warning(), Some(QUEUE_TITLE_WARNING));
+}
