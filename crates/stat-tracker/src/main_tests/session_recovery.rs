@@ -382,6 +382,7 @@ fn split_session_does_not_inherit_post_match_grace() {
     let opened = session_opened_by_split(
         "fresh".into(),
         detect::MatchOutcome::Unknown,
+        None,
         HeroAuthState::default(),
         false,
         None,
@@ -413,6 +414,7 @@ fn gap_split_keeps_the_frame_outcome_on_the_new_session() {
     let defeat = session_opened_by_split(
         "gap".into(),
         detect::MatchOutcome::Defeat,
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
         HeroAuthState::default(),
         false,
         None,
@@ -420,10 +422,15 @@ fn gap_split_keeps_the_frame_outcome_on_the_new_session() {
         Instant::now(),
     );
     assert_eq!(defeat.outcome, detect::MatchOutcome::Defeat);
+    assert_eq!(
+        defeat.outcome_source.as_deref(),
+        Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE)
+    );
     assert!(defeat.outcome_recorded_at.is_some());
     let reset = session_opened_by_split(
         "reset".into(),
         detect::MatchOutcome::Unknown,
+        None,
         HeroAuthState {
             career_ever_ok: true,
             accepted_hero: Some("Zenyatta".into()),
@@ -443,6 +450,7 @@ fn gap_split_keeps_the_frame_outcome_on_the_new_session() {
     let seeded = session_opened_by_split(
         "seeded".into(),
         detect::MatchOutcome::Unknown,
+        None,
         HeroAuthState {
             career_ever_ok: true,
             accepted_hero: Some("Wrecking Ball".into()),
@@ -485,6 +493,7 @@ async fn held_board_is_inserted_on_the_new_session() {
             last_capture_at: SurrealDatetime::from(played_at),
             capture_count: 0,
             final_outcome: "unknown".into(),
+            outcome_source: None,
         })
         .await
         .unwrap();
@@ -495,6 +504,7 @@ async fn held_board_is_inserted_on_the_new_session() {
         "Wrecking Ball",
         "Junkertown",
         "unknown",
+        None,
         held,
         played_at,
     )
@@ -551,7 +561,16 @@ async fn apply_poll_decision_stamps_grace_at_confirm_and_writes_the_store() {
             now: Instant::now(),
         })
     };
-    apply_poll_decision(&mut st, &store, dir.path(), decision, Instant::now(), false).await;
+    apply_poll_decision(
+        &mut st,
+        &store,
+        dir.path(),
+        decision,
+        Instant::now(),
+        false,
+        Some(detect::match_end::OutcomeSource::EndTitle),
+    )
+    .await;
     let g = st.active_game.expect("the confirm stays on this session");
     assert_eq!(g.outcome, detect::MatchOutcome::Defeat);
     let stamped = g.outcome_recorded_at.expect("grace is stamped");
@@ -693,6 +712,7 @@ fn stale_persisted_game_is_not_recovered() {
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        outcome_source: None,
     };
     std::fs::write(
         active_game_path(dir.path()),
@@ -794,7 +814,11 @@ fn a_suspend_resume_keeps_the_debounce() {
     persist_active_game(dir.path(), Some(&g));
     let mut st = startup_session(dir.path());
     st.last_game_open = None;
-    st.pending_outcome = Some((detect::MatchOutcome::Victory, Instant::now()));
+    st.pending_outcome = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Victory,
+        seen_at: Instant::now(),
+        source: None,
+    });
     resume_after_suspend(&mut st, dir.path());
     assert!(
         st.pending_outcome.is_none(),

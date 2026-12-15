@@ -250,7 +250,7 @@ else
         warn "session environment was not imported; the oneshot retries when the daemon starts"
     fi
     # After the session import, so a restarted daemon starts with it.
-    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN")" == restarted ]]; then
+    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN" 1)" == restarted ]]; then
         info "Restarted the running tracker service on the new version (a game in progress is not kept)"
     fi
     info "Installed systemd service → $SYSTEMD_DIR (this installer does not enable or disable it)"

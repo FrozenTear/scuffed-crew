@@ -156,10 +156,9 @@ fn daemon_loads_openmp() -> bool {
 }
 
 /// What libgomp reports. When the loader maps an OpenMP runtime into the
-/// daemon (every build we ship: libtesseract needs libgomp), the daemon must
-/// report that runtime's number; `no-openmp` there would mean the lookup is
-/// broken. Only a daemon with no OpenMP runtime at all may say `no-openmp`,
-/// and then it must.
+/// daemon, the daemon must report that runtime's number; `no-openmp` there
+/// would mean the lookup is broken. The release build links Tesseract with
+/// OpenMP off, so it does not need libgomp and must say `no-openmp`.
 fn assert_libgomp(printed: &Printed, want: &str) {
     let want = if daemon_loads_openmp() {
         want

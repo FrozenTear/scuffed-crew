@@ -66,6 +66,9 @@ fn only_the_exact_overwatch_ids_match_ignoring_case() {
         "battle.net.exe",
         "xoverwatch.exe",
         "overwatch.exe ",
+        // Battle.net through Lutris is unconfirmed. Do not match these.
+        "steam_app_0",
+        "umu-run",
         "",
     ] {
         assert!(!matches_overwatch(id), "{id}");
@@ -367,4 +370,156 @@ fn x11_says_not_focused_only_on_a_positively_x11_session() {
         assert!(!env.x11_session, "{vars:?}");
         assert_eq!(source_kind(&env), Some(SourceKind::X11 { wayland: true }));
     }
+}
+
+#[tokio::test]
+async fn a_window_share_keeps_reading_when_another_window_is_focused() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = FakeSource::new(window("Alacritty"));
+    let guard = FocusGuard::new(true, Some(source), Some(dir.path().to_path_buf()));
+    let now = Instant::now();
+    let first = guard.check_for(now, true).await;
+    assert_eq!(first, GateDecision::Read, "reads continue");
+    assert_ne!(guard.status(), FocusGateStatus::NotFocused);
+    // A monitor fallback pauses. Coming back to the window share clears it,
+    // including the snapshot the app reads.
+    let paused = guard.check_for(now, false).await;
+    assert_eq!(paused, GateDecision::Pause);
+    let decision = guard.check_for(now, true).await;
+    assert_eq!(decision, GateDecision::Read, "reads continue again");
+    assert_ne!(guard.status(), FocusGateStatus::NotFocused);
+    let on_disk = stat_tracker::ocr_status::read_status(dir.path()).unwrap();
+    assert_ne!(
+        on_disk.focus_gate,
+        FocusGateStatus::NotFocused,
+        "no pause warning in the snapshot"
+    );
+    let mut paused = false;
+    let mut st = crate::main_tests::session(None, now);
+    assert!(!poll_pause(&mut paused, decision, &mut st));
+    assert!(!paused);
+}
+
+#[tokio::test]
+async fn the_first_fallback_frame_is_gated_like_a_screen_share() {
+    let guard = FocusGuard::new(true, Some(FakeSource::new(window("Alacritty"))), None);
+    // Before the grab the window exception says read. The notice is not set.
+    assert_eq!(
+        guard.check_for(Instant::now(), true).await,
+        GateDecision::Read
+    );
+    assert_ne!(guard.status(), FocusGateStatus::NotFocused);
+    // The grab then returns a screenshot. That frame pauses.
+    assert!(guard.pauses_non_stream(false, true));
+    assert_eq!(guard.status(), FocusGateStatus::NotFocused);
+    // A frame from the window stream still reads.
+    assert!(!guard.pauses_non_stream(true, true));
+    let screen = FocusGuard::new(true, Some(FakeSource::new(window("Alacritty"))), None);
+    assert_eq!(
+        screen.check_for(Instant::now(), false).await,
+        GateDecision::Pause
+    );
+    assert!(screen.pauses_non_stream(false, false));
+    assert!(
+        screen.pauses_non_stream(true, false),
+        "a screen stream pauses"
+    );
+}
+
+#[test]
+fn the_fallback_is_regated_after_the_grab() {
+    let poll = include_str!("event_loop.rs");
+    let grab_at = poll.find("capture::poll_grab(").expect("poll grab");
+    let again = poll[grab_at..]
+        .find("skip_fallback(captured.stream.is_some())")
+        .expect("re-gate after the grab");
+    assert!(again > 0);
+    // The post-grab skip notes the pause for the pre-game dump before it
+    // moves on (#1040 nit 49).
+    let skip = &poll[grab_at + again..];
+    let next = skip.find("continue;").expect("the skip moves on");
+    assert!(
+        skip[..next].contains("note_focus_pause_of(pregame_dump.as_mut()"),
+        "a post-grab skip notes the focus pause"
+    );
+    let tab = include_str!("tab/grab.rs");
+    let attempt = tab.find("grab_tab_attempt(backend").expect("tab grab");
+    assert!(
+        tab[attempt..].contains("skip_fallback(captured.stream.is_some())"),
+        "a tab fallback is gated after the grab"
+    );
+}
+
+/// The startup `capture outputs` line names the share dialog only while the
+/// stream route is on (#1040 nit 41). At startup that is the route flag, not
+/// an open stream: see `selected_output_log` in capture/stream/window.rs.
+#[test]
+fn the_startup_output_line_takes_the_stream_route_flag() {
+    let lifecycle: String = include_str!("lifecycle.rs").split_whitespace().collect();
+    assert!(lifecycle.contains(
+        "capture::selected_output_log(config.capture_mode,capture::stream_route_active(),"
+    ));
+}
+
+/// The post-grab gate takes the real pre-game flag (#1054). Another window
+/// is focused and the window-share exception said read before the grab.
+/// During the pre-game a stream frame is kept and no pause is published.
+/// With the flag false the same frame follows the share rule, so a
+/// hardcoded `pregame = false` fails here.
+#[tokio::test]
+async fn the_post_grab_gate_takes_the_real_pregame_flag() {
+    let guard = FocusGuard::new(true, Some(FakeSource::new(window("Alacritty"))), None);
+    assert_eq!(
+        guard.check_for(Instant::now(), true).await,
+        GateDecision::Read
+    );
+    assert!(
+        guard.raw_paused(),
+        "another window is focused before the grab"
+    );
+    assert!(
+        !skip_fallback_with(Some(&guard), true, true),
+        "a pre-game stream frame reaches the classifier"
+    );
+    assert_ne!(
+        guard.status(),
+        FocusGateStatus::NotFocused,
+        "a pre-game stream frame publishes no pause"
+    );
+    let window_mode = stat_tracker::capture::window_capture_on();
+    assert_eq!(
+        skip_fallback_with(Some(&guard), false, true),
+        !window_mode,
+        "outside the pre-game a screen stream drops and a window stream reads"
+    );
+    assert!(
+        skip_fallback_with(Some(&guard), true, false),
+        "a pre-game fallback frame still drops"
+    );
+    assert_eq!(guard.status(), FocusGateStatus::NotFocused);
+    assert!(
+        !skip_fallback_with(None, true, false),
+        "no gate set up drops nothing"
+    );
+
+    // The daemon's entry passes the process-wide pre-game flag, not a constant.
+    let entry: String = crate::main_tests::source_text::fn_source("skip_fallback")
+        .split_whitespace()
+        .collect();
+    assert!(
+        entry.contains("skip_fallback_with(GUARD.get(),in_pregame(),from_stream)"),
+        "skip_fallback must pass the real pre-game flag: {entry}"
+    );
+}
+
+#[tokio::test]
+async fn a_screen_share_still_pauses_when_another_window_is_focused() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = FakeSource::new(window("Alacritty"));
+    let guard = FocusGuard::new(true, Some(source), Some(dir.path().to_path_buf()));
+    let decision = guard.check_for(Instant::now(), false).await;
+    assert_eq!(decision, GateDecision::Pause);
+    assert_eq!(guard.status(), FocusGateStatus::NotFocused);
+    let on_disk = stat_tracker::ocr_status::read_status(dir.path()).unwrap();
+    assert_eq!(on_disk.focus_gate, FocusGateStatus::NotFocused);
 }
