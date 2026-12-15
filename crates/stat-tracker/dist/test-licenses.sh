@@ -137,6 +137,35 @@ elf_so "$TMP/ok/libpng16.so.16" libc.so.6
 bash "$DIST/check-no-gpl-libs.sh" "$TMP/ok" --require ocr
 pass "png-only soname set is accepted"
 
+# The daemon closure also pulls the X and system libraries that host
+# libraries such as Mesa libgbm and libwayland link, as alpha.5 shipped.
+mkdir -p "$TMP/ocr-x"
+cp "$TMP/ok/"* "$TMP/ocr-x/"
+for soname in libxcb.so.1 libxcb-randr.so.0 libXau.so.6 libXdmcp.so.6 \
+              libexpat.so.1 libffi.so.8 libbsd.so.0 libmd.so.0; do
+    elf_so "$TMP/ocr-x/$soname" libc.so.6
+done
+bash "$DIST/check-no-gpl-libs.sh" "$TMP/ocr-x" --require ocr
+pass "OCR bundle with the X and system libraries is accepted"
+
+mkdir -p "$TMP/ocr-unlisted"
+cp "$TMP/ocr-x/"* "$TMP/ocr-unlisted/"
+elf_so "$TMP/ocr-unlisted/libfoo.so.1" libc.so.6
+unlisted_out="$(bash "$DIST/check-no-gpl-libs.sh" "$TMP/ocr-unlisted" --require ocr 2>&1 || true)"
+printf '%s\n' "$unlisted_out" | grep -q 'soname libfoo.so.1 is not on the allowlist' \
+    || fail "an unlisted soname was accepted next to the X libraries: ${unlisted_out}"
+pass "an unlisted soname is still rejected in the OCR bundle"
+
+mkdir -p "$TMP/ocr-x-nonotice" "$TMP/notices-no-xcb"
+cp "$TMP/ocr-x/"* "$TMP/ocr-x-nonotice/"
+cp -a "$DIST/third-party/." "$TMP/notices-no-xcb/"
+rm "$TMP/notices-no-xcb/native/libxcb-1.14-copyright"
+if SST_LICENSE_NOTICES="$TMP/notices-no-xcb" \
+    bash "$DIST/check-no-gpl-libs.sh" "$TMP/ocr-x-nonotice" --require ocr; then
+    fail "libxcb without its copyright file was accepted"
+fi
+pass "an X library without its copyright file is rejected"
+
 mkdir -p "$TMP/needed"
 elf_so "$TMP/needed/libtesseract.so.5" libc.so.6
 elf_so "$TMP/needed/liblept.so.5" libpng16.so.16 libjbig.so.0 libc.so.6
@@ -308,3 +337,26 @@ if SST_SKIP_CARGO_ABOUT=1 \
     fail "an old libpng notice was accepted for 1.6.40"
 fi
 pass "a dpkg version bump rejects the old notice"
+cp "$TMP/manifest-ok.tsv" "$TMP/manifest-x.tsv"
+cat >> "$TMP/manifest-x.tsv" <<'EOF'
+libxcb.so.1	/lib/x86_64-linux-gnu/libxcb.so.1	libxcb1:amd64	1.14-3ubuntu3	libxcb	1.14-3ubuntu3
+libxcb-randr.so.0	/lib/x86_64-linux-gnu/libxcb-randr.so.0	libxcb-randr0:amd64	1.14-3ubuntu3	libxcb	1.14-3ubuntu3
+libXau.so.6	/lib/x86_64-linux-gnu/libXau.so.6	libxau6:amd64	1:1.0.9-1build5	libxau	1:1.0.9-1build5
+libXdmcp.so.6	/lib/x86_64-linux-gnu/libXdmcp.so.6	libxdmcp6:amd64	1:1.1.3-0ubuntu5	libxdmcp	1:1.1.3-0ubuntu5
+libexpat.so.1	/lib/x86_64-linux-gnu/libexpat.so.1	libexpat1:amd64	2.4.7-1ubuntu0.13	expat	2.4.7-1ubuntu0.13
+libffi.so.8	/lib/x86_64-linux-gnu/libffi.so.8	libffi8:amd64	3.4.2-4	libffi	3.4.2-4
+EOF
+SST_SKIP_CARGO_ABOUT=1 \
+    SST_RUST_NOTICES_FILE="$TMP/rust-notices.txt" \
+    SST_NATIVE_MANIFEST="$TMP/manifest-x.tsv" \
+    bash "$DIST/stage-licenses.sh" "$TMP/stage-manifest-x"
+pass "manifest with the X and system libraries matches the notice filenames"
+cp "$TMP/manifest-x.tsv" "$TMP/manifest-x-old.tsv"
+sed -i 's/3\.4\.2-4/3.4.4-1/g' "$TMP/manifest-x-old.tsv"
+if SST_SKIP_CARGO_ABOUT=1 \
+    SST_RUST_NOTICES_FILE="$TMP/rust-notices.txt" \
+    SST_NATIVE_MANIFEST="$TMP/manifest-x-old.tsv" \
+    bash "$DIST/stage-licenses.sh" "$TMP/stage-x-old"; then
+    fail "an old libffi notice was accepted for 3.4.4"
+fi
+pass "a libffi dpkg version bump rejects the old notice"

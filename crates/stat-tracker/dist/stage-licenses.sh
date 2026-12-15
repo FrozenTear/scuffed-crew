@@ -161,6 +161,11 @@ required=(
     native/xdotool-ubuntu-copyright
     native/libbsd-0.11.5-copyright
     native/libmd-1.0.4-copyright
+    native/libxcb-1.14-copyright
+    native/libxau-1.0.9-copyright
+    native/libxdmcp-1.1.3-copyright
+    native/libexpat-2.4.7-copyright
+    native/libffi-3.4.2-copyright
     native/MANIFEST.tsv
     fonts/OFL-1.1.txt
     fonts/urbanist-OFL.txt
@@ -209,8 +214,22 @@ prefixes = (
     ("libxdo.so.", "xdotool-"),
     ("libbsd.so.", "libbsd-"),
     ("libmd.so.", "libmd-"),
+    ("libxcb.so.", "libxcb-"),
+    ("libxcb-randr.so.", "libxcb-"),
+    ("libXau.so.", "libxau-"),
+    ("libXdmcp.so.", "libxdmcp-"),
+    ("libexpat.so.", "libexpat-"),
+    ("libffi.so.", "libffi-"),
 )
 ver_re = re.compile(r"(\d+(?:\.\d+)+)")
+optional = {
+    "libxcb.so.",
+    "libxcb-randr.so.",
+    "libXau.so.",
+    "libXdmcp.so.",
+    "libexpat.so.",
+    "libffi.so.",
+}
 pins = {}
 for soname_prefix, file_prefix in prefixes:
     hits = [
@@ -237,6 +256,10 @@ for line in manifest.splitlines():
     rows.append(parts)
 for soname_prefix, version in pins.items():
     matched = [row for row in rows if row[0].startswith(soname_prefix)]
+    # These come in through host libraries (Mesa libgbm, libwayland) whose
+    # dependencies differ by distro, so a bundle can lack some of them.
+    if not matched and soname_prefix in optional:
+        continue
     if not matched:
         sys.exit(f"manifest has no {soname_prefix}* row to compare with {version}")
     for row in matched:
