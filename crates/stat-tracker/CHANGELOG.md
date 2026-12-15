@@ -15,15 +15,36 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
-## Unreleased
+## 0.7.0
 
-- After a restart during pre-game, the queue title kept before the restart is now used even when the new run holds pre-game frames that read weak, or frames that are not this game. Before, those cases stored the unsure queue warning and dropped the kept title (#1248).
-- Role Queue games played as Tank keep the rank role. The Tank shield ends in a point below the role name, and the role line stopped where the name ends, so the cut shield lost its tip. Without the tip it scored about 0.74 against Tank but led Support by only about 0.05, under the 0.08 margin bar, and the role was stored at confidence 0, so the site showed "Role unknown". The icon cut now keeps the icon's own ink below the line, down to the first row with none. The score and margin bars are unchanged (#1238).
-- The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker, including SurrealDB's Business Source License 1.1 and the MPL-2.0 texts. It no longer bundles JBIG-KIT or the OpenMP runtime. The Koverwatch reading model stays the pinned v1 file, with no retrain (#947).
-- After a failed Start or Restart, the tooltip on the status at the top now ends with "Menu: open Troubleshooting or retry", which matches that menu. It used to say "Menu: start or stop the tracker" (#917).
-- When Stop, Restart or Start cannot stop a running tracker, the message now reads "Tracker is still running (PID n). It did not stop when asked." After a plain Stop it no longer says another copy was not started (#917).
-- After the hero ban or hero select screen leaves, the companion takes about 4.5 to 12 seconds to return to Tonight with Reader in Settings on either New reader choice (New reader with OCR backup is the default), and about 6 to 16 seconds with Classic OCR only (New reader off in the classic sidebar), at the default check rate (#1206).
-- The info line for a map vote whose end was not seen now reads `map vote end not seen: incomplete marker queued for the game folder` (was `map vote end not seen: game folder marked incomplete`): the marker is queued for the writer, not yet on disk. A new page, `crates/stat-tracker/docs/debug-logging.md`, gives the `RUST_LOG` recipe for tuning the pre-game checks (`stat_tracker::detect::match_start` needs its own directive) and the volume of the two per-tick debug lines (#1207).
+0.7.0 is the stable release of the tracker and desktop app for Overwatch. It lets Settings capture the Overwatch window instead of a whole monitor, and shows which queue each Competitive game was played in when Read my rank after Comp games is on. The companion now has pages you step through with keys, and the tracker knows Hudson, the new Damage hero for Overwatch Season 6.
+
+### Highlights
+
+- In the default top tabs layout, the status at the top starts, restarts and stops the tracker and asks you before stopping or restarting during a match. Settings shows a bar while typed settings are not saved, and leaving Settings with unsaved typed changes asks you first.
+- With Read my rank after Comp games on, Competitive games keep the queue they were played in (5V5 ROLE QUEUE, 6V6 ROLE QUEUE, 5V5 OPEN QUEUE or 6V6 OPEN QUEUE), and the Games Rank column shows the rank read after a Comp game as text.
+- The companion has pages you change with next, previous and safe-page keys. It opens Bans and picks by itself when the hero ban starts, unless Hold the stream page is on, and has a Map vote page.
+- The tracker knows Hudson: Hudson bans and picks are read once the updated bans and picks icon pack is installed, and games saved as Hudson upload to the site. Role Queue games played as Tank keep the rank role.
+
+New since 0.7.0-alpha.5:
+
+- Role Queue games played as Tank keep the rank role. Before, the role icon cut lost the tip of the Tank shield, the role was stored at confidence 0, and the site showed "Role unknown" (#1243, closes #1238).
+- When the tracker restarts during pre-game, the queue title read before the restart is kept for that game, including when the new run holds pre-game frames that read weak or frames that are not this game (#1245, closes #1237, and #1251, closes #1248).
+- If you allow hero icon training crops, a career panel portrait that no known hero names is now kept as an unlabeled crop, so it can be labelled on the website later. The website stores it and shows it as Unlabeled (#1217, #1218, #1220).
+- The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker. It no longer bundles JBIG-KIT or the OpenMP runtime (#1011, #1246).
+- Two Monday nit passes fixed small copy, docs, test and behaviour items, such as the tooltip after a failed Start or Restart and repeated log warnings when /proc cannot be read (#1240, #1251).
+
+Also in 0.7.0, from 0.7.0-alpha.1 to 0.7.0-alpha.5: Settings can capture the Overwatch window instead of a whole monitor (#791). In the top tabs layout, the Heroes tab has a When banned view (#779). A running tracker picks up new reader packs between games, without a restart (#1101, #1119). An update that would install a tracker or desktop app which cannot load stops before it replaces what you have (#953).
+
+The notes for each step, from 0.7.0-alpha.1 to 0.7.0-alpha.5, are in the full CHANGELOG. If you stayed on the stable channel, this is the first 0.7.0 build the app and bootstrap.sh offer you.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.0/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.0 bash
+```
+
+Or extract the tarball and run `./install.sh`.
 
 ## 0.7.0-alpha.5
 
