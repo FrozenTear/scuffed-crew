@@ -1686,13 +1686,17 @@ pub(super) const RANK_CHART_CSS: &str = r#"
 }
 .rank-skel { display: grid; gap: var(--space-3); }
 .rank-skel-line,
-.rank-skel-block {
+.rank-skel-plot {
   display: block;
   background: var(--neutral-soft);
   border-radius: var(--radius-control);
   min-height: var(--space-5);
 }
-.rank-skel-block { min-height: calc(var(--space-8) * 6); }
+.rank-skel-caption { min-height: calc(var(--text-sm) * var(--leading-body)); }
+.rank-skel-chips { min-height: var(--chip-height); }
+.rank-skel-plot { min-height: 280px; }
+.rank-skel-x { min-height: calc(var(--text-xs) + var(--space-2)); }
+.rank-skel-legend { min-height: var(--text-xs); }
 .rank-skel-line.is-short { width: 40%; }
 .rank-skel-line.is-mid { width: 70%; }
 @media (max-width: 820px) {
@@ -1703,6 +1707,7 @@ pub(super) const RANK_CHART_CSS: &str = r#"
   .rank-chart-x { grid-column: 2; }
   /* Near square; shorter for one game so its readout fits the first screen. */
   .rank-chart-canvas svg { height: auto; aspect-ratio: 376 / 360; }
+  .rank-skel-plot { min-height: 0; aspect-ratio: 376 / 360; }
   .rank-chart-plot.is-single .rank-chart-canvas svg { aspect-ratio: 376 / 200; }
   .rank-chart-readout.is-phone-default {
     margin: var(--space-3) 0 0;
@@ -2383,6 +2388,8 @@ pub(super) fn RankChartLoading() -> Element {
         crate::styles::StyleOnce { id: STYLE_ID, css: RANK_CHART_CSS }
         section { class: "rank-block", aria_labelledby: TITLE_ID, aria_busy: "true",
             h2 { class: "ui-section-title", id: TITLE_ID, "{CHART_TITLE}" }
+            div { class: "rank-skel-caption", aria_hidden: "true" }
+            div { class: "rank-skel-chips", aria_hidden: "true" }
             p { class: "visually-hidden", role: "status", "Loading rank progress." }
             div { class: "rank-status", aria_hidden: "true",
                 div { class: "rank-status-card rank-skel",
@@ -2395,8 +2402,9 @@ pub(super) fn RankChartLoading() -> Element {
                 }
             }
             div { class: "rank-chart rank-skel", aria_hidden: "true",
-                span { class: "rank-skel-line is-mid" }
-                span { class: "rank-skel-block" }
+                span { class: "rank-skel-plot" }
+                span { class: "rank-skel-x" }
+                span { class: "rank-skel-legend" }
             }
         }
     }

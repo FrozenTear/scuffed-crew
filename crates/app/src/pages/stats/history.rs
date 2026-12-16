@@ -441,6 +441,72 @@ pub(super) struct HistoryFilters {
     pub breakdown: ApiResource<Vec<BreakdownStats>>,
 }
 
+/// One gray card per held game. The words are transparent and hidden from
+/// assistive tech; they stay in the layout so a wrapped phone row keeps the
+/// height of the card it stands in for, and the pager does not move.
+fn history_list_skeleton(matches: &[super::PersonalMatch]) -> Element {
+    rsx! {
+        div { class: "match-list",
+            {match_list_head()}
+            ul { class: "match-cards history-list-slot",
+                for m in matches.iter() {
+                    li {
+                        key: "{m.id}",
+                        class: "match-card match-row-compact history-skel-card",
+                        aria_hidden: "true",
+                        span { class: "match-outcome",
+                            span { class: "stat-value-text ui-pill", "{outcome_word(&m.outcome)}" }
+                        }
+                        div { class: "match-identity match-identity-compact",
+                            div { class: "match-hero-line",
+                                span { class: "match-hero",
+                                    span { class: "stat-value-text", "{m.hero}" }
+                                }
+                            }
+                            div { class: "match-map",
+                                span { class: "match-map-name",
+                                    span { class: "stat-value-text", "{m.map_name}" }
+                                }
+                                span { class: "match-map-sep", " · " }
+                                span { class: "match-mode",
+                                    span { class: "stat-value-text", "{mode_label(&m.game_mode, &m.map_name)}" }
+                                }
+                                span { class: "match-map-sep", " · " }
+                                "{game_role_label(&m.role, &m.hero)}"
+                            }
+                        }
+                        div { class: "match-stats",
+                            span { class: "match-stat", "{m.elims}" }
+                            span { class: "match-stat", "{m.deaths}" }
+                            span { class: "match-stat", "{m.assists}" }
+                            span { class: "match-stat match-stat-wide", "{m.damage}" }
+                            span { class: "match-stat match-stat-wide", "{m.healing}" }
+                        }
+                        time { class: "match-date", "{game_date(&m.played_at)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn match_list_head() -> Element {
+    rsx! {
+        div { class: "match-list-head", aria_hidden: "true",
+            span { class: "match-h-outcome" }
+            span { class: "match-h-id" }
+            div { class: "match-stats",
+                span { class: "match-h-stat", "E" }
+                span { class: "match-h-stat", "D" }
+                span { class: "match-h-stat", "A" }
+                span { class: "match-h-stat match-h-wide", "DMG" }
+                span { class: "match-h-stat match-h-wide", "HEAL" }
+            }
+            span { class: "match-h-date" }
+        }
+    }
+}
+
 fn history_queue_row(
     queues: Vec<BreakdownQueue>,
     selected: Option<BreakdownQueue>,
@@ -685,9 +751,10 @@ pub(super) fn history_tab(
                         p { class: "stats-view-note", "{HISTORY_FILTER_NOTE}" }
 
                         if list_pending {
-                            div { class: "history-list-slot",
-                                SkeletonBars { rows: 5 }
-                            }
+                            // One card per held game, so the pager stays put.
+                            // The first load, with no page yet, uses five bars
+                            // in the branch above.
+                            {history_list_skeleton(&page.data)}
                         } else if rows.is_empty() {
                             div { class: "stats-view-card history-no-match",
                                 p { class: "stats-view-note", "{history_empty_line(page_local)}" }
@@ -716,19 +783,8 @@ pub(super) fn history_tab(
                             // W5b: fixed columns for E/D/A | dmg | heal so values
                             // align across rows (tabular-nums, right-aligned). Header
                             // uses the same grid track template as each card.
-                            div { class: "match-list history-list-slot",
-                                div { class: "match-list-head", aria_hidden: "true",
-                                    span { class: "match-h-outcome" }
-                                    span { class: "match-h-id" }
-                                    div { class: "match-stats",
-                                        span { class: "match-h-stat", "E" }
-                                        span { class: "match-h-stat", "D" }
-                                        span { class: "match-h-stat", "A" }
-                                        span { class: "match-h-stat match-h-wide", "DMG" }
-                                        span { class: "match-h-stat match-h-wide", "HEAL" }
-                                    }
-                                    span { class: "match-h-date" }
-                                }
+                            div { class: "match-list",
+                                {match_list_head()}
                                 ul { class: "match-cards",
                                     for m in rows.iter() {
                                         Fragment { key: "{m.id}", {
@@ -896,7 +952,20 @@ pub(super) fn history_tab(
                             }
                         }
                     }
-                    {map_table(&maps)}
+                    if list_pending {
+                        // The held page's map rows stay off screen. The
+                        // skeleton has one bar per map so this block keeps
+                        // its place under the pager.
+                        if !maps.is_empty() {
+                            section { class: "ui-stack history-maps history-maps-slot", aria_hidden: "true",
+                                h2 { class: "ui-section-title", "Map results" }
+                                div { class: "history-maps-note-slot" }
+                                SkeletonBars { rows: maps.len() }
+                            }
+                        }
+                    } else {
+                        {map_table(&maps)}
+                    }
                 }
             }
         },
@@ -1909,7 +1978,35 @@ mod tests {
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         let html = dioxus_ssr::render(&dom);
-        assert!(!html.contains("match-card"), "{html}");
+        assert!(
+            !html.contains("match-card-overlay"),
+            "pending must not draw the held games: {html}"
+        );
+        assert!(html.contains("history-skel-card"), "{html}");
+        assert!(
+            settled.contains("scope=\"row\""),
+            "the settled page has a map row to hide: {settled}"
+        );
+        assert!(
+            !html.contains("scope=\"row\""),
+            "pending must not draw the held map rows: {html}"
+        );
+        assert!(
+            !html.contains("stats-row-muted"),
+            "pending must not draw the held map rows: {html}"
+        );
+        assert!(html.contains("history-maps-slot"), "{html}");
+        assert!(html.contains("history-list-slot"), "{html}");
+        assert_eq!(
+            html.matches("history-skel-card").count(),
+            1,
+            "one skeleton card for the held game: {html}"
+        );
+        assert_eq!(
+            html.matches("ui-skel-row").count(),
+            1,
+            "one bar for the held map: {html}"
+        );
         assert!(html.contains("id=\"history-queue-role_5v5\""), "{html}");
         assert!(html.contains("id=\"history-queue-all\""), "{html}");
         assert!(html.contains("aria-pressed=\"true\""), "{html}");

@@ -229,7 +229,15 @@ pub(super) fn map_table(rows: &[MapRow]) -> Element {
 /// `data-density` and the theme apply. The selectors carry one more class than
 /// the base rules, so they win whatever order the two sheets load in.
 pub(super) const HISTORY_CSS: &str = r#"
-.history-list-slot { min-height: calc(var(--density-row) * 5); }
+.history-maps-slot .ui-skel-list {
+  gap: 0;
+  padding: 0;
+}
+.history-maps-slot .ui-skel-row {
+  height: var(--table-row-height);
+  border-radius: 0;
+}
+.history-maps-note-slot { min-height: calc(var(--text-sm) * var(--leading-body)); }
 .match-list ul.match-cards {
   margin: 0;
   padding: 0;
@@ -317,6 +325,18 @@ pub(super) const HISTORY_CSS: &str = r#"
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-3);
+}
+.match-list .match-card.history-skel-card,
+.match-list .match-card.history-skel-card:hover {
+  background: color-mix(in srgb, var(--text) 12%, var(--surface-sunken));
+  box-shadow: none;
+  color: transparent;
+}
+.match-list .match-card.history-skel-card * {
+  color: transparent;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 "#;
 
