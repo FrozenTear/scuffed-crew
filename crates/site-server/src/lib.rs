@@ -676,6 +676,7 @@ pub fn create_router_with_public_read_limit(
         .route("/api/stats/me/matches/{id}", get(routes::stats::my_match))
         .route("/api/stats/me/heroes", get(routes::stats::my_hero_stats))
         .route("/api/stats/me/roles", get(routes::stats::my_role_stats))
+        .route("/api/stats/me/breakdown", get(routes::stats::my_breakdown))
         .route("/api/stats/me/maps", get(routes::stats::my_map_stats))
         .route("/api/stats/member/{id}", get(routes::stats::member_stats))
         .route(
