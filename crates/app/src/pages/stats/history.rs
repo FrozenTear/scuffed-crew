@@ -619,6 +619,13 @@ pub(super) fn history_tab(
                 let modes = page_modes(&page.data, &mf);
                 // Same filter as the settled list: Outcome, Role and Mode.
                 let visible = filter_rows(&page.data, of, rf, &mf);
+                // An empty held page uses the same five placeholders as a
+                // first load. Rows still on screen keep their own count.
+                let skeleton_count = if page.data.is_empty() {
+                    5
+                } else {
+                    visible.len()
+                };
                 // Map results ignore the outcome chip: filtering to wins would
                 // make every map read 100%.
                 let maps = map_rows(filter_rows(&page.data, ALL, rf, &mf));
@@ -718,11 +725,8 @@ pub(super) fn history_tab(
                         }
                         p { class: "stats-view-note", "{HISTORY_FILTER_NOTE}" }
 
-                        if list_pending && !visible.is_empty() {
-                            // One empty card per row still on screen, so the
-                            // pager stays put. The first load, with no page
-                            // yet, uses five bars in the branch above.
-                            {history_list_skeleton(visible.len())}
+                        if list_pending && (!visible.is_empty() || page.data.is_empty()) {
+                            {history_list_skeleton(skeleton_count)}
                         } else if visible.is_empty() {
                             div { class: "stats-view-card history-no-match",
                                 p { class: "stats-view-note", "{history_empty_line(page_local)}" }
@@ -2134,6 +2138,32 @@ mod tests {
         );
         assert!(!pending.contains("ZzWinHero"), "{pending}");
         assert!(!pending.contains("ZzWinMap"), "{pending}");
+    }
+
+    fn an_empty_held_page_shows_placeholders_not_the_empty_card(outcome: &'static str) {
+        let (_settled, pending) = pending_with_outcome(outcome, Vec::new());
+        assert_eq!(pending.matches("history-skel-card").count(), 5, "{pending}");
+        assert!(!pending.contains("history-no-match"), "{pending}");
+        assert!(
+            !pending.contains("No games in this queue this season."),
+            "{pending}"
+        );
+        assert!(
+            !pending.contains("No games on this page match these filters."),
+            "{pending}"
+        );
+        assert!(pending.contains(">Loading match history.</p>"), "{pending}");
+        assert!(pending.contains("id=\"history-pager\""), "{pending}");
+    }
+
+    #[test]
+    fn an_empty_held_page_with_no_filter_shows_placeholders() {
+        an_empty_held_page_shows_placeholders_not_the_empty_card("all");
+    }
+
+    #[test]
+    fn an_empty_held_page_with_a_page_local_filter_shows_placeholders() {
+        an_empty_held_page_shows_placeholders_not_the_empty_card("draw");
     }
 
     #[test]
