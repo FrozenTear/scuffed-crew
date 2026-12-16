@@ -120,6 +120,35 @@ same 403, so a blocked read does not reveal whether a game exists.
 
 ## Teammate hero data (planned, 0.8)
 
+**Decision (2026-12-16, FrozenTear).** This rule is in force and wins over
+the 2026-11-19 rules below wherever they differ:
+
+- Teammate hero pairing stats use only the hero a player played, never a
+  name, for any player whose stats are public.
+- If the system can recognize a player as a crew (clan or team) member and
+  tie a hero to that specific person, that player's data is used only with
+  their opt-in consent. Opt-in is off by default.
+
+How this applies:
+
+- **Crew matching needs opt-in.** Matching crew members' uploads from the
+  same game ties a hero to a specific member, so a matched crew teammate's
+  hero counts in another member's pairing stats only after that teammate
+  has opted in. Without opt-in, their slot is dropped. It is not counted as
+  a random teammate, because the system did recognize them.
+- **Opt-in setting.** A new per-member setting in `member_settings`, off by
+  default (field name set in the implementing PR), with a Settings toggle
+  and copy that says what is shared: the heroes they played in shared games,
+  in other crew members' aggregate pairing stats, never their name. Turning
+  it off applies at read time to all past games, like `stats_visibility`.
+- **`private` still wins.** A `private` member's games are never used in
+  another member's stats, even if the opt-in is on.
+- **Unrecognized players.** A player the system cannot tie to a crew
+  member's account counts as a random teammate: hero only, never a name.
+- Everything else below (audience, the 10-game floor, read-time changes,
+  former members, response shape) still applies, with "may be counted"
+  read as "may be counted once opted in" for crew members.
+
 **Decision (2026-11-19, FrozenTear).** Rules for teammate hero and pairing
 stats, before any of it is built:
 
