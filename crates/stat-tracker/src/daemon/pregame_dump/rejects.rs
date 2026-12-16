@@ -1,7 +1,8 @@
 //! Turned-down candidates of the pre-game saves: the numbers of each check
 //! a tick turned down ([`Rejects`]), one rate limited debug line per label
 //! and the last such frame kept as `rejected_<label>.png` in the game's
-//! folder ([`RejectLimiter`]).
+//! folder ([`RejectLimiter`]). Those lines need an open game; every
+//! turned-down frame is logged with its numbers by [`super::tick_scores`].
 
 use super::*;
 
@@ -145,6 +146,11 @@ impl Rejects {
 pub(crate) struct Classified {
     pub(crate) seen: Seen,
     pub(crate) rejects: Rejects,
+    /// The map vote's state on this frame ([`vote_read`]); `Unread` for any other.
+    pub(crate) vote: VoteRead,
+    /// The ban slots of a frame that passed the ban-results title
+    /// ([`BanSlots::measure`]); `None` for any other.
+    pub(crate) ban_slots: Option<BanSlots>,
 }
 
 impl From<Seen> for Classified {
@@ -152,6 +158,8 @@ impl From<Seen> for Classified {
         Self {
             seen,
             rejects: Rejects::default(),
+            vote: VoteRead::Unread,
+            ban_slots: None,
         }
     }
 }

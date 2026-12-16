@@ -103,6 +103,18 @@ fn faded(c: Color, enabled: bool) -> Color {
     }
 }
 
+/// Label ink for [`primary_btn`]: dark on the fill, faded body text
+/// while the button cannot be pressed. It is the style's `text_color`, and
+/// a label with no colour of its own paints that, so call sites leave
+/// `.color(...)` off and the theme tests pin what is painted.
+pub(crate) fn primary_ink(enabled: bool) -> Color {
+    if enabled {
+        theme::ON_ACCENT
+    } else {
+        faded(TEXT, false)
+    }
+}
+
 /// Filled accent button, dimmed while it cannot be pressed.
 pub(crate) fn primary_btn(enabled: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
@@ -113,11 +125,7 @@ pub(crate) fn primary_btn(enabled: bool) -> impl Fn(&Theme, button::Status) -> b
         };
         button::Style {
             background: Some(Background::Color(faded(fill, enabled))),
-            text_color: if enabled {
-                theme::ON_ACCENT
-            } else {
-                faded(TEXT, false)
-            },
+            text_color: primary_ink(enabled),
             border: Border {
                 color: faded(ACCENT, enabled),
                 width: 1.0,
@@ -361,6 +369,26 @@ mod tests {
 
     fn app() -> (tempfile::TempDir, TrackerApp) {
         crate::fixtures::test_app()
+    }
+
+    #[test]
+    fn an_unreadable_game_list_is_named_in_the_stored_data_summary() {
+        let (_dir, mut app) = app();
+        app.snapshot_error = Some("could not parse live_snapshot.json".into());
+        app.games.clear();
+        app.page_state.opened.store_bytes = Some(38_240_000);
+        let values = advanced_values(&app);
+        assert_eq!(values.games, None);
+        assert_eq!(
+            AdvancedSection::StoredData.summary(&values),
+            "Can't read the game list, 38.2 MB. Compact, Delete"
+        );
+        app.page_state.opened.store_bytes = None;
+        let values = advanced_values(&app);
+        assert_eq!(
+            AdvancedSection::StoredData.summary(&values),
+            "Can't read the game list. Compact, Delete"
+        );
     }
 
     fn headless() -> iced::Renderer {

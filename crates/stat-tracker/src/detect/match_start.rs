@@ -140,15 +140,18 @@ pub fn detect_phase_polled_with(
     let select_gate = select_dark >= 0.50 && select_variance >= 2000.0;
 
     if !vote_gate && !ban_gate && !select_gate {
+        tracing::debug!(navy, red_ratio, dark_ratio, select_dark, "phase gates fail");
         return GamePhase::Unknown;
     }
 
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     if !stability.check("phase_top", &top_region) {
-        tracing::trace!(
-            vote_gate,
-            ban_gate,
-            select_gate,
+        tracing::debug!(
+            navy,
+            red_ratio,
+            dark_ratio,
+            select_dark,
+            select_variance,
             "phase pixel gate passed but top region not stable: deferring confirm"
         );
         return GamePhase::Unknown;

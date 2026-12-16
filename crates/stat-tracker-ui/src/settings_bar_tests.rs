@@ -843,6 +843,31 @@ fn every_bar_button_shows_its_focus_ring() {
     }
 }
 
+/// `bar_button` sets no label colour, so its label paints the style's
+/// text colour: pin that, for each state the bar draws (#1145 nit 5).
+#[test]
+fn bar_button_labels_paint_the_style_ink() {
+    use iced::widget::button::Status;
+    let look = iced::Theme::Dark;
+    let dim = iced::Color {
+        a: 0.45,
+        ..theme::TEXT
+    };
+    for ring in [false, true] {
+        for status in [
+            Status::Active,
+            Status::Hovered,
+            Status::Pressed,
+            Status::Disabled,
+        ] {
+            let ink = |a, e| button_style(a, e, ring)(&look, status).text_color;
+            assert_eq!(ink(true, true), theme::ON_ACCENT, "{status:?}");
+            assert_eq!(ink(true, false), dim, "{status:?}");
+            assert_eq!(ink(false, true), TEXT, "{status:?}");
+        }
+    }
+}
+
 // ---- After restart on every row with a waiting change (R4 of the #921 QA) ----
 
 /// The title just before each After restart tag in `texts`.

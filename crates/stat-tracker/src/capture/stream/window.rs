@@ -100,14 +100,17 @@ pub fn share_source(mode: CaptureMode) -> ShareSource {
 pub const WINDOW_SELECTED_LOG: &str = "window (picked in share dialog)";
 
 /// The `selected` value of the startup `capture outputs` line. A window
-/// share names the dialog, never a monitor. A screen share is the configured
-/// output, else the first available, else `<none>`.
+/// share that opens a share dialog names the dialog, never a monitor.
+/// Wayshot, X11, KDE direct and the screenshot portal have no dialog, so
+/// they name the configured output, else the first available, else
+/// `<none>`, the same as a screen share.
 pub fn selected_output_log<'a>(
     mode: CaptureMode,
+    share_dialog: bool,
     configured: Option<&'a str>,
     first_available: Option<&'a str>,
 ) -> &'a str {
-    if share_source(mode) == ShareSource::Window {
+    if share_source(mode) == ShareSource::Window && share_dialog {
         WINDOW_SELECTED_LOG
     } else {
         configured.or(first_available).unwrap_or("<none>")
@@ -687,19 +690,23 @@ mod tests {
     #[test]
     fn window_mode_logs_the_share_dialog_and_not_a_monitor() {
         assert_eq!(
-            selected_output_log(CaptureMode::Window, Some("DP-4"), Some("DP-3")),
+            selected_output_log(CaptureMode::Window, true, Some("DP-4"), Some("DP-3")),
             "window (picked in share dialog)"
         );
         assert_eq!(
-            selected_output_log(CaptureMode::Screen, Some("DP-4"), Some("DP-3")),
+            selected_output_log(CaptureMode::Window, false, Some("DP-4"), Some("DP-3")),
             "DP-4"
         );
         assert_eq!(
-            selected_output_log(CaptureMode::Screen, None, Some("DP-3")),
+            selected_output_log(CaptureMode::Screen, false, Some("DP-4"), Some("DP-3")),
+            "DP-4"
+        );
+        assert_eq!(
+            selected_output_log(CaptureMode::Screen, false, None, Some("DP-3")),
             "DP-3"
         );
         assert_eq!(
-            selected_output_log(CaptureMode::Screen, None, None),
+            selected_output_log(CaptureMode::Screen, false, None, None),
             "<none>"
         );
     }

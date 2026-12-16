@@ -199,6 +199,16 @@ fn advanced_summaries_name_only_what_the_rows_hold() {
         AdvancedSection::StoredData.summary(&v),
         "857 games on this computer, 38.2 MB. Compact, Delete"
     );
+    v.games = None;
+    assert_eq!(
+        AdvancedSection::StoredData.summary(&v),
+        "Can't read the game list, 38.2 MB. Compact, Delete"
+    );
+    v.store_bytes = None;
+    assert_eq!(
+        AdvancedSection::StoredData.summary(&v),
+        "Can't read the game list. Compact, Delete"
+    );
     assert_eq!(
         AdvancedSection::WebsiteConnection.summary(&v),
         "Uploads to ow.example.no. Manual server and token, has its own Apply"

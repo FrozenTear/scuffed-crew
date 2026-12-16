@@ -468,7 +468,7 @@ fn a_chip_that_fits_is_unchanged() {
 /// The unsure-sign row's contract (`the_unsure_map_sign_keeps_its_width_when_laid_out`):
 /// the name, the sign and the mode chip always show, the mode chip whole
 /// or ending in "…". The queue chip shows, or is left out and the tooltip
-/// names the queue title.
+/// names the queue in the chip's words.
 pub(super) fn shows_mode_and_names_queue(
     parts: &[MapPart],
     fit: &crate::games_map_fit::MapFit,

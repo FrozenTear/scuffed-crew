@@ -750,6 +750,8 @@ fn role_for_hero_name_matches_guess_role() {
         ("Jetpack Cat", "Support"),
         ("Doctrine", "Support"),
         ("Sombra", "Support"),
+        ("Hudson", "Damage"),
+        ("hudson", "Damage"),
     ];
     for (name, role) in pins {
         assert_eq!(guess_role(name), role, "tracker {name}");

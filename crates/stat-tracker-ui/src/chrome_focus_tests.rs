@@ -7,11 +7,11 @@
 use super::tree_tests::headless;
 use super::*;
 use iced::advanced::layout::Limits;
-use iced::advanced::widget::operation::{Focusable, Operation};
+use iced::advanced::widget::operation::{Focusable, Operation, Scrollable};
 use iced::advanced::widget::{Id, Tree};
 use iced::advanced::{Layout, Shell, clipboard};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
-use iced::{Event, Point, Rectangle, Size, mouse};
+use iced::{Event, Point, Rectangle, Size, Vector, mouse};
 
 use crate::dialog_focus::DIALOG_ID;
 use crate::theme::SIDEBAR_WIDTH;
@@ -193,6 +193,10 @@ impl Ui {
 
     /// Center of a text block whose string contains `needle`. `pick`
     /// chooses among matches (the rightmost in-page button, for example).
+    /// The click goes to the layout position without scrolling, so the
+    /// point must lie inside the window and inside every scroll viewport
+    /// that holds it; a page that grew past the window fails here, naming
+    /// its height, instead of as a click that opened nothing.
     fn click_point_for(
         &mut self,
         app: &TrackerApp,
@@ -202,6 +206,7 @@ impl Ui {
         let mut found = TextHits {
             needle: needle.to_string(),
             hits: Vec::new(),
+            scrollables: Vec::new(),
         };
         self.operate(app, &mut found);
         if found.hits.is_empty() {
@@ -214,10 +219,31 @@ impl Ui {
             );
         }
         let chosen = pick(&found.hits);
-        Point::new(
+        let point = Point::new(
             chosen.x + chosen.width / 2.0,
             chosen.y + chosen.height / 2.0,
-        )
+        );
+        for (viewport, content) in &found.scrollables {
+            if content.contains(point) {
+                assert!(
+                    viewport.contains(point),
+                    "{needle:?} at y {:.0} is outside the scroll viewport (y {:.0} to {:.0}): \
+                     the page is {:.0} px tall in a {:.0} px window, so the click would \
+                     miss; scroll it into view or use a taller window",
+                    point.y,
+                    viewport.y,
+                    viewport.y + viewport.height,
+                    content.height,
+                    self.size.height,
+                );
+            }
+        }
+        assert!(
+            Rectangle::new(Point::ORIGIN, self.size).contains(point),
+            "{needle:?} at {point:?} is outside the {:?} window",
+            self.size,
+        );
+        point
     }
 
     /// The first event after a view change, as iced sends one each frame.
@@ -894,15 +920,28 @@ impl Operation<()> for DumpTexts {
     }
 }
 
-/// Text blocks whose string contains `needle`.
+/// Text blocks whose string contains `needle`, and each scrollable's
+/// viewport and content bounds.
 struct TextHits {
     needle: String,
     hits: Vec<Rectangle>,
+    scrollables: Vec<(Rectangle, Rectangle)>,
 }
 
 impl Operation<()> for TextHits {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
         operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.scrollables.push((bounds, content_bounds));
     }
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {

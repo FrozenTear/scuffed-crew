@@ -98,8 +98,11 @@ heroes). Keep no other `.png` there, not even a backup such as
 opens this folder yet.
 
 **Bans and picks** (`bans-picks-v1`): one 100 by 96 `<hero-key>.png` for
-each of the 54 heroes, and an optional `no-preference.png`. A missing
-hero file, or a PNG that is not 100 by 96, refuses the whole folder.
+each of the 55 icon-pack heroes (`hero_pack_icon_stems`, the full name
+roster). `hudson.png` is optional: an older pack without it still loads,
+just without Hudson recognition. An optional `no-preference.png` may be
+there too. A missing icon-pack hero file other than `hudson.png`, or a
+PNG that is not 100 by 96, refuses the whole folder.
 
 **Map glyphs** (`maps-v1`): `atlas.json` and `g<4 hex digits>.png` (for
 example `g003a.png`). The hex digits must be lowercase (`0-9`, `a-f`).

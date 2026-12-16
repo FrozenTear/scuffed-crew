@@ -150,6 +150,8 @@ FOOTER="$(cat <<'EOF'
 **Also required:** Linux + Wayland (wlr-screencopy compositor or XDG portal), or X11 (experimental, auto-detected; force with `STAT_TRACKER_CAPTURE=x11`), plus membership in the `input` group. OCR models (`eng` + game-font `koverwatch`) are bundled.
 
 **Install:** extract the tarball and run `./install.sh` inside it. No Rust toolchain needed. Existing Dioxus installs: run the same installer (or `crates/stat-tracker/install.sh` from a source checkout) to replace `stat-tracker-gui`.
+
+**Licenses:** third-party texts ship in the tarball at share/licenses/scuffed-stat-tracker/, including SurrealDB's Business Source License 1.1.
 EOF
 )"
 no_long_dash "requirements footer" "$FOOTER"

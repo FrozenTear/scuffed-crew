@@ -76,18 +76,21 @@ empty and the app status shows a warning:
 | a read fails | the reader failed on this game's screens |
 | frame is not 2560x1440 or 1920x1080 | the game ran at that size and the reader needs 2560x1440 or 1920x1080 |
 | hero select at 1920x1080 | picks were not read: hero select is read at 2560x1440 only (the bans and votes are stored) |
-| only a 1920x1080 hero select was seen | at 1920x1080, hero select and games recorded before 1080p bans were supported are read at 2560x1440 only (the Games tab says `Not read at 1920x1080: hero select and older games need 2560x1440.`, worded to fit games refused at 1080p by 0.6.0 or older too) |
+| only a 1920x1080 hero select was seen | at 1920x1080, hero select and games recorded before 1080p bans were supported are read at 2560x1440 only (the Games tab says `Not read at 1920x1080: picks need 2560x1440 (bans did before 0.6.1).`, worded to fit games refused at 1080p by 0.6.0 or older too) |
 
 A good read clears the warning.
 
 ## What it needs
 
 The hero art is the game's, so it is never committed. The reader loads
-`<data_dir>/templates/bans-picks-v1/<key>.png` for all 54 hero keys (the stems
-of `scuffed_types::HERO_NAMES`, for example `wrecking-ball.png`), each 100 wide
-by 96 high, cut from the hero tile at 2560x1440. An optional
+`<data_dir>/templates/bans-picks-v1/<key>.png` for the 55 icon-pack hero
+keys (`scuffed_types::hero_pack_icon_stems`, for example `wrecking-ball.png`),
+each 100 wide by 96 high, cut from the hero tile at 2560x1440. That is the
+full name roster, `hudson` included. `hudson.png` is optional: an older pack
+without it still loads, just without Hudson recognition. An optional
 `no-preference.png` of the same size is the icon shown for a player with no
-preferred hero. Without all 54 hero files there is no reader.
+preferred hero. Without all required icon-pack hero files (every one but
+`hudson.png`) there is no reader.
 
 ## What it reads
 
@@ -191,8 +194,10 @@ blind. 25 of the 54 heroes were never banned in that data.
 
 ## Risks
 
-`TemplateSet::load` needs a template for every hero in `HERO_NAMES`. When a new
-hero is added to that list, the load fails and cv-v1 reads nothing for everyone
-until the bans-picks pack is republished with that hero. Tracker shows the load
-error as a visible warning and keeps recording. Loading only the heroes that are
-present is left for a later PR, because it changes how the pack is checked.
+`TemplateSet::load` needs a template for every stem in `hero_pack_icon_stems`
+except the optional `hudson.png` (55 icons, the full name roster). When a
+new hero is added to that icon set, the load fails and cv-v1 reads nothing
+for everyone until the bans-picks pack is republished with that hero.
+Tracker shows the load error as a visible warning and keeps recording.
+Loading only the heroes that are present is left for a later PR, because it
+changes how the pack is checked.

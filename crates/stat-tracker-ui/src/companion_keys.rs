@@ -4,11 +4,13 @@
 //! as changes waiting: they are not `config.toml` keys. The desktop app
 //! handles the evdev binds and the `companion_next`, `companion_prev` and
 //! `companion_safe` file triggers, writes `<data_dir>/companion_page.json`,
-//! and applies auto-advance from the status file's `companion_stage` (the C3
-//! shape), through `read_companion_stage` and the C3 freshness bound. A
-//! missing pid, a pid that does not match, a stale `seen`, or a `seen`
-//! more than [`stat_tracker::companion_stage::SEEN_FUTURE_SLACK_SECS`]
-//! ahead is ignored, so the last page stays. The companion process
+//! and applies auto-advance and auto-return from the status file's
+//! `companion_stage` (the C3 shape), through `read_companion_stage` and the
+//! C3 freshness bound (see [`stage_from_status`]). A missing pid, a pid
+//! that does not match, a `seen` more than
+//! [`stat_tracker::companion_stage::SEEN_FUTURE_SLACK_SECS`] ahead, or a
+//! stale stage other than a lock is ignored, so the last page stays. A
+//! stale lock is the match start: back to Tonight. The companion process
 //! reads the page file on its tick.
 
 use std::path::{Path, PathBuf};
@@ -74,17 +76,6 @@ impl PageKeys {
             hold_stream_page,
         }
     }
-
-    /// `Ok` with a display form, or `Err` when any typed bind is invalid.
-    /// A blank field falls back to that key's default.
-    pub fn validate_for_save(&self) -> Result<Self, String> {
-        Ok(Self {
-            next_bind: validate_bind("next page", &self.next_bind, DEFAULT_NEXT_BIND)?,
-            prev_bind: validate_bind("previous page", &self.prev_bind, DEFAULT_PREV_BIND)?,
-            safe_bind: validate_bind("safe page", &self.safe_bind, DEFAULT_SAFE_BIND)?,
-            hold_stream_page: self.hold_stream_page,
-        })
-    }
 }
 
 fn normalize_bind(raw: &str, default: &str) -> String {
@@ -143,11 +134,21 @@ pub fn load_page_state(data_dir: &Path) -> PageState {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
+/// Written to a temporary file in the same folder and renamed into place,
+/// so the companion, which reads the file every tick, never sees a half
+/// written file (a torn read loads as the default page).
 pub fn save_page_state(data_dir: &Path, state: PageState) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let bytes = serde_json::to_vec_pretty(&state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(page_file(data_dir), bytes)
+    let path = page_file(data_dir);
+    let tmp = data_dir.join("companion_page.json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn load_page_keys(data_dir: &Path) -> PageKeys {
@@ -186,15 +187,21 @@ pub fn hotkey_subscriptions(app: &TrackerApp) -> Vec<Subscription<Message>> {
     out
 }
 
-/// Evdev subscriptions for the three page binds.
-pub fn page_subscriptions(keys: &PageKeys) -> Vec<Subscription<Message>> {
-    let mut out = Vec::new();
-    let binds = [
+/// The three page binds and the action each one fires, in next, previous,
+/// safe-page order.
+pub fn page_binds(keys: &PageKeys) -> [(&str, HotkeyAction); 3] {
+    [
         (keys.next_bind.as_str(), HotkeyAction::NextPage),
         (keys.prev_bind.as_str(), HotkeyAction::PrevPage),
         (keys.safe_bind.as_str(), HotkeyAction::SafePage),
-    ];
-    for (bind, action) in binds {
+    ]
+}
+
+/// Evdev subscriptions for the three page binds. A bind that does not
+/// parse subscribes nothing.
+pub fn page_subscriptions(keys: &PageKeys) -> Vec<Subscription<Message>> {
+    let mut out = Vec::new();
+    for (bind, action) in page_binds(keys) {
         if let Ok(parsed) = hotkey::parse_bind(bind) {
             out.push(hotkey::subscription_with(parsed, action));
         }
@@ -240,43 +247,62 @@ pub fn consume_page_triggers(data_dir: &Path, last: &mut TriggerMtimes) -> Optio
 
 /// Map the status file's `companion_stage` (C3) to a page-model stage.
 ///
-/// Reads through [`stat_tracker::companion_stage::read_companion_stage`]
-/// and ignores a stage that is not
-/// [`stat_tracker::companion_stage::stage_is_current`] (a stale `seen`,
-/// or a `seen` more than
-/// [`stat_tracker::companion_stage::SEEN_FUTURE_SLACK_SECS`] ahead).
-/// Missing file, missing field, no live pid, a pid that does not
-/// match, a rejected `seen`, or `unknown` -> `None`, so the last page
-/// stays. Hero select
-/// and hero ban are `MapLocked { map_read: false }` until detect produces
-/// InGame or another match-on signal, so the page does not auto-advance
-/// to Bans and picks (Tonight comes back, or stays, through a lock and a
-/// later unread vote). Flip `map_read` in the PR that adds InGame.
+/// Reads through [`stat_tracker::companion_stage::read_companion_stage`].
+/// Missing file, missing field, a file that does not parse, no live pid,
+/// a pid that does not match, a `seen` more than
+/// [`stat_tracker::companion_stage::SEEN_FUTURE_SLACK_SECS`] ahead, or
+/// `unknown` -> `None`, so the last page stays.
+///
+/// A current hero ban is the lock the page jumps on: `MapLocked { map_read:
+/// true }`, so the page auto-advances to Bans and picks. A current hero
+/// select is `None` (no change): on ocr-v1, and on the default reader
+/// without a `select_a_preferred_hero` mask (it falls back to the OCR
+/// phrases while OCR is on), the hero select detector also confirms
+/// Assemble Your Team, the in-match hero select, and the status file does
+/// not say which screen it was, so a hero select never raises Bans and
+/// picks. Detect publishes no loading or live-match phase (its
+/// loading-screen check feeds only the opt-in screen saves), so a hero
+/// select or hero ban that is no longer
+/// [`stat_tracker::companion_stage::stage_is_current`] (the screen went
+/// away and no known screen followed) is `MatchStart`, and the page goes
+/// back to Tonight. Any other stage that is no longer current is `None`. A
+/// current `match_end` is `MatchEnd`.
+///
+/// How late that return is: `seen` trails the last tick that saw the
+/// screen by up to 4 s ([`stat_tracker::companion_stage::SEEN_REFRESH_SECS`]
+/// less 1 s), the screen leaves up to one poll after that tick, and the
+/// stage reads as stale from `seen` plus the bound
+/// ([`stat_tracker::companion_stage::seen_current_for_secs`]) plus 1 s, on
+/// the app's next 1 s tick. So Tonight comes back from the bound less 4 s
+/// less one poll to the bound plus 2 s after the screen leaves: about 4.5
+/// to 12 s at the new reader's automatic 1.5 s poll (bound 10 s) and about
+/// 6 to 16 s at classic OCR's automatic 4 s poll (bound 14 s).
 pub fn stage_from_status(
     data_dir: &Path,
     live_pid: Option<u32>,
     now: i64,
     poll_interval: Duration,
 ) -> Option<Stage> {
+    use stat_tracker::companion_stage::{StageKind, stage_is_current};
     let pid = live_pid?;
     let stage = stat_tracker::companion_stage::read_companion_stage(data_dir, pid)?;
-    if !stat_tracker::companion_stage::stage_is_current(stage.seen, now, poll_interval) {
-        return None;
+    let locked = matches!(stage.kind, StageKind::HeroSelect | StageKind::HeroBan);
+    if !stage_is_current(stage.seen, now, poll_interval) {
+        // Too old, not too far ahead: a `seen` from the future is not
+        // trusted at all.
+        return (locked && stage.seen < now).then_some(Stage::MatchStart);
     }
     match stage.kind {
-        stat_tracker::companion_stage::StageKind::MapVote => Some(Stage::MapVote {
+        StageKind::MapVote => Some(Stage::MapVote {
             maps_read: vote_maps_read(&stage.maps),
         }),
-        // map_read stays false until detect produces InGame (or another
-        // match-on signal). Auto-advance to Bans and picks would leave
-        // that page up through the match, because InGame is not produced
-        // today and C3 leaves the last lock in the status file.
-        stat_tracker::companion_stage::StageKind::HeroSelect
-        | stat_tracker::companion_stage::StageKind::HeroBan => {
-            Some(Stage::MapLocked { map_read: false })
-        }
-        stat_tracker::companion_stage::StageKind::InGame => Some(Stage::MatchStart),
-        stat_tracker::companion_stage::StageKind::Unknown => None,
+        StageKind::HeroBan => Some(Stage::MapLocked { map_read: true }),
+        // ocr-v1, or the default reader without a select_a_preferred_hero
+        // mask: may be the in-match Assemble Your Team screen.
+        StageKind::HeroSelect => None,
+        StageKind::InGame => Some(Stage::MatchStart),
+        StageKind::MatchEnd => Some(Stage::MatchEnd),
+        StageKind::Unknown => None,
     }
 }
 
@@ -444,13 +470,6 @@ mod tests {
         assert_eq!(keys.prev_bind, DEFAULT_PREV_BIND);
         assert_eq!(keys.safe_bind, DEFAULT_SAFE_BIND);
         assert!(keys.hold_stream_page);
-        assert!(keys.validate_for_save().is_ok());
-        // A letter with no modifier is not a valid bind.
-        let bad = PageKeys {
-            next_bind: "N".into(),
-            ..PageKeys::default()
-        };
-        assert!(bad.validate_for_save().is_err());
         let keys = PageKeys::default();
         assert_eq!(
             commit_page_bind(&keys, PageBind::Next, "  ", "Super+Shift+C").unwrap_err(),
@@ -473,6 +492,12 @@ mod tests {
 
     #[test]
     fn file_triggers_fire_on_a_later_mtime() {
+        // The README documents these names for compositor binds
+        // (`touch <data_dir>/companion_safe`), so a rename would silently
+        // break user setups.
+        assert_eq!(NEXT_TRIGGER, "companion_next");
+        assert_eq!(PREV_TRIGGER, "companion_prev");
+        assert_eq!(SAFE_TRIGGER, "companion_safe");
         let dir = tempfile::tempdir().unwrap();
         let mut last = TriggerMtimes::default();
         assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
@@ -507,6 +532,50 @@ mod tests {
             consume_page_triggers(dir.path(), &mut last),
             Some(PageCmd::Safe)
         );
+    }
+
+    /// A page key press should show on the companion within a quarter
+    /// second, and the companion only sees it on its next page-file read.
+    #[test]
+    fn the_companion_tick_is_at_most_a_quarter_second() {
+        assert!(
+            COMPANION_TICK <= Duration::from_millis(250),
+            "COMPANION_TICK is {COMPANION_TICK:?}: a page key press should show on the \
+             companion within a quarter second"
+        );
+    }
+
+    #[test]
+    fn page_binds_map_each_bind_to_its_own_action() {
+        let keys = PageKeys {
+            next_bind: "Super+Shift+J".into(),
+            prev_bind: "Super+Shift+K".into(),
+            safe_bind: "Super+Shift+L".into(),
+            hold_stream_page: false,
+        };
+        assert_eq!(
+            page_binds(&keys),
+            [
+                ("Super+Shift+J", HotkeyAction::NextPage),
+                ("Super+Shift+K", HotkeyAction::PrevPage),
+                ("Super+Shift+L", HotkeyAction::SafePage),
+            ]
+        );
+        let cmds: Vec<PageCmd> = page_binds(&keys)
+            .iter()
+            .map(|(_, action)| match action.message() {
+                Message::CompanionPage(cmd) => cmd,
+                other => panic!("{action:?} sends {other:?}, not a page command"),
+            })
+            .collect();
+        assert_eq!(cmds, [PageCmd::Next, PageCmd::Prev, PageCmd::Safe]);
+        assert_eq!(page_subscriptions(&keys).len(), 3);
+        // A letter with no modifier is not a valid bind: no listener.
+        let bad = PageKeys {
+            next_bind: "N".into(),
+            ..keys
+        };
+        assert_eq!(page_subscriptions(&bad).len(), 2);
     }
 
     #[test]
@@ -562,11 +631,15 @@ mod tests {
     #[test]
     fn status_maps_lock_and_match_start() {
         let dir = tempfile::tempdir().unwrap();
+        // A current hero select changes nothing (it may be the in-match
+        // Assemble Your Team screen on ocr-v1); the ban is the lock.
         write_stage(dir.path(), LIVE_PID, "hero_select", "[]", NOW);
         let start = PageState::default();
+        assert_eq!(apply_now(start, dir.path(), false), start);
+        write_stage(dir.path(), LIVE_PID, "hero_ban", "[]", NOW);
         let locked = apply_now(start, dir.path(), false);
-        assert_eq!(locked.page, Page::Tonight);
-        assert_eq!(locked.stage, Stage::MapLocked { map_read: false });
+        assert_eq!(locked.page, Page::BansAndPicks);
+        assert_eq!(locked.stage, Stage::MapLocked { map_read: true });
 
         write_stage(dir.path(), LIVE_PID, "in_game", "[]", NOW);
         let back = apply_now(locked, dir.path(), true);
@@ -575,15 +648,15 @@ mod tests {
     }
 
     #[test]
-    fn hero_select_then_unread_vote_leaves_tonight() {
+    fn hero_ban_then_unread_vote_leaves_tonight() {
         let dir = tempfile::tempdir().unwrap();
-        write_stage(dir.path(), LIVE_PID, "hero_select", "[]", NOW);
+        write_stage(dir.path(), LIVE_PID, "hero_ban", "[]", NOW);
         let s = apply_now(PageState::default(), dir.path(), false);
-        assert_eq!(s.page, Page::Tonight);
+        assert_eq!(s.page, Page::BansAndPicks);
+        // A new vote (unread) means the old lock is over: Tonight.
         write_stage(dir.path(), LIVE_PID, "map_vote", "[]", NOW);
         let s = apply_now(s, dir.path(), false);
         assert_eq!(s.page, Page::Tonight);
-        assert_ne!(s.page, Page::PicksAndBans);
         assert!(!s.in_match);
     }
 
@@ -658,5 +731,32 @@ mod tests {
         );
         let within = apply_now(start, dir.path(), false);
         assert_eq!(within.page, Page::MapVote);
+    }
+
+    /// The page file is replaced by a rename, never rewritten in place: a
+    /// reader holding the old file still sees the old, whole state, and no
+    /// temporary file is left behind.
+    #[test]
+    fn the_page_file_is_replaced_by_a_rename() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let first = PageState {
+            page: Page::BansAndPicks,
+            held: false,
+            ..PageState::default()
+        };
+        save_page_state(dir.path(), first).unwrap();
+        let mut old = std::fs::File::open(page_file(dir.path())).unwrap();
+        let second = PageState {
+            page: Page::Matchup,
+            ..PageState::default()
+        };
+        save_page_state(dir.path(), second).unwrap();
+        let mut text = String::new();
+        old.read_to_string(&mut text).unwrap();
+        let held: PageState = serde_json::from_str(&text).unwrap();
+        assert_eq!(held, first, "the old file was rewritten in place");
+        assert_eq!(load_page_state(dir.path()), second);
+        assert!(!dir.path().join("companion_page.json.tmp").exists());
     }
 }

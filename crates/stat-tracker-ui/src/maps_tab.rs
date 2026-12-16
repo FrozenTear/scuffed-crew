@@ -421,9 +421,7 @@ fn sort_line(scope: &str, maps: usize, games: usize, ui: MapsUi) -> Element<'sta
             },
             ..container::Style::default()
         });
-    // Wrap, rather than a fixed width: a long season name runs into the
-    // segment before 800 px. The segment drops under the heading only
-    // when the pair does not fit.
+    // The segment drops under the heading only when the pair does not fit.
     row![tab_bits::label(&subtitle(scope, maps, games)), seg]
         .spacing(12)
         .align_y(Alignment::Center)

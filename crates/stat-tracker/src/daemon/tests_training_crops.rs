@@ -298,8 +298,8 @@ async fn no_hero_icon_without_an_accepted_panel_hero_or_a_box_in_the_frame() {
     let cases = [
         // ocr-v1: no panel read, no title or template crop in its place.
         source(None, None),
-        // No hero authority, or one naming another hero.
-        source(Some(&good), None),
+        // An authority the panel read does not name. No authority at all
+        // keeps the card unlabeled (`hudson::no_authority_*`).
         source(Some(&good), Some("kiriko")),
         // Under the panel gate.
         source(Some(&weak), Some("ana")),
@@ -1486,3 +1486,6 @@ mod miss;
 mod race;
 #[path = "tests_training_crops_top_band.rs"]
 mod top_band;
+
+/// Hudson through the same Tab, crop and label path as an older hero.
+mod hudson;

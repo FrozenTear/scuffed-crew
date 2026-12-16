@@ -429,8 +429,7 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
         }
     }
     let need_total: usize = m.needs.iter().map(|n| n.count).sum();
-    let settled =
-        crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len();
+    let settled = needs_checked(app);
     let mut rail_cards = Vec::new();
     if !app.games_list_unreadable() {
         rail_cards.push(needs_card(&m.needs, need_total, settled));
@@ -811,7 +810,9 @@ fn season_row(l: &SeasonLine, c: Cols, total: bool) -> Element<'static, Message>
 }
 
 /// Label color of the Seasons "Now" chip. TEXT on ACCENT_SOFT over SURFACE
-/// is above 4.5:1. The chip draws this, and the contrast test locks it.
+/// is above 4.5:1. The chip draws this, the contrast test locks it, and
+/// `the_now_chip_paints_its_label_in_now_chip_text` locks that the chip
+/// reads it.
 const NOW_CHIP_TEXT: iced::Color = TEXT;
 
 fn now_chip() -> Element<'static, Message> {
@@ -832,6 +833,14 @@ fn now_chip() -> Element<'static, Message> {
         ..container::Style::default()
     })
     .into()
+}
+
+/// The games the Needs a look card counts as checked: every game but the
+/// open one while it has no result, the same count as the Overview's card
+/// (`overview_side::needs_look_checked`). It picks the card's clear line
+/// ([`crate::overview_side::needs_look_clear_line`]).
+fn needs_checked(app: &TrackerApp) -> usize {
+    crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len()
 }
 
 fn needs_card(needs: &[NeedLine], total: usize, settled: usize) -> Element<'static, Message> {
@@ -1189,26 +1198,6 @@ mod tests {
         let _ = crate::maps_tab::view(&app, 976.0);
     }
 
-    fn lin(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn luminance(c: iced::Color) -> f32 {
-        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-    }
-
-    fn contrast(a: iced::Color, b: iced::Color) -> f32 {
-        let (hi, lo) = {
-            let (la, lb) = (luminance(a), luminance(b));
-            if la > lb { (la, lb) } else { (lb, la) }
-        };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     /// ACCENT_SOFT is the accent at 16% over the seasons table, which sits
     /// on SURFACE.
     fn accent_soft_on_surface() -> iced::Color {
@@ -1225,10 +1214,56 @@ mod tests {
 
     #[test]
     fn the_now_badge_text_meets_contrast_on_the_soft_fill() {
-        let ratio = contrast(super::NOW_CHIP_TEXT, accent_soft_on_surface());
+        let ratio = crate::theme::contrast(super::NOW_CHIP_TEXT, accent_soft_on_surface());
         assert!(
             ratio >= 4.5,
             "Now badge text on ACCENT_SOFT over SURFACE is {ratio:.3}:1, need 4.5:1"
         );
+    }
+
+    /// The contrast test above reads the constant, so `now_chip` must paint
+    /// its label with it: one text color in the chip, and it is
+    /// NOW_CHIP_TEXT, with no text style that could paint over it.
+    #[test]
+    fn the_now_chip_paints_its_label_in_now_chip_text() {
+        let source = include_str!("seasons_tab.rs");
+        let start = source
+            .find("\nfn now_chip() ")
+            .expect("now_chip is in seasons_tab.rs");
+        let len = source[start..]
+            .find("\n}\n")
+            .expect("now_chip ends at a closing brace");
+        let body = &source[start..start + len];
+        assert_eq!(body.matches(".color(").count(), 1, "{body}");
+        assert!(body.contains(".color(NOW_CHIP_TEXT)"), "{body}");
+        assert!(!body.contains("text::Style"), "{body}");
+    }
+
+    /// One open game with no result and nothing else: the Seasons card has
+    /// nothing checked yet, so it does not claim every game has a result.
+    /// Once the game has a result, it counts.
+    #[test]
+    fn one_live_game_is_nothing_to_check_yet_on_seasons() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.seasons.seasons = seasons();
+        let mut live = game(Outcome::Unknown, at(10, 10));
+        live.session_id = "live".into();
+        app.games = vec![live];
+        app.live_game_session = Some("live".into());
+        assert_eq!(app.games.len(), 1);
+        assert_eq!(needs_checked(&app), 0);
+        assert_eq!(
+            crate::overview_side::needs_look_clear_line(needs_checked(&app)),
+            "Nothing to check yet."
+        );
+        let _ = view(&app, 1318.0);
+        app.live_game_session = None;
+        app.games[0].outcome = Outcome::Win;
+        assert_eq!(needs_checked(&app), 1);
+        assert_eq!(
+            crate::overview_side::needs_look_clear_line(needs_checked(&app)),
+            "Nothing needs a look. Every game has a result, a map and a hero."
+        );
+        let _ = view(&app, 1318.0);
     }
 }

@@ -156,6 +156,55 @@ fn no_title_and_six_a_side_uses_the_rank_role_line() {
     assert_eq!(sent(&tank)["queue"]["value"], json!("role_6v6"));
 }
 
+/// The title the daemon stores for a weak read (`unsure`, no value) counts
+/// as no confident title, so with 6 per team a Tank, Damage or Support role
+/// line decides `role_6v6` at the role line's confidence (#1006).
+#[test]
+fn an_unsure_title_and_six_a_side_uses_the_rank_role_line() {
+    for role in ["Tank", "Damage", "Support"] {
+        let m = game(
+            Some(unsure()),
+            Some(6),
+            Some(RankUpdate {
+                role: t(role, 0.8),
+                hero_sr: n(3412, 0.85),
+                ..RankUpdate::default()
+            }),
+        );
+        let rank = sent(&m);
+        assert_eq!(rank["queue"], f(json!("role_6v6"), 0.8), "{role}: {rank}");
+        assert_eq!(rank["role"], f(json!(role), 0.8), "{role}: {rank}");
+        assert!(rank.get("queue_title").is_none(), "{role}: {rank}");
+        assert_eq!(rank["hero_sr"]["value"], json!(3412), "{role}");
+    }
+}
+
+/// A stored row with no `team_size` key (0.6 wrote none) still goes into
+/// the upload body, with `rank.queue` unknown and no confidence (#1006).
+#[test]
+fn a_row_with_no_team_size_key_uploads_an_unknown_queue() {
+    let line = concat!(
+        r#"{"hero":"Reinhardt","map_name":"Busan","game_mode":"Control","role":"Tank","#,
+        r#""outcome":"victory","elims":4,"deaths":0,"assists":0,"damage":1,"healing":0,"#,
+        r#""mitigation":0,"played_at":"2026-11-20T20:00:00Z","synced":false,"#,
+        r#""session_id":"s06","queue_title":{"value":"ROLE QUEUE","confidence":0.93},"#,
+        r#""rank_update":{"role":{"value":"Tank","confidence":0.9}}}"#,
+    );
+    assert!(!line.contains("team_size"));
+    let m: crate::storage::PersonalMatch = serde_json::from_str(line).unwrap();
+    assert_eq!(m.team_size, None);
+    let parsed: StatsUploadBody = serde_json::from_str(&body_of(&m)).unwrap();
+    assert_eq!(parsed.matches.len(), 1);
+    assert_eq!(parsed.matches[0].entry.hero, "Reinhardt");
+    let rank = sent(&m);
+    assert_eq!(
+        rank["queue"],
+        json!({ "value": "unknown", "confidence": null })
+    );
+    assert_eq!(rank["queue_title"]["value"], json!("ROLE QUEUE"));
+    assert_eq!(rank["role"]["value"], json!("Tank"));
+}
+
 #[test]
 fn an_open_role_line_with_no_title_decides_no_queue() {
     // Open is not sent as role without an open queue title, and it does
@@ -231,9 +280,9 @@ fn board_and_title_sizes_that_disagree_send_an_unknown_queue() {
     }
 }
 
-/// Pins today's behaviour (#905 R8, not yet decided): a confident title
-/// that names no queue (or both) and no rank screen read sends no rank
-/// object, so `rank.queue_title` is not sent for it either.
+/// Pins #905 R8 = A, which FrozenTear decided on 27 Nov (#881): a
+/// confident title that names no queue (or both) and no rank screen read
+/// sends no rank object, so `rank.queue_title` is not sent for it either.
 #[test]
 fn a_title_naming_no_queue_and_no_rank_screen_read_omits_the_rank_object() {
     for title in ["COMPETITIVE", "COMPETITIVE: 6V6", "ROLE OPEN QUEUE"] {
@@ -274,7 +323,18 @@ fn upload_rank_struct_carries_the_decided_queue() {
 
 #[test]
 fn a_title_that_does_not_name_role_or_open_omits_the_rank_object() {
-    for title in ["QUICK PLAY", "6V6 QUICK PLAY", "ARCADE"] {
+    // The first three name no mode that is not Competitive, so they reach
+    // the ROLE or OPEN rule itself instead of the not-Competitive guard
+    // before it: ROLE and OPEN count only as whole words. The rest hit
+    // that guard first.
+    for title in [
+        "ROLEQUEUE",
+        "OPENQUEUE 6V6",
+        "6V6 COMPETITIVE PLAY",
+        "QUICK PLAY",
+        "6V6 QUICK PLAY",
+        "ARCADE",
+    ] {
         let m = game(Some(queue(title)), Some(6), None);
         assert!(upload_rank(&m).is_none(), "{title}");
         let body = body_of(&m);

@@ -1,10 +1,12 @@
 //! One OpenMP thread per Tesseract call.
 //!
-//! libtesseract is built with OpenMP. With no limit, each OCR call fans out
-//! onto a libgomp team that spins while it waits, on top of the `ocr-N`
-//! workers that already run the fields in parallel (`ocr::OCR_POOL`). With
-//! `OMP_THREAD_LIMIT=1` the reads are the same, text and confidence, and the
-//! CPU time is about a third.
+//! The release build of Tesseract has OpenMP off, so it does not load
+//! libgomp. A build that does link an OpenMP runtime still needs a limit:
+//! with no limit, each OCR call fans out onto a libgomp team that spins
+//! while it waits, on top of the `ocr-N` workers that already run the
+//! fields in parallel (`ocr::OCR_POOL`). With `OMP_THREAD_LIMIT=1` those
+//! reads are the same, text and confidence, and the CPU time is about a
+//! third.
 //!
 //! libgomp reads `OMP_*` in its library constructor, before `main`. Setting
 //! the variable from inside the process is too late: it has to be in the

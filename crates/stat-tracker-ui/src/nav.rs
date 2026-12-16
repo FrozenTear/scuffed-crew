@@ -249,7 +249,7 @@ pub fn tabs(current: Screen, needs_look: usize) -> Vec<Tab> {
 }
 
 /// Whether `game` counts in the chip and shows under its filter.
-/// [`look_reason`] is that check. It matches
+/// [`look_reason`] is that check. It calls
 /// `Game::needs_look(game_card_in_progress(..))`, so the open session's
 /// (`live`) missing result is not counted. The card
 /// mark calls [`Game::needs_look`] on its own.
@@ -305,20 +305,23 @@ impl LookReason {
 
 /// The one reason `game` needs a look, or `None` when it does not.
 /// Seasons and Overview both use this, so their no-map counts agree.
-/// Reads the open session and the review fields once.
+/// Whether it needs one is [`Game::needs_look`], the card mark's rule;
+/// this only picks the reason, so the two cannot drift apart.
 pub fn look_reason(game: &Game, live: Option<&str>) -> Option<LookReason> {
     let playing = game_card_in_progress(&game.session_id, game.outcome, live);
+    if !game.needs_look(playing) {
+        return None;
+    }
     if game.outcome == Outcome::Unknown && !playing {
         return Some(LookReason::NoOutcome);
     }
-    let fields = game.review_fields();
-    if fields.contains(&"hero") {
-        return Some(LookReason::UnknownHero);
+    // Past the no-outcome case, needs_look holds only for a missing map
+    // or hero.
+    if game.review_fields().contains(&"hero") {
+        Some(LookReason::UnknownHero)
+    } else {
+        Some(LookReason::NoMap)
     }
-    if !fields.is_empty() {
-        return Some(LookReason::NoMap);
-    }
-    None
 }
 
 /// Copy for the header chip.
@@ -592,7 +595,7 @@ pub fn pill_tip(
         lines.push((failure.reason.clone(), TEXT_2));
     }
     if !question && !crate::status_pill::items(app).is_empty() {
-        lines.push((crate::status_pill::MENU_HINT.to_string(), TEXT_2));
+        lines.push((crate::status_pill::menu_hint(app).to_string(), TEXT_2));
     }
     lines
 }
@@ -1040,7 +1043,8 @@ mod tests {
     }
 
     /// The card mark calls [`Game::needs_look`]. The chip and the Games
-    /// filter use [`look_reason`]. Those stay the same predicate.
+    /// filter use [`look_reason`], which calls it, so those stay the same
+    /// predicate; this pins that on every kind of row.
     #[test]
     fn look_reason_matches_needs_look() {
         let mut rows = Vec::new();

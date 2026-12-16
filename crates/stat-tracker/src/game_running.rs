@@ -23,6 +23,9 @@ pub struct GameProcessGate {
     /// at info. A fresh gate has no cache, so the line would fire on every
     /// call if the caller built a new gate each time.
     log_debug: bool,
+    /// The last /proc read failed and its WARN was logged. The WARN is
+    /// logged once until /proc can be read again.
+    proc_warned: bool,
 }
 
 impl GameProcessGate {
@@ -30,9 +33,9 @@ impl GameProcessGate {
         Self::build(names, false)
     }
 
-    /// GUI gate. Same cache and the same on-change words as [`new`], logged
+    /// GUI gate. Same cache and the same on-change words as [`Self::new`], logged
     /// at debug so a default info filter (the desktop app's) stays quiet.
-    /// The daemon keeps [`new`], which logs that line at info.
+    /// The daemon keeps [`Self::new`], which logs that line at info.
     pub fn for_gui(names: &[String]) -> Self {
         Self::build(names, true)
     }
@@ -46,6 +49,7 @@ impl GameProcessGate {
             targets,
             cached: None,
             log_debug,
+            proc_warned: false,
         }
     }
 
@@ -72,7 +76,7 @@ impl GameProcessGate {
             return running;
         }
 
-        let running = scan_proc(&self.targets);
+        let running = scan_proc(&self.targets, &mut self.proc_warned);
         let prev = self.cached.map(|(_, r)| r);
         if prev != Some(running) {
             self.log_transition(running);
@@ -102,11 +106,22 @@ impl GameProcessGate {
 
 /// Scan /proc for a process whose comm matches one of `targets`.
 /// Fails open: if /proc can't be read at all, captures stay enabled.
-fn scan_proc(targets: &[String]) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        tracing::warn!("cannot read /proc: game-process gate disabled for this check");
+fn scan_proc(targets: &[String], warned: &mut bool) -> bool {
+    scan_proc_in(std::path::Path::new("/proc"), targets, warned)
+}
+
+/// [`scan_proc`] on `proc`. When it cannot be read, the WARN is logged
+/// only if `warned` is false, and `warned` is set; a read that works
+/// clears `warned`.
+fn scan_proc_in(proc: &std::path::Path, targets: &[String], warned: &mut bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(proc) else {
+        if !*warned {
+            tracing::warn!("cannot read /proc: game-process gate disabled for this check");
+            *warned = true;
+        }
         return true;
     };
+    *warned = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name.to_str() else { continue };
@@ -169,20 +184,20 @@ mod tests {
     #[test]
     fn repeated_checks_keep_the_cache_and_log_once() {
         let names = ["no-such-process-zzz.exe".to_string()];
+        // The stamp is checked only when the second check surely came inside
+        // [`CACHE_TTL`]: a runner stalled past it rescans, as it should. A
+        // rescan that finds the same result logs nothing either way.
+        let check_twice = |gate: &mut GameProcessGate, what: &str| {
+            assert!(!gate.is_running());
+            let cached = gate.cached.expect("the first check scanned");
+            assert!(!gate.is_running());
+            if cached.0.elapsed() < CACHE_TTL {
+                assert_eq!(gate.cached, Some(cached), "{what} gate reused its cache");
+            }
+        };
         let log = capture_log(|| {
-            let mut daemon = GameProcessGate::new(&names);
-            assert!(!daemon.is_running());
-            let cached = daemon.cached;
-            assert!(cached.is_some());
-            assert!(!daemon.is_running());
-            assert_eq!(daemon.cached, cached, "daemon gate reused its cache");
-
-            let mut gui = GameProcessGate::for_gui(&names);
-            assert!(!gui.is_running());
-            let cached = gui.cached;
-            assert!(cached.is_some());
-            assert!(!gui.is_running());
-            assert_eq!(gui.cached, cached, "gui gate reused its cache");
+            check_twice(&mut GameProcessGate::new(&names), "daemon");
+            check_twice(&mut GameProcessGate::for_gui(&names), "gui");
         });
         let lines: Vec<_> = log
             .lines()
@@ -222,7 +237,8 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .finish();
         // A second dispatcher stays alive so a callsite is not frozen off by
-        // a thread that logged with no subscriber. See `Logged::during`.
+        // a thread that logged with no subscriber. See `Logged::during` in
+        // src/daemon/tests_report_kit.rs.
         static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         KEEP_TWO
             .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
@@ -231,5 +247,33 @@ mod tests {
             f();
         });
         String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+    }
+
+    /// When /proc cannot be read, the WARN is logged once, not on every
+    /// rescan, until /proc can be read again.
+    #[test]
+    fn an_unreadable_proc_warns_once_until_it_can_be_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-proc");
+        let targets = vec!["overwatch.exe".to_string()];
+        let mut warned = false;
+        let log = capture_log(|| {
+            assert!(scan_proc_in(&missing, &targets, &mut warned), "fails open");
+            assert!(scan_proc_in(&missing, &targets, &mut warned));
+            assert!(scan_proc_in(&missing, &targets, &mut warned));
+        });
+        assert_eq!(log.matches("cannot read /proc").count(), 1, "{log}");
+        assert!(warned);
+        // Readable again: the flag clears, so a later failure warns again.
+        assert!(!scan_proc_in(
+            std::path::Path::new("/proc"),
+            &targets,
+            &mut warned
+        ));
+        assert!(!warned);
+        let log = capture_log(|| {
+            assert!(scan_proc_in(&missing, &targets, &mut warned));
+        });
+        assert_eq!(log.matches("cannot read /proc").count(), 1, "{log}");
     }
 }
