@@ -329,12 +329,14 @@ fn reason(status: &BansPicksStatus) -> Option<(String, bool)> {
         // 1920x1080 is stored for two cases the line cannot tell apart: a
         // game recorded at 1080p before 1080p bans were read (0.6.0 or
         // older), and since issue #931 a game whose only screen seen was a
-        // 1080p hero select. The words fit both; the tip says more.
+        // 1080p hero select. The words fit both: picks (the hero select)
+        // are read at 2560x1440 only, and bans at 1080p since 0.6.1. The tip
+        // says more.
         BansPicksStatus::FrameSize {
             width: 1920,
             height: 1080,
         } => (
-            "Not read at 1920x1080: hero select and older games need 2560x1440.".to_string(),
+            "Not read at 1920x1080: picks need 2560x1440 (bans did before 0.6.1).".to_string(),
             false,
         ),
         BansPicksStatus::FrameSize { width, height } if *width > 0 && *height > 0 => (
@@ -412,20 +414,20 @@ fn reason_tip(status: Option<&BansPicksStatus>) -> Option<&'static str> {
 const FRAME_1080_TIP: &str = "Hero select is read at 2560x1440 only, and so were the bans of games recorded before 1080p bans were supported.";
 
 /// One ban as stored.
-struct Ban {
-    slot: Slot,
-    team: Option<Team>,
+pub(crate) struct Ban {
+    pub(crate) slot: Slot,
+    pub(crate) team: Option<Team>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Team {
+pub(crate) enum Team {
     Own,
     Enemy,
 }
 
 /// The lobby ban slot, as stored with the layout.
 #[derive(Clone, PartialEq, Eq)]
-enum Lobby {
+pub(crate) enum Lobby {
     /// The plain layout (or no ban screen): no lobby slot.
     None,
     Hero(String),
@@ -434,18 +436,18 @@ enum Lobby {
 }
 
 /// The stored JSON, as plain slots.
-struct Stored {
+pub(crate) struct Stored {
     /// The result was stored by cv-v1 (or carries no tag, which sync also
     /// takes as cv-v1).
-    known_reader: bool,
-    bans: Vec<Ban>,
-    lobby: Lobby,
+    pub(crate) known_reader: bool,
+    pub(crate) bans: Vec<Ban>,
+    pub(crate) lobby: Lobby,
     picks: Vec<Slot>,
     /// Our own ban votes as (stored slot number, slot), in slot order.
     ban_vote: Vec<(u8, Slot)>,
 }
 
-fn parse(json: &str) -> Option<Stored> {
+pub(crate) fn parse(json: &str) -> Option<Stored> {
     let v: Value = serde_json::from_str(json).ok()?;
     if !v.is_object() {
         return None;

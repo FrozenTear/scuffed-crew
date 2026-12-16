@@ -20,7 +20,7 @@ use crate::form_widgets::{action_btn, hint};
 use crate::settings_open::{OpenMsg, sync_key};
 use crate::settings_rows::sub_heading;
 use crate::settings_update::Msg;
-use crate::theme::{self, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT, TEXT_2};
+use crate::theme::{self, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT_2};
 
 /// Sub-heading inside Website account.
 pub(crate) const HEADING: &str = "TRAINING CROPS";
@@ -304,15 +304,10 @@ pub(crate) fn section(app: &TrackerApp) -> Option<Element<'_, Message>> {
         let actions = if state.confirm_delete {
             row![
                 action_btn("Cancel", false, page(TrainingMsg::CancelDelete)),
-                button(
-                    text("Yes, delete them")
-                        .size(SIZE_META)
-                        .font(FONT_SEMIBOLD)
-                        .color(TEXT),
-                )
-                .padding(Padding::from([8, 16]))
-                .style(theme::danger_btn(true))
-                .on_press(page(TrainingMsg::ConfirmDelete)),
+                button(text("Yes, delete them").size(SIZE_META).font(FONT_SEMIBOLD))
+                    .padding(Padding::from([8, 16]))
+                    .style(theme::danger_btn(true))
+                    .on_press(page(TrainingMsg::ConfirmDelete)),
             ]
         } else {
             row![

@@ -6,10 +6,13 @@
 //! (GitHub releases), the season list, the token check, and Report a
 //! problem.
 
-use iced::widget::{Column, button, column, container, opaque, row, scrollable, space, text};
+use iced::widget::{
+    Column, button, column, container, mouse_area, opaque, responsive, row, space, text,
+};
 use iced::{Element, Fill, Padding};
 
 use crate::app::{Message, TrackerApp};
+use crate::scroll_gutter::guttered_scrollable;
 use crate::settings_open::OpenMsg;
 use crate::settings_update::Msg;
 use crate::theme::{
@@ -18,6 +21,17 @@ use crate::theme::{
 
 const TITLE: &str = "What leaves your PC";
 
+/// Inset around the card, same as the other dialog shells.
+const LAYER_PAD: f32 = 28.0;
+const CARD_PAD: f32 = 24.0;
+const CARD_MAX_WIDTH: f32 = 560.0;
+/// Soft cap, same as the Uninstall dialog. A short window caps it lower.
+const CARD_MAX_HEIGHT: f32 = 560.0;
+/// Reserved for the title and Close row so the body cap does not eat them.
+const TITLE_SLOT: f32 = 32.0;
+const CLOSE_SLOT: f32 = 36.0;
+const COL_SPACING: f32 = 16.0;
+
 /// The bans and picks in the game upload: values only, never a picture.
 /// Bans read at 2560x1440 or 1920x1080, picks at 2560x1440 only, and the
 /// switch starts on.
@@ -25,7 +39,7 @@ pub(crate) const BANS_PICKS_LINE: &str = "With Read bans and picks on (it starts
 
 /// The rank fields in the game upload: read values only, never a picture.
 /// Rank screen pictures go only as training crops, when that kind is on.
-pub(crate) const RANK_LINE: &str = "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on.";
+pub(crate) const RANK_LINE: &str = "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. When the tracker can tell the game is not Competitive, it sends none of this.";
 
 /// Heading and lines for each thing that is sent.
 pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
@@ -44,7 +58,7 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
         "Training crops, only the kinds you turn on at the website",
         &[
             "Small pictures of what the tracker read, at their own size. From a Tab it keeps for its game: the map name banner, and with the New reader your hero portrait from the career panel and the number cells of your own row. From the rank screen after a competitive game, up to three parts: your role icon and name when you queued for a role, the rank emblem and tier, and the progress bar with your progress, the \"Higher ranked than N%\" percentile and its change.",
-            "With each: a random number for the game, the screen size and which screen it came from. The website also keeps the tracker version (its User-Agent) with each one. With a hero portrait, the hero, the name of the hero picture pack it was matched with, and how sure the reader was. With a number cell, its column and your hero. With a rank screen part, which part it is and where on the screen it was cut. Never whole screens or other players' rows, and never a part where the game shows names or chat, but text another program draws over the game can still show in one.",
+            "With each: a random number for the game, the screen size and which screen it came from. The website also keeps the tracker version (its User-Agent) with each one. With a hero portrait, the hero when the tracker recognized it, the name of the hero picture pack it was compared with, and how sure the reader was. With a number cell, its column and your hero. With a rank screen part, which part it is and where on the screen it was cut. Never whole screens or other players' rows, and never a part where the game shows names or chat, but text another program draws over the game can still show in one.",
             "Sent with your token while Upload games is on. Delete my training crops, under Website account, removes them from the website.",
             "While Upload games is on, the tracker itself asks the website which kinds you allow, with your token, when it starts and every 10 minutes, even with every kind off, and before each send. That question sends no pictures and no games.",
         ],
@@ -73,9 +87,10 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
     ),
 ];
 
-/// The dialog as a layer over the window, while it is open.
-pub(crate) fn layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
-    app.page_state.opened.what_leaves_open.then(dialog)
+/// The dialog as a layer over the window, while it is open. Esc closes it.
+pub(crate) fn layer(app: &TrackerApp) -> Option<crate::dialog_focus::Dialog<'_>> {
+    let open = app.page_state.opened.what_leaves_open;
+    open.then(|| crate::dialog_focus::Dialog::new(dialog(), Some(close())))
 }
 
 fn close() -> Message {
@@ -83,49 +98,82 @@ fn close() -> Message {
 }
 
 fn dialog<'a>() -> Element<'a, Message> {
-    let mut body = Column::new().spacing(14);
-    for (heading, lines) in SECTIONS {
-        let mut part =
-            column![text(heading).size(SIZE_META).font(FONT_BOLD).color(TEXT)].spacing(4);
-        for line in lines {
-            part = part.push(text(*line).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_2));
-        }
-        body = body.push(part);
-    }
-    let done = button(
-        text("Close")
-            .size(SIZE_META)
-            .font(FONT_SEMIBOLD)
-            .color(TEXT),
-    )
-    .padding(Padding::from([7, 14]))
-    .style(theme::ghost_btn())
-    .on_press(close());
-    let card = container(
-        column![
-            text(TITLE)
-                .size(SIZE_BODY + 4.0)
-                .font(FONT_BOLD)
-                .color(TEXT),
-            scrollable(body).height(iced::Length::Shrink),
-            row![space().width(Fill), done],
-        ]
-        .spacing(16),
-    )
-    .padding(24)
-    .max_width(560)
-    .style(theme::surface_panel);
+    // iced draws the scrollbar over the right edge of the body, so the
+    // body uses [`guttered_scrollable`]: the Settings gutter stays free
+    // on the right whether or not the bar shows, and the lines do not
+    // rewrap when the window gets short enough to scroll.
+    //
+    // The card shrinks to its content, capped at [`CARD_MAX_HEIGHT`] or
+    // the window minus [`LAYER_PAD`] on each side, and the body scrolls
+    // so Close stays in view. Height(Fill) used to keep Close visible
+    // after Shrink clipped it, but it also stretched the card over the
+    // window. Presses on the dimmed backdrop close the dialog; the card
+    // is opaque so a click on the title, the body, or the 24 px panel
+    // padding does not fall through.
     let mut backdrop = theme::BG;
     backdrop.a = 0.88;
-    opaque(
-        container(card)
-            .padding(28)
-            .center(Fill)
-            .style(move |_theme| container::Style {
-                background: Some(iced::Background::Color(backdrop)),
-                ..container::Style::default()
-            }),
-    )
+    let dim = move |_theme: &iced::Theme| container::Style {
+        background: Some(iced::Background::Color(backdrop)),
+        ..container::Style::default()
+    };
+    responsive(move |size| {
+        let card_max = (size.height - LAYER_PAD * 2.0).clamp(
+            TITLE_SLOT + CLOSE_SLOT + COL_SPACING * 2.0 + CARD_PAD * 2.0,
+            CARD_MAX_HEIGHT,
+        );
+        let body_max =
+            (card_max - CARD_PAD * 2.0 - TITLE_SLOT - CLOSE_SLOT - COL_SPACING * 2.0).max(64.0);
+        let mut body = Column::new().spacing(14);
+        for (heading, lines) in SECTIONS {
+            let mut part =
+                column![text(heading).size(SIZE_META).font(FONT_BOLD).color(TEXT)].spacing(4);
+            for line in lines {
+                part = part.push(text(*line).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_2));
+            }
+            body = body.push(part);
+        }
+        let done = button(
+            text("Close")
+                .size(SIZE_META)
+                .font(FONT_SEMIBOLD)
+                .color(TEXT),
+        )
+        .padding(Padding::from([7, 14]))
+        .style(theme::ghost_btn())
+        .on_press(close());
+        let card = container(
+            column![
+                text(TITLE)
+                    .size(SIZE_BODY + 4.0)
+                    .font(FONT_BOLD)
+                    .color(TEXT),
+                container(guttered_scrollable(body)).max_height(body_max),
+                row![space().width(Fill), done],
+            ]
+            .spacing(COL_SPACING),
+        )
+        .padding(CARD_PAD)
+        .max_width(CARD_MAX_WIDTH)
+        .max_height(card_max)
+        .style(theme::surface_panel);
+        // Content is updated first, so opaque(card) absorbs presses on
+        // the title, body, and padding; only a press on the dimmed area
+        // reaches on_press and closes. The outer opaque reports Idle over
+        // the whole layer (a bare mouse_area reports None), so the window
+        // Stack hides the cursor from the page: no wheel or hover below.
+        opaque(
+            mouse_area(
+                container(opaque(card))
+                    .padding(LAYER_PAD)
+                    .center(Fill)
+                    .width(Fill)
+                    .height(Fill)
+                    .style(dim),
+            )
+            .on_press(close()),
+        )
+    })
+    .into()
 }
 
 #[cfg(test)]
@@ -195,12 +243,7 @@ mod tests {
         assert_eq!(SECTIONS[0].1[3], RANK_LINE);
         assert_eq!(
             RANK_LINE,
-            "With Read my rank after Comp games on: what the tracker read on the rank screen \
-             after the game (role, rank, division, progress and its change, its labels, the \
-             share of players you rank above, hero SR and its change, the next mode banner) \
-             and on the queue title before it, each with how sure the reader was. Only the \
-             values it read are sent with the game, never a picture of either screen. Parts \
-             of the rank screen go only as training crops (below), when you turn that kind on."
+            "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. When the tracker can tell the game is not Competitive, it sends none of this."
         );
         let help = crate::settings_keys::RANK_HELP;
         assert!(

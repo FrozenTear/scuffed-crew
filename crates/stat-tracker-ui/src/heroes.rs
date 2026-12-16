@@ -20,7 +20,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     }
 
     if stats.heroes.is_empty() {
-        col = col.push(widgets::empty_surface("No heroes in this window"));
+        if !app.games_list_unreadable() {
+            col = col.push(widgets::empty_surface("No heroes in this window"));
+        }
         return col.into();
     }
 

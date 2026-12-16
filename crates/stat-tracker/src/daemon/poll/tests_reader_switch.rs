@@ -282,11 +282,16 @@ fn the_outcome_reads_take_the_final_score_source_from_the_reader_switch() {
     );
     // one end-title read per Tab frame (F257-3)
     assert!(body.contains(
-        "let frame_outcome = if allow_banner_recovery { \
-         detect::match_end::detect_outcome_with(&img, p4, &titles, &words) } else { \
-         detect::match_end::detect_outcome_text_with(&img, p4, &titles) };"
+        "let (frame_outcome, frame_outcome_source) = if allow_banner_recovery { \
+         match detect::outcome_read::detect_outcome_with_source(&img, p4, &titles, &words) {"
     ));
-    assert_eq!(body.matches("detect::match_end::detect_outcome").count(), 2);
+    assert!(body.contains("detect::match_end::detect_outcome_text_with(&img, p4, &titles)"));
+    assert_eq!(body.matches("detect::match_end::detect_outcome").count(), 1);
+    assert_eq!(
+        body.matches("detect::outcome_read::detect_outcome_with_source")
+            .count(),
+        1
+    );
     let all = norm(src);
     assert!(all.contains(
         "detect::match_end::detect_outcome_signal_polled( &img, &rgb, &mut stability, \
@@ -478,10 +483,9 @@ fn the_poll_tick_chooses_the_accolade_map_with_the_reader_switch() {
     assert!(body.contains("start_screen, now, new_game_debounce, use_new_reader, ) .await;"));
     // In src/daemon/poll/outcome.rs since 0.6 S9: found by name, wherever it lives.
     let tick_body = norm(fn_source("apply_poll_tick"));
-    assert!(
-        tick_body
-            .contains("apply_poll_decision(st, store, data_dir, decision, now, use_new_reader)")
-    );
+    assert!(tick_body.contains(
+        "apply_poll_decision( st, store, data_dir, decision, now, use_new_reader, tick.source, )"
+    ));
 }
 
 /// `reader = "new"`: the accolade map never renames a game whose map a
@@ -708,8 +712,9 @@ fn the_end_titles_go_through_the_reader_switch() {
         ),
         (
             "the Tab pass hands them to both outcome reads",
-            body.contains("detect::match_end::detect_outcome_with(&img, p4, &titles, &words)")
-                && body.contains("detect::match_end::detect_outcome_text_with(&img, p4, &titles)"),
+            body.contains(
+                "detect::outcome_read::detect_outcome_with_source(&img, p4, &titles, &words)",
+            ) && body.contains("detect::match_end::detect_outcome_text_with(&img, p4, &titles)"),
         ),
         (
             "the poll tick makes its titles from the switch",
@@ -767,7 +772,9 @@ fn the_result_words_go_through_the_reader_switch() {
         ),
         (
             "the Tab pass hands them to the outcome read",
-            body.contains("detect::match_end::detect_outcome_with(&img, p4, &titles, &words)"),
+            body.contains(
+                "detect::outcome_read::detect_outcome_with_source(&img, p4, &titles, &words)",
+            ),
         ),
         (
             "the poll tick makes its result words from the switch",

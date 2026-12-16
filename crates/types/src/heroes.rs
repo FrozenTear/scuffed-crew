@@ -1185,9 +1185,7 @@ mod tests {
         }
     }
 
-    /// Each enum variant folds to exactly one shared name. Hudson is on
-    /// the name roster for uploads and has no stats Hero variant, same as
-    /// the tracker-only heroes.
+    /// Each enum variant folds to exactly one shared [`HEROES`] name.
     #[test]
     fn hero_variants_and_shared_names_cover_each_other() {
         use crate::stats::Hero;
@@ -1211,6 +1209,9 @@ mod tests {
             .filter(|name| catalog_hero(&fold_hero_key(name)).is_none())
             .collect();
         unresolved.sort_unstable();
-        assert_eq!(unresolved, ["D.Mon", "Hudson", "Jetpack Cat", "Shion"]);
+        assert!(
+            unresolved.is_empty(),
+            "HEROES without Hero enum: {unresolved:?}"
+        );
     }
 }

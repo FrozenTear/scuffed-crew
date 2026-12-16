@@ -51,7 +51,10 @@
 //! # How it reads
 //!
 //! The role (Tank, Damage, Support) is read from the role icon shown left of
-//! the role name above the emblem. Open queue screens show no role line, so
+//! the role name above the emblem. The icon cut keeps the icon's own ink
+//! below the role line, down to the first row with none, so the pointed tip
+//! of the Tank shield is not lost where the line ends ([`layout::role_icon`]).
+//! Open queue screens show no role line, so
 //! a role band with no ink, not even faint ink, reads as [`Role::Open`] (at
 //! [`OPEN_CONFIDENCE`], below any accepted icon read).
 //!
@@ -126,6 +129,8 @@ pub mod templates;
 mod tests;
 #[cfg(test)]
 pub(crate) mod tests_synth;
+#[cfg(test)]
+mod tests_tank_icon;
 
 use std::path::Path;
 

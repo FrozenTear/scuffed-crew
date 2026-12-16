@@ -114,3 +114,120 @@ async fn open_fails_on_a_store_the_schema_rejects() {
     }
     panic!("open failed, but not on the schema: {last}");
 }
+
+/// The schema on main before wip/0.7: the same statements as
+/// [`STORE_SCHEMA`] without the two `outcome_source` field definitions.
+const SCHEMA_BEFORE_OUTCOME_SOURCE: &str = "
+            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
+            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
+            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
+            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
+            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
+            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
+            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
+            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
+            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
+";
+
+const OLD_GAMES: [(&str, &str); 3] = [("old1", "victory"), ("old2", "defeat"), ("old3", "unknown")];
+
+#[tokio::test]
+async fn rows_written_before_outcome_source_still_load_after_open() {
+    // Guard: the old schema is the current one minus the two new fields, so
+    // this test keeps describing a real pre-0.7 store.
+    let without_new_fields: String = STORE_SCHEMA
+        .lines()
+        .filter(|l| !l.contains("outcome_source"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        norm(&without_new_fields),
+        norm(SCHEMA_BEFORE_OUTCOME_SOURCE),
+        "STORE_SCHEMA changed; update SCHEMA_BEFORE_OUTCOME_SOURCE"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let db = raw_engine(dir.path()).await;
+        apply_store_schema(&db, SCHEMA_BEFORE_OUTCOME_SOURCE)
+            .await
+            .expect("old schema");
+        for (i, (sid, outcome)) in OLD_GAMES.iter().enumerate() {
+            let mut row = super::tests::snap(sid, 3 + i as u32);
+            row.outcome = (*outcome).into();
+            row.outcome_source = None;
+            let _: Option<PersonalMatch> = db
+                .create("personal_match")
+                .content(row)
+                .await
+                .expect("old match row");
+            let mut session = super::tests::session_row(sid, outcome);
+            session.outcome_source = None;
+            let _: Option<MatchSession> = db
+                .create("match_session")
+                .content(session)
+                .await
+                .expect("old session row");
+        }
+        // The old rows carry no outcome_source at all.
+        let mut res = db
+            .query(
+                "SELECT count() AS total FROM personal_match WHERE outcome_source != NONE GROUP ALL; \
+                 SELECT count() AS total FROM match_session WHERE outcome_source != NONE GROUP ALL;",
+            )
+            .await
+            .expect("count sourced");
+        for i in 0..2 {
+            let c: Option<OldCount> = res.take(i).expect("count");
+            assert_eq!(c.map(|c| c.total).unwrap_or(0), 0);
+        }
+    }
+
+    let store = super::tests::reopen_store(dir.path()).await;
+    let rows = store.get_all_matches().await.expect("old matches load");
+    assert_eq!(rows.len(), 3, "no old game is dropped");
+    for (i, (sid, outcome)) in OLD_GAMES.iter().enumerate() {
+        let row = rows
+            .iter()
+            .find(|r| r.session_id == *sid)
+            .unwrap_or_else(|| panic!("{sid} missing"));
+        assert_eq!(row.outcome, *outcome, "{sid} keeps its stored result");
+        assert_eq!(row.outcome_source, None, "{sid} has no source");
+        assert_eq!(row.elims, 3 + i as u32);
+    }
+    let sessions = store.get_all_sessions().await.expect("old sessions load");
+    assert_eq!(sessions.len(), 3, "no old session is dropped");
+    for (sid, outcome) in OLD_GAMES {
+        let s = sessions
+            .iter()
+            .find(|s| s.session_id == sid)
+            .unwrap_or_else(|| panic!("session {sid} missing"));
+        assert_eq!(s.final_outcome, outcome, "session {sid} keeps its result");
+        assert_eq!(s.outcome_source, None, "session {sid} has no source");
+    }
+
+    // The open added the new field definitions.
+    let mut res = store
+        .db
+        .query("INFO FOR TABLE personal_match; INFO FOR TABLE match_session;")
+        .await
+        .expect("info");
+    for i in 0..2 {
+        let info: Option<surrealdb_types::Value> = res.take(i).expect("info row");
+        let text = format!("{info:?}");
+        assert!(text.contains("outcome_source"), "field not defined: {text}");
+    }
+}
+
+#[derive(serde::Deserialize, surrealdb_types::SurrealValue)]
+struct OldCount {
+    total: usize,
+}

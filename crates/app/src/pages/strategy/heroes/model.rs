@@ -138,12 +138,9 @@ impl Hero {
             .filter(|url| !url.is_empty())
     }
 
+    /// First letter or digit, the same helper the roster icon uses.
     pub(super) fn initial(&self) -> String {
-        self.name
-            .chars()
-            .find(|c| c.is_alphanumeric())
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "?".to_string())
+        crate::components::strategy::hero_letter(&self.name)
     }
 
     pub(super) fn total_hp(&self) -> u32 {

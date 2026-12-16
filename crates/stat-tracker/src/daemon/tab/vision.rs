@@ -160,10 +160,17 @@ pub(crate) fn analyze_frame(
     // And the accolade and rank-screen words, when this frame is one of
     // those screens (O11). A Tab frame's read is not result evidence.
     let words = detect::match_end::ResultWords::for_reader(use_new_reader);
-    let frame_outcome = if allow_banner_recovery {
-        detect::match_end::detect_outcome_with(&img, p4, &titles, &words)
+    let (frame_outcome, frame_outcome_source) = if allow_banner_recovery {
+        match detect::outcome_read::detect_outcome_with_source(&img, p4, &titles, &words) {
+            Some((outcome, source)) => (outcome, Some(source)),
+            None => (detect::MatchOutcome::Unknown, None),
+        }
     } else {
-        detect::match_end::detect_outcome_text_with(&img, p4, &titles)
+        let outcome = detect::match_end::detect_outcome_text_with(&img, p4, &titles);
+        let source = outcome
+            .is_decided()
+            .then_some(detect::match_end::OutcomeSource::EndTitle);
+        (outcome, source)
     };
     // The open session's outcome wins on a capture that stays in that session.
     // A gap split keeps this frame's own outcome. A reset split stores Unknown.
@@ -172,6 +179,12 @@ pub(crate) fn analyze_frame(
     } else {
         frame_outcome
     };
+    // The frame's read travels with a reject only when that read is the
+    // outcome being reported. The open game's own read is applied later.
+    let frame_source = (outcome == frame_outcome && frame_outcome.is_decided())
+        .then(|| frame_outcome_source.map(detect::match_end::OutcomeSource::id))
+        .flatten()
+        .map(str::to_string);
 
     let scoreboard = Arc::new(ocr::preprocess::crop_scoreboard(&img));
     // Pre-OCR preflight. Row dips or header stat labels accept a board, then
@@ -185,6 +198,7 @@ pub(crate) fn analyze_frame(
         detect::hero_portrait::ScoreboardPreflight::NotAScoreboard => {
             return FrameAnalysisOutcome::NotAScoreboard {
                 outcome,
+                source: frame_source.clone(),
                 frame: img,
                 scan: row_scan,
             };
@@ -192,6 +206,7 @@ pub(crate) fn analyze_frame(
         detect::hero_portrait::ScoreboardPreflight::TeamSizeUncertain => {
             return FrameAnalysisOutcome::TeamSizeUncertain {
                 outcome,
+                source: frame_source.clone(),
                 frame: img,
                 scan: row_scan,
             };
@@ -419,6 +434,7 @@ pub(crate) fn analyze_frame(
 
     FrameAnalysisOutcome::Analyzed(Box::new(FrameAnalysis {
         frame_outcome,
+        frame_outcome_source,
         ocr,
         rows,
         board,

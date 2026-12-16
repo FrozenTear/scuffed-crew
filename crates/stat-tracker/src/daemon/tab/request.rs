@@ -27,6 +27,8 @@ pub(crate) fn build_capture_request(
         session_id: g.session_id.clone(),
         create_session: !g.session_created,
         game_outcome: g.outcome,
+        outcome_source: g.outcome_source.clone(),
+        keep_unsourced: g.keeps_unsourced_result(),
         session_map: g.map.clone(),
         session_map_source: g.map_source,
         map_candidates: g.map_candidates.clone(),
@@ -120,11 +122,10 @@ where
         let fresh_session = format!("{:016x}", rand_id());
         // Peeked, not taken: the pending outcome is taken when the fresh
         // session opens.
-        let mut pending = st.pending_outcome;
-        let seen = pending.map(|(_, at)| at);
+        let mut pending = st.pending_outcome.clone();
         let fresh = tab_opened_game(
             fresh_session.clone(),
-            take_fresh_pending(&mut pending, press).zip(seen),
+            take_fresh_pending(&mut pending, press),
             carried_deferred(Some(old)),
             press,
         );
@@ -161,12 +162,16 @@ where
 ///   ([`boundary::FinishedGameTab::StillPlaying`]), the capture stored the
 ///   board there, and the recorded result was false and is cleared
 ///   ([`unlatch_false_outcome`]).
+/// * No board, and the frame was a result screen
+///   ([`probe_tab_shows_result_screen`]): it is the finished game's own
+///   rank or end screen, and that game stays open (#810). A rank or end
+///   screen alone opens no session.
 /// * Anything else (another game's board, a board that cannot be compared,
-///   a rejected or missed frame, a failed capture): the fresh session opens
-///   as of the press and the finished game closes, as a Tab past the grace
-///   window did before rc.9, with the upload of a closed game that had rows
-///   ([`open_fresh_for_tab_and_sync`]). Not when another game took over
-///   while the capture ran.
+///   a rejected or missed frame with no result on it, a failed capture):
+///   the fresh session opens as of the press and the finished game closes,
+///   as a Tab past the grace window did before rc.9, with the upload of a
+///   closed game that had rows ([`open_fresh_for_tab_and_sync`]). Not when
+///   another game took over while the capture ran.
 pub(crate) async fn settle_tab_probe<F, Fut>(
     st: &mut SessionState,
     store: &storage::LocalStore,
@@ -214,6 +219,30 @@ where
             let unlocked = st.active_game.as_ref().is_some_and(|g| !g.outcome_locked);
             if still_open && unlocked {
                 unlatch_false_outcome(st, store, data_dir, now).await;
+            }
+            probe.old_session
+        }
+        None if still_open && probe_tab_shows_result_screen(result) => {
+            tracing::info!(
+                target: "scuffed_stat_tracker",
+                session_id = %probe.old_session,
+                "Tab past the grace window shows a result screen, not a board: \
+                 same game, no new session"
+            );
+            // The stored result stays even when the frame's word is the
+            // other one (a false latch, R9-2, whose real end screen this
+            // is): logged so such a game can be found in the journal.
+            if let (Ok(report), Some(g)) = (result, st.active_game.as_ref())
+                && report.outcome != g.outcome
+            {
+                tracing::info!(
+                    target: "scuffed_stat_tracker",
+                    session_id = %probe.old_session,
+                    stored_outcome = %g.outcome,
+                    frame_outcome = %report.outcome,
+                    "result screen of a finished game shows another result: \
+                     the stored result is kept"
+                );
             }
             probe.old_session
         }
@@ -278,6 +307,7 @@ pub(crate) async fn unlatch_false_outcome(
     }
     let cleared = g.outcome;
     g.outcome = detect::MatchOutcome::Unknown;
+    g.outcome_source = None;
     g.outcome_recorded_at = None;
     g.result_mark = None;
     // The game did not end then.
@@ -295,7 +325,11 @@ pub(crate) async fn unlatch_false_outcome(
     );
     if g.session_created
         && let Err(e) = store
-            .set_session_outcome(&g.session_id, &detect::MatchOutcome::Unknown.to_string())
+            .set_session_outcome(
+                &g.session_id,
+                &detect::MatchOutcome::Unknown.to_string(),
+                None,
+            )
             .await
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to clear the session outcome");
@@ -334,18 +368,21 @@ pub(crate) fn carried_deferred(previous: Option<&ActiveGame>) -> Option<CarriedD
 /// game's end. No pre-game screen opened it, so it has no start.
 pub(crate) fn tab_opened_game(
     session_id: String,
-    inherited: Option<(detect::MatchOutcome, Instant)>,
+    inherited: Option<PendingOutcome>,
     carried: Option<CarriedDeferred>,
     now: Instant,
 ) -> ActiveGame {
     let mut opened = ActiveGame::open_at(
         session_id,
-        inherited.map_or(detect::MatchOutcome::Unknown, |(outcome, _)| outcome),
+        inherited
+            .as_ref()
+            .map_or(detect::MatchOutcome::Unknown, |pending| pending.outcome),
         Vec::new(),
         now,
     );
-    if let Some((outcome, seen_at)) = inherited {
-        opened.note_match_end(outcome, seen_at, 0);
+    if let Some(pending) = inherited {
+        opened.set_outcome_source(pending.source.as_deref());
+        opened.note_match_end(pending.outcome, pending.seen_at, 0);
     }
     if let Some((counters, hero, at)) = carried {
         opened.deferred = Some(counters);
@@ -366,8 +403,7 @@ pub(crate) async fn open_tab_game(
 ) {
     let carried = carried_deferred(st.active_game.as_ref());
     retire_active_game(st, store, data_dir, None, "superseded by Tab-opened game").await;
-    let seen = st.pending_outcome.map(|(_, at)| at);
-    let inherited = take_fresh_pending(&mut st.pending_outcome, now).zip(seen);
+    let inherited = take_fresh_pending(&mut st.pending_outcome, now);
     st.active_game = Some(tab_opened_game(session_id, inherited, carried, now));
     st.last_game_open = Some(now);
     clear_cadence_wakes(st);

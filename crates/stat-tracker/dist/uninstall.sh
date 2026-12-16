@@ -11,8 +11,8 @@
 #   --yes     do not ask (keeps saved games unless --purge)
 #
 # Removes the files the installer recorded. It does not guess by name,
-# except a leftover libtesseract.so.4 in the private OCR directory from
-# an older release (the current bundle is libtesseract.so.5).
+# except leftover libtesseract.so.4, the load-check stage under lib/,
+# and the hidden previous binaries an interrupted update can leave.
 # A recorded path with `..`, or one that does not resolve under your home
 # folder or the install folder, is left alone. An older install with no
 # record shows the original files and asks first. Settings stay unless
@@ -65,6 +65,7 @@ require_path() {
 
 GUI_BIN="$(require_path "GUI binary" bin stat-tracker-gui)"
 LIB_DIR="$(require_path "library directory" libdir scuffed-stat-tracker)"
+LICENSE_DIR="$(require_path "license texts" licenses scuffed-stat-tracker)"
 DATA_DIR="$(require_path "data directory" data scuffed-stat-tracker)"
 CONFIG_DIR="$(require_path "config directory" config scuffed-stat-tracker)"
 MANIFEST="$(require_path "install manifest" manifest install-manifest.txt)"
@@ -244,6 +245,19 @@ else
     while read -r cat when path; do
         case "$cat" in
             libdir|data|config) continue ;;
+            licenses)
+                # The spec is the directory. List the files inside it so
+                # the sweep does not skip the directory and leave the tree.
+                if [[ -d "$path" && ! -L "$path" ]]; then
+                    while IFS= read -r -d '' lic_file; do
+                        resolved=""
+                        if resolved="$(confine_file "$lic_file")"; then
+                            REMOVE_FILES+=("$resolved")
+                        fi
+                    done < <(find -P "$path" \( -type f -o -type l \) -print0)
+                fi
+                continue
+                ;;
         esac
         [[ "$when" == "always" ]] || continue
         resolved=""
@@ -378,8 +392,58 @@ fi
 info "Removed $removed installed file(s)."
 remove_leftover_tesseract4
 
+# A cancelled install, or one SIGKILL cut off, can leave the load-check
+# stage (a full extra copy of the binaries and libs) and the hidden
+# previous binaries. They are not on the manifest. Remove those exact
+# names when they resolve under the home folder or the install folder.
+# A symlink is unlinked and not followed.
+remove_updater_leftovers() {
+    local bin_dir stage hold resolved
+    bin_dir="$(dirname -- "$GUI_BIN")"
+    stage="$(dirname -- "$LIB_DIR")/.scuffed-stat-tracker-smoke"
+    if [[ -e "$stage" || -L "$stage" ]]; then
+        resolved=""
+        if resolved="$(confine_file "$stage")" && [[ -n "$resolved" ]]; then
+            if [[ -L "$resolved" ]]; then
+                rm -f -- "$resolved"
+            else
+                rm -rf -- "$resolved"
+            fi
+            info "Removed leftover load-check stage $resolved"
+        else
+            warn "not removing $stage (outside your home folder and the install folder)"
+        fi
+    fi
+    for hold in "$bin_dir/.scuffed-stat-tracker.previous" \
+        "$bin_dir/.stat-tracker-gui.previous"; do
+        [[ -e "$hold" || -L "$hold" ]] || continue
+        resolved=""
+        if ! resolved="$(confine_file "$hold")" || [[ -z "$resolved" ]]; then
+            warn "not removing $hold (outside your home folder and the install folder)"
+            continue
+        fi
+        if [[ -d "$resolved" && ! -L "$resolved" ]]; then
+            warn "not removing $resolved (a directory, not a saved binary)"
+            continue
+        fi
+        rm -f -- "$resolved"
+        info "Removed leftover previous binary $resolved"
+    done
+}
+remove_updater_leftovers
+
 if [[ -d "$LIB_DIR" && ! -L "$LIB_DIR" ]] && parents_are_real "$LIB_DIR"; then
     find -P "$LIB_DIR" -depth -type d -exec rmdir {} \; 2>/dev/null || true
+fi
+# License texts are files on the manifest (or, with no manifest, the files
+# listed above). rmdir only empty directories, so a file we did not list stays.
+if [[ -d "$LICENSE_DIR" && ! -L "$LICENSE_DIR" ]] && parents_are_real "$LICENSE_DIR"; then
+    find -P "$LICENSE_DIR" -depth -type d -exec rmdir {} \; 2>/dev/null || true
+fi
+license_parent="$(dirname "$LICENSE_DIR")"
+if [[ -d "$license_parent" && ! -L "$license_parent" \
+    && "$(basename "$license_parent")" == "licenses" ]]; then
+    rmdir -- "$license_parent" 2>/dev/null || true
 fi
 
 if [[ -x "$SYSTEMCTL_BIN" ]] || command -v "$SYSTEMCTL_BIN" >/dev/null 2>&1; then

@@ -5,8 +5,11 @@
 //! Troubleshooting), and the Read bans and picks and Extra number reader
 //! rows Capture and reading holds under READERS with the other reader
 //! switches. Rows are divided by hairlines with the control on the right;
-//! switches are On/Off. Every control applies at once
-//! ([`crate::settings_update`]).
+//! switches are On/Off. Switches, chips and dropdowns apply at once
+//! ([`crate::settings_update`]). Typed fields also save on Enter, on
+//! Apply, and from the shortcut box. Text that is still unsaved is
+//! counted on the Settings bar, which shows that count and its buttons
+//! ([`crate::settings_bar`]).
 
 use iced::widget::{Row, button, checkbox, column, container, image, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Padding, Theme};
@@ -21,7 +24,7 @@ use crate::settings::{
 };
 use crate::settings_model::{ConfigEdit, url_host};
 use crate::settings_rows::{
-    Tag, divided, link, page_field, row_title, setting_row, sub_heading, switch, title_line,
+    divided, link, page_field, row_title, setting_row, sub_heading, switch, title_line,
 };
 use crate::settings_save::Commit;
 use crate::settings_update::{Msg, apply, apply_with};
@@ -29,6 +32,8 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_3,
 };
 
+/// Next to About. The texts are the installed copy of the tarball's license tree.
+const LICENSES_HINT: &str = "Open-source licenses, including SurrealDB's Business Source License 1.1, are in share/licenses/scuffed-stat-tracker.";
 /// Help under "Show Companion during games" (spec).
 const COMPANION_HELP: &str = "A small click-through card with your live stats.";
 /// What the switch gates ([`crate::companion_gate`]).
@@ -47,12 +52,20 @@ const STAT_PICTURES_HELP: &str = "Uploads the grayscale stat area after each gam
 const ALPHA_HELP: &str = "Test builds before release. They may have bugs.";
 /// Under the Tracker service timing fields.
 const ENTER_TO_APPLY: &str = "Press Enter to apply.";
+/// The Tracker service state row points to the status pill.
+pub(crate) const TRACKER_SERVICE_POINTER: &str =
+    "Start, restart or stop it from the status at the top.";
 /// Under the Website connection fields.
 const SYNC_HELP: &str = "Both are needed to upload. Blank either and Apply to turn uploads off.";
 /// The shortcut's own copy, as on the classic page.
 const SHORTCUT_LABEL: &str = "Keyboard shortcut to hide or show the overlay";
 const SHORTCUT_HELP: &str = "Works in fullscreen. Overlay is click-through.";
 const SHORTCUT_FIELD_HELP: &str = "Super = Windows key. Join with +. Press Enter to apply.";
+const HOLD_STREAM_LABEL: &str = "Hold the stream page";
+const HOLD_STREAM_HELP: &str = "Pages stay on Tonight unless you change them with a key.";
+const NEXT_PAGE_LABEL: &str = "Next page";
+const PREV_PAGE_LABEL: &str = "Previous page";
+const SAFE_PAGE_LABEL: &str = "Safe page";
 
 /// A boxed toggle handler, or none when the switch is disabled.
 type Toggle<'a> = Option<Box<dyn Fn(bool) -> Message + 'a>>;
@@ -61,7 +74,7 @@ fn toggle<'a>(enabled: bool, f: impl Fn(bool) -> Message + 'a) -> Toggle<'a> {
     enabled.then(|| Box::new(f) as Box<dyn Fn(bool) -> Message + 'a>)
 }
 
-/// The status strip's check, the Website account's too.
+/// The check on a signed-in Website account.
 pub(crate) fn check_icon(size: f32) -> Element<'static, Message> {
     image(crate::icons::handle(crate::icons::Icon::Check))
         .width(size)
@@ -109,6 +122,7 @@ pub(crate) fn companion(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let mut shortcut = column![boxed, hint(SHORTCUT_HELP)].spacing(6);
     if app.settings.overlay_hotkey_enabled {
         let mut input = text_input(crate::hotkey::DEFAULT_BIND, &app.settings.overlay_hotkey)
+            .id(crate::settings_rows::field_id(SettingsField::OverlayHotkey))
             .padding(Padding::from([8, 10]))
             .size(SIZE_BODY)
             .style(theme::text_input_style)
@@ -122,12 +136,69 @@ pub(crate) fn companion(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             column![
                 field_caption("Shortcut"),
                 container(input).width(Fill).max_width(FIELD_SHORT),
-                hint(SHORTCUT_FIELD_HELP),
             ]
             .spacing(4),
         );
     }
-    divided(vec![show, shortcut.into()])
+    // The page rows end with the one bind hint, after every bind field.
+    let mut rows = vec![show, shortcut.into()];
+    rows.extend(companion_page_rows(app, demo));
+    divided(rows)
+}
+
+/// "Hold the stream page" and the next, previous and safe-page binds.
+pub(crate) fn companion_page_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
+    use crate::companion_keys::PageBind;
+    use crate::settings_update::Msg;
+    let hold = setting_row(
+        row_title(HOLD_STREAM_LABEL),
+        vec![hint(HOLD_STREAM_HELP)],
+        switch(
+            app.page_keys.hold_stream_page,
+            toggle(!demo, |v| Message::SettingsPage(Msg::HoldStreamPage(v))),
+        ),
+    );
+    let binds = [
+        (
+            PageBind::Next,
+            NEXT_PAGE_LABEL,
+            crate::companion_keys::DEFAULT_NEXT_BIND,
+        ),
+        (
+            PageBind::Prev,
+            PREV_PAGE_LABEL,
+            crate::companion_keys::DEFAULT_PREV_BIND,
+        ),
+        (
+            PageBind::Safe,
+            SAFE_PAGE_LABEL,
+            crate::companion_keys::DEFAULT_SAFE_BIND,
+        ),
+    ];
+    let mut rows = vec![hold];
+    for (kind, label, placeholder) in binds {
+        let shown = kind.shown(&app.page_keys, &app.page_state.page_bind_drafts);
+        let mut input = text_input(placeholder, shown)
+            .padding(Padding::from([8, 10]))
+            .size(SIZE_BODY)
+            .style(theme::text_input_style)
+            .width(Fill);
+        if !demo {
+            input = input
+                .on_input(move |v| Message::SettingsPage(Msg::PageBindDraft(kind, v)))
+                .on_submit(Message::SettingsPage(Msg::PageBindCommit(kind)));
+        }
+        rows.push(
+            column![
+                field_caption(label),
+                container(input).width(Fill).max_width(FIELD_SHORT),
+            ]
+            .spacing(4)
+            .into(),
+        );
+    }
+    rows.push(hint(SHORTCUT_FIELD_HELP));
+    rows
 }
 
 /// The line under a refused token. Under `SCUFFED_TOKEN` the Website
@@ -294,8 +365,10 @@ pub(crate) fn updates(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     divided(vec![version_row, alpha])
 }
 
-/// Tracker service: its state and Stop, Start on login, and match
-/// watching with its timings. Start and Restart are in the strip.
+/// Tracker service: its state in the status pill's words, Start on login,
+/// and match watching with its timings. Start, Restart and Stop are in
+/// the status pill at the top, where Stop and Restart ask first
+/// mid-game.
 pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let d = &app.daemon;
     let busy = app.daemon_busy;
@@ -304,27 +377,17 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     } else {
         "No login service installed. Start launches the tracker directly."
     })];
-    if let Some(pid) = d.pid {
-        state_help.push(hint(format!("Process {pid}")));
-    }
     if busy {
         state_help.push(hint("Working…"));
     }
-    // The same words as the strip, so the two never disagree.
-    let status_words = crate::tracker_status::strip_label(d.running() || app.fixture.is_some());
-    let state: Element<'_, Message> = if d.running() && !demo && !busy {
-        action_btn(
-            "Stop",
-            false,
-            Message::Daemon(crate::daemon::DaemonVerb::Stop),
-        )
-    } else {
-        text("Start and Restart are at the top.")
-            .size(SIZE_LABEL)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3)
-            .into()
-    };
+    // The pill's long words, so the two never disagree.
+    let status_words =
+        crate::tracker_status::long_label(crate::tracker_status::header_status_for(app));
+    let state: Element<'_, Message> = text(TRACKER_SERVICE_POINTER)
+        .size(SIZE_LABEL)
+        .font(FONT_MEDIUM)
+        .color(TEXT_3)
+        .into();
     let status = setting_row(title_line(status_words, false, &[]), state_help, state);
     let login = setting_row(
         row_title("Start on login"),
@@ -337,7 +400,11 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
         ),
     );
     let watch = setting_row(
-        title_line("Watch for match start and end", false, &[]),
+        title_line(
+            "Watch for match start and end",
+            false,
+            crate::settings_bar::part_tag(app, |c| c.auto_detect.enabled),
+        ),
         vec![],
         switch(
             app.settings.auto_detect_enabled,
@@ -349,7 +416,11 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     let mut rows = vec![status, login, watch];
     if app.settings.auto_detect_enabled {
         rows.push(setting_row(
-            row_title("Check every (seconds)"),
+            title_line(
+                "Check every (seconds)",
+                false,
+                crate::settings_bar::part_tag(app, |c| c.auto_detect.poll_interval_secs),
+            ),
             vec![hint(POLL_INTERVAL_HELP), hint(ENTER_TO_APPLY)],
             page_field(
                 "auto",
@@ -361,7 +432,11 @@ pub(crate) fn tracker_service(app: &TrackerApp, demo: bool) -> Element<'_, Messa
             ),
         ));
         rows.push(setting_row(
-            row_title("Wait after detection (seconds)"),
+            title_line(
+                "Wait after detection (seconds)",
+                false,
+                crate::settings_bar::part_tag(app, |c| c.auto_detect.cooldown_secs),
+            ),
             vec![hint(ENTER_TO_APPLY)],
             page_field(
                 "120",
@@ -430,10 +505,12 @@ pub(crate) fn website_connection(app: &TrackerApp, demo: bool) -> Element<'_, Me
             locked,
         ),
     );
-    let mut apply_btn = button(text("Apply").size(SIZE_META).font(FONT_BOLD).color(TEXT))
+    let can_apply = typed_differs && !locked;
+    // No label colour: the label takes the style's text colour.
+    let mut apply_btn = button(text("Apply").size(SIZE_META).font(FONT_BOLD))
         .padding(Padding::from([7, 16]))
-        .style(crate::settings_page::primary_btn(typed_differs && !locked));
-    if typed_differs && !locked {
+        .style(crate::settings_page::primary_btn(can_apply));
+    if can_apply {
         apply_btn = apply_btn.on_press(Message::SettingsPage(Msg::Commit(Commit::Sync)));
     }
     let footer = Row::new()
@@ -476,7 +553,11 @@ pub(crate) fn bans_picks_row(app: &TrackerApp, demo: bool) -> Element<'_, Messag
         bans_help.push(hint(crate::capture_reading::SERVICE_MAY_DIFFER));
     }
     let row = setting_row(
-        title_line(BANS_PICKS_LABEL, false, &[Tag::AfterRestart]),
+        title_line(
+            BANS_PICKS_LABEL,
+            false,
+            crate::settings_bar::restart_tag(app, "bans_picks_reader"),
+        ),
         bans_help,
         crate::settings_keys::edit_switch(
             bans_on,
@@ -519,9 +600,13 @@ pub(crate) fn bans_picks_row(app: &TrackerApp, demo: bool) -> Element<'_, Messag
         .into()
 }
 
-/// Troubleshooting: debug images and screens around each game, then Report
-/// a problem, About and Uninstall. Demo draws them without actions. The
-/// extra number reader moved to READERS ([`shadow_reader_row`]).
+/// Under the process id in Troubleshooting, while a tracker is running.
+const TRACKER_PROCESS_HELP: &str = "Only needed if someone helping you asks for it.";
+
+/// Troubleshooting: debug images and screens around each game, the running
+/// tracker's process id, then Report a problem, About and Uninstall. Demo
+/// draws them without actions. The extra number reader moved to READERS
+/// ([`shadow_reader_row`]).
 pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     // STAT_TRACKER_DEBUG_OCR turns them on whatever the file says, so the
     // row shows On and locks, as OCR workers does.
@@ -534,7 +619,11 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
         debug_help.push(hint(crate::capture_reading::SERVICE_MAY_DIFFER));
     }
     let debug = setting_row(
-        row_title("Save debug images from each capture"),
+        title_line(
+            "Save debug images from each capture",
+            false,
+            crate::settings_bar::restart_tag(app, "debug_ocr"),
+        ),
         debug_help,
         switch(
             app.settings.debug_ocr || env_debug,
@@ -545,7 +634,11 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     );
     // The tracker reads the key once at start: After restart.
     let pregame = setting_row(
-        title_line(PREGAME_SCREENS_LABEL, false, &[Tag::AfterRestart]),
+        title_line(
+            PREGAME_SCREENS_LABEL,
+            false,
+            crate::settings_bar::restart_tag(app, "debug_save_pregame_screens"),
+        ),
         vec![hint(PREGAME_SCREENS_HELP)],
         crate::settings_keys::edit_switch(
             app.saved_config.debug_save_pregame_screens,
@@ -568,6 +661,7 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     );
     let actions = column![
         hint(REPORT_HINT),
+        hint(LICENSES_HINT),
         Row::new()
             .spacing(8)
             .align_y(Alignment::Center)
@@ -580,7 +674,20 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
             .push(uninstall),
     ]
     .spacing(8);
-    divided(vec![debug, pregame, actions.into()])
+    let mut rows = vec![debug, pregame];
+    if let Some(pid) = app.daemon.pid {
+        rows.push(setting_row(
+            row_title("Tracker process"),
+            vec![hint(TRACKER_PROCESS_HELP)],
+            text(pid.to_string())
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_3)
+                .into(),
+        ));
+    }
+    rows.push(actions.into());
+    divided(rows)
 }
 
 /// The extra number reader (`shadow_recognizer`), under READERS in Capture
@@ -630,6 +737,7 @@ mod tests {
             SHORTCUT_LABEL,
             SHORTCUT_HELP,
             SHORTCUT_FIELD_HELP,
+            TRACKER_PROCESS_HELP,
         ] {
             assert!(!line.contains("S11"), "{line}");
         }
@@ -637,6 +745,52 @@ mod tests {
             crate::account_card::WHAT_LEAVES_LINK.ends_with(" ›"),
             "spec p6"
         );
+    }
+
+    /// With the hide shortcut on, the bind hint shows once, after every
+    /// bind field, in both layouts.
+    #[test]
+    fn the_bind_hint_shows_once() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.settings.overlay_hotkey_enabled = true;
+        for texts in [
+            crate::chrome::texts_of(companion(&app, false)),
+            crate::chrome::texts_of(settings::companion_body(&app, false)),
+        ] {
+            let hints = texts
+                .iter()
+                .filter(|t| t.starts_with("Super = Windows key"))
+                .count();
+            assert_eq!(hints, 1, "{texts:?}");
+            assert!(texts.iter().any(|t| t == SHORTCUT_FIELD_HELP), "{texts:?}");
+        }
+    }
+
+    /// The process id used to sit under Tracker ready ("Process 3"). It
+    /// belongs with the other diagnostic rows, and only while a tracker runs.
+    #[test]
+    fn the_process_id_sits_in_troubleshooting() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.fixture = None;
+        app.daemon.pid = None;
+        assert!(
+            !crate::chrome::texts_of(troubleshooting(&app, false))
+                .iter()
+                .any(|t| t == "Tracker process")
+        );
+        app.daemon.pid = Some(4242);
+        let service = crate::chrome::texts_of(tracker_service(&app, false));
+        assert!(
+            !service.iter().any(|t| t.contains("Process") || t == "4242"),
+            "{service:?}"
+        );
+        let trouble = crate::chrome::texts_of(troubleshooting(&app, false));
+        assert!(
+            trouble.iter().any(|t| t == "Tracker process"),
+            "{trouble:?}"
+        );
+        assert!(trouble.iter().any(|t| t == "4242"), "{trouble:?}");
+        assert!(trouble.iter().any(|t| t == TRACKER_PROCESS_HELP));
     }
 
     /// Under SCUFFED_TOKEN the Website connection fields are locked, so

@@ -288,6 +288,7 @@ async fn a_busy_retry_keeps_the_best_tab_frame() {
         FrameAnalysisOutcome::CaptureBusy,
         FrameAnalysisOutcome::NotAScoreboard {
             outcome: detect::MatchOutcome::Unknown,
+            source: None,
             frame: image::DynamicImage::new_rgb8(4, 4),
             scan,
         },

@@ -496,10 +496,19 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         // A names-v1 install (a first start, or a newer pack) reloads the
         // name reader without a restart. 0.5.0-rc.1 loaded it once at
         // startup, a second before the keeper installed the pack.
+        // The other reader packs are only marked here: the daemon loop
+        // takes them between games (`daemon::pack_reload`).
         let names_on_install = name_switch.clone();
         keeper.on_installed(move |installed| {
             reload_names_after_install(&names_on_install, installed);
+            daemon::pack_reload::LIVE_PACKS.mark_installed(installed.name);
         });
+        // Once settled, the keeper checks for newer packs about hourly.
+        // Only the start of a check waits for a game to end: a retry after
+        // a failed check, or a download already under way, can run mid game.
+        keeper.check_for_updates(stat_tracker::packs::Recheck::hourly(|| {
+            daemon::pack_reload::LIVE_PACKS.game_on()
+        }));
         extra_packs = Some(keeper);
     }
 
@@ -584,7 +593,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             let mut sigterm =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             // The job's `run` returns only when every pack is settled, which
-            // can be hours: the wait is on its first try, not on the task.
+            // can be hours, and with its check for newer packs never: the
+            // wait is on its first try, not on the task.
             let first = extras.first_try_done();
             tokio::spawn(extras.run());
             let stopped = stopped_while_waiting(
@@ -621,12 +631,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // Tessdata generation is triggered manually via --generate-tessdata or the GUI button.
     // Don't run it at daemon startup, it can take minutes and blocks Tab capture.
 
-    capture::set_prefs(capture::CapturePrefs {
-        data_dir: config.data_dir.clone(),
-        route: config.capture_route,
-        debug_frames: config.debug_portal_frames_enabled(),
-        max_fps: config.screencast_max_fps(),
-    });
+    capture::set_prefs(capture::CapturePrefs::from_config(
+        config.data_dir.clone(),
+        &config,
+    ));
     // Pause the screen stream between grabs where the compositor handles it.
     // Decided next to the backend probe: on KDE the KWin version read can
     // take a few seconds (D-Bus, a 3 s retry, the binary). No stream is
@@ -754,6 +762,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // (`daemon::rank`). A missing pack leaves it `None`: games record as
     // before, and the app shows the pack warning.
     let mut rank_feed = daemon::rank::RankFeed::for_config(config.rank_reader, &ctx.data_dir);
+    // A rank or queue title pack that lands later makes its feed then.
+    daemon::pack_reload::LIVE_PACKS.set_rank_reader(config.rank_reader);
     let result = run_loop(
         Arc::clone(&ctx),
         early_sigterm,
@@ -890,8 +900,8 @@ pub(crate) async fn close_store_within(
 }
 
 /// The pack keeper's install hook: a names-v1 install reloads the name
-/// reader on its own thread. Other packs have readers that watch their
-/// folders, so nothing is done for them here.
+/// reader on its own thread. The hook marks the other reader packs for
+/// `daemon::pack_reload`, which the daemon loop applies between games.
 pub(crate) fn reload_names_after_install(
     switch: &names::NameSwitch,
     installed: &stat_tracker::packs::InstalledPack,
@@ -1268,11 +1278,12 @@ pub(crate) async fn log_selected_output(backend: capture::CaptureBackend, config
     if let Ok(outputs) = capture::list_outputs(backend).await {
         // `.first()`, not `[0]`: zero outputs (headless / compositor hiccup)
         // must not panic the daemon at startup.
-        let selected = config
-            .capture_output
-            .as_deref()
-            .or_else(|| outputs.first().map(String::as_str))
-            .unwrap_or("<none>");
+        let selected = capture::selected_output_log(
+            config.capture_mode,
+            capture::stream_route_active(),
+            config.capture_output.as_deref(),
+            outputs.first().map(String::as_str),
+        );
         tracing::info!(
             target: "scuffed_stat_tracker",
             available = ?outputs,

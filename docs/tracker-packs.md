@@ -509,7 +509,9 @@ it started with, and it does not touch the folder's mode. The line is built
 from files the script hashed after the publish: a saved file that is not the
 old one is not offered. A rolled-back update has the same short window as
 the update itself. Trackers that already fetched the new version see the old
-`version` again and fetch the old pack on their next sync.
+`version` again and fetch the old pack on their next sync. For a tracker
+from 0.7.0-alpha.2 whose daemon is running, that is its next hourly check
+([The hourly check for newer packs](#the-hourly-check-for-newer-packs)).
 
 The backups folder is `~/scuffed-crew-backups` of the login that ran the
 destination half (`/root/scuffed-crew-backups` on the VPS).
@@ -564,8 +566,10 @@ path than the packs volume, `under the same version` for any pack, or
 ## What a member's tracker does on its next start
 
 Nothing is pushed. A tracker reads the list when its daemon starts and when
-the setup guide runs its reader pack step. Which packs it then asks for
-depends on the tracker release.
+the setup guide runs its reader pack step. From 0.7.0-alpha.2 its daemon
+also reads it about once an hour while it runs
+([The hourly check for newer packs](#the-hourly-check-for-newer-packs)).
+Which packs it then asks for depends on the tracker release.
 
 **Released trackers, 0.5.0-alpha.2 to alpha.6**, know one pack name:
 
@@ -586,7 +590,8 @@ depends on the tracker release.
   with the same list, so capture never waits on them.
 - **While the daemon runs**, that background job keeps trying until every
   pack is in place or not on the list. See
-  [The daemon's background job](#the-daemons-background-job).
+  [The daemon's background job](#the-daemons-background-job). From
+  0.7.0-alpha.2 it then checks for newer packs about once an hour.
 - **Setup guide** ("Download reader pack") syncs all of them, once per click.
 - **`--vacuum`** does the start sync (the list and `heroes-v1.tar`), then
   compacts and exits. It never starts the background job, so nothing is
@@ -606,9 +611,12 @@ swapped in. A failed download or a refused pack leaves the old folder in
 place.
 
 So after a publish: a member who restarts the tracker gets what their
-release asks for. A member who does not restart keeps running on what they
-have: the background job ends once every pack is current and does not look
-for new versions after that.
+release asks for. On a tracker from 0.7.0-alpha.2, a member who does not
+restart gets the new version at the next hourly check, and the daemon
+starts using it without a restart (a rank, queue title, hero or bans and
+picks pack between games). On an older tracker the background job ends
+once every pack is current and does not look for new versions after that,
+so a member who does not restart keeps running on what they have.
 
 More detail on a sync, for the tracker on main:
 
@@ -665,9 +673,14 @@ the same data folder exits at the pid check before it sends anything.
   take) is downloaded once. The job logs one warning with the pack's
   name and does not fetch it again until the list shows another `version`,
   `sha256` or `size` for it, or the tracker is restarted. It reads the list
-  every 30 minutes to notice.
-- The job ends when every pack is in place or not on the list. A list with
-  only `heroes-v1.tar`, or a server without the pack routes, is not polled.
+  every 30 minutes to notice. From 0.7.0-alpha.2 a pack whose bytes did not
+  match the list is also downloaded again at the next hourly check.
+- Before 0.7.0-alpha.2 the job ends when every pack is in place or not on
+  the list, and a list with only `heroes-v1.tar`, or a server without the
+  pack routes, is not polled. From 0.7.0-alpha.2 the job does not end: it
+  reads the list again about once an hour, whatever the list or the server
+  had
+  ([The hourly check for newer packs](#the-hourly-check-for-newer-packs)).
 - While sync is paused on a rejected token the job sends nothing.
 
 Requests from one tracker in the worst case, per hour:
@@ -687,6 +700,56 @@ the server address, a header or the token.
 The setup guide shows the hero pack's line, plus "Extra reader packs ready:
 N of M." when the server lists any of the other packs, plus the rate-limit
 sentence when one of them was rate limited.
+
+### The hourly check for newer packs
+
+From 0.7.0-alpha.2 the daemon's background job does not end once every pack
+is settled (`Recheck::hourly` in `crates/stat-tracker/src/packs/keeper_run.rs`):
+
+- It waits an hour plus up to 5 minutes, a random extra so trackers that
+  started together do not all ask at once. Then it reads the list again,
+  even when the list it has is younger than 30 minutes, and downloads only
+  a pack whose listed `version` differs from the one installed. That
+  download goes through the same checks as any other: size, sha256, layout
+  and, for rank and queue title, whether the pack loads.
+- A check does not start while a game is in progress. The daemon counts a
+  game as in progress while one is open and can still take a read, a rank
+  screen or a pre-game is on screen, or a reader holds frames that a game
+  starting now would take. The check asks again every minute until the game
+  is over, and logs "reader packs: a game is in progress; the check for
+  newer packs waits until it ends" once. Only the start of a check waits:
+  a try after a failed check goes on by its own wait, during a game too,
+  and a download that starts just before a game installs during it.
+- A retry's wait is cut short to meet a check that falls due, but never
+  below 5 s, and a 429's wait is the site's and is not cut. Once every pack
+  is settled again, each wait step starts over.
+- A try that had to wait and then settled logs "reader pack sync finished;
+  every listed pack is current; the next check is in about an hour". A tracker
+  without the check logs "reader pack sync finished; the tracker stopped
+  retrying" instead.
+
+A pack the check installs is on disk at once. The running daemon takes it
+as follows (`crates/stat-tracker/src/daemon/pack_reload.rs`):
+
+- **Rank, queue title, the three hero packs and bans and picks** are
+  reloaded between games only: no game open that can still take a read, no
+  rank screen held, no pre-game on screen, and no bans and picks or queue
+  title frames held that a game could still take. A game with no result
+  counts as open while Overwatch runs, until the next game starts,
+  Overwatch closes, or the tracker closes it after 6 hours with no
+  activity, so a game left unfinished can hold the reload and the check
+  that long. The pack is loaded on its own thread and swapped in at the
+  next command tick that is still between games. A game that starts while
+  it loads keeps the old templates until it ends.
+- A pack that does not load leaves the old templates in use, and the
+  tracker logs a warning. A broken bans and picks pack also shows its
+  notice in the app's Tracker health until the next game's read.
+- `names-v1.tar` is reloaded right after its install. The new reader picks
+  up a new hero, map or result word folder on a later board by itself.
+- A pack the app's setup guide downloads while the daemon runs is installed
+  by the app, not by the daemon's job. The daemon's next check finds it
+  current, so rank, queue title, the matcher's hero packs and bans and
+  picks keep their old templates until the tracker restarts.
 
 ## What "packs_disabled" means
 

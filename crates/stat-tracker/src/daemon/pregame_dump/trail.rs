@@ -152,7 +152,9 @@ impl PregameTrail {
         }
     }
 
-    /// The focus gate skipped a poll tick; `in_pregame` as at that tick.
+    /// The focus gate skipped a poll, or a screencast pre-game poll read
+    /// while another window was focused. `in_pregame` is that tick's flag.
+    /// A screenshot route still skips, and logs the other window.
     pub(crate) fn focus_paused(&mut self, in_pregame: bool) {
         self.focus_paused = true;
         self.focus_paused_in_pregame |= in_pregame;

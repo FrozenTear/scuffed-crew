@@ -135,6 +135,12 @@ pub(super) enum ReopenStep {
     KeepNoToken,
 }
 
+/// A held share that must not be reopened as if it were healthy.
+/// `alive()` stays true for portal Closed and for a 2 s pause.
+pub fn session_health_dead(alive: bool, health: StreamHealth) -> bool {
+    !alive || health_is_dead(health)
+}
+
 pub(super) fn health_is_dead(health: StreamHealth) -> bool {
     match health {
         StreamHealth::Error
@@ -284,11 +290,10 @@ pub fn should_try_stream(last_fail_age: Option<Duration>, backoff: Duration) -> 
     }
 }
 
-/// True on the running to not-running edge, and only when this process is
-/// on the screen stream and a restore token can reopen it without a prompt.
-/// That includes a forced `screencast` or Settings stream on niri, not only
-/// the KDE or GNOME default. Without a token the share stays up, so the
-/// next game does not ask again.
+/// True on the running to not-running edge when a restore token can reopen
+/// the screen stream without a prompt. A window share is closed by
+/// [`share_close_due`] even with no token, so this predicate staying false
+/// does not leave a window share up.
 pub fn should_close_share(
     stream_route: bool,
     was_running: bool,
@@ -324,7 +329,7 @@ pub fn is_share_closed_until_game(err: &str) -> bool {
 }
 
 pub fn is_share_opening(err: &str) -> bool {
-    err.contains(OPEN_IN_PROGRESS)
+    err.contains(OPEN_IN_PROGRESS) || super::window::is_window_not_mapped(err)
 }
 
 /// The sentence for a declined share. A desktop where a screenshot is not
@@ -451,12 +456,15 @@ pub fn share_close_due(
     stream_route: bool,
     was_running: bool,
     running: bool,
+    window_mode: bool,
     restorable: impl FnOnce() -> bool,
 ) -> bool {
     if !should_close_share(stream_route, was_running, running, true) {
         return false;
     }
-    restorable()
+    // A window share with no token stays up, and the next game restarts it
+    // before the window exists. Close it when Overwatch exits either way.
+    window_mode || restorable()
 }
 
 /// Capture now on KDE must not open the screenshot portal while the daemon
@@ -465,10 +473,11 @@ pub fn capture_now_blocked_by_daemon_share(desktop: &str, daemon_share_open: boo
     daemon_share_open && is_kde(desktop)
 }
 
-/// Capture now's error when the daemon share is already open. Quitting
-/// Overwatch closes that share only after a permission token was saved.
-pub fn capture_now_blocked_message(token_saved: bool) -> &'static str {
-    if token_saved {
+/// Capture now's error when the daemon share is already open. A window
+/// share closes when Overwatch exits, with or without a token. A monitor
+/// share without a token stays up until the tracker stops.
+pub fn capture_now_blocked_message(token_saved: bool, window_mode: bool) -> &'static str {
+    if token_saved || window_mode {
         "The tracker is sharing the screen, so this screenshot was skipped. Quit Overwatch, or stop the tracker, so the share closes, then try again."
     } else {
         "The tracker is sharing the screen, so this screenshot was skipped. Stop the tracker so the share closes, then try again."
@@ -581,6 +590,46 @@ impl ShotMethod {
             ShotMethod::Wayshot => "a wayshot screenshot",
             ShotMethod::Portal => "Older screenshot",
         }
+    }
+}
+
+tokio::task_local! {
+    static PREGAME_NO_SHOT: ();
+}
+
+/// How many times the pre-game rule refused a screenshot. Tests read it.
+#[cfg(test)]
+pub(super) static PREGAME_BLOCKS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the pre-game bypass is on. A log line uses this. It does not
+/// count as a refused grab.
+pub(super) fn pregame_no_shot() -> bool {
+    PREGAME_NO_SHOT.try_with(|_| ()).is_ok()
+}
+
+/// True while [`scope_pregame_no_shot`] is running a grab that must not
+/// fall back to a screenshot. No fallback screenshot is written. Counting
+/// a refusal is for the grab, not for a log lookup.
+pub(super) fn pregame_blocks_screenshot() -> bool {
+    let on = pregame_no_shot();
+    #[cfg(test)]
+    if on {
+        PREGAME_BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    on
+}
+
+/// Run `fut` with screenshot fallbacks refused when `on` is set. A
+/// tabbed-out pre-game poll sets `on`, so wayshot and the portal never run.
+pub(crate) async fn scope_pregame_no_shot<F>(on: bool, fut: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    if on {
+        PREGAME_NO_SHOT.scope((), fut).await
+    } else {
+        fut.await
     }
 }
 
@@ -713,6 +762,12 @@ pub(super) fn stall_fallback_at(
         return None;
     }
     Some(stall)
+}
+
+/// The screenshot a fallback names in its log. `None` when this desktop
+/// does not take one, or when the pre-game bypass refuses every fallback.
+pub(super) fn fallback_shot(blocked: bool, safe: bool, planned: ShotMethod) -> Option<ShotMethod> {
+    (!blocked && safe).then_some(planned)
 }
 
 /// `method` is the screenshot that is (or was) used, `None` when skipped.

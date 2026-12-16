@@ -7,6 +7,7 @@
 //! `crate::config` in that crate name these modules. New code may import
 //! from `stat_tracker_core` directly; the re-exports are for existing paths.
 
+pub mod companion_stage;
 pub mod config;
 pub mod fs_mode;
 pub mod hero_auth;
@@ -18,6 +19,7 @@ pub mod parse;
 pub mod perf;
 pub mod perf_log;
 pub mod proc_id;
+pub mod rank_queue;
 pub mod replace;
 pub mod sandbox;
 pub mod setup;
