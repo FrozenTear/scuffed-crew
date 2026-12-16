@@ -1,13 +1,17 @@
 # Tracker design specs
 
-Read this file before building from `spec.md` or `switch-spec.md`. It records where the two specs came from, what has shipped, a decision that overrides part of `switch-spec.md`, and the places where the specs no longer match the code.
+Read this file before building from `spec.md`, `switch-spec.md`, `companion-spec.md`, `ban-winrate.md` or `audit.md`. It records where the specs came from, what has shipped, a decision that overrides part of `switch-spec.md`, and the places where the specs no longer match the code.
 
 ## Provenance
 
 | File here | Copy of | Written against |
 |---|---|---|
-| `spec.md` | UX Spec's status pill and pinned Settings bar spec, `/workspace/scuffed/tracker-ux/spec.md` on the bot computer | `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` |
-| `switch-spec.md` | Design System's Settings switch spec, `/workspace/scuffed/tracker-design/switch-spec.md` on the bot computer | `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` |
+| `spec.md` | UX Spec's status pill and pinned Settings bar spec, from the bot computer | `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` |
+| `switch-spec.md` | Design System's Settings switch spec, from the bot computer | `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` |
+| `companion-spec.md` | UX Spec's companion pages spec, copied in #892 | `wip/0.6` |
+| `ban-winrate.md` | UX Spec's win rate when a hero was banned spec (issue 779), from the bot computer | `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` |
+| `audit.md` | UX Spec's Settings and start/restart audit, from the bot computer | `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` |
+| `frames/` | UX Spec's frames, phone review sheets and the switch state sheet, all sample data | see `frames/INDEX.md` |
 
 Both were copied byte for byte in #895 (commit `2a7fb9dcda1beb0cfbe8055a9444169671196ef0`). Original sizes and MD5s (md5sum):
 
@@ -65,12 +69,16 @@ This still applies to #777:
 
 - **Stale line references.** Several `file:line` references in `spec.md` (`nav.rs`, `app.rs`) and all ten `settings_cards.rs` references in `switch-spec.md` no longer land on `wip/0.7`. `switch-spec.md` line 9 says to build against its file:line list; look the symbols up by name instead. The review lists the current lines.
 
-## Referenced but not in the repo
+## Moved into this folder
 
-- `/workspace/scuffed/tracker-ux/frames/`: the frames (`spec.md` line 3). There is no frame for the Settings bar in the repo.
-- `/workspace/scuffed/tracker-ux/<home>/`: the phone review sheets (`spec.md` line 3, path redacted).
-- `/workspace/scuffed/tracker-ux/audit.md`: the audit with file:line refs at `wip/0.6` `9ec2bb66`, cited by #775, #776 and #777.
-- `switch-spec.png`: the switch state sheet (`spec.md` line 243).
-- `/workspace/scuffed/tracker-design/switch-spec.md` (`spec.md` line 243): this is `switch-spec.md` in this folder.
+These were on the bot computer only. They now live here:
+
+- `frames/`: the frames (`spec.md` line 3), listed in `frames/INDEX.md`.
+- `frames/sheets/`: the phone review sheets (`spec.md` line 3).
+- `audit.md`: the audit with file:line refs at `wip/0.6` `9ec2bb66`, cited by #775, #776 and #777.
+- `frames/switch-spec.png`: the switch state sheet (`spec.md` line 243).
+- `ban-winrate.md`: UX Spec's issue 779 spec, which #911 built from.
+
+`spec.md` line 243 names Design System's switch spec, which is `switch-spec.md` in this folder.
 
 The redesign shots that `switch-spec.md` line 9 cites are in the repo, at `crates/stat-tracker-ui/docs/redesign-shots/`.
