@@ -1,8 +1,8 @@
 //! History tab helpers: row filters, the mode label, and the per-map table.
 //!
-//! Everything here works on the rows already loaded for the current page.
-//! The match list has no queue field (competitive or quick play), so there
-//! is no queue filter yet.
+//! Outcome, Role and Mode work on the rows already loaded for the current
+//! page. Queue is not one of them: it is a season filter on the request
+//! (`?queue=`), and its chips come from the season breakdown.
 
 use dioxus::prelude::*;
 

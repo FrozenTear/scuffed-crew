@@ -9,8 +9,14 @@ use crate::pages::stats_member::{
     STATS_VIEWS_CSS, STATS_VIEWS_CSS_ID, stats_load_error, status_or_refusal,
 };
 
+use scuffed_types::{BreakdownQueue, BreakdownStats};
+
 use super::MatchPage;
 use super::bans_picks::{BANS_PICKS_CARD_CSS, bans_picks_line};
+use super::breakdown::{
+    HISTORY_FILTER_NOTE, history_empty_line, history_queue_chip_id, page_local_filter_active,
+    queue_chips, queue_label, select_history_queue,
+};
 use super::game::{match_path, open_match};
 use super::history_filter::{
     ALL, HISTORY_CSS, Outcome, UNKNOWN_MAP, filter_rows, map_rows, map_table, mode_label,
@@ -330,12 +336,20 @@ fn marked_text(
 
 /// What screen readers hear for the tab. Always rendered, only the text
 /// changes.
-fn history_status(loaded: Option<usize>, failed: bool, shown: usize) -> String {
+fn history_status(
+    loaded: Option<usize>,
+    failed: bool,
+    shown: usize,
+    queue_set: bool,
+    page_local: bool,
+) -> String {
     match loaded {
         // The failure card is an alert that says it; the status line stays
         // quiet so it is not announced twice.
         None if failed => String::new(),
         None => "Loading match history.".to_string(),
+        Some(0) if queue_set && page_local => history_empty_line(true).to_string(),
+        Some(0) if queue_set => history_empty_line(false).to_string(),
         Some(0) => "No games recorded yet.".to_string(),
         Some(_) if shown == 0 => "No games match these filters on this page.".to_string(),
         Some(1) if shown == 1 => "Showing 1 game.".to_string(),
@@ -385,27 +399,56 @@ fn step_class(off: bool) -> &'static str {
     }
 }
 
+/// History's page filters plus the season queue. One value so the tab
+/// function stays within the clippy argument cap.
+pub(super) struct HistoryFilters {
+    pub outcome: Signal<&'static str>,
+    pub role: Signal<&'static str>,
+    pub mode: Signal<String>,
+    pub queue: Signal<Option<BreakdownQueue>>,
+    pub breakdown: ApiResource<Vec<BreakdownStats>>,
+}
+
 pub(super) fn history_tab(
     matches: ApiResource<MatchPage>,
     mut page_cursor: Signal<Option<String>>,
     mut cursor_history: Signal<Vec<Option<String>>>,
-    mut outcome_filter: Signal<&'static str>,
-    mut role_filter: Signal<&'static str>,
-    mut mode_filter: Signal<String>,
+    filters: HistoryFilters,
     chart_for: ChartFor,
 ) -> Element {
+    let mut outcome_filter = filters.outcome;
+    let mut role_filter = filters.role;
+    let mut mode_filter = filters.mode;
+    let queue_filter = filters.queue;
+    let breakdown = filters.breakdown;
     let failed = matches.error.read().is_some();
     let data = matches.data.read();
     let page = data.as_ref().and_then(|d| d.as_ref());
     let of = outcome_filter();
     let rf = role_filter();
     let mf = mode_filter();
+    let qf = queue_filter();
+    let page_local = page_local_filter_active(of, rf, &mf);
+    let breakdown_guard = breakdown.data.read();
+    let breakdown_rows = breakdown_guard
+        .as_ref()
+        .and_then(|data| data.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    drop(breakdown_guard);
+    let queues = queue_chips(&breakdown_rows, qf);
     let rows = page
         .map(|page| filter_rows(&page.data, of, rf, &mf))
         .unwrap_or_default();
     let history_err = matches.error.read().clone();
     let status = status_or_refusal(
-        history_status(page.map(|page| page.data.len()), failed, rows.len()),
+        history_status(
+            page.map(|page| page.data.len()),
+            failed,
+            rows.len(),
+            qf.is_some(),
+            page_local,
+        ),
         "match history",
         history_err.as_deref().filter(|_| page.is_none()),
     );
@@ -424,7 +467,9 @@ pub(super) fn history_tab(
             matches.refresh,
         ),
         None => rsx! { SkeletonBars { rows: 5 } },
-        Some(_) if no_games => rsx! { HistoryEmpty {} },
+        // No queue filter and an empty page: the season has no games. A queue
+        // filter that matches nothing stays on this tab so the chips can change.
+        Some(_) if no_games && qf.is_none() => rsx! { HistoryEmpty {} },
         Some(page) => {
             let has_next = page.next_cursor.is_some();
             let next_c = page.next_cursor.clone();
@@ -450,11 +495,52 @@ pub(super) fn history_tab(
                         window: RankWindow::Page(page_no),
                         player: chart_for.player.clone(),
                         past_season: chart_for.past_season,
+                        queue_scope: qf.map(|queue| queue_label(queue).to_string()),
                     }
                 }
                 section { class: "ui-stack", aria_labelledby: "history-games-title",
                     h2 { id: "history-games-title", class: "ui-section-title", "Games" }
                     div { class: "stats-view-toolbar",
+                        div { class: "stats-view-filter",
+                            span { class: "stats-view-filter-label", aria_hidden: "true", "Queue" }
+                            ChipRow { label: "Queue".to_string(), scroll: true,
+                                ChipButton {
+                                    key: "{ALL}",
+                                    id: history_queue_chip_id(None),
+                                    class: "chip".to_string(),
+                                    label: "All".to_string(),
+                                    pressed: qf.is_none(),
+                                    onclick: move |_| select_history_queue(
+                                        queue_filter,
+                                        page_cursor,
+                                        cursor_history,
+                                        None,
+                                    ),
+                                }
+                                for queue in queues {
+                                    Fragment { key: "{queue.as_str()}",
+                                        {
+                                            let label = queue_label(queue).to_string();
+                                            rsx! {
+                                                ChipButton {
+                                                    key: "{queue.as_str()}",
+                                                    id: history_queue_chip_id(Some(queue)),
+                                                    class: "chip".to_string(),
+                                                    label,
+                                                    pressed: qf == Some(queue),
+                                                    onclick: move |_| select_history_queue(
+                                                        queue_filter,
+                                                        page_cursor,
+                                                        cursor_history,
+                                                        Some(queue),
+                                                    ),
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         div { class: "stats-view-filter",
                             span { class: "stats-view-filter-label", aria_hidden: "true", "Outcome" }
                             ChipRow { label: "Outcome", scroll: true,
@@ -516,17 +602,11 @@ pub(super) fn history_tab(
                             }
                         }
                     }
-                    p { class: "stats-view-note", "Filters apply to the games loaded on this page." }
+                    p { class: "stats-view-note", "{HISTORY_FILTER_NOTE}" }
 
                     if rows.is_empty() {
                         div { class: "stats-view-card history-no-match",
-                            p { class: "stats-view-note",
-                                if has_next {
-                                    "No games on this page match these filters. Clear them, or open the next page."
-                                } else {
-                                    "No games on this page match these filters. Clear them to see every game."
-                                }
-                            }
+                            p { class: "stats-view-note", "{history_empty_line(page_local)}" }
                             button {
                                 r#type: "button",
                                 id: "history-clear-filters",
@@ -535,6 +615,12 @@ pub(super) fn history_tab(
                                     outcome_filter.set(ALL);
                                     role_filter.set(ALL);
                                     mode_filter.set(ALL.to_string());
+                                    select_history_queue(
+                                        queue_filter,
+                                        page_cursor,
+                                        cursor_history,
+                                        None,
+                                    );
                                     // This button leaves with the empty card:
                                     // focus the first filter it reset.
                                     focus_element_by_id_soon(outcome_chip_id(ALL));
@@ -882,9 +968,13 @@ mod tests {
                 resource_of(Some(page)),
                 use_signal(|| None::<String>),
                 use_signal(|| vec![None::<String>]),
-                use_signal(|| "draw"),
-                use_signal(|| "all"),
-                use_signal(|| "all".to_string()),
+                HistoryFilters {
+                    outcome: use_signal(|| "draw"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| None),
+                    breakdown: resource_of(Some(Vec::new())),
+                },
                 ChartFor::default(),
             )
         }
@@ -895,16 +985,24 @@ mod tests {
     }
 
     #[test]
-    fn no_match_copy_offers_the_next_page_only_when_there_is_one() {
+    fn no_match_copy_names_a_page_local_filter() {
         let last = filtered_out(None);
         assert!(last.contains("history-no-match"), "{last}");
-        assert!(!last.contains("open the next page"), "{last}");
-        assert!(last.contains("Clear them to see every game."), "{last}");
+        assert!(
+            last.contains("No games on this page match these filters."),
+            "{last}"
+        );
+        assert!(
+            last.contains(super::HISTORY_FILTER_NOTE)
+                || last.contains("Queue applies to the whole season."),
+            "{last}"
+        );
         let more = filtered_out(Some("c2"));
         assert!(
-            more.contains("Clear them, or open the next page."),
+            more.contains("No games on this page match these filters."),
             "{more}"
         );
+        assert!(!more.contains("open the next page"), "{more}");
         // Clear filters removes itself; focus goes to the Outcome All chip.
         assert!(
             last.contains(&format!("id=\"{}\"", outcome_chip_id(ALL))),
@@ -917,6 +1015,58 @@ mod tests {
         assert!(
             handler.contains("focus_element_by_id_soon(outcome_chip_id(ALL))"),
             "{handler}"
+        );
+    }
+
+    #[test]
+    fn queue_only_empty_names_the_season() {
+        fn view() -> Element {
+            history_tab(
+                resource_of(Some(super::super::MatchPage {
+                    data: Vec::new(),
+                    next_cursor: None,
+                })),
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| Some(scuffed_types::BreakdownQueue::Role5v5)),
+                    breakdown: resource_of(Some(vec![scuffed_types::BreakdownStats {
+                        queue: Some(scuffed_types::BreakdownQueue::Role5v5),
+                        role: Some("Tank".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("No games in this queue this season."),
+            "{html}"
+        );
+        assert!(html.contains("id=\"history-queue-role_5v5\""), "{html}");
+        assert!(html.contains("aria-pressed=\"true\""), "{html}");
+        assert!(
+            html.contains("Queue applies to the whole season."),
+            "{html}"
+        );
+        assert!(!html.contains("No games recorded yet"), "{html}");
+        assert!(
+            !html.contains("No games on this page match these filters."),
+            "{html}"
         );
     }
 
@@ -952,9 +1102,13 @@ mod tests {
                 matches,
                 page_cursor,
                 cursor_history,
-                outcome,
-                role,
-                mode,
+                HistoryFilters {
+                    outcome,
+                    role,
+                    mode,
+                    queue: use_signal(|| None),
+                    breakdown: resource_of(Some(Vec::new())),
+                },
                 ChartFor::default(),
             )
         }
@@ -1543,17 +1697,34 @@ mod tests {
 
     #[test]
     fn status_line_names_every_state() {
-        assert_eq!(history_status(None, false, 0), "Loading match history.");
-        // The failure card is the alert: the status line does not repeat it.
-        assert_eq!(history_status(None, true, 0), "");
-        assert_eq!(history_status(Some(0), false, 0), "No games recorded yet.");
         assert_eq!(
-            history_status(Some(5), false, 0),
+            history_status(None, false, 0, false, false),
+            "Loading match history."
+        );
+        // The failure card is the alert: the status line does not repeat it.
+        assert_eq!(history_status(None, true, 0, false, false), "");
+        assert_eq!(
+            history_status(Some(0), false, 0, false, false),
+            "No games recorded yet."
+        );
+        assert_eq!(
+            history_status(Some(0), false, 0, true, false),
+            "No games in this queue this season."
+        );
+        assert_eq!(
+            history_status(Some(0), false, 0, true, true),
+            "No games on this page match these filters."
+        );
+        assert_eq!(
+            history_status(Some(5), false, 0, false, true),
             "No games match these filters on this page."
         );
-        assert_eq!(history_status(Some(1), false, 1), "Showing 1 game.");
         assert_eq!(
-            history_status(Some(20), false, 7),
+            history_status(Some(1), false, 1, false, false),
+            "Showing 1 game."
+        );
+        assert_eq!(
+            history_status(Some(20), false, 7, false, false),
             "Showing 7 of 20 games on this page."
         );
     }

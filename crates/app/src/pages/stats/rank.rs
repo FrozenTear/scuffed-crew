@@ -25,11 +25,11 @@
 //! tracker never send a value they rejected, and word fields (tier, tags) can
 //! be accepted below 0.5. Out of range numbers are still dropped.
 //!
-//! The queue is the read queue title. The tracker does not send one yet, so
-//! it is null for now; a null title is simply not shown and the game is
-//! grouped by role alone. The queue never comes from `next_mode_hint` (the
-//! next queue banner, not this game's) or `game_mode` (the map mode). A
-//! missing role shows as "Role unknown".
+//! The chart groups on `rank.queue`, the same buckets as the queue and role
+//! breakdown, not on the raw `queue_title` text. A missing queue value is
+//! "Not Competitive or older upload". The queue never comes from
+//! `next_mode_hint` (the next queue banner, not this game's) or `game_mode`
+//! (the map mode). A missing role shows as "Role unknown".
 //!
 //! `progress_pct` is -100..=100; a negative value means demotion protection
 //! and shows as is ("-15%").
@@ -97,6 +97,7 @@ fn has_any_value(rank: &MatchRank) -> bool {
         || rank.hero_sr.value.is_some()
         || rank.hero_sr_change.value.is_some()
         || rank.queue_title.value.is_some()
+        || rank.queue.value.is_some()
 }
 
 /// The value when it is not null. No confidence cutoff: the reader only
@@ -174,10 +175,24 @@ impl RankShown {
             division: value_of(&rank.division).filter(|d| (1..=5).contains(d)),
             progress: value_of(&rank.progress_pct).filter(|p| (-100..=100).contains(p)),
             change: value_of(&rank.progress_change).filter(|c| (-100..=100).contains(c)),
-            queue: value_of(&rank.queue_title)
-                .and_then(|q| clean_text(&q))
-                .map(|q| q.to_uppercase()),
+            queue: None,
         };
+        // Group on rank.queue. A rank with other fields and no queue value is
+        // the "none" bucket. queue_title is the reader's words, not a bucket.
+        let has_other = shown != Self::default();
+        let queue = match rank.queue.value {
+            Some(queue) => Some(
+                super::breakdown::queue_label(super::breakdown::breakdown_queue_from_rank(Some(
+                    queue,
+                )))
+                .to_string(),
+            ),
+            None if has_other => {
+                Some(super::breakdown::queue_label(scuffed_types::BreakdownQueue::None).to_string())
+            }
+            None => None,
+        };
+        let shown = Self { queue, ..shown };
         (shown != Self::default()).then_some(shown)
     }
 
@@ -191,9 +206,9 @@ impl RankShown {
         }
     }
 
-    /// The queue in title case, or None while the tracker sends no title.
+    /// The queue label, or None when this game has no rank fields at all.
     pub(super) fn queue_label(&self) -> Option<String> {
-        self.queue.as_deref().map(title_case_upper)
+        self.queue.as_deref().map(display_queue)
     }
 
     pub(super) fn role_label(&self) -> &'static str {
@@ -236,20 +251,26 @@ impl RankShown {
     }
 }
 
-/// Role and queue for display: "Support, Role Queue". A null queue is left
-/// out, and a queue that only repeats the role ("Open queue" with the title
-/// "OPEN QUEUE") shows once.
+/// Role and queue for display: "Support, Role Queue 5v5". A null queue is
+/// left out, and a queue that only repeats the role ("Open queue" with the
+/// title "OPEN QUEUE") shows once. A label that already has lowercase letters
+/// is a breakdown name and is kept as written.
 pub(super) fn context_label(role: Option<RankRole>, queue: Option<&str>) -> String {
     let role = role.map(role_name).unwrap_or(ROLE_UNKNOWN);
-    match queue.map(title_case_upper) {
+    match queue.map(display_queue) {
         Some(q) if !q.eq_ignore_ascii_case(role) => format!("{role}, {q}"),
         _ => role.to_string(),
     }
 }
 
-/// Title case for a key that is stored in capitals.
-fn title_case_upper(key: &str) -> String {
-    title_case(&key.to_lowercase())
+/// Title case for a key that is stored in capitals. A breakdown label is
+/// already cased, so it is returned as written.
+fn display_queue(queue: &str) -> String {
+    if queue.chars().any(|c| c.is_lowercase()) {
+        queue.to_string()
+    } else {
+        title_case(&queue.to_lowercase())
+    }
 }
 
 /// "+23%", "-15%", "0%".
@@ -456,10 +477,10 @@ impl RankSeries {
     }
 }
 
-/// Group games by (queue, role). Games without a rank to show are skipped.
-/// Order: known queues A to Z, then games with no queue title; inside each,
-/// Tank, Damage, Support, Open queue, then "Role unknown". Points oldest
-/// first. No game carries a result; see [`rank_series_with_outcomes`].
+/// Group games by (`rank.queue`, role). Games without a rank to show are
+/// skipped. Order follows the breakdown queue labels, then Tank, Damage,
+/// Support, Open queue, and "Role unknown". Points oldest first. No game
+/// carries a result; see [`rank_series_with_outcomes`].
 pub(super) fn rank_series<'a>(
     games: impl IntoIterator<Item = (&'a str, DateTime<Utc>, Option<&'a MatchRank>)>,
 ) -> Vec<RankSeries> {
@@ -511,11 +532,9 @@ pub(super) fn rank_series_with_outcomes<'a>(
         });
     }
     out.sort_by(|a, b| {
-        (a.queue.is_none(), &a.queue, role_order(a.role)).cmp(&(
-            b.queue.is_none(),
-            &b.queue,
-            role_order(b.role),
-        ))
+        super::breakdown::queue_label_order(a.queue.as_deref())
+            .cmp(&super::breakdown::queue_label_order(b.queue.as_deref()))
+            .then(role_order(a.role).cmp(&role_order(b.role)))
     });
     out
 }
@@ -1003,6 +1022,20 @@ impl RankWindow {
             RankWindow::Recent(_) => "Recent range",
             RankWindow::Page(_) => "Range on this page",
         }
+    }
+}
+
+/// Window line when History has filtered the page with `?queue=`. Overview
+/// uses [`RankWindow::Recent`] and does not name a queue here.
+pub(super) fn rank_window_caption(window: RankWindow, queue: &str) -> Option<String> {
+    let queue = queue.trim();
+    if queue.is_empty() {
+        return None;
+    }
+    match window {
+        RankWindow::Page(1) => Some(format!("Games on this page, {queue}")),
+        RankWindow::Page(n) => Some(format!("Games on page {n}, {queue}")),
+        RankWindow::Recent(_) => None,
     }
 }
 
@@ -1991,6 +2024,10 @@ pub(super) fn RankChart(
     /// The season picker holds one season by id that is not the current one.
     #[props(default)]
     past_season: bool,
+    /// History's selected queue, so the window line names that filter.
+    /// Overview leaves this unset. The breakdown chips do not set it.
+    #[props(default)]
+    queue_scope: Option<String>,
 ) -> Element {
     let mut picked = use_signal(|| None::<String>);
     let mut pointer = use_signal(Pointer::default);
@@ -2151,6 +2188,12 @@ pub(super) fn RankChart(
         crate::styles::StyleOnce { id: STYLE_ID, css: RANK_CHART_CSS }
         section { class: "rank-block", aria_labelledby: TITLE_ID,
             h2 { class: "ui-section-title", id: TITLE_ID, "{CHART_TITLE}" }
+            if let Some(caption) = queue_scope
+                .as_deref()
+                .and_then(|queue| rank_window_caption(window, queue))
+            {
+                p { class: "rank-sub", "{caption}" }
+            }
             if series.len() > 1 {
                 ChipRow { label: "Queue and role".to_string(),
                     for (k, label, pressed) in picks {
@@ -2378,6 +2421,7 @@ mod tests {
         "hero_sr_change": { "value": -17, "confidence": 0.0 },
         "next_mode_hint": { "value": null, "confidence": 0.0 },
         "queue_title": { "value": "ROLE  QUEUE", "confidence": 0.8 },
+        "queue": { "value": "role_5v5", "confidence": 0.9 },
         "rank_recognizer": "rank-v1"
     }"#;
 
@@ -2432,15 +2476,20 @@ mod tests {
                 division: Some(2),
                 progress: Some(45),
                 change: Some(23),
-                queue: Some("ROLE QUEUE".into()),
+                queue: Some("Role Queue 5v5".into()),
             }
         );
         assert_eq!(shown.rank_text().as_deref(), Some("Diamond 2"));
         assert_eq!(shown.badge_parts(), ["Diamond 2", "45%", "+23%"]);
-        assert_eq!(shown.queue_label().as_deref(), Some("Role Queue"));
+        assert_eq!(shown.queue_label().as_deref(), Some("Role Queue 5v5"));
         assert_eq!(
             shown.sentence(),
-            "Rank: Support, Role Queue, Diamond 2, 45% progress, +23% this game"
+            "Rank: Support, Role Queue 5v5, Diamond 2, 45% progress, +23% this game"
+        );
+        assert!(
+            !shown.sentence().contains("ROLE QUEUE"),
+            "{}",
+            shown.sentence()
         );
     }
 
@@ -2463,13 +2512,19 @@ mod tests {
         assert_eq!(shown.division, Some(3));
         assert_eq!(shown.progress, Some(-15), "demotion protection is a value");
         assert_eq!(shown.change, Some(-8), "missing confidence still shows");
-        assert_eq!(shown.queue, None);
+        assert_eq!(
+            shown.queue.as_deref(),
+            Some("Not Competitive or older upload")
+        );
         assert_eq!(shown.badge_parts(), ["Gold 3", "-15%", "-8%"]);
-        assert_eq!(shown.queue_label(), None);
+        assert_eq!(
+            shown.queue_label().as_deref(),
+            Some("Not Competitive or older upload")
+        );
         assert_eq!(shown.role_label(), ROLE_UNKNOWN);
         assert_eq!(
             shown.sentence(),
-            "Rank: Role unknown, Gold 3, -15% progress, -8% this game"
+            "Rank: Role unknown, Not Competitive or older upload, Gold 3, -15% progress, -8% this game"
         );
     }
 
@@ -2498,8 +2553,12 @@ mod tests {
         )
         .unwrap();
         let shown = RankShown::from_rank(&r).unwrap();
-        assert_eq!(shown.queue, None);
-        assert_eq!(shown.context(), "Tank");
+        assert_eq!(
+            shown.queue.as_deref(),
+            Some("Not Competitive or older upload")
+        );
+        assert_eq!(shown.context(), "Tank, Not Competitive or older upload");
+        assert!(!shown.context().to_lowercase().contains("open queue"));
     }
 
     #[test]
@@ -2525,7 +2584,7 @@ mod tests {
 
     fn game(queue: Option<&str>, role: &str, progress: i32) -> MatchRank {
         let queue = queue
-            .map(|q| format!(r#""queue_title": {{"value": "{q}", "confidence": 0.9}},"#))
+            .map(|q| format!(r#""queue": {{"value": "{q}", "confidence": 0.9}},"#))
             .unwrap_or_default();
         rank(&format!(
             r#"{{ {queue}
@@ -2538,14 +2597,14 @@ mod tests {
     }
 
     #[test]
-    fn buckets_by_queue_and_role_with_no_title_last() {
+    fn buckets_by_rank_queue_not_the_title() {
         let ranks = [
-            game(Some("ROLE QUEUE"), "Support", 40),
+            game(Some("role_5v5"), "Support", 40),
             game(None, "Tank", 20),
-            game(Some("role queue"), "Support", 30),
-            game(Some("ROLE QUEUE"), "Tank", 50),
+            game(Some("role_5v5"), "Support", 30),
+            game(Some("role_5v5"), "Tank", 50),
             game(None, "Tank", 10),
-            game(Some("OPEN QUEUE"), "Open", 70),
+            game(Some("open_5v5"), "Open", 70),
         ];
         let games: Vec<(String, DateTime<Utc>)> = (0..ranks.len())
             .map(|i| (format!("m{i}"), at(10 - i as u32)))
@@ -2561,25 +2620,28 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Open queue",
-                "Tank, Role Queue",
-                "Support, Role Queue",
-                "Tank"
+                "Tank, Role Queue 5v5",
+                "Support, Role Queue 5v5",
+                "Open queue, Open Queue 5v5",
+                "Tank, Not Competitive or older upload",
             ]
         );
-        let support = &series[2];
+        let support = &series[1];
         // Oldest first: m2 (day 8) before m0 (day 10).
         let ids: Vec<&str> = support.points.iter().map(|p| p.match_id.as_str()).collect();
         assert_eq!(ids, ["m2", "m0"]);
         let untitled = &series[3];
-        assert_eq!(untitled.queue, None);
-        assert_eq!(untitled.points.len(), 2, "null titles share a bucket");
-        assert_eq!(untitled.key(), "q-unknown-r-tank");
-        assert_eq!(series[1].key(), "q-role_queue-r-tank");
+        assert_eq!(
+            untitled.queue.as_deref(),
+            Some("Not Competitive or older upload")
+        );
+        assert_eq!(untitled.points.len(), 2, "missing queues share a bucket");
+        assert_eq!(untitled.key(), "q-not_competitive_or_older_upload-r-tank");
+        assert_eq!(series[0].key(), "q-role_queue_5v5-r-tank");
         // Default pick is the series with the latest game (m0, day 10).
         assert_eq!(
             default_key(&series).as_deref(),
-            Some("q-role_queue-r-support")
+            Some("q-role_queue_5v5-r-support")
         );
     }
 
@@ -2595,7 +2657,13 @@ mod tests {
             ("m3", at(3), Some(&c)),
         ]);
         let labels: Vec<String> = series.iter().map(RankSeries::label).collect();
-        assert_eq!(labels, ["Damage", "Support"]);
+        assert_eq!(
+            labels,
+            [
+                "Damage, Not Competitive or older upload",
+                "Support, Not Competitive or older upload",
+            ]
+        );
         assert_eq!(series[1].points.len(), 2);
     }
 
@@ -2697,14 +2765,22 @@ mod tests {
     fn detail_hides_a_null_queue_and_shows_a_read_one() {
         let html = render_detail("m1", Some(game(None, "Support", 40)));
         assert!(html.contains(r#"class="game-rank-queue""#), "{html}");
-        assert!(html.contains(">Support</span>"), "{html}");
+        assert!(
+            html.contains(">Support, Not Competitive or older upload</span>"),
+            "{html}"
+        );
         assert!(!html.to_lowercase().contains("queue unknown"), "{html}");
-        assert!(html.contains("Rank: Support, Gold 3"), "{html}");
-        let html = render_detail("m1", Some(game(Some("ROLE QUEUE"), "Support", 40)));
-        assert!(html.contains(">Support, Role Queue</span>"), "{html}");
-        let html = render_detail("m1", Some(game(Some("OPEN QUEUE"), "Open", 40)));
-        assert!(!html.contains("Open queue, Open Queue"), "{html}");
-        assert!(html.contains(">Open queue</span>"), "{html}");
+        assert!(
+            html.contains("Rank: Support, Not Competitive or older upload, Gold 3"),
+            "{html}"
+        );
+        let html = render_detail("m1", Some(game(Some("role_5v5"), "Support", 40)));
+        assert!(html.contains(">Support, Role Queue 5v5</span>"), "{html}");
+        let html = render_detail("m1", Some(game(Some("open_5v5"), "Open", 40)));
+        assert!(
+            html.contains(">Open queue, Open Queue 5v5</span>"),
+            "{html}"
+        );
         assert_eq!(render_detail("m1", None), "");
     }
 
@@ -2718,7 +2794,7 @@ mod tests {
         assert!(html.contains("Diamond 2"), "{html}");
         assert!(html.contains("45%"), "{html}");
         assert!(html.contains("+23%"), "{html}");
-        assert!(html.contains("Rank: Support, Role Queue"), "{html}");
+        assert!(html.contains("Rank: Support, Role Queue 5v5"), "{html}");
         assert!(!html.contains("<button"), "{html}");
         assert!(!html.contains("<a"), "{html}");
         assert_eq!(render_badge("m1", None), "");
@@ -2726,7 +2802,7 @@ mod tests {
 
     #[test]
     fn chart_has_status_named_controls_and_a_table() {
-        let a = game(Some("ROLE QUEUE"), "Support", 40);
+        let a = game(Some("role_5v5"), "Support", 40);
         let b = game(None, "Tank", 20);
         let series = chart_series(rank_series([
             ("m1", at(2), Some(&a)),
@@ -2736,7 +2812,7 @@ mod tests {
         // The series line and the readout, both always rendered.
         assert_eq!(html.matches(r#"role="status""#).count(), 2, "{html}");
         assert!(
-            html.contains(r#"role="status">Showing Support, Role Queue: 1 game"#),
+            html.contains(r#"role="status">Showing Support, Role Queue 5v5: 1 game"#),
             "{html}"
         );
         assert!(
@@ -2744,10 +2820,13 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"id="rank-chart-q-unknown-r-tank-pick""#),
+            html.contains(r#"id="rank-chart-q-not_competitive_or_older_upload-r-tank-pick""#),
             "chip id from the series: {html}"
         );
-        assert!(html.contains(">Tank</button>"), "{html}");
+        assert!(
+            html.contains(">Tank, Not Competitive or older upload</button>"),
+            "{html}"
+        );
         assert!(!html.contains("Queue unknown"), "{html}");
         assert!(html.contains(r#"aria-pressed="true""#), "{html}");
         assert!(
@@ -2764,12 +2843,12 @@ mod tests {
 
     #[test]
     fn chart_with_one_series_has_no_picker_but_keeps_status() {
-        let a = game(Some("ROLE QUEUE"), "Support", 40);
+        let a = game(Some("role_5v5"), "Support", 40);
         let html = render_chart(chart_series(rank_series([("m1", at(2), Some(&a))])));
         assert!(!html.contains("aria-pressed"), "{html}");
         assert!(!html.contains("chip-row"), "{html}");
         assert!(
-            html.contains(r#"role="status">Showing Support, Role Queue: 1 game"#),
+            html.contains(r#"role="status">Showing Support, Role Queue 5v5: 1 game"#),
             "{html}"
         );
     }
@@ -2858,6 +2937,7 @@ mod tests {
                 window,
                 player: player.map(str::to_string),
                 past_season: false,
+                queue_scope: None,
             },
         );
         dom.rebuild_in_place();
@@ -3896,6 +3976,7 @@ mod tests {
                     window,
                     player: None,
                     past_season,
+                    queue_scope: None,
                 },
             );
             dom.rebuild_in_place();
@@ -3912,6 +3993,18 @@ mod tests {
         assert!(html.contains("Latest rank on this page"), "{html}");
         // Nothing loaded never reads "last 0 games".
         assert_eq!(RankWindow::Recent(0).period(), "in your recent games");
+        assert_eq!(
+            rank_window_caption(RankWindow::Page(1), "Role Queue 5v5").as_deref(),
+            Some("Games on this page, Role Queue 5v5")
+        );
+        assert_eq!(
+            rank_window_caption(RankWindow::Page(3), "Queue not read").as_deref(),
+            Some("Games on page 3, Queue not read")
+        );
+        assert_eq!(
+            rank_window_caption(RankWindow::Recent(10), "Role Queue 5v5"),
+            None
+        );
         let mut series = series_of(&[(8, "Gold", Some(3), Some(50), None)]);
         series.points[0].shown.tier = None;
         let html = render_chart_in(vec![series], None, RankWindow::Recent(0));
