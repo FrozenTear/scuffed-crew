@@ -1,6 +1,6 @@
 # Design: Tab board hero reader (issue #780)
 
-Status: draft design by Scuffed Vision, 16 Dec 2026. Not approved. Docs and example only, opened as a draft HOLD-MERGE PR with Robert's go (16 Dec). Nothing is merged; merging needs Robert's own go.
+Status: draft design by Scuffed Vision, 16 Dec 2026. Not approved. Docs and example only, opened as a draft HOLD-MERGE PR with FrozenTear's go (16 Dec). Nothing is merged; merging needs FrozenTear's own go.
 
 Code read at FrozenTear/scuffed-crew wip/0.7 62b3ab3b. Privacy rule from docs/api/stats-privacy.md at 189776e6.
 
@@ -66,7 +66,7 @@ Ownership: Vision owns steps 1 to 7 behind the one interface. Scuffed Tracker ow
 - Measured: the example read 60 distinct 6v6 and 11 distinct 5v5 boards at 1440p, and 24 6v6 boards at 1080p. No 5v5 board at 1080p was in the example run.
 - Lower last enemy row scores: on 6v6 boards the enemy row 6 often scores lower (0.66 to 0.83) than other rows, while still passing the gate. Guess: the row sits near the bottom edge or under an overlay. It should be watched in the benchmark.
 
-## 6. Per-game field (agreed with Scuffed Tracker, the teammate_heroes field writeup, local, not committed; still needs Robert's confirmation)
+## 6. Per-game field (agreed with Scuffed Tracker, the teammate_heroes field writeup, local, not committed; still needs FrozenTear's confirmation)
 
     teammate_heroes: Option<BoardHeroes>   // serde default
 
@@ -136,7 +136,7 @@ Outputs: local, not committed
 - crops/: 1118 portrait crops, 54 to 86 px on a side. No full frames or boards.
 - checks/: labelled set reads and slot comparison, and a portrait sheet of the 1080p frames
 
-Sources, Robert's Soot frames only. The 2026-10-30 session (borrowed account) is excluded. No member data was used.
+Sources, FrozenTear's Soot frames only. The 2026-10-30 session (borrowed account) is excluded. No member data was used.
 
 | source | boards | resolution | slots |
 |---|---|---|---|
@@ -160,7 +160,7 @@ Accuracy against labels (measured):
 
 ## 9. Names extension for the 0.8 clan opt-in (confirmed 0.8 target, local only; design only)
 
-Status: Robert confirmed this as a 0.8 target (relayed by Chief, 16 Dec 2026). It is local only. The app reads board names on the member's own machine and matches them against the crew roster for teammate pairings. It uploads only an opted-in member id or a drop per slot, never a name. Nothing changes for 0.7.1, which reads no names.
+Status: FrozenTear confirmed this as a 0.8 target (relayed by Chief, 16 Dec 2026). It is local only. The app reads board names on the member's own machine and matches them against the crew roster for teammate pairings. It uploads only an opted-in member id or a drop per slot, never a name. Nothing changes for 0.7.1, which reads no names.
 
 Nothing reads names now. This section only says how names could be added later without redoing the core.
 
@@ -186,7 +186,7 @@ Nothing reads names now. This section only says how names could be added later w
 
 ## 11. Accuracy bar for 0.7.1 (proposal)
 
-Proposed held-out set: **board-heroes-holdout-v1**. Tab and post-match scoreboard boards from Robert's Soot captures that were not used to cut templates or tune thresholds, labelled by eye per row. Member boards only where the member opted in to training use. No borrowed-account sessions.
+Proposed held-out set: **board-heroes-holdout-v1**. Tab and post-match scoreboard boards from FrozenTear's Soot captures that were not used to cut templates or tune thresholds, labelled by eye per row. Member boards only where the member opted in to training use. No borrowed-account sessions.
 
 Proposed minimum size:
 - At least 60 held-out boards at 1440p and at least 60 at 1080p.
@@ -203,7 +203,7 @@ Bar, measured on board-heroes-holdout-v1, at 1440p and at 1080p separately:
 - Switch rule: the reader ships behind a switch, and only if it beats or matches the current reader on the same held-out set, overall and per hero. The current reader for this comparison is the shadow portrait matcher with the packs installed at the time, run on the same rows. ocr-v1 does not read other players' heroes, so it is not the baseline here.
 - Every reported number names the set, its size, the commit SHA, and before and after values. Labels are never edited to raise a number.
 
-The thresholds above are proposals, not measurements and not agreed with Robert.
+The thresholds above are proposals, not measurements and not agreed with FrozenTear.
 
 ## 12. Risks and gaps
 
@@ -270,7 +270,7 @@ Labelled set at 0.65 / 0.10: 0 wrong of 473 hero rows, and 0 of 187 special rows
 
 **Coverage given up.** At 0.65 / 0.10 every accepted hero slot in these sets is kept. Raising the score gate to 0.75 would drop 1 labelled, 14 daily 6v6, 3 Hudson and 5 new1080 correct slots, without removing any measured wrong read. So the slot gate stays at 0.65 / 0.10.
 
-**Hudson stress test** (Hudson stress test notes, local, not committed; 10 Dec packs, **in-sample**: the 10 Dec Hudson templates were cut from the 9 Dec Hudson rows). With the 10 Dec packs, Hudson was read as Hudson on 27 of 27 Robert board crops (24 left layout, 3 centered and hand-cut) and 15 of 15 consented member career panel icons. Lowest Hudson score 0.891, lowest lead 0.562, so raising the score gate up to 0.85 or the lead gate up to 0.50 loses no Hudson read. 0 of 1595 non-Hudson crops were read as Hudson. Bounds: 0 missed Hudson out of 9 distinct games gives a 95% upper bound of about **28%** on a missed Hudson; 0 false Hudson out of 1595 crops (with repeats) gives about 0.2%. With the 9 Dec packs, 0 of 42 Hudson samples were accepted. Member scoreboard portraits: 0 usable, because the kit boards are blanked.
+**Hudson stress test** (Hudson stress test notes, local, not committed; 10 Dec packs, **in-sample**: the 10 Dec Hudson templates were cut from the 9 Dec Hudson rows). With the 10 Dec packs, Hudson was read as Hudson on 27 of 27 FrozenTear board crops (24 left layout, 3 centered and hand-cut) and 15 of 15 consented member career panel icons. Lowest Hudson score 0.891, lowest lead 0.562, so raising the score gate up to 0.85 or the lead gate up to 0.50 loses no Hudson read. 0 of 1595 non-Hudson crops were read as Hudson. Bounds: 0 missed Hudson out of 9 distinct games gives a 95% upper bound of about **28%** on a missed Hudson; 0 false Hudson out of 1595 crops (with repeats) gives about 0.2%. With the 9 Dec packs, 0 of 42 Hudson samples were accepted. Member scoreboard portraits: 0 usable, because the kit boards are blanked.
 
 ### 13.4 Why drop and retry, not flag
 
@@ -318,7 +318,7 @@ Labelled set with the updated reader: 473 of 473 hero rows correct, 187 of 187 s
 
 ### 15.1 Bottom-left HUD own-hero portrait: confirmed on in-game Tab frames
 
-Robert pointed out the bottom-left own-hero icon, and it is there. It is the in-game HUD hero portrait: the hero's face in its HUD frame, bottom left, with the health bar and health numbers ("550 550" on these frames) to its right. On an in-game Tab frame it shows under the dimmed Tab overlay. It shows only on in-game Tab frames, not on postgame, replay or history screens, which is why the earlier check on those screens did not find it. This replaces the earlier version of this section, which missed it.
+FrozenTear pointed out the bottom-left own-hero icon, and it is there. It is the in-game HUD hero portrait: the hero's face in its HUD frame, bottom left, with the health bar and health numbers ("550 550" on these frames) to its right. On an in-game Tab frame it shows under the dimmed Tab overlay. It shows only on in-game Tab frames, not on postgame, replay or history screens, which is why the earlier check on those screens did not find it. This replaces the earlier version of this section, which missed it.
 
 Checked by eye on 9 full 1440p in-game Tab frames on the box: the 8 daily frames frames_raw/rejected/rejected_noplayerrow_20261007_235146, _235218, _235303 and 20261008_001024, _001036, _001358, _001409, _001434, plus the test-data frame ban-phase/06_scoreboard_midgame_wreckingball_panel (a different Wrecking Ball skin). All 9 are 6v6 and all show Wrecking Ball on the HUD. On 3 of them (235303, 001358, 001409) the HUD portrait is greyed, and own row 1 reads as skull on the same frames, so the player was dead when Tab was pressed. Chat lines cross the portrait on most frames (for example "... (Kiriko): Understood." on 235146).
 
@@ -331,7 +331,7 @@ Checked by eye on 9 full 1440p in-game Tab frames on the box: the 8 daily frames
 
 The 1080p region is a guess: no 1080p in-game Tab frame was found on the box in this pass. The whole HUD region lies left of x 0.175, so it is outside the scoreboard crop (crop_scoreboard_rect starts at x 0.175) and outside every row band. It is never counted as a slot.
 
-**Use: cross-check on Robert's own row only.** The HUD portrait is Robert's own hero. On in-game Tab frames it can confirm which own-team row is his, and which hero he plays, alongside the career panel, which is the cross-check on postgame frames (section 15.2). It never adds a slot and never changes a teammate or enemy slot. This region must never be uploaded or shown unmasked, because chat lines with names cross it.
+**Use: cross-check on FrozenTear's own row only.** The HUD portrait is FrozenTear's own hero. On in-game Tab frames it can confirm which own-team row is his, and which hero he plays, alongside the career panel, which is the cross-check on postgame frames (section 15.2). It never adds a slot and never changes a teammate or enemy slot. This region must never be uploaded or shown unmasked, because chat lines with names cross it.
 
 **Measured on the 9 frames (1440p, 6v6):**
 
@@ -351,9 +351,9 @@ Measured: presence by eye, the panel and own-row reads, the template match resul
 
 #### HUD portrait as a hero-swap signal (possible use)
 
-Robert's idea. A 0.8+ idea, no measurement yet.
+FrozenTear's idea. A 0.8+ idea, no measurement yet.
 
-- What it covers: only Robert's own hero. His own swap can be seen on any captured gameplay frame, not only on the next Tab board, so the swap time is more precise than a Tab-to-Tab interval.
+- What it covers: only FrozenTear's own hero. His own swap can be seen on any captured gameplay frame, not only on the next Tab board, so the swap time is more precise than a Tab-to-Tab interval.
 - What it does not cover: teammate and enemy swaps still need the Tab board. The kill feed shows a hero only when that player is in a kill or death, so it is partial and late.
 - Cost: today the tracker captures on Tab and at game end. Using the HUD between Tabs needs light periodic sampling of just that small region, which belongs to Tracker.
 - Before it can be used, the HUD portrait needs a reader that works (see the template result above), and it must handle the greyed dead portrait and equipped skins.

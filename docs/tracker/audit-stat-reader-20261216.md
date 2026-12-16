@@ -3,7 +3,7 @@
 Research and design only. No code, branch, PR, label or stored row was changed. Nothing was run on Soot or on any server.
 
 - Code audited: fresh read-only clone of wip/0.7, commit 62b3ab3be451a4126f62f22f6975f5522d569874 (2026-12-16 07:48 +0100).
-- Stored rows: stored rows export, local, not committed, 32768 rows. Audit population: the 14918 rows with recognizer cv-v8-noocr (2026-10-19 to 2026-12-15), which form 501 games (sessions). One row is one stored Tab capture of Robert's own row.
+- Stored rows: stored rows export, local, not committed, 32768 rows. Audit population: the 14918 rows with recognizer cv-v8-noocr (2026-10-19 to 2026-12-15), which form 501 games (sessions). One row is one stored Tab capture of FrozenTear's own row.
 - Postgame frames: 5864 unique postgame_*.png from pregame-daily, all 2560x1440, read with the scratch probe audit_cells (calls shadow::digits::read_board, same path as shadow_eval). Output probe/pg/cells.jsonl.
 - Excluded: c535f2c8 (no training consent) and a crops review folder, local, not committed.
 - Privacy: values and session id prefixes only. No names or BattleTags are written here.
@@ -26,7 +26,7 @@ Research and design only. No code, branch, PR, label or stored row was changed. 
 - Displayed game = latest row of the session. 460 of 501 games (91.8%) have a final row with no flag at all. 41 final rows carry a flag: 13 whole-row, 15 single stat (elims 11, healing 3, mitigation 1), 4 hero only, 7 result only, 2 map only.
 - Labelled digit benchmark at 62b3ab3b: 3240 cells on 45 boards (1440: 1440 cells, 1080: 1080 cells, oos: 720 cells). 3240 right, 0 wrong, 1 flagged (a right healing cell at conf 0.3446). The oos set includes 3 "friend" boards whose consent I could not confirm; without them it is 3024 cells on 42 boards, still 0 wrong.
 
-Main finding: the unsure flags Robert sees are mostly not digit misreads. On the labelled benchmark the digit matcher makes no errors, and on 78 unlabelled saved boards it flags 3 cells, all healing. Most stored flags come from the capture gate, held cells and the own-row mark (inference: the stored rows carry no flag reason and no confidence, so this cannot be split per row). The flags then stick, because the confirm rule never lets repeated agreeing unsure reads of a new value confirm that value.
+Main finding: the unsure flags FrozenTear sees are mostly not digit misreads. On the labelled benchmark the digit matcher makes no errors, and on 78 unlabelled saved boards it flags 3 cells, all healing. Most stored flags come from the capture gate, held cells and the own-row mark (inference: the stored rows carry no flag reason and no confidence, so this cannot be split per row). The flags then stick, because the confirm rule never lets repeated agreeing unsure reads of a new value confirm that value.
 
 ## 2. Where unsure and suspect values come from
 
@@ -74,14 +74,14 @@ Rows with any flag: October 540 of 2919 (374 whole-row), November 540 of 7556 (1
 Recent window, played 2026-12-11 to 2026-12-15: 45 games, 1398 rows, 68 rows with any flag. Final rows flagged: f2e8325e whole-row plus result, f2e83359 whole-row, f2e8c38c elims, 44a0ab7a elims, 44a17116 result, 44a012e6 result. So 2 of 45 recent games end with an unsure stat, both elims, both repeated (f2e8c38c 39 twice, 44a0ab7a 33 four times).
 
 ### By resolution, hero, screen type, position
-- Resolution: all pregame-daily captures are 2560x1440 (Robert, Soot). Stored rows have no resolution for other setups. 1080p evidence is only the labelled 1080 set (1080 of 1080 right) and 18 unlabelled 1080 boards (0 suspect cells).
+- Resolution: all pregame-daily captures are 2560x1440 (FrozenTear, Soot). Stored rows have no resolution for other setups. 1080p evidence is only the labelled 1080 set (1080 of 1080 right) and 18 unlabelled 1080 boards (0 suspect cells).
 - Hero: Wrecking Ball has 8740 of 14918 rows and 144 elims flags (1.6%). Other heroes have too few rows for a stable rate.
 - Screen type: stored rows are Tab boards. Postgame frames labelled before_end or after_end sometimes contain a board (see section 6).
 - Position in game (335 sessions mapped to folders): stat-flag rate 2.99% on the last row, 3.69% at 1 to 3 rows before the end, 3.78% at 4 to 9 before, 3.19% at 10 or more before. Flags are not concentrated at the end; what is different at the end is that there is no later Tab to settle them.
 - Hero swaps: 257 hero changes within games; 19 were followed by a stat flag within 3 rows.
 - team_size is recorded only from about 2026-12-01.
 
-### Robert's corrections
+### FrozenTear's corrections
 11 games have corrected stat fields. Only 1 differs from the stored final: 087e7b49, stored elims 28, corrected 38. The other corrections equal the stored final value.
 
 ## 3. How confirm, hold and steady logic works, and when it fails
@@ -97,7 +97,7 @@ Recent window, played 2026-12-11 to 2026-12-15: 45 games, 1398 rows, 68 rows wit
 - shadow/confirm.rs frame-to-frame confirmation (both neighbours sure and equal, within 120 s) is for the shadow log only.
 
 ### Double-confirmation finding
-Robert's guess is right in substance. There is a confirmation rule, but it cannot confirm a new value from unsure reads:
+FrozenTear's guess is right in substance. There is a confirmation rule, but it cannot confirm a new value from unsure reads:
 1. An unsure read of a new value never confirms it, however many later unsure reads agree with it. Only a sure read can confirm a new value.
 2. At game end there is no later Tab, so a value first read near the end as unsure ends Unsure (UnsureAtEnd).
 
@@ -227,13 +227,13 @@ Correction (16 Dec, from Chief of Staff's check in a local capture check, not co
 Not recommended: raising the confidence threshold (section 4), and digit pair checks for 2 and 3 as a first step (labelled cells with a 3 are not low confidence).
 
 ## 8. Proof plan
-- Benchmark: labelled digit sets, 3240 cells on 45 boards (3024 on 42 without the 3 friend boards), plus a game-level set built from the 501 cv-v8 games with their stored rows and Robert's corrections.
+- Benchmark: labelled digit sets, 3240 cells on 45 boards (3024 on 42 without the 3 friend boards), plus a game-level set built from the 501 cv-v8 games with their stored rows and FrozenTear's corrections.
 - Held-out split: tune any rule on games before 2026-12-01, test on 2026-12-01 to 2026-12-15. Labels are never edited to change a number.
 - Metrics per stat: wrong accepted cells, false-accept rate with 95% upper bound, coverage (share of cells accepted), final unsure games per stat.
 - Needed before and after: final single-stat unsure cells per stat (now elims 11, healing 3, mitigation 1, others 0), wrong accepted finals (now 1 known, 087e7b49), labelled cell accuracy (now 3240 of 3240).
 
 ## 9. Gaps
-- Stored rows are Robert's 1440p captures only. Friends on Linux Mint X11 and KDE Wayland at 1080p are covered only by labelled boards, not by stored game rows.
+- Stored rows are FrozenTear's 1440p captures only. Friends on Linux Mint X11 and KDE Wayland at 1080p are covered only by labelled boards, not by stored game rows.
 - UI scale, colorblind filters and client language are not recorded in the data. Hero icons avoid language for heroes, but nothing here measures colorblind filters.
 - Stored rows have no confidence and no flag reason, so per-row causes are inferred.
 - Session to folder mapping is imperfect (ok 335, odd 27, none 139), so end-board comparisons cover part of the games.

@@ -14,7 +14,7 @@ use std::time::Duration;
 //   slot gate: the tracker's own gate, score >= 0.65 and lead >= 0.10, and
 //     the best class is a hero.
 // Per game (frames are grouped by their parent folder, one folder per game
-// in Robert's daily captures):
+// in FrozenTear's daily captures):
 //   frames  = board frames read for the slot
 //   last    = hero of the last frame (in input order) where the slot passed
 //   reads   = frames where the slot passed with that hero
