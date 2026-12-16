@@ -229,6 +229,7 @@ pub(super) fn map_table(rows: &[MapRow]) -> Element {
 /// `data-density` and the theme apply. The selectors carry one more class than
 /// the base rules, so they win whatever order the two sheets load in.
 pub(super) const HISTORY_CSS: &str = r#"
+.history-list-slot { min-height: calc(var(--density-row) * 5); }
 .match-list ul.match-cards {
   margin: 0;
   padding: 0;

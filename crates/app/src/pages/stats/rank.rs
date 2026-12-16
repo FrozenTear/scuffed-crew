@@ -2028,10 +2028,17 @@ pub(super) fn RankChart(
     /// Overview leaves this unset. The breakdown chips do not set it.
     #[props(default)]
     queue_scope: Option<String>,
+    /// History refetch: this component stays mounted, and the body is the
+    /// loading skeleton until the new page arrives.
+    #[props(default)]
+    pending: bool,
 ) -> Element {
     let mut picked = use_signal(|| None::<String>);
     let mut pointer = use_signal(Pointer::default);
     let table_open = use_signal(|| false);
+    if pending {
+        return rsx! { RankChartLoading {} };
+    }
     let fallback = default_key(&series);
     let current_key = picked()
         .filter(|k| series.iter().any(|s| &s.key() == k))
@@ -2938,6 +2945,7 @@ mod tests {
                 player: player.map(str::to_string),
                 past_season: false,
                 queue_scope: None,
+                pending: false,
             },
         );
         dom.rebuild_in_place();
@@ -3977,6 +3985,7 @@ mod tests {
                     player: None,
                     past_season,
                     queue_scope: None,
+                    pending: false,
                 },
             );
             dom.rebuild_in_place();
