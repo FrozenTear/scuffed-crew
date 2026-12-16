@@ -15,7 +15,7 @@ use scuffed_types::{
 
 /// Two pages send `PUT /api/settings`, both admin-only: this one and brand
 /// settings, whose body carries the accent pair (and `brand_font_display`
-/// once the server returns that key) and no other settings key. This page
+/// when the admin changed the font) and no other settings key. This page
 /// owns the officers flag, so it always sends the key. `None` would omit it
 /// (`skip_serializing_if`) and leave a stale flag on the server.
 fn admin_settings_officers_flag(enabled: bool) -> Option<bool> {
@@ -358,7 +358,10 @@ pub fn AdminSettings() -> Element {
                     Some(true)
                 }
                 Err(e) => {
-                    load_error.set(Some(e.to_string()));
+                    load_error.set(Some(crate::client_error::logged_message(
+                        "settings load",
+                        &e,
+                    )));
                     loaded.set(false);
                     None
                 }
@@ -395,6 +398,8 @@ pub fn AdminSettings() -> Element {
             page_bg_image_url: Some(page_bg_image_url().trim().to_string()),
             brand_accent_dark,
             brand_accent_light,
+            // The display font is set on Brand settings: None keeps the stored value.
+            brand_font_display: None,
         };
 
         saving.set(true);
@@ -441,15 +446,15 @@ pub fn AdminSettings() -> Element {
                         officers_can_edit_teams.set(shown.officers_can_edit_teams);
                         homepage.with_mut(|hp| hp.sections = shown.sections);
                     }
-                    toast.show(Toast::error(format!("Failed to save settings: {e}")));
+                    toast.show(Toast::error_from("Failed to save settings", &e));
                     // The reason stays on the page after the toast is gone.
                     // A network failure reads as one short sentence there;
                     // the browser's raw error (a whole stack in Chromium) is
-                    // for the console only (QA 706 FIX5).
-                    crate::util::log_client_error("settings save", &e);
-                    save_state.set(crate::components::SaveState::failed(
+                    // for the console only (QA 706 FIX5). The toast above
+                    // logged it, so this line maps it without a second log.
+                    save_state.set(crate::components::SaveState::failed_text(
                         "Could not save settings",
-                        crate::client_error::user_message(&e),
+                        &crate::client_error::user_message(&e),
                     ));
                 }
             }

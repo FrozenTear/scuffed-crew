@@ -51,7 +51,10 @@
 //! # How it reads
 //!
 //! The role (Tank, Damage, Support) is read from the role icon shown left of
-//! the role name above the emblem. Open queue screens show no role line, so
+//! the role name above the emblem. The icon cut keeps the icon's own ink
+//! below the role line, down to the first row with none, so the pointed tip
+//! of the Tank shield is not lost where the line ends ([`layout::role_icon`]).
+//! Open queue screens show no role line, so
 //! a role band with no ink, not even faint ink, reads as [`Role::Open`] (at
 //! [`OPEN_CONFIDENCE`], below any accepted icon read).
 //!
@@ -87,7 +90,9 @@
 //!   class well makes its field `None`. What is not caught: a frame taken
 //!   while the pill or the SR is still counting shows clean digits of a
 //!   value that is not final yet, and reads as that value with full
-//!   confidence. One read of one frame is never enough to trust a value.
+//!   confidence. One read of one frame is never enough to trust a value
+//!   on its own: the wiring keeps it only with an agreeing read, or late
+//!   after the screen's first read (below).
 //! * Install a pack ([`templates::TemplateSet::load`]); without it
 //!   [`Reader::load`] fails and the reader is off.
 //!
@@ -100,9 +105,23 @@
 //! held like any other, and a frame it does not read is a miss.
 //! A single tick that misses the screen is a break between reads; two in a
 //! row, another game, or the game closing end the screen. Then each field
-//! is kept only when the newest read that has it agrees with the read right
+//! is kept when the newest read that has it agrees with the read right
 //! before it, at the lower confidence, so a value still counting up or one
-//! the screen replaced on its newest read is dropped. What that does not
+//! the screen replaced on its newest read is dropped. Where no such pair
+//! exists, the field still comes from a lone read whose poll tick came at
+//! least 12 s after the tick of the screen's first read (on the monotonic
+//! clock), at a
+//! confidence of at least 0.7, when no other read of the screen (every
+//! read since it came up, not only the held ones) has a different value
+//! for it (`RANK_LONE_READ_MIN_AGE` and
+//! `RANK_LONE_READ_MIN_CONFIDENCE` in the wiring); a screen read only once
+//! keeps nothing. The first read after a pause the focus gate sees (or a
+//! failed analysis) starts that clock again, and every read from before
+//! the pause then counts as age zero. An alt-tab the gate does not see
+//! (GNOME Wayland, or the gate off) is no pause, so its time away counts.
+//! The lone read can still be wrong when the count up runs longer than
+//! 12 s after the first read, or the frame is a transition
+//! frame no other read contradicts. What the pair rule does not
 //! catch: two frames in a row that both show the same value that is not
 //! final yet (the count paused on one value for two ticks), and a field
 //! whose last agreed pair is followed only by frames that no longer read
@@ -126,6 +145,8 @@ pub mod templates;
 mod tests;
 #[cfg(test)]
 pub(crate) mod tests_synth;
+#[cfg(test)]
+mod tests_tank_icon;
 
 use std::path::Path;
 

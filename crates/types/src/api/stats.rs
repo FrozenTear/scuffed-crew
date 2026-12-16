@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -501,6 +503,45 @@ pub enum RankRole {
     Open,
 }
 
+/// Queue a game was played in (`rank.queue`): queue kind and team size.
+///
+/// Set by the tracker from the queue title, the board's team size and, with
+/// no confident title, the rank screen's role line. The tracker sends it
+/// with every `rank` object. It sends that object when it read a rank
+/// screen field or a confident pre-game title that names role or open
+/// queue, unless it can tell the game is not Competitive: a confident title
+/// with the word QUICK, UNRANKED, ARCADE, STADIUM or CUSTOM. With neither
+/// read, it sends no object. So a game of another mode can still send one,
+/// when its title was not read with confidence. `Unknown` means a
+/// game whose queue could not be read, and is also what any value this
+/// server does not know reads as, so a newer tracker never fails an upload.
+/// The server does not check `game_mode` against it, so a queue sent for
+/// another mode is stored as is. No value at all (an older tracker) stays
+/// `None`, never a guess.
+///
+/// Wire values are snake_case with an underscore before the team size
+/// (`role_6v6`); serde's `snake_case` alone would give `role6v6`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RankQueue {
+    /// Role Queue 5v5 (1-2-2).
+    #[serde(rename = "role_5v5")]
+    Role5v5,
+    /// Open Queue 5v5.
+    #[serde(rename = "open_5v5")]
+    Open5v5,
+    /// Role Queue 6v6 (2-2-2), Season 6 onward.
+    #[serde(rename = "role_6v6")]
+    Role6v6,
+    /// Open Queue 6v6.
+    #[serde(rename = "open_6v6")]
+    Open6v6,
+    /// A Competitive game whose queue could not be read, or a value newer
+    /// than this server.
+    #[serde(other)]
+    Unknown,
+}
+
 /// One rank-v1 field: the value read and how sure the reader was.
 ///
 /// Either part is `None` (JSON null) when it was omitted or failed its
@@ -551,8 +592,15 @@ pub struct MatchRank {
     pub hero_sr_change: RankField<i32>,
     #[serde(default)]
     pub next_mode_hint: RankField<String>,
+    /// Raw pre-game queue title words as read (`"ROLE QUEUE"`). Kept as is:
+    /// it is the reader's text, while [`MatchRank::queue`] is the decided
+    /// queue.
     #[serde(default)]
     pub queue_title: RankField<String>,
+    /// Queue the game was played in. `value` is null when the upload did
+    /// not send it (trackers before 0.7) and on rows stored before it.
+    #[serde(default)]
+    pub queue: RankField<RankQueue>,
     #[serde(default)]
     pub rank_recognizer: Option<String>,
 }
@@ -595,7 +643,8 @@ fn rank_field<T>(
 /// `higher_than_pct` at most 100, `confidence` finite in 0..=1, integers in
 /// their type's range, strings at most [`RANK_STRING_MAX_CHARS`] characters,
 /// `change_tags` at most [`RANK_MAX_CHANGE_TAGS`] strings (otherwise the whole
-/// list is null), `role` one of `Tank`, `Damage`, `Support`, `Open`, and
+/// list is null), `role` one of `Tank`, `Damage`, `Support`, `Open`, `queue`
+/// a string (one [`RankQueue`] does not know is `unknown`), and
 /// `rank_recognizer` the same id format as `recognizer`.
 pub fn resolve_rank(value: Option<&serde_json::Value>) -> Option<MatchRank> {
     let obj = value?.as_object()?;
@@ -620,6 +669,10 @@ pub fn resolve_rank(value: Option<&serde_json::Value>) -> Option<MatchRank> {
         hero_sr_change: rank_field(obj, "hero_sr_change", rank_int::<i32>),
         next_mode_hint: rank_field(obj, "next_mode_hint", rank_string),
         queue_title: rank_field(obj, "queue_title", rank_string),
+        queue: rank_field(obj, "queue", |v| {
+            v.as_str()?;
+            serde_json::from_value::<RankQueue>(v.clone()).ok()
+        }),
         rank_recognizer: obj
             .get("rank_recognizer")
             .and_then(serde_json::Value::as_str)
@@ -1010,6 +1063,183 @@ pub struct DaemonConfigResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenCheckResponse {
     pub display_name: String,
+}
+
+/// Queue bucket for `GET /api/stats/me/breakdown` and `?queue=` on
+/// `GET /api/stats/me/matches`.
+///
+/// Wire strings are `role_5v5`, `open_5v5`, `role_6v6`, `open_6v6`,
+/// `unknown`, and `none`. `unknown` is a queue string [`RankQueue`] does not
+/// know, including the stored value `unknown`. `none` is a game with no
+/// `rank`, no `rank.queue`, or no string in `rank.queue.value`. The four
+/// known queues stay separate, so 5v5 and 6v6 are different buckets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum BreakdownQueue {
+    #[serde(rename = "role_5v5")]
+    Role5v5,
+    #[serde(rename = "open_5v5")]
+    Open5v5,
+    #[serde(rename = "role_6v6")]
+    Role6v6,
+    #[serde(rename = "open_6v6")]
+    Open6v6,
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "none")]
+    None,
+}
+
+impl BreakdownQueue {
+    /// Wire string for this bucket.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Role5v5 => "role_5v5",
+            Self::Open5v5 => "open_5v5",
+            Self::Role6v6 => "role_6v6",
+            Self::Open6v6 => "open_6v6",
+            Self::Unknown => "unknown",
+            Self::None => "none",
+        }
+    }
+
+    /// Parse a `?queue=` value. Surrounding spaces are ignored. Any other
+    /// text is rejected.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "role_5v5" => Some(Self::Role5v5),
+            "open_5v5" => Some(Self::Open5v5),
+            "role_6v6" => Some(Self::Role6v6),
+            "open_6v6" => Some(Self::Open6v6),
+            "unknown" => Some(Self::Unknown),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// Bucket for one stored `rank.queue.value`, using the same read as
+    /// [`resolve_rank`]: a missing or non-string value is [`Self::None`], and
+    /// a string [`RankQueue`] does not know is [`Self::Unknown`].
+    pub fn from_stored_queue_value(value: Option<&serde_json::Value>) -> Self {
+        let Some(text) = value.and_then(serde_json::Value::as_str) else {
+            return Self::None;
+        };
+        match serde_json::from_value::<RankQueue>(serde_json::Value::String(text.to_string())) {
+            Ok(RankQueue::Role5v5) => Self::Role5v5,
+            Ok(RankQueue::Open5v5) => Self::Open5v5,
+            Ok(RankQueue::Role6v6) => Self::Role6v6,
+            Ok(RankQueue::Open6v6) => Self::Open6v6,
+            Ok(RankQueue::Unknown) | Err(_) => Self::Unknown,
+        }
+    }
+}
+
+/// The four [`RankQueue`] wire values a breakdown treats as known queues.
+/// `unknown` is not in this list: a stored `unknown` is the unknown bucket.
+pub fn known_rank_queue_wires() -> [&'static str; 4] {
+    [
+        BreakdownQueue::Role5v5.as_str(),
+        BreakdownQueue::Open5v5.as_str(),
+        BreakdownQueue::Role6v6.as_str(),
+        BreakdownQueue::Open6v6.as_str(),
+    ]
+}
+
+/// `group_by` was present and was not `queue,role`, `queue`, or `role`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidBreakdownGroup;
+
+/// How `GET /api/stats/me/breakdown` groups rows.
+///
+/// `queue,role` is the default when `group_by` is omitted. `queue, role`
+/// (with a space) and `role,queue` are rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakdownGroupBy {
+    /// One row per queue bucket and filled role.
+    QueueAndRole,
+    /// One row per queue bucket. Roles are summed into that bucket.
+    Queue,
+    /// One row per filled role. Queues are summed into that role.
+    Role,
+}
+
+impl BreakdownGroupBy {
+    /// `None` (the query param omitted) is [`Self::QueueAndRole`]. A present
+    /// value must be `queue,role`, `queue`, or `role` after trimming.
+    pub fn from_query(raw: Option<&str>) -> Result<Self, InvalidBreakdownGroup> {
+        let Some(raw) = raw else {
+            return Ok(Self::QueueAndRole);
+        };
+        match raw.trim() {
+            "queue,role" => Ok(Self::QueueAndRole),
+            "queue" => Ok(Self::Queue),
+            "role" => Ok(Self::Role),
+            _ => Err(InvalidBreakdownGroup),
+        }
+    }
+
+    pub fn includes_queue(self) -> bool {
+        matches!(self, Self::QueueAndRole | Self::Queue)
+    }
+
+    pub fn includes_role(self) -> bool {
+        matches!(self, Self::QueueAndRole | Self::Role)
+    }
+}
+
+/// `?role=` on `GET /api/stats/me/matches`.
+///
+/// Accepts `Tank`, `Damage`, or `Support`: the labels
+/// [`crate::filled_role_label`] returns, which are also the `RankRole` names
+/// for those three roles. `Open` is not a filled role. The lowercase
+/// `HeroRole` form (`tank`) is rejected. Surrounding spaces are ignored.
+pub fn parse_filled_role_query(raw: &str) -> Option<crate::strategy::HeroRole> {
+    match raw.trim() {
+        "Tank" => Some(crate::strategy::HeroRole::Tank),
+        "Damage" => Some(crate::strategy::HeroRole::Damage),
+        "Support" => Some(crate::strategy::HeroRole::Support),
+        _ => None,
+    }
+}
+
+/// Lowercased display names and pack stems for heroes whose current role is
+/// `role`. `GET /api/stats/me/matches` binds this list when `role` is set, so
+/// an empty or unrecognized stored role still matches the filled role.
+pub fn filled_role_hero_keys(role: crate::strategy::HeroRole) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for hero in crate::heroes::HERO_NAMES {
+        if hero.role != role {
+            continue;
+        }
+        names.insert(hero.display.to_lowercase());
+        names.insert(hero.file.trim_end_matches(".png").to_lowercase());
+    }
+    names.into_iter().collect()
+}
+
+/// One row of `GET /api/stats/me/breakdown`.
+///
+/// `queue` is set when `group_by` includes queue, and left out otherwise.
+/// `role` is set when `group_by` includes role, and left out otherwise.
+/// `Some("")` is the unknown-hero row, the same as [`RoleStats::role`].
+/// Counts include every game in the group. The averages use the same
+/// plausibility and `suspect_fields` rules as [`RoleStats`]. When `group_by`
+/// drops a dimension, sums and counts are added first and then divided, so
+/// each average is the mean of the games.
+/// Order is matches descending, then queue ascending, then role ascending.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BreakdownStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<BreakdownQueue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub matches: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+    pub avg_elims: f64,
+    pub avg_deaths: f64,
+    pub avg_damage: f64,
+    pub avg_healing: f64,
 }
 
 /// Per-role aggregate for `GET /api/stats/me/roles` and
@@ -1989,5 +2219,233 @@ mod tests {
         let m: StatsUploadMatch =
             serde_json::from_value(serde_json::to_value(valid_entry()).unwrap()).unwrap();
         assert_eq!(m.bans_picks, None);
+    }
+
+    #[test]
+    fn rank_queue_round_trips_as_snake_case() {
+        for (queue, json) in [
+            (RankQueue::Role5v5, "role_5v5"),
+            (RankQueue::Open5v5, "open_5v5"),
+            (RankQueue::Role6v6, "role_6v6"),
+            (RankQueue::Open6v6, "open_6v6"),
+            (RankQueue::Unknown, "unknown"),
+        ] {
+            let value = serde_json::to_value(queue).unwrap();
+            assert_eq!(value, serde_json::json!(json));
+            assert_eq!(serde_json::from_value::<RankQueue>(value).unwrap(), queue);
+            let rank = resolve_rank(Some(&serde_json::json!({
+                "queue": { "value": json, "confidence": 0.9 }
+            })))
+            .unwrap();
+            assert_eq!(rank.queue.value, Some(queue));
+            assert_eq!(rank.queue.confidence, Some(0.9));
+            // stored and returned as one fixed `{value, confidence}` shape
+            let back = serde_json::to_value(&rank).unwrap();
+            assert_eq!(
+                back["queue"],
+                serde_json::json!({ "value": json, "confidence": 0.9f32 })
+            );
+            assert_eq!(serde_json::from_value::<MatchRank>(back).unwrap(), rank);
+        }
+    }
+
+    #[test]
+    fn rank_queue_missing_is_none_not_a_guess() {
+        let old_tracker = serde_json::json!({
+            "role": { "value": "Tank", "confidence": 0.9 },
+            "queue_title": { "value": "ROLE QUEUE", "confidence": 0.8 },
+            "rank_recognizer": "rank-v1"
+        });
+        let rank = resolve_rank(Some(&old_tracker)).unwrap();
+        assert_eq!(rank.queue, RankField::default());
+        assert_eq!(rank.queue_title.value.as_deref(), Some("ROLE QUEUE"));
+        let typed: MatchRank = serde_json::from_value(old_tracker).unwrap();
+        assert_eq!(typed, rank);
+        let back = serde_json::to_value(&rank).unwrap();
+        assert_eq!(
+            back["queue"],
+            serde_json::json!({ "value": null, "confidence": null })
+        );
+        // a stored row from before the field reads back the same
+        let reread = resolve_rank(Some(&back)).unwrap();
+        assert_eq!(reread, rank);
+    }
+
+    #[test]
+    fn rank_queue_unknown_value_falls_back_to_unknown() {
+        let newer = serde_json::json!({
+            "role": { "value": "Support", "confidence": 0.9 },
+            "queue": { "value": "role_7v7", "confidence": 0.6 }
+        });
+        let rank = resolve_rank(Some(&newer)).unwrap();
+        assert_eq!(rank.queue.value, Some(RankQueue::Unknown));
+        assert_eq!(rank.queue.confidence, Some(0.6));
+        assert_eq!(rank.role.value, Some(RankRole::Support));
+        let typed: MatchRank = serde_json::from_value(newer).unwrap();
+        assert_eq!(typed.queue.value, Some(RankQueue::Unknown));
+    }
+
+    #[test]
+    fn rank_queue_wrong_type_is_null_and_keeps_the_rest() {
+        for bad in [
+            serde_json::json!(2),
+            serde_json::json!(true),
+            serde_json::json!(["role_6v6"]),
+            serde_json::json!({ "role_6v6": null }),
+        ] {
+            let rank = resolve_rank(Some(&serde_json::json!({
+                "division": { "value": 2, "confidence": 0.5 },
+                "queue": { "value": bad, "confidence": 0.5 }
+            })))
+            .unwrap();
+            assert_eq!(rank.queue.value, None, "{bad}");
+            assert_eq!(rank.queue.confidence, Some(0.5));
+            assert_eq!(rank.division.value, Some(2));
+        }
+    }
+
+    #[test]
+    fn breakdown_queue_wire_and_stored_value() {
+        for queue in [
+            BreakdownQueue::Role5v5,
+            BreakdownQueue::Open5v5,
+            BreakdownQueue::Role6v6,
+            BreakdownQueue::Open6v6,
+            BreakdownQueue::Unknown,
+            BreakdownQueue::None,
+        ] {
+            let wire = serde_json::to_value(queue).unwrap();
+            assert_eq!(wire, serde_json::json!(queue.as_str()));
+            assert_eq!(
+                serde_json::from_value::<BreakdownQueue>(wire).unwrap(),
+                queue
+            );
+            assert_eq!(BreakdownQueue::parse(queue.as_str()), Some(queue));
+            assert_eq!(
+                BreakdownQueue::parse(&format!("  {}  ", queue.as_str())),
+                Some(queue)
+            );
+        }
+        assert_eq!(BreakdownQueue::parse("role_7v7"), None);
+        assert_eq!(BreakdownQueue::parse("None"), None);
+        assert_eq!(BreakdownQueue::parse(""), None);
+
+        let bucket = |raw: serde_json::Value| BreakdownQueue::from_stored_queue_value(Some(&raw));
+        assert_eq!(
+            BreakdownQueue::from_stored_queue_value(None),
+            BreakdownQueue::None
+        );
+        assert_eq!(bucket(serde_json::Value::Null), BreakdownQueue::None);
+        assert_eq!(bucket(serde_json::json!(2)), BreakdownQueue::None);
+        assert_eq!(
+            bucket(serde_json::json!("role_5v5")),
+            BreakdownQueue::Role5v5
+        );
+        assert_eq!(
+            bucket(serde_json::json!("open_5v5")),
+            BreakdownQueue::Open5v5
+        );
+        assert_eq!(
+            bucket(serde_json::json!("role_6v6")),
+            BreakdownQueue::Role6v6
+        );
+        assert_eq!(
+            bucket(serde_json::json!("open_6v6")),
+            BreakdownQueue::Open6v6
+        );
+        assert_eq!(
+            bucket(serde_json::json!("unknown")),
+            BreakdownQueue::Unknown
+        );
+        assert_eq!(
+            bucket(serde_json::json!("role_7v7")),
+            BreakdownQueue::Unknown
+        );
+        assert_eq!(
+            bucket(serde_json::json!("none")),
+            BreakdownQueue::Unknown,
+            "the string none is not the absence bucket"
+        );
+        assert_eq!(
+            known_rank_queue_wires(),
+            ["role_5v5", "open_5v5", "role_6v6", "open_6v6"]
+        );
+    }
+
+    #[test]
+    fn breakdown_group_by_and_role_query() {
+        assert_eq!(
+            BreakdownGroupBy::from_query(None).unwrap(),
+            BreakdownGroupBy::QueueAndRole
+        );
+        assert_eq!(
+            BreakdownGroupBy::from_query(Some("queue,role")).unwrap(),
+            BreakdownGroupBy::QueueAndRole
+        );
+        assert_eq!(
+            BreakdownGroupBy::from_query(Some(" queue ")).unwrap(),
+            BreakdownGroupBy::Queue
+        );
+        assert_eq!(
+            BreakdownGroupBy::from_query(Some("role")).unwrap(),
+            BreakdownGroupBy::Role
+        );
+        assert!(BreakdownGroupBy::from_query(Some("")).is_err());
+        assert!(BreakdownGroupBy::from_query(Some("role,queue")).is_err());
+        assert!(BreakdownGroupBy::from_query(Some("queue, role")).is_err());
+
+        assert_eq!(
+            parse_filled_role_query("Tank"),
+            Some(crate::strategy::HeroRole::Tank)
+        );
+        assert_eq!(
+            parse_filled_role_query("  Damage "),
+            Some(crate::strategy::HeroRole::Damage)
+        );
+        assert_eq!(
+            parse_filled_role_query("Support"),
+            Some(crate::strategy::HeroRole::Support)
+        );
+        assert_eq!(parse_filled_role_query("tank"), None);
+        assert_eq!(parse_filled_role_query("Open"), None);
+        assert_eq!(parse_filled_role_query(""), None);
+
+        let damage = filled_role_hero_keys(crate::strategy::HeroRole::Damage);
+        assert!(damage.contains(&"reaper".to_string()));
+        assert!(damage.contains(&"soldier: 76".to_string()));
+        assert!(damage.contains(&"soldier-76".to_string()));
+        assert!(!damage.contains(&"ana".to_string()));
+        assert!(!damage.contains(&"reinhardt".to_string()));
+    }
+
+    #[test]
+    fn breakdown_stats_omits_the_dimension_it_does_not_group() {
+        let row = BreakdownStats {
+            queue: Some(BreakdownQueue::Role6v6),
+            role: None,
+            matches: 2,
+            wins: 1,
+            losses: 1,
+            draws: 0,
+            avg_elims: 4.0,
+            avg_deaths: 2.0,
+            avg_damage: 100.0,
+            avg_healing: 0.0,
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(value["queue"], "role_6v6");
+        assert!(value.get("role").is_none());
+        assert_eq!(value["matches"], 2);
+        let back: BreakdownStats = serde_json::from_value(value).unwrap();
+        assert_eq!(back, row);
+
+        let role_only = BreakdownStats {
+            queue: None,
+            role: Some(String::new()),
+            ..row
+        };
+        let value = serde_json::to_value(&role_only).unwrap();
+        assert!(value.get("queue").is_none());
+        assert_eq!(value["role"], "");
     }
 }

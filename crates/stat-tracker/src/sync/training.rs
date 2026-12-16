@@ -5,7 +5,7 @@
 //! The contract is `docs/api/training-crops.md`; the shapes and caps come
 //! from `scuffed_types`. Nothing here does I/O.
 
-use scuffed_types::api::training_crops::{TrainingCropConsent, TrainingCropUploadMeta};
+use scuffed_types::api::training_crops::{CropSpot, TrainingCropConsent, TrainingCropUploadMeta};
 use scuffed_types::{
     CropKind, HERO_ICON_MAX_FILES_PER_UPLOAD, HERO_ICON_MAX_REQUEST_BYTES, HERO_ICON_MIN_EDGE,
     TRAINING_CROP_GAME_TOKEN_LEN, TRAINING_CROP_META_MAX_BYTES, TRAINING_CROP_SCREEN_MAX_EDGE,
@@ -20,14 +20,20 @@ pub enum UploadKind {
     HeroIcon,
     StatDigits,
     MapName,
+    /// The rank update screen after a competitive game, cut into the
+    /// regions the rank reader reads ([`RANK_SLOTS`]) at native scale: never
+    /// the result title, the mode banner, chat, a hero name, a player
+    /// name or the SR line (overlay text over its digits joins them).
+    Rank,
 }
 
 impl UploadKind {
     /// Every kind, in the order a send pass walks them.
-    pub const ALL: [UploadKind; 3] = [
+    pub const ALL: [UploadKind; 4] = [
         UploadKind::HeroIcon,
         UploadKind::StatDigits,
         UploadKind::MapName,
+        UploadKind::Rank,
     ];
 
     /// The shared kind.
@@ -36,6 +42,7 @@ impl UploadKind {
             UploadKind::HeroIcon => CropKind::HeroIcon,
             UploadKind::StatDigits => CropKind::StatDigits,
             UploadKind::MapName => CropKind::MapName,
+            UploadKind::Rank => CropKind::Rank,
         }
     }
 
@@ -62,6 +69,7 @@ impl UploadKind {
             UploadKind::HeroIcon => "Hero icons",
             UploadKind::StatDigits => "Stat digits",
             UploadKind::MapName => "Map names",
+            UploadKind::Rank => "Rank screens",
         }
     }
 }
@@ -88,7 +96,9 @@ pub enum CropRefusal {
     /// A `meta` field out of bounds (the field name), or the `meta` JSON
     /// over its 4 KiB limit.
     Meta(&'static str),
-    /// A `hero_icon` crop without a hero.
+    /// A `hero_icon` crop without a hero that is not the career panel's
+    /// portrait. An unlabeled career panel portrait
+    /// ([`unlabeled_hero_icon_meta`]) is kept.
     NoHero,
 }
 
@@ -128,7 +138,24 @@ pub fn check_crop(kind: UploadKind, crop: &QueuedCrop) -> Result<(), CropRefusal
         return Err(CropRefusal::TooLarge(crop.png.len()));
     }
     crop.meta.validate().map_err(CropRefusal::Meta)?;
-    if kind == UploadKind::HeroIcon && crop.meta.hero.is_none() {
+    if let Some((min_width, min_height)) = kind.crop_kind().min_screen() {
+        // The server refuses such a crop (`rank` must report a screen
+        // larger than any crop of its kind), so it is not kept either.
+        let large_enough = matches!(
+            (crop.meta.screen_width, crop.meta.screen_height),
+            (Some(w), Some(h)) if w >= min_width && h >= min_height
+        );
+        if !large_enough {
+            return Err(CropRefusal::Meta("screen_width"));
+        }
+    }
+    // A `hero_icon` names its hero, except the career panel portrait of a
+    // Tab whose hero authority abstained, which is kept unlabeled for the
+    // site to label.
+    if kind == UploadKind::HeroIcon
+        && crop.meta.hero.is_none()
+        && crop.meta.slot_type.as_deref() != Some(HERO_ICON_SLOT)
+    {
         return Err(CropRefusal::NoHero);
     }
     if meta_json(&crop.meta).len() > TRAINING_CROP_META_MAX_BYTES {
@@ -247,12 +274,16 @@ fn tab_meta(width: u32, height: u32) -> TrainingCropUploadMeta {
     }
 }
 
+/// The `slot_type` of a `hero_icon` crop: the career panel's portrait.
+pub const HERO_ICON_SLOT: &str = "career_panel";
+
 /// `meta` for a `hero_icon` crop of the career panel's portrait on a Tab of
 /// `width` x `height`, without the game token
 /// ([`super::keep_tab_crops`] adds it). `score` is the panel read's best
 /// score and `lead` its lead over the runner-up, so `runner_up` is their
 /// difference; `icon_set` is the hero pack that read it. `None` when `hero`
-/// is not a known hero: the server requires one for this kind.
+/// is not a known hero. A Tab with no hero authority uses
+/// [`unlabeled_hero_icon_meta`] instead.
 pub fn hero_icon_meta(
     width: u32,
     height: u32,
@@ -262,17 +293,36 @@ pub fn hero_icon_meta(
     icon_set: &str,
 ) -> Option<TrainingCropUploadMeta> {
     let hero = hero_field(hero)?;
-    let finite = |v: f32| v.is_finite().then_some(f64::from(v));
-    let (score, margin) = (finite(score), finite(lead));
     Some(TrainingCropUploadMeta {
         hero: Some(hero),
-        slot_type: Some("career_panel".to_string()),
+        ..unlabeled_hero_icon_meta(width, height, score, lead, icon_set)
+    })
+}
+
+/// [`hero_icon_meta`] with no hero: the career panel portrait of a Tab whose
+/// hero authority abstained (no icon read passed its gate, or the own row
+/// and the panel named different heroes), for the site to label. The panel
+/// read's best score and lead are kept: they say how far the read was from
+/// any template in `icon_set`. The server must accept a `hero_icon` with no
+/// hero for it to be stored (see `docs/api/training-crops.md`).
+pub fn unlabeled_hero_icon_meta(
+    width: u32,
+    height: u32,
+    score: f32,
+    lead: f32,
+    icon_set: &str,
+) -> TrainingCropUploadMeta {
+    let finite = |v: f32| v.is_finite().then_some(f64::from(v));
+    let (score, margin) = (finite(score), finite(lead));
+    TrainingCropUploadMeta {
+        hero: None,
+        slot_type: Some(HERO_ICON_SLOT.to_string()),
         score,
         runner_up: score.zip(margin).map(|(s, m)| s - m),
         margin,
         icon_set_version: Some(icon_set.to_string()),
         ..tab_meta(width, height)
-    })
+    }
 }
 
 /// The stat columns of a Tab row, left to right, as a `stat_digits` crop's
@@ -303,4 +353,40 @@ pub fn stat_digits_meta(
         slot_type: Some((*slot).to_string()),
         ..tab_meta(width, height)
     })
+}
+
+/// `screen` of a `rank` crop: the rank update screen, the same class the
+/// report bundle gives its `crops/rank.png` (`report::bundle::RANK_SCREEN_CLASS`).
+pub const RANK_SCREEN: &str = "rank_update";
+
+/// `slot_type` of each `rank` crop, one per rank screen region the rank
+/// reader reads (`daemon::rank_training` cuts them): the role line, the
+/// emblem with its tier word, and the progress bar with its labels and
+/// tags. No mode banner: the voice overlay list can reach into its box
+/// with another person's name. No SR line: chat or overlay text over the
+/// SR digits joins their glyphs.
+pub const RANK_SLOTS: [&str; 3] = ["rank_role", "rank_tier", "rank_bar"];
+
+/// `spot_version` of a `rank` crop: the geometry its region rectangle
+/// comes from. Bumped whenever a region's box or rule changes.
+pub const RANK_SPOT_VERSION: &str = "rank-regions.3";
+
+/// `meta` for the `slot` region of a rank update screen of `width` x
+/// `height`, cut at `spot` (frame pixels), without the game token
+/// ([`super::keep_tab_crops`] adds it). The screen size is always set: the
+/// server requires it for this kind, and [`check_crop`] refuses a crop
+/// whose screen is under the kind's minimum. The rectangle goes in
+/// `found_spot` (confidence 1: the box is placed by the layout) with
+/// [`RANK_SPOT_VERSION`].
+pub fn rank_meta(width: u32, height: u32, slot: &str, spot: CropSpot) -> TrainingCropUploadMeta {
+    TrainingCropUploadMeta {
+        screen: Some(RANK_SCREEN.to_string()),
+        slot_type: Some(slot.to_string()),
+        spot_version: Some(RANK_SPOT_VERSION.to_string()),
+        screen_width: Some(width),
+        screen_height: Some(height),
+        found_spot: Some(spot),
+        found_confidence: Some(1.0),
+        ..TrainingCropUploadMeta::default()
+    }
 }

@@ -543,7 +543,20 @@ async fn systemd_action(verb: &str) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(systemctl_failure(out.status, &out.stderr))
+    }
+}
+
+/// stderr when systemctl wrote one, otherwise the exit code. An empty
+/// failure used to toast a blank line.
+fn systemctl_failure(status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr).trim().to_string();
+    if !text.is_empty() {
+        return text;
+    }
+    match status.code() {
+        Some(code) => format!("systemctl exited with {code}"),
+        None => format!("systemctl exited with {status}"),
     }
 }
 
@@ -556,27 +569,49 @@ pub async fn systemd_enabled() -> bool {
         .unwrap_or(false)
 }
 
-pub async fn systemd_enable() -> Result<(), String> {
-    let _ = systemd_action("reset-failed").await;
-    systemd_action_full(&["enable", "--now"]).await
+/// Turn the login symlink on or off. `reset-failed` stays before enable so a
+/// start-limit-hit unit can still come up at the next login. A failed
+/// `reset-failed` is ignored. The enable and disable lines themselves stay
+/// plain: `--now` would start or stop the running tracker with no mid-game
+/// confirm.
+async fn set_login_autostart(enable: bool, systemctl: &str) -> Result<(), String> {
+    if enable {
+        let _ = systemctl_user(systemctl, &["reset-failed"]).await;
+        systemctl_user(systemctl, &["enable"]).await
+    } else {
+        systemctl_user(systemctl, &["disable"]).await
+    }
 }
 
-pub async fn systemd_disable() -> Result<(), String> {
-    systemd_action_full(&["disable", "--now"]).await
-}
+/// How long a spawn that fails with ETXTBSY (Text file busy) is retried,
+/// 10 ms apart, as spawn_retrying_busy does.
+const SYSTEMCTL_BUSY_DEADLINE: Duration = Duration::from_secs(5);
+const SYSTEMCTL_BUSY_PAUSE: Duration = Duration::from_millis(10);
 
-async fn systemd_action_full(args: &[&str]) -> Result<(), String> {
-    let out = tokio::process::Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .arg(SYSTEMD_UNIT)
-        .output()
-        .await
-        .map_err(|e| format!("systemctl: {e}"))?;
+async fn systemctl_user(systemctl: &str, args: &[&str]) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + SYSTEMCTL_BUSY_DEADLINE;
+    let out = loop {
+        match tokio::process::Command::new(systemctl)
+            .arg("--user")
+            .args(args)
+            .arg(SYSTEMD_UNIT)
+            .output()
+            .await
+        {
+            Ok(out) => break out,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(SYSTEMCTL_BUSY_PAUSE).await;
+            }
+            Err(e) => return Err(format!("systemctl: {e}")),
+        }
+    };
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(systemctl_failure(out.status, &out.stderr))
     }
 }
 
@@ -650,11 +685,15 @@ async fn stop_running(data_dir: &Path, installed: bool) -> Result<(), String> {
 }
 
 pub async fn toggle_autostart(currently_enabled: bool) -> Result<String, String> {
+    toggle_autostart_with(currently_enabled, "systemctl").await
+}
+
+async fn toggle_autostart_with(currently_enabled: bool, systemctl: &str) -> Result<String, String> {
     if currently_enabled {
-        systemd_disable().await?;
+        set_login_autostart(false, systemctl).await?;
         Ok("Start on login is off".into())
     } else {
-        systemd_enable().await?;
+        set_login_autostart(true, systemctl).await?;
         Ok("Tracker will start when you log in".into())
     }
 }
@@ -866,5 +905,188 @@ Result=start-limit-hit
             !StopError::Failed("Could not stop the tracker: Permission denied".into())
                 .allows_restart()
         );
+    }
+
+    /// Records every `systemctl --user` line the autostart switch runs.
+    fn systemctl_log_stub(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let bin = dir.join("systemctl");
+        let log = dir.join("systemctl.log");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
+        (bin, log)
+    }
+
+    fn systemctl_log(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    fn assert_plain_autostart(log: &str) {
+        for line in log.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            assert!(
+                !words
+                    .iter()
+                    .any(|word| *word == "--now" || *word == "start" || *word == "stop"),
+                "autostart must not start or stop the tracker: {line}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn toggling_off_never_issues_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log_path) = systemctl_log_stub(dir.path());
+        let message = toggle_autostart_with(true, bin.to_str().unwrap())
+            .await
+            .expect("disable");
+        assert_eq!(message, "Start on login is off");
+        let log = systemctl_log(&log_path);
+        assert_plain_autostart(&log);
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            vec!["--user disable scuffed-stat-tracker.service"]
+        );
+    }
+
+    #[tokio::test]
+    async fn toggling_on_never_issues_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log_path) = systemctl_log_stub(dir.path());
+        let message = toggle_autostart_with(false, bin.to_str().unwrap())
+            .await
+            .expect("enable");
+        assert_eq!(message, "Tracker will start when you log in");
+        let log = systemctl_log(&log_path);
+        assert_plain_autostart(&log);
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            vec![
+                "--user reset-failed scuffed-stat-tracker.service",
+                "--user enable scuffed-stat-tracker.service",
+            ]
+        );
+    }
+
+    fn write_systemctl(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let bin = dir.join("systemctl");
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
+        bin
+    }
+
+    /// A non-zero exit keeps the stderr text. That is what the toast shows.
+    #[tokio::test]
+    async fn a_failed_command_returns_its_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_systemctl(dir.path(), "echo 'Failed to disable unit' >&2\nexit 1");
+        let err = toggle_autostart_with(true, bin.to_str().unwrap())
+            .await
+            .expect_err("disable must fail");
+        assert_eq!(err, "Failed to disable unit");
+    }
+
+    /// No binary at the path. The error names systemctl and the OS reason.
+    #[tokio::test]
+    async fn a_missing_systemctl_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-systemctl");
+        let err = toggle_autostart_with(true, missing.to_str().unwrap())
+            .await
+            .expect_err("missing binary");
+        assert_eq!(err, "systemctl: No such file or directory (os error 2)");
+    }
+
+    /// Only ETXTBSY is retried. A missing binary is not that error, so it
+    /// returns at once. Widening the guard to every spawn error would wait
+    /// out the 5 s deadline, and this bound would fail.
+    #[tokio::test]
+    async fn a_missing_systemctl_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-systemctl");
+        let started = std::time::Instant::now();
+        let err = toggle_autostart_with(true, missing.to_str().unwrap())
+            .await
+            .expect_err("missing binary");
+        let elapsed = started.elapsed();
+        assert_eq!(err, "systemctl: No such file or directory (os error 2)");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a missing binary must return well under the 5 s busy deadline, took {elapsed:?}"
+        );
+    }
+
+    /// `reset-failed` can fail. Enable still runs, and the switch reports
+    /// that Start on login is on.
+    #[tokio::test]
+    async fn a_failed_reset_does_not_block_enable() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("systemctl.log");
+        let bin = write_systemctl(
+            dir.path(),
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nif [ \"$2\" = reset-failed ]; then echo 'start-limit hit' >&2; exit 1; fi\nexit 0",
+                log.display()
+            ),
+        );
+        let message = toggle_autostart_with(false, bin.to_str().unwrap())
+            .await
+            .expect("enable succeeds after reset-failed fails");
+        assert_eq!(message, "Tracker will start when you log in");
+        assert_eq!(
+            systemctl_log(&log).lines().collect::<Vec<_>>(),
+            vec![
+                "--user reset-failed scuffed-stat-tracker.service",
+                "--user enable scuffed-stat-tracker.service",
+            ]
+        );
+    }
+
+    /// A non-zero exit with nothing on stderr still names the exit code.
+    #[tokio::test]
+    async fn an_empty_stderr_names_the_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_systemctl(dir.path(), "exit 1");
+        let err = toggle_autostart_with(true, bin.to_str().unwrap())
+            .await
+            .expect_err("empty stderr");
+        assert_eq!(err, "systemctl exited with 1");
+    }
+
+    /// CI flake on #422: "Text file busy" while another fork still holds
+    /// the just-written script open. This process holds it open on purpose
+    /// and lets go after the call has started.
+    #[tokio::test]
+    async fn autostart_retries_while_the_binary_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_systemctl(dir.path(), "exit 0");
+        let writer = std::fs::OpenOptions::new().write(true).open(&bin).unwrap();
+        let path = bin.to_str().unwrap().to_string();
+        let call = tokio::spawn(async move { toggle_autostart_with(true, &path).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(writer);
+        let message = call
+            .await
+            .unwrap()
+            .expect("disable ran once the file was closed");
+        assert_eq!(message, "Start on login is off");
     }
 }

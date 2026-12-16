@@ -66,7 +66,13 @@ while [ -n "${queue}" ]; do
       if echo "${base}" | grep -qE "${DENY}"; then
         continue
       fi
-      cp -n "$dep" "${out_lib}"/
+      # ldd often names the SONAME symlink (liblept.so.5 -> liblept.so.5.0.4).
+      # Copy the file it points at, under the SONAME, so the bundle does not
+      # keep a symlink back into the build prefix.
+      cp -nL "$dep" "${out_lib}/"
+      if [ -n "${BUNDLE_SOURCE_LIST:-}" ]; then
+        printf '%s\t%s\n' "${base}" "${dep}" >> "${BUNDLE_SOURCE_LIST}"
+      fi
       next="${next} $dep"
     done
   done

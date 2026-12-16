@@ -251,6 +251,13 @@ mod tests {
     }
 
     #[test]
+    fn hudson_chip_uses_its_role_fill() {
+        let hudson = hero_chip("hudson", &BLUE);
+        assert_eq!(hudson.label, "HU");
+        assert_eq!(hudson.fill, HeroRole::Damage.color_hex());
+    }
+
+    #[test]
     fn initials_fit_the_chip() {
         let cases = [
             ("Junker Queen", "JQ"),

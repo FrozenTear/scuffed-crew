@@ -249,7 +249,8 @@ pub fn policy_for_startup(vacuum: bool, replace_same: bool) -> Option<StrayPolic
 /// cut a game that is not saved yet. An explicit Stop passes `false`.
 ///
 /// Returns an error when a tracker is still alive afterwards. The caller
-/// must not start another copy.
+/// must not start another copy. The error only says the tracker did not
+/// stop: a plain Stop shows it too, where nothing was going to start.
 pub async fn stop_strays(
     data_dir: &Path,
     wait_for_game: bool,
@@ -295,7 +296,7 @@ pub async fn stop_strays(
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(format!(
-                "Tracker is still running (PID {list}). It was not stopped, so another copy was not started."
+                "Tracker is still running (PID {list}). It did not stop when asked."
             ));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

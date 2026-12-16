@@ -46,6 +46,8 @@ pub(super) fn snap(session_id: &str, elims: u32) -> PersonalMatch {
         queue_title: None,
         rank_update: None,
         match_times: None,
+        team_size: None,
+        outcome_source: None,
     }
 }
 
@@ -80,6 +82,9 @@ pub(super) fn session_row(session_id: &str, outcome: &str) -> MatchSession {
         last_capture_at: SurrealDatetime::from(Utc::now()),
         capture_count: 1,
         final_outcome: outcome.into(),
+        outcome_source: crate::model::MatchOutcome::parse_lenient(outcome)
+            .is_decided()
+            .then(|| crate::model::OUTCOME_SOURCE_END_TITLE.to_string()),
     }
 }
 

@@ -51,6 +51,15 @@ pub(super) fn icon_path(id: &str) -> String {
     format!("/assets/heroes/{id}/icon.webp")
 }
 
+/// First letter or digit of `name`, or "?" when there is none.
+/// Shared by the roster icon and the heroes page portrait.
+pub(crate) fn hero_letter(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

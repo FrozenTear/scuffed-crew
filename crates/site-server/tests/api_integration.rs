@@ -1034,6 +1034,7 @@ async fn set_officers_can_edit_teams(db: &Database, allowed: bool) {
         None,
         None,
         Some(allowed),
+        None,
     )
     .await
     .expect("set officers_can_edit_teams");
@@ -1947,6 +1948,295 @@ async fn officer_can_toggle_strategies_enabled_only() {
     assert_eq!(json["officers_can_edit_teams"], false);
 }
 
+// --- brand_font_display ---
+
+async fn put_settings(state: &AppState, token: &str, body: Value) -> (StatusCode, Value) {
+    let resp = create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::PUT,
+            "/api/settings",
+            token,
+            body,
+        ))
+        .await
+        .unwrap();
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+async fn get_settings_json(state: &AppState) -> Value {
+    let resp = create_router(state.clone())
+        .oneshot(unauthed_request(Method::GET, "/api/settings"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    body_json(resp).await
+}
+
+#[tokio::test]
+async fn get_settings_always_includes_brand_font_display() {
+    let state = test_state().await;
+    let json = get_settings_json(&state).await;
+    assert_eq!(
+        json.get("brand_font_display"),
+        Some(&json!("")),
+        "key must be present even when empty: {json}"
+    );
+}
+
+#[tokio::test]
+async fn put_settings_accepts_each_allowed_brand_font_display() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    for font in ["ibm-plex-sans", "urbanist", ""] {
+        let (status, json) =
+            put_settings(&state, ADMIN_TOKEN, json!({ "brand_font_display": font })).await;
+        assert_eq!(status, StatusCode::OK, "{font:?}: {json}");
+        assert_eq!(
+            json.get("brand_font_display"),
+            Some(&json!(font)),
+            "PUT response carries the key for {font:?}"
+        );
+        let got = get_settings_json(&state).await;
+        assert_eq!(got.get("brand_font_display"), Some(&json!(font)));
+    }
+}
+
+#[tokio::test]
+async fn put_settings_rejects_brand_font_display_outside_the_allow_list() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    let (status, _) = put_settings(
+        &state,
+        ADMIN_TOKEN,
+        json!({ "brand_font_display": "ibm-plex-sans" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for bad in [
+        "comic-sans",
+        // Looks like a listed id, and is not one.
+        "jetbrains-mono",
+        "ibm-plex-mono",
+        "https://fonts.example.test/evil.woff2",
+        "/assets/font.woff2",
+        "Urbanist",
+        " urbanist",
+        "urbanist ",
+        "IBM Plex Sans",
+    ] {
+        // org_name rides along to show a rejected body applies nothing.
+        let (status, json) = put_settings(
+            &state,
+            ADMIN_TOKEN,
+            json!({ "brand_font_display": bad, "org_name": "Should Not Apply" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {json}");
+        assert_eq!(
+            json,
+            json!({ "error": "Display font must be urbanist or ibm-plex-sans (or empty for default)" }),
+            "{bad:?}"
+        );
+        let got = get_settings_json(&state).await;
+        assert_eq!(got["brand_font_display"], "ibm-plex-sans", "{bad:?}");
+        assert_eq!(got["org_name"], "My Clan", "{bad:?}");
+    }
+
+    // Same error shape as the other settings validators.
+    let (status, accent) =
+        put_settings(&state, ADMIN_TOKEN, json!({ "brand_accent_dark": "nope" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&accent), vec!["error".to_string()]);
+
+    // A non-string value never reaches the allow-list.
+    for body in [
+        json!({ "brand_font_display": 1 }),
+        json!({ "brand_font_display": ["urbanist"] }),
+    ] {
+        // axum's Json extractor answers before the handler runs.
+        let resp = create_router(state.clone())
+            .oneshot(authed_json_request(
+                Method::PUT,
+                "/api/settings",
+                ADMIN_TOKEN,
+                body.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let got = get_settings_json(&state).await;
+        assert_eq!(got["brand_font_display"], "ibm-plex-sans", "{body}");
+    }
+}
+
+#[tokio::test]
+async fn put_settings_without_brand_font_display_keeps_the_stored_value() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    let (status, _) = put_settings(
+        &state,
+        ADMIN_TOKEN,
+        json!({ "brand_font_display": "ibm-plex-sans" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Key absent, and explicit null: both mean "keep".
+    for body in [
+        json!({ "org_name": "Renamed Clan" }),
+        json!({ "brand_font_display": null, "site_description": "new desc" }),
+    ] {
+        let (status, json) = put_settings(&state, ADMIN_TOKEN, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json["brand_font_display"], "ibm-plex-sans", "{body}");
+    }
+    // An officer's strategies-only update keeps it too.
+    let (status, json) = put_settings(
+        &state,
+        OFFICER_TOKEN,
+        json!({ "strategies_enabled": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["brand_font_display"], "ibm-plex-sans");
+
+    let got = get_settings_json(&state).await;
+    assert_eq!(got["brand_font_display"], "ibm-plex-sans");
+    assert_eq!(got["org_name"], "Renamed Clan");
+    assert_eq!(got["site_description"], "new desc");
+    assert_eq!(got["strategies_enabled"], false);
+
+    // Empty string is a value, not "keep": it clears back to the default.
+    let (status, json) =
+        put_settings(&state, ADMIN_TOKEN, json!({ "brand_font_display": "" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json.get("brand_font_display"), Some(&json!("")));
+}
+
+#[tokio::test]
+async fn officer_cannot_set_brand_font_display() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    for font in ["ibm-plex-sans", "", "comic-sans"] {
+        let (status, json) =
+            put_settings(&state, OFFICER_TOKEN, json!({ "brand_font_display": font })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{font:?}");
+        assert_eq!(json["error"], "Admin access required");
+    }
+    let got = get_settings_json(&state).await;
+    assert_eq!(got["brand_font_display"], "");
+
+    // docs/api/site-settings.md: a non-string is 422 for an officer too (the
+    // session is checked first, then axum's Json extractor answers), and
+    // `null` is "keep", so it is not refused.
+    for body in [
+        json!({ "brand_font_display": 1 }),
+        json!({ "brand_font_display": ["urbanist"] }),
+    ] {
+        let resp = create_router(state.clone())
+            .oneshot(authed_json_request(
+                Method::PUT,
+                "/api/settings",
+                OFFICER_TOKEN,
+                body.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let (status, _) = put_settings(
+        &state,
+        ADMIN_TOKEN,
+        json!({ "brand_font_display": "ibm-plex-sans" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, json) =
+        put_settings(&state, OFFICER_TOKEN, json!({ "brand_font_display": null })).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["brand_font_display"], "ibm-plex-sans");
+    let got = get_settings_json(&state).await;
+    assert_eq!(got["brand_font_display"], "ibm-plex-sans");
+}
+
+#[tokio::test]
+async fn member_recruit_and_signed_out_cannot_set_brand_font_display() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+    // A signed-in user with no member row (an applicant), as in
+    // docs/api/site-settings.md.
+    let nomember_token = "test-nomember-settings-token";
+    seed_applicant(
+        &state.db,
+        "nomembersettings",
+        "NoMemberSettings",
+        nomember_token,
+    )
+    .await;
+
+    for font in ["ibm-plex-sans", "", "comic-sans"] {
+        for token in [MEMBER_TOKEN, RECRUIT_TOKEN] {
+            let (status, json) =
+                put_settings(&state, token, json!({ "brand_font_display": font })).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{token} {font:?}");
+            assert_eq!(json, json!({ "error": "Officer access required" }));
+        }
+
+        let (status, json) = put_settings(
+            &state,
+            nomember_token,
+            json!({ "brand_font_display": font }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "no member row {font:?}");
+        assert_eq!(json, json!({ "error": "Not an org member" }));
+
+        let (status, json) = put_settings(
+            &state,
+            "no-such-session-token",
+            json!({ "brand_font_display": font }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "unknown token {font:?}");
+        assert_eq!(json, json!({ "error": "Session expired or invalid" }));
+
+        // Signed out: the same body with no session cookie at all.
+        let resp = create_router(state.clone())
+            .oneshot(
+                rate_limit_ip(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri("/api/settings")
+                        .header(header::CONTENT_TYPE, "application/json"),
+                )
+                .body(Body::from(
+                    json!({ "brand_font_display": font }).to_string(),
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "signed out {font:?}"
+        );
+        assert_eq!(
+            body_json(resp).await,
+            json!({ "error": "Authentication required" })
+        );
+    }
+    let got = get_settings_json(&state).await;
+    assert_eq!(got["brand_font_display"], "");
+}
+
 #[tokio::test]
 async fn get_settings_includes_officers_can_edit_teams_default_false() {
     let state = test_state().await;
@@ -2110,6 +2400,135 @@ async fn admin_can_update_full_settings() {
     assert_eq!(json["org_name"], "Admin Clan");
     assert_eq!(json["recruitment_open"], false);
     assert_eq!(json["strategies_enabled"], false);
+}
+
+/// Issue 698: the brand accent contrast lock the settings page applies is
+/// enforced on the server. `#d35400` fails it (no ink reaches 4.5:1 on it in
+/// the dark theme), so the save is refused and nothing is stored.
+#[tokio::test]
+async fn settings_put_refuses_an_accent_the_contrast_lock_blocks() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+    let before = state.db.get_settings().await.expect("settings");
+
+    let resp = create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::PUT,
+            "/api/settings",
+            ADMIN_TOKEN,
+            json!({
+                "org_name": "Should Not Land",
+                "brand_accent_dark": "#d35400",
+                "brand_accent_light": "#d35400"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(
+        json["error"],
+        "Ink on this accent does not reach 4.5:1 in the dark theme."
+    );
+
+    let after = state.db.get_settings().await.expect("settings");
+    assert_eq!(after.brand_accent_dark, before.brand_accent_dark);
+    assert_eq!(after.brand_accent_light, before.brand_accent_light);
+    assert_eq!(after.org_name, before.org_name);
+    assert_ne!(after.brand_accent_dark, "#d35400");
+
+    // A dark-only save is checked too.
+    let resp = create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::PUT,
+            "/api/settings",
+            ADMIN_TOKEN,
+            json!({ "brand_accent_dark": "#d35400" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let after = state.db.get_settings().await.expect("settings");
+    assert_eq!(after.brand_accent_dark, before.brand_accent_dark);
+}
+
+#[tokio::test]
+async fn settings_put_accepts_the_default_accent() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    let resp = create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::PUT,
+            "/api/settings",
+            ADMIN_TOKEN,
+            json!({
+                "brand_accent_dark": "#8f73ff",
+                "brand_accent_light": "#6d4aff"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["brand_accent_dark"], "#8f73ff");
+    assert_eq!(json["brand_accent_light"], "#6d4aff");
+
+    let stored = state.db.get_settings().await.expect("settings");
+    assert_eq!(stored.brand_accent_dark, "#8f73ff");
+    assert_eq!(stored.brand_accent_light, "#6d4aff");
+}
+
+/// Issue 698: a stored dark accent that fails the lock (stored before the
+/// lock, so it is still served) does not block a save that leaves the dark
+/// key out. Only light is in the request, so only light is checked.
+#[tokio::test]
+async fn settings_put_light_only_save_passes_over_a_stored_failing_dark() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+    state
+        .db
+        .update_settings(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("#d35400"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("store a failing dark accent");
+
+    let resp = create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::PUT,
+            "/api/settings",
+            ADMIN_TOKEN,
+            json!({ "brand_accent_light": "#6d4aff" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["brand_accent_dark"], "#d35400");
+    assert_eq!(json["brand_accent_light"], "#6d4aff");
+
+    let stored = state.db.get_settings().await.expect("settings");
+    assert_eq!(stored.brand_accent_dark, "#d35400");
+    assert_eq!(stored.brand_accent_light, "#6d4aff");
 }
 
 #[tokio::test]
@@ -4259,6 +4678,300 @@ async fn application_trial_then_accept_promotes_to_member() {
         .unwrap()
         .unwrap();
     assert_eq!(member.org_role.to_string(), "member");
+}
+
+/// Seed a deactivated member with a live session who has a pending application.
+/// Returns the application id.
+async fn seed_inactive_applicant(
+    state: &AppState,
+    user_key: &str,
+    member_key: &str,
+    username: &str,
+    role: &str,
+    token: &str,
+) -> String {
+    seed_user(&state.db, user_key, member_key, username, role, token).await;
+    state
+        .db
+        .client
+        .query(format!("UPDATE member:{member_key} SET is_active = false"))
+        .await
+        .unwrap_or_else(|e| panic!("deactivate {member_key}: {e}"));
+    let before = state.db.get_member(member_key).await.unwrap().unwrap();
+    assert!(!before.is_active, "fixture member must start inactive");
+    assert_eq!(before.org_role.to_string(), role);
+
+    let app = create_router(state.clone());
+    let resp = app
+        .oneshot(authed_json_request(
+            Method::POST,
+            "/api/applications",
+            token,
+            json!({ "preferred_games": [], "preferred_roles": [], "message": "I would like to rejoin the crew" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "a deactivated, non-banned member can apply"
+    );
+    body_json(resp).await["id"].as_str().unwrap().to_string()
+}
+
+async fn patch_application_status(
+    state: &AppState,
+    app_id: &str,
+    token: &str,
+    status: &str,
+) -> axum::response::Response {
+    create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::PATCH,
+            &format!("/api/applications/{app_id}"),
+            token,
+            json!({ "status": status }),
+        ))
+        .await
+        .unwrap()
+}
+
+/// #812: an officer cannot restore a deactivated officer or admin by moving
+/// their application to trial or accepted. 403 (a rank denial, like
+/// `can_set_is_active`), nothing written.
+#[tokio::test]
+async fn officer_cannot_reactivate_deactivated_officer_or_admin_via_application() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    for (user_key, member_key, role, token) in [
+        ("exofficeruser", "exofficer", "officer", "tok-ex-officer"),
+        ("exadminuser", "exadmin", "admin", "tok-ex-admin"),
+    ] {
+        let app_id =
+            seed_inactive_applicant(&state, user_key, member_key, member_key, role, token).await;
+
+        for status in ["trial", "accepted"] {
+            let resp = patch_application_status(&state, &app_id, OFFICER_TOKEN, status).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "officer {status} of a deactivated {role}"
+            );
+            let err = body_json(resp).await;
+            assert_eq!(
+                err["error"],
+                "Applicant is a deactivated officer or admin. Only an admin can reactivate them"
+            );
+
+            let member = state.db.get_member(member_key).await.unwrap().unwrap();
+            assert!(
+                !member.is_active,
+                "officer {status} must not reactivate a {role}"
+            );
+            assert_eq!(member.org_role.to_string(), role);
+            let application = state.db.get_application(&app_id).await.unwrap().unwrap();
+            assert_eq!(
+                application.status.to_string(),
+                "pending",
+                "a refused {status} must leave the application pending"
+            );
+        }
+    }
+}
+
+/// #812: an admin may reactivate a deactivated officer or admin through the
+/// application, on trial and on accept. The officer or admin role is kept.
+#[tokio::test]
+async fn admin_can_reactivate_deactivated_officer_or_admin_via_application() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    for (user_key, member_key, role, token, status) in [
+        ("exoff1user", "exoff1", "officer", "tok-ex-off-1", "trial"),
+        (
+            "exoff2user",
+            "exoff2",
+            "officer",
+            "tok-ex-off-2",
+            "accepted",
+        ),
+        ("exadm1user", "exadm1", "admin", "tok-ex-adm-1", "trial"),
+        ("exadm2user", "exadm2", "admin", "tok-ex-adm-2", "accepted"),
+    ] {
+        let app_id =
+            seed_inactive_applicant(&state, user_key, member_key, member_key, role, token).await;
+
+        let resp = patch_application_status(&state, &app_id, ADMIN_TOKEN, status).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "admin {status} of a deactivated {role}"
+        );
+        assert_eq!(body_json(resp).await["status"], status);
+
+        let member = state.db.get_member(member_key).await.unwrap().unwrap();
+        assert!(member.is_active, "admin {status} reactivates the {role}");
+        assert_eq!(
+            member.org_role.to_string(),
+            role,
+            "admin {status} keeps the {role} role"
+        );
+    }
+}
+
+/// #812 control: the officer path still brings back a deactivated member or
+/// recruit, the ranks an officer may set `is_active` on.
+#[tokio::test]
+async fn officer_can_reactivate_deactivated_member_or_recruit_via_application() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    for (user_key, member_key, role, token, status, role_after) in [
+        (
+            "exmem1user",
+            "exmem1",
+            "member",
+            "tok-ex-mem-1",
+            "trial",
+            "member",
+        ),
+        (
+            "exmem2user",
+            "exmem2",
+            "member",
+            "tok-ex-mem-2",
+            "accepted",
+            "recruit",
+        ),
+        (
+            "exrec1user",
+            "exrec1",
+            "recruit",
+            "tok-ex-rec-1",
+            "trial",
+            "recruit",
+        ),
+        (
+            "exrec2user",
+            "exrec2",
+            "recruit",
+            "tok-ex-rec-2",
+            "accepted",
+            "recruit",
+        ),
+    ] {
+        let app_id =
+            seed_inactive_applicant(&state, user_key, member_key, member_key, role, token).await;
+
+        let resp = patch_application_status(&state, &app_id, OFFICER_TOKEN, status).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "officer {status} of a deactivated {role}"
+        );
+
+        let member = state.db.get_member(member_key).await.unwrap().unwrap();
+        assert!(member.is_active, "officer {status} reactivates the {role}");
+        assert_eq!(member.org_role.to_string(), role_after);
+    }
+}
+
+/// #812: the guard also holds on accept from trial. An admin starts the trial
+/// (which reactivates the officer), the officer is deactivated again, and an
+/// officer reviewer then tries to accept. 403, the member stays inactive and
+/// the application stays in trial.
+#[tokio::test]
+async fn officer_cannot_accept_inactive_officer_whose_application_is_in_trial() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    let app_id = seed_inactive_applicant(
+        &state,
+        "extrialuser",
+        "extrial",
+        "extrial",
+        "officer",
+        "tok-ex-trial",
+    )
+    .await;
+
+    let resp = patch_application_status(&state, &app_id, ADMIN_TOKEN, "trial").await;
+    assert_eq!(resp.status(), StatusCode::OK, "admin trial");
+    let member = state.db.get_member("extrial").await.unwrap().unwrap();
+    assert!(member.is_active, "admin trial reactivates the officer");
+
+    state
+        .db
+        .client
+        .query("UPDATE member:extrial SET is_active = false")
+        .await
+        .expect("deactivate again during trial");
+
+    let resp = patch_application_status(&state, &app_id, OFFICER_TOKEN, "accepted").await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "officer accept of a deactivated officer in trial"
+    );
+    assert_eq!(
+        body_json(resp).await["error"],
+        "Applicant is a deactivated officer or admin. Only an admin can reactivate them"
+    );
+
+    let member = state.db.get_member("extrial").await.unwrap().unwrap();
+    assert!(!member.is_active, "officer accept must not reactivate");
+    assert_eq!(member.org_role.to_string(), "officer");
+    let application = state.db.get_application(&app_id).await.unwrap().unwrap();
+    assert_eq!(
+        application.status.to_string(),
+        "trial",
+        "a refused accept must leave the application in trial"
+    );
+}
+
+/// #812 control: the guard is about reactivation only. Once an admin trial has
+/// reactivated the officer and they are still active, an officer reviewer may
+/// finish the accept. 200, the application is accepted, the member stays
+/// active and keeps the officer role (accept never demotes).
+#[tokio::test]
+async fn officer_can_accept_after_admin_trial_while_member_is_still_active() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+
+    let app_id = seed_inactive_applicant(
+        &state,
+        "exstilluser",
+        "exstill",
+        "exstill",
+        "officer",
+        "tok-ex-still",
+    )
+    .await;
+
+    let resp = patch_application_status(&state, &app_id, ADMIN_TOKEN, "trial").await;
+    assert_eq!(resp.status(), StatusCode::OK, "admin trial");
+    let member = state.db.get_member("exstill").await.unwrap().unwrap();
+    assert!(member.is_active, "admin trial reactivates the officer");
+    assert_eq!(member.org_role.to_string(), "officer");
+
+    let resp = patch_application_status(&state, &app_id, OFFICER_TOKEN, "accepted").await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "officer accept of an active officer after an admin trial"
+    );
+    assert_eq!(body_json(resp).await["status"], "accepted");
+
+    let member = state.db.get_member("exstill").await.unwrap().unwrap();
+    assert!(member.is_active);
+    assert_eq!(
+        member.org_role.to_string(),
+        "officer",
+        "accept keeps the officer role"
+    );
+    let application = state.db.get_application(&app_id).await.unwrap().unwrap();
+    assert_eq!(application.status.to_string(), "accepted");
 }
 
 #[tokio::test]
@@ -10070,4 +10783,310 @@ async fn missing_public_content_is_not_found_not_internal_error() {
     let event_body = body_json(missing_event).await;
     assert_eq!(event_body["error"], "Event not found");
     assert_ne!(event_body["error"], "Internal error");
+}
+
+// ── #813: per-IP governor on apply and withdraw ──
+
+/// A request from one fixed untrusted peer, so every call spends the same
+/// per-IP bucket (the other helpers use a fresh peer per request).
+fn request_from_peer(
+    method: Method,
+    uri: &str,
+    token: &str,
+    peer: [u8; 4],
+    body: Value,
+) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            peer, 47000,
+        ))))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+fn apply_json() -> Value {
+    json!({ "preferred_games": ["ow2"], "preferred_roles": [], "message": "I would like to join the crew" })
+}
+
+/// Burst 3 on `POST /api/applications`, then 429 from the governor. The
+/// bucket refills one request per 60 s, so no token comes back mid-test.
+/// The governor is per-`Router`, so one instance serves every call.
+#[tokio::test]
+async fn apply_is_rate_limited_per_ip_after_a_burst_of_three() {
+    assert_eq!(scuffed_types::APPLICATION_IP_BURST, 3);
+    assert_eq!(scuffed_types::APPLICATION_IP_REPLENISH_SECS, 60);
+
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+    seed_applicant(&state.db, "ratelim", "RateLim", APPLICANT_TOKEN).await;
+    let app = create_router(state.clone());
+    let peer = [203, 0, 113, 7];
+
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let resp = app
+            .clone()
+            .oneshot(request_from_peer(
+                Method::POST,
+                "/api/applications",
+                APPLICANT_TOKEN,
+                peer,
+                apply_json(),
+            ))
+            .await
+            .unwrap();
+        seen.push(resp.status());
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            // The existing governor error handler: Retry-After and JSON.
+            let retry_after: u64 = resp
+                .headers()
+                .get(header::RETRY_AFTER)
+                .expect("Retry-After on the governor 429")
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((1..=61).contains(&retry_after), "got {retry_after}");
+        }
+    }
+    // First stores the application, the next two reach the handler (open
+    // application, 409), the fourth is stopped by the governor.
+    assert_eq!(
+        seen,
+        vec![
+            StatusCode::CREATED,
+            StatusCode::CONFLICT,
+            StatusCode::CONFLICT,
+            StatusCode::TOO_MANY_REQUESTS,
+        ]
+    );
+
+    // Withdraw spends the same bucket: also 429 from this peer.
+    let resp = app
+        .clone()
+        .oneshot(request_from_peer(
+            Method::POST,
+            "/api/applications/mine/withdraw",
+            APPLICANT_TOKEN,
+            peer,
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        state.db.count_open_applications("ratelim").await.unwrap(),
+        1,
+        "a rate-limited withdraw must not reach the handler"
+    );
+
+    // The read and officer routes are not behind this layer.
+    for (method, uri, token) in [
+        (Method::GET, "/api/applications/mine", APPLICANT_TOKEN),
+        (Method::GET, "/api/applications", OFFICER_TOKEN),
+        (Method::GET, "/api/applications/expiring", OFFICER_TOKEN),
+    ] {
+        for _ in 0..5 {
+            let resp = app
+                .clone()
+                .oneshot(request_from_peer(
+                    method.clone(),
+                    uri,
+                    token,
+                    peer,
+                    json!({}),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{method} {uri}");
+        }
+    }
+    let app_id = state
+        .db
+        .get_application_by_user("ratelim")
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let resp = app
+        .clone()
+        .oneshot(request_from_peer(
+            Method::PATCH,
+            &format!("/api/applications/{app_id}"),
+            OFFICER_TOKEN,
+            peer,
+            json!({ "status": "rejected" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "PATCH is not rate limited here"
+    );
+
+    // Another IP has its own bucket: it reaches the handler (cooldown 429
+    // text from the handler, not the governor's).
+    let resp = app
+        .clone()
+        .oneshot(request_from_peer(
+            Method::POST,
+            "/api/applications",
+            APPLICANT_TOKEN,
+            [203, 0, 113, 8],
+            apply_json(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body_json(resp).await["error"],
+        "You can apply again in 60 minutes"
+    );
+}
+
+/// Burst 3 on `POST /api/applications/mine/withdraw`, then 429, for callers
+/// with and without a session: the layer runs before the handler.
+#[tokio::test]
+async fn withdraw_is_rate_limited_per_ip_after_a_burst_of_three() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+    seed_applicant(&state.db, "ratewd", "RateWd", APPLICANT_TOKEN).await;
+    let app = create_router(state.clone());
+    let peer = [203, 0, 113, 9];
+
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let resp = app
+            .clone()
+            .oneshot(request_from_peer(
+                Method::POST,
+                "/api/applications/mine/withdraw",
+                APPLICANT_TOKEN,
+                peer,
+                json!({}),
+            ))
+            .await
+            .unwrap();
+        seen.push(resp.status());
+    }
+    // No application yet: 404 from the handler three times, then the governor.
+    assert_eq!(
+        seen,
+        vec![
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
+            StatusCode::TOO_MANY_REQUESTS,
+        ]
+    );
+
+    // Apply spends the same bucket.
+    let resp = app
+        .clone()
+        .oneshot(request_from_peer(
+            Method::POST,
+            "/api/applications",
+            APPLICANT_TOKEN,
+            peer,
+            apply_json(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        state
+            .db
+            .get_application_by_user("ratewd")
+            .await
+            .unwrap()
+            .is_none(),
+        "a rate-limited apply must not store an application"
+    );
+
+    // Unauthenticated callers spend a bucket too: 401 three times, then 429.
+    let anon_peer = [203, 0, 113, 10];
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/applications")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        anon_peer, 47000,
+                    ))))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&apply_json()).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        seen.push(resp.status());
+    }
+    assert_eq!(
+        seen,
+        vec![
+            StatusCode::UNAUTHORIZED,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::TOO_MANY_REQUESTS,
+        ]
+    );
+}
+
+/// Route-level: withdraw, then an immediate resubmit is the cooldown 429.
+#[tokio::test]
+async fn resubmit_after_withdraw_is_429_over_http() {
+    let state = test_state().await;
+    seed_all_roles(&state.db).await;
+    seed_applicant(&state.db, "httpcool", "HttpCool", APPLICANT_TOKEN).await;
+
+    for (uri, body, expected) in [
+        ("/api/applications", apply_json(), StatusCode::CREATED),
+        ("/api/applications/mine/withdraw", json!({}), StatusCode::OK),
+        (
+            "/api/applications",
+            apply_json(),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+    ] {
+        let resp = create_router(state.clone())
+            .oneshot(authed_json_request(
+                Method::POST,
+                uri,
+                APPLICANT_TOKEN,
+                body,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{uri}");
+        if expected == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(
+                body_json(resp).await["error"],
+                "You can apply again in 60 minutes"
+            );
+        }
+    }
+
+    // Over-max bodies are 400 at the route too.
+    let resp = create_router(state.clone())
+        .oneshot(authed_json_request(
+            Method::POST,
+            "/api/applications",
+            APPLICANT_TOKEN,
+            json!({ "preferred_games": [], "preferred_roles": [], "message": "a".repeat(4001) }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(resp).await["error"],
+        "Message must be at most 4000 characters"
+    );
 }

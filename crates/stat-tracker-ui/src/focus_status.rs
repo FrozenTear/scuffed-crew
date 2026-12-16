@@ -19,6 +19,8 @@ use iced::{Rectangle, Task, Vector};
 
 use crate::app::{Message, TrackerApp};
 use crate::settings_model::AdvancedSection;
+use stat_tracker::capture::CaptureBackend;
+use stat_tracker::config::CaptureMode;
 use stat_tracker::ocr_status::FocusGateStatus;
 use stat_tracker::ocr_switch::Status as OcrSwitchStatus;
 
@@ -108,6 +110,66 @@ impl FocusDisplay {
     }
 }
 
+/// Tracker health plus one notice. A sentence already on the line is not
+/// repeated, including when a route notice contains a decline that is
+/// already there beside a sync line.
+pub(crate) fn health_line(
+    base: String,
+    notice: Option<&str>,
+    ready: &str,
+    waiting: &str,
+) -> String {
+    let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) else {
+        return base;
+    };
+    if base.contains(notice) {
+        return base;
+    }
+    let idle = base == ready || base == waiting;
+    if !idle && notice.contains(base.as_str()) {
+        return notice.to_string();
+    }
+    let mut extra = notice.to_string();
+    for line in base.lines() {
+        let line = line.trim().trim_end_matches('.');
+        if line.len() > 12 && extra.contains(line) {
+            extra = extra.replace(line, "");
+        }
+    }
+    let extra = extra.trim().trim_start_matches('.').trim().to_string();
+    if extra.is_empty() {
+        return base;
+    }
+    if idle {
+        extra
+    } else {
+        format!("{base}\n{extra}")
+    }
+}
+
+/// The snapshot's `focus_gate`, with a window share's not-focused value
+/// dropped. A window stream holds only the game window, so "another window
+/// is in focus" is not a pause. A screen share, and a window mode whose
+/// notice says it is capturing the full screen, keep the pause.
+pub fn shown_focus_gate(
+    status: FocusGateStatus,
+    mode: CaptureMode,
+    window_stream: bool,
+    notice: &str,
+) -> FocusGateStatus {
+    if status == FocusGateStatus::NotFocused
+        && stat_tracker::capture::focus_follows_window(
+            mode,
+            window_stream,
+            stat_tracker::capture::monitor_fallback_notice(notice),
+        )
+    {
+        FocusGateStatus::Focused
+    } else {
+        status
+    }
+}
+
 /// The running tracker's focus value: `None` unless the status file is
 /// from the tracker that runs now (`daemon_pid`).
 pub fn live_focus(
@@ -139,10 +201,19 @@ impl TrackerApp {
         now: Instant,
     ) {
         let pid = self.daemon.pid;
-        self.ocr_switch.capture_notice = crate::settings::daemon_capture_notice(status, pid);
+        let capture = crate::settings::daemon_capture_notice(status, pid);
+        if capture != self.ocr_switch.capture_notice {
+            self.ocr_switch.capture_notice = capture;
+            self.refresh_health();
+        }
         self.ocr_switch.input_notice = daemon_input_notice(status, pid);
         crate::vision_size_notice::observe(self, status);
-        self.page_state.focus.observe(live_focus(status, pid), now);
+        let notice = self.ocr_switch.capture_notice.as_deref().unwrap_or("");
+        let window_stream = self.backend == Some(CaptureBackend::Portal);
+        let gate = live_focus(status, pid).map(|gate| {
+            shown_focus_gate(gate, self.saved_config.capture_mode, window_stream, notice)
+        });
+        self.page_state.focus.observe(gate, now);
     }
 }
 
@@ -388,5 +459,62 @@ mod tests {
             app.ocr_switch.input_notice.as_deref(),
             Some(status.input_notice.as_str())
         );
+    }
+
+    fn shown_after_another_window(
+        mode: CaptureMode,
+        backend: Option<CaptureBackend>,
+        notice: &str,
+    ) -> FocusGateStatus {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.daemon.pid = Some(41);
+        app.saved_config.capture_mode = mode;
+        app.backend = backend;
+        let status = OcrSwitchStatus {
+            pid: 41,
+            focus_gate: FocusGateStatus::NotFocused,
+            capture_notice: notice.into(),
+            ..OcrSwitchStatus::default()
+        };
+        let t0 = Instant::now();
+        app.observe_capture_and_focus(Some(&status), t0);
+        app.observe_capture_and_focus(Some(&status), t0 + NOT_FOCUSED_AFTER);
+        app.page_state.focus.shown()
+    }
+
+    #[test]
+    fn a_window_share_does_not_show_another_window_in_focus() {
+        use crate::tracker_status::{
+            HeaderStatus, HeaderStatusInput, classify_header_status, long_label,
+        };
+        let header = |focus| {
+            classify_header_status(HeaderStatusInput {
+                demo: false,
+                daemon_running: true,
+                game_running: true,
+                sync_token_rejected: false,
+                focus,
+                busy: None,
+                start_failed: false,
+            })
+        };
+        let window =
+            shown_after_another_window(CaptureMode::Window, Some(CaptureBackend::Portal), "");
+        assert_eq!(window, FocusGateStatus::Focused);
+        assert_ne!(long_label(header(window)), PAUSED_LONG);
+        let screen =
+            shown_after_another_window(CaptureMode::Screen, Some(CaptureBackend::Portal), "");
+        assert_eq!(screen, FocusGateStatus::NotFocused);
+        assert_eq!(header(screen), HeaderStatus::Paused);
+        assert_eq!(long_label(header(screen)), PAUSED_LONG);
+        let fell_back = shown_after_another_window(
+            CaptureMode::Window,
+            Some(CaptureBackend::Portal),
+            "The tracker is capturing the full screen.",
+        );
+        assert_eq!(fell_back, FocusGateStatus::NotFocused);
+        let monitor =
+            shown_after_another_window(CaptureMode::Window, Some(CaptureBackend::Wayshot), "");
+        assert_eq!(monitor, FocusGateStatus::NotFocused);
     }
 }

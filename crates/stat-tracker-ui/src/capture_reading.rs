@@ -27,7 +27,7 @@ use crate::settings_model::{
     stream_rows_apply,
 };
 use crate::settings_rows::{
-    self, Segment, Tag, divided, dropdown, hairline, link, radio_list, row_title, segmented,
+    self, Segment, divided, dropdown, hairline, link, radio_list, row_title, segmented,
     setting_row, sub_heading, switch, title_line,
 };
 use crate::settings_update::{Msg, apply};
@@ -38,6 +38,12 @@ use crate::theme::{
 /// Help under Check the picture.
 const CHECK_PICTURE_HELP: &str =
     "Takes one capture and shows it, so you can see the scoreboard is in frame.";
+
+const WINDOW_CAPTURE_HELP: &str = "Asks the desktop to share the Overwatch window instead of a monitor. The choice is remembered. The tracker reads it the next time it starts. On KDE a windowed game includes the title bar, so borderless is the size the readers expect.";
+
+const WINDOW_NO_STREAM: &str = "This capture method has no window stream. On, capture pauses unless Full-screen fallback is on, and the app says so.";
+
+const WINDOW_FALLBACK_HELP: &str = "Off by default. Off pauses capture and says so, and the full screen is not recorded. On captures the whole screen only where a screenshot beside a share is already safe (niri and other wlroots desktops). A KDE screen stream, GNOME Automatic, and a desktop the tracker does not recognise stay paused. On wayshot, X11, KDE direct and the screenshot portal this switch is what capture does. One late frame on a live window stream is tried again and does not switch to the full screen.";
 /// Help under Monitor.
 const MONITOR_HELP: &str = "The outputs the tracker can see.";
 /// Help under the Report pictures row.
@@ -197,7 +203,7 @@ fn summary_rows_with(
     let monitor = monitor_phrase(config.capture_output.as_deref().unwrap_or(""), &app.outputs);
     // The method in effect (spec p7 "Screen stream on DP-3 (niri)"):
     // Automatic names what it uses on this desktop.
-    let streams = stream_rows_apply(&app.desktop, app.session, config.capture_route);
+    let streams = streams_here(app);
     let method = match config.capture_route {
         CaptureRoute::Auto if streams => "Screen stream",
         CaptureRoute::Auto => "Direct capture",
@@ -413,11 +419,60 @@ fn capture_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
                     .width(Fill)
                     .height(Length::Fixed(280.0)),
             )
-            .push(hint(capture_shared::PREVIEW_CAPTION));
+            .push(hint(capture_shared::preview_caption(
+                config.capture_mode.is_window(),
+            )));
     }
+
+    let controls = stat_tracker::capture::window_controls(
+        streams_here(app),
+        config.capture_mode.is_window(),
+        config.window_fullscreen_fallback,
+    );
+    let window_on = controls.window_on;
+    let window_toggle: Option<Box<dyn Fn(bool) -> Message>> = (!demo && controls.window_enabled)
+        .then(|| {
+            Box::new(|on| Message::SettingsPage(Msg::Edit(ConfigEdit::CaptureWindow(on))))
+                as Box<dyn Fn(bool) -> Message>
+        });
+    let window_row = setting_row(
+        title_line(
+            "Overwatch window",
+            window_on,
+            crate::settings_bar::part_tag(app, |c| c.capture_mode),
+        ),
+        vec![hint(if controls.no_stream {
+            WINDOW_NO_STREAM
+        } else {
+            WINDOW_CAPTURE_HELP
+        })],
+        switch(window_on, window_toggle),
+    );
+    let fallback_toggle: Option<Box<dyn Fn(bool) -> Message>> =
+        (!demo && controls.fallback_enabled).then(|| {
+            Box::new(|on| {
+                Message::SettingsPage(Msg::Edit(ConfigEdit::WindowFullscreenFallback(on)))
+            }) as Box<dyn Fn(bool) -> Message>
+        });
+    let fallback_on = controls.fallback_on;
+    let fallback_row = setting_row(
+        title_line(
+            "Full-screen fallback",
+            fallback_on,
+            crate::settings_bar::part_tag(app, |c| c.window_fullscreen_fallback),
+        ),
+        vec![hint(if window_on {
+            WINDOW_FALLBACK_HELP
+        } else {
+            "Turn on Overwatch window first. This stays off, and the full screen is not used as a fallback."
+        })],
+        switch(fallback_on, fallback_toggle),
+    );
 
     let mut rows = vec![
         method,
+        window_row,
+        fallback_row,
         monitor,
         check.into(),
         settings_rows::processes_row(app, demo),
@@ -432,10 +487,21 @@ fn capture_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
     rows
 }
 
+/// The stream this desktop will use after a restart: the env override,
+/// then the saved route. Not the app's own detect from this session.
+fn streams_here(app: &TrackerApp) -> bool {
+    stream_rows_apply(
+        &app.desktop,
+        app.session,
+        app.saved_config.capture_route,
+        app.outside_var(CAPTURE_ENV).as_deref(),
+    )
+}
+
 /// Pause between grabs and Stream frame rate.
 fn stream_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
     let config = &app.saved_config;
-    let applies = stream_rows_apply(&app.desktop, app.session, config.capture_route);
+    let applies = streams_here(app);
     let where_line = if applies {
         STREAM_ACTIVE
     } else {
@@ -493,7 +559,11 @@ fn stream_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
         fixed_dropdown(FrameRate(fps).to_string())
     };
     let fps_el = setting_row(
-        title_line("Stream frame rate", changed, &[Tag::AfterRestart]),
+        title_line(
+            "Stream frame rate",
+            changed,
+            crate::settings_bar::restart_tag(app, "screencast_max_fps"),
+        ),
         vec![tail.into()],
         control,
     );
@@ -704,6 +774,23 @@ mod tests {
 
     fn demo_app() -> (tempfile::TempDir, TrackerApp) {
         crate::fixtures::test_app()
+    }
+
+    #[test]
+    fn the_window_help_names_the_methods_and_the_kde_exception() {
+        assert!(
+            !WINDOW_CAPTURE_HELP.to_lowercase().contains("restarts"),
+            "{WINDOW_CAPTURE_HELP}"
+        );
+        assert!(WINDOW_CAPTURE_HELP.contains("next time it starts"));
+        assert!(WINDOW_NO_STREAM.contains("no window stream"));
+        assert!(WINDOW_NO_STREAM.contains("pauses"));
+        assert!(WINDOW_FALLBACK_HELP.contains("KDE screen stream"));
+        assert!(WINDOW_FALLBACK_HELP.contains("GNOME Automatic"));
+        assert!(WINDOW_FALLBACK_HELP.contains("does not recognise"));
+        assert!(WINDOW_FALLBACK_HELP.contains("wayshot"));
+        assert!(WINDOW_FALLBACK_HELP.contains("tried again"));
+        assert!(WINDOW_FALLBACK_HELP.contains("does not switch to the full screen"));
     }
 
     #[test]

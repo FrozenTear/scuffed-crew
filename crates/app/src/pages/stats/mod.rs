@@ -438,11 +438,20 @@ fn summary_tiles(season: Tally, kd: KdTile) -> Element {
     }
 }
 
-/// Fetch-failed state with a retry button (bumps the resource's refresh counter).
-pub(crate) fn load_error_state(what: &'static str, mut refresh: Signal<u64>) -> Element {
+/// Fetch-failed state with a retry button (bumps the resource's refresh
+/// counter). `reason` is the resource's mapped error (`ApiResource::error`),
+/// so the line says why (QA on 748); none leaves the lead alone.
+pub(crate) fn load_error_state(
+    what: &'static str,
+    reason: Option<String>,
+    mut refresh: Signal<u64>,
+) -> Element {
     rsx! {
         LoadError {
-            message: format!("Couldn't load {what}."),
+            message: crate::client_error::join_lead(
+                &format!("Couldn't load {what}."),
+                reason.as_deref().unwrap_or_default(),
+            ),
             on_retry: move |_| refresh += 1,
         }
     }
@@ -1088,6 +1097,26 @@ const STATS_CSS: &str = r#"
         .role-row .role-name { grid-column: 1 / -1; }
         .form-row { grid-template-columns: minmax(0, 1fr); }
         .overview-grid { grid-template-columns: minmax(0, 1fr); }
+        /* Issue 725 (WCAG 2.4.11): the tabpanel is a Tab stop, and a panel
+           taller than the band between the top bar and the phone tab bar
+           cannot be scrolled clear of them (focus_reveal.rs leaves a box
+           that can never fit where it is), so it sat partly under the tab
+           bar. Capped at that band (the viewport less the shell chrome and
+           the page's two scroll-padding gaps, on the small viewport so it
+           fits with the browser toolbar shown), it always fits and scrolls
+           inside itself, which its tabindex already lets keyboard users do.
+           The padding keeps the focus rings of the controls at its edges
+           inside the scroller; the negative inline margin keeps the content
+           on the page's left edge. */
+        .my-stats .stats-panel {
+            box-sizing: border-box;
+            --stats-panel-ring-room: calc(var(--focus-ring-width) + var(--focus-ring-offset));
+            max-height: calc(100vh - var(--shell-chrome-height) - 2 * var(--space-2));
+            max-height: calc(100svh - var(--shell-chrome-height) - 2 * var(--space-2));
+            overflow-y: auto;
+            padding: var(--stats-panel-ring-room);
+            margin-inline: calc(var(--stats-panel-ring-room) * -1);
+        }
     }
 
     /* Stat tracker block, under the stats. Members with matches get one slim
@@ -1419,7 +1448,7 @@ pub fn Stats() -> Element {
                 .await
             {
                 Ok(_) => toast.show(Toast::success("Settings saved.")),
-                Err(e) => toast.show(Toast::error(format!("Save failed: {e}"))),
+                Err(e) => toast.show(Toast::error_from("Save failed", &e)),
             }
             settings_saving.set(false);
         });
@@ -1732,7 +1761,7 @@ pub fn Stats() -> Element {
                                 }
                                 p { "On other distros, or without an AUR helper, use the install script:" }
                                 code { class: "tracker-install",
-                                    "curl -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/main/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_CHANNEL=prerelease bash"
+                                    "curl -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/main/crates/stat-tracker/dist/bootstrap.sh | bash"
                                 }
                                 p {
                                     "After installing, start the GUI, then paste this server's URL and a "
@@ -2432,16 +2461,20 @@ mod tracker_platform_copy_tests {
     }
 
     #[test]
-    fn install_script_command_installs_the_prerelease_the_note_names() {
+    fn install_script_command_installs_the_stable_release_the_note_names() {
         let src = include_str!("mod.rs");
         let prod = src.split("mod tracker_platform_copy_tests").next().unwrap();
         let script = "crates/stat-tracker/dist/bootstrap.sh";
         let at = prod.find(script).expect("install script command");
         let line = prod[at..].lines().next().unwrap();
-        // The channel is assigned on bash, not curl, so bootstrap.sh sees it.
+        // No channel means stable, so 0.6 test builds are not offered here.
         assert!(
-            line.contains("| STAT_TRACKER_CHANNEL=prerelease bash"),
-            "the install script must take the prerelease channel the note names: {line}"
+            line.ends_with("bootstrap.sh | bash\""),
+            "the install script must install the stable release the note names: {line}"
+        );
+        assert!(
+            !prod.contains("STAT_TRACKER_CHANNEL=prerelease"),
+            "the /stats install command must not opt members into prereleases"
         );
     }
 
@@ -3096,6 +3129,69 @@ mod shell_tests {
         }
     }
 
+    /// Issue 725 (WCAG 2.4.11): at 390 the tabpanel, a Tab stop taller than
+    /// the band between the top bar and the phone tab bar, sat partly under
+    /// the tab bar when focused. On phone it is capped at that band, from
+    /// the shell's own chrome height and the page's scroll-padding gaps on
+    /// the small viewport, and scrolls inside itself, so the focused panel
+    /// always fits clear of both bars. Its padding is the focus ring's room,
+    /// so the scroller does not clip the rings of the controls at its edges.
+    #[test]
+    fn the_tabpanel_fits_between_the_phone_bars() {
+        let phone = &STATS_CSS[STATS_CSS
+            .find("@media (max-width: 820px)")
+            .expect("phone block")..];
+        let phone = &phone[..phone.find("\n    }\n").expect("phone block ends")];
+        let panel = css_rule(phone, ".my-stats .stats-panel {");
+        assert!(
+            has_decl(
+                &panel,
+                "max-height: calc(100svh - var(--shell-chrome-height) - 2 * var(--space-2))"
+            ),
+            "{panel}"
+        );
+        // The vh line is the fallback, so it comes first.
+        assert!(
+            panel.find("max-height: calc(100vh -").expect("vh fallback")
+                < panel.find("max-height: calc(100svh -").unwrap(),
+            "{panel}"
+        );
+        assert!(has_decl(&panel, "overflow-y: auto"), "{panel}");
+        assert!(has_decl(&panel, "box-sizing: border-box"), "{panel}");
+        assert!(
+            has_decl(
+                &panel,
+                "--stats-panel-ring-room: calc(var(--focus-ring-width) + var(--focus-ring-offset))"
+            ),
+            "{panel}"
+        );
+        assert!(
+            has_decl(&panel, "padding: var(--stats-panel-ring-room)"),
+            "{panel}"
+        );
+        assert!(
+            has_decl(
+                &panel,
+                "margin-inline: calc(var(--stats-panel-ring-room) * -1)"
+            ),
+            "{panel}"
+        );
+        // The cap is the band the shell keeps focus in: the same gap the
+        // page's scroll-padding leaves at each bar.
+        let shell = include_str!("../../layouts/shell.rs");
+        assert!(
+            shell.contains("scroll-padding-top: calc(var(--nav-height-used) + var(--space-2))")
+        );
+        assert!(
+            shell.contains("scroll-padding-bottom: calc(var(--tab-bar-height) + var(--space-2))")
+        );
+        assert!(shell.contains(
+            "--shell-chrome-height: calc(var(--nav-height-used) + var(--tab-bar-height))"
+        ));
+        // It is still a Tab stop, so keyboard users can scroll it (the
+        // markup is pinned in `member_gets_your_stats_with_one_h1_tabs_and_one_panel`).
+    }
+
     #[test]
     fn tiles_stay_three_up_on_phone_and_badges_hug_their_word() {
         let tiles = css_rule(STATS_CSS, ".my-stats .stats-tiles {");
@@ -3147,6 +3243,7 @@ mod shell_tests {
             ".stats-header {",
             ".stats-header-actions {",
             ".stats-panel {",
+            ".my-stats .stats-panel {",
             ".stats-card {",
             ".stats-state {",
             ".my-stats .stats-visibility-note {",
@@ -3281,7 +3378,7 @@ mod shell_tests {
     fn load_error_is_the_shared_card_with_retry() {
         fn view() -> Element {
             let refresh = use_signal(|| 0u64);
-            load_error_state("role breakdown", refresh)
+            load_error_state("role breakdown", None, refresh)
         }
         let html = render(view);
         assert!(
@@ -3291,6 +3388,23 @@ mod shell_tests {
         assert!(html.contains("load role breakdown.</p>"), "{html}");
         assert!(html.contains("class=\"fetch-error__retry\""), "{html}");
         assert!(html.contains(">Retry</button>"), "{html}");
+
+        // QA on 748: with the resource's reason, the line says why.
+        fn offline() -> Element {
+            let refresh = use_signal(|| 0u64);
+            load_error_state(
+                "recent matches",
+                Some(crate::client_error::NETWORK_ERROR_MESSAGE.to_string()),
+                refresh,
+            )
+        }
+        let html = render(offline);
+        assert!(
+            html.contains(
+                "Couldn&#39;t load recent matches. Could not reach the server. Check your connection and try again.</p>"
+            ),
+            "{html}"
+        );
     }
 
     #[test]

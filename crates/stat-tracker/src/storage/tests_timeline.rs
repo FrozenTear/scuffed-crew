@@ -32,6 +32,7 @@ fn session(session_id: &str) -> MatchSession {
         last_capture_at: at(0),
         capture_count: 1,
         final_outcome: "victory".into(),
+        outcome_source: None,
     }
 }
 

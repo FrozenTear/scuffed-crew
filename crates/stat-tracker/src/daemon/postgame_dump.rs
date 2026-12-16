@@ -592,7 +592,8 @@ impl PostgameTracker {
     /// Save `frame` unless it is the last saved picture again: a near
     /// duplicate (mean grey change at most [`THUMB_SAME`]) is skipped,
     /// except once the last saved frame is [`POSTGAME_STILL_KEEP`] old and
-    /// from [`POSTGAME_KEEP_ALL_FROM`] on. True when it was saved.
+    /// from [`POSTGAME_KEEP_ALL_FROM`] on. A skipped near duplicate is
+    /// logged at debug with its change. True when it was saved.
     fn save_if_new(
         w: &mut Window,
         at: Instant,
@@ -602,12 +603,25 @@ impl PostgameTracker {
     ) -> bool {
         let thumb = Thumb::of(&frame);
         let keep_all = at.saturating_duration_since(w.zero) >= POSTGAME_KEEP_ALL_FROM;
-        if !keep_all
-            && w.thumb.as_ref().is_some_and(|(t, saved_at)| {
-                t.diff(&thumb) <= THUMB_SAME
-                    && at.saturating_duration_since(*saved_at) < POSTGAME_STILL_KEEP
-            })
+        // The change from the last saved picture, compared once and logged.
+        let last = w
+            .thumb
+            .as_ref()
+            .filter(|_| !keep_all)
+            .map(|(t, saved_at)| (t.diff(&thumb), *saved_at));
+        if let Some((diff, saved_at)) = last
+            && diff <= THUMB_SAME
+            && at.saturating_duration_since(saved_at) < POSTGAME_STILL_KEEP
         {
+            tracing::debug!(
+                target: "scuffed_stat_tracker",
+                at_s = secs_from(w.zero, at),
+                label,
+                diff,
+                same_max = THUMB_SAME,
+                saved_s_ago = at.saturating_duration_since(saved_at).as_secs_f32(),
+                "post-game frame skipped: the same picture as the last saved"
+            );
             return false;
         }
         let shot = PostShot {

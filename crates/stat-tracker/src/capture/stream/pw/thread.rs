@@ -222,14 +222,19 @@ pub(super) fn run_loop(symbols: Symbols, state: Arc<State>, fd: i32, node_id: u3
             let mut hook = [0u64; 8];
             (symbols.add_listener)(stream, hook.as_mut_ptr() as *mut c_void, &events, data);
             let pod_ptr = format.as_ptr() as *const SpaPod;
-            let params = [pod_ptr];
+            let meta_ptr = state.meta_pod.as_ptr() as *const SpaPod;
+            let params = if state.meta_pod.is_empty() {
+                vec![pod_ptr]
+            } else {
+                vec![pod_ptr, meta_ptr]
+            };
             let rc = (symbols.stream_connect)(
                 stream,
                 PW_DIRECTION_INPUT,
                 link.target_id,
                 PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS,
                 params.as_ptr(),
-                1,
+                params.len() as u32,
             );
             if rc < 0 {
                 state.alive.store(false, Ordering::Release);
@@ -391,8 +396,13 @@ extern "C" fn on_param(data: *mut c_void, id: u32, param: *const SpaPod) {
         return;
     }
     let pod_ptr = state.buffers_pod.as_ptr() as *const SpaPod;
-    let params = [pod_ptr];
-    let rc = unsafe { (state.update_params)(stream, params.as_ptr(), 1) };
+    let meta_ptr = state.meta_pod.as_ptr() as *const SpaPod;
+    let params = if state.meta_pod.is_empty() {
+        vec![pod_ptr]
+    } else {
+        vec![pod_ptr, meta_ptr]
+    };
+    let rc = unsafe { (state.update_params)(stream, params.as_ptr(), params.len() as u32) };
     if rc < 0 {
         tracing::debug!("pipewire rejected the shared-memory buffer param");
     }

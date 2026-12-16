@@ -89,6 +89,119 @@ pub struct SystemInfo {
     pub host: Option<String>,
 }
 
+/// A damaged game list is not in `daemon.log`. The report says so in
+/// `log.txt` so "Report a problem" carries the parse error. The note is
+/// scrubbed, and it follows the host line when that line is already first
+/// (`SystemInfo.host` stays line 1). `log_dir` finds `live_snapshot.json`
+/// because both `from_config` inputs set it to `config.data_dir`.
+fn with_snapshot_note(ctx: &ScrubContext, log_dir: &std::path::Path, log_text: String) -> String {
+    let Err(crate::storage::SnapshotReadError::Unreadable(message)) =
+        crate::storage::read_snapshot(log_dir)
+    else {
+        return log_text;
+    };
+    let note = scrub::scrub_text(ctx, &message.replace(['\n', '\r', '\0'], " "));
+    if let Some((first, tail)) = log_text.split_once('\n')
+        && first.starts_with("host ")
+    {
+        format!("{first}\n{note}\n{tail}")
+    } else {
+        format!("{note}\n{log_text}")
+    }
+}
+
+#[cfg(test)]
+mod snapshot_note_tests {
+    use super::{
+        LogOnlyCategory, LogReportInput, Resolution, SessionType, SystemInfo, build_log_report,
+        with_snapshot_note,
+    };
+    use crate::report::scrub::ScrubContext;
+
+    fn scrub() -> ScrubContext {
+        ScrubContext {
+            sync_token: None,
+            server_url: None,
+            home_dir: None,
+            account_name: None,
+            hostname: None,
+            player_name: None,
+            names: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_game_list_is_named_in_the_report_log() {
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let text = with_snapshot_note(&scrub(), broken.path(), "log\n".into());
+        assert!(
+            text.starts_with("could not parse live_snapshot.json"),
+            "{text}"
+        );
+        assert!(text.ends_with("log\n"), "{text}");
+
+        let named = tempfile::tempdir().unwrap();
+        std::fs::write(
+            named.path().join("live_snapshot.json"),
+            br#"{"matches":"Player#1234"}"#,
+        )
+        .unwrap();
+        let text = with_snapshot_note(&scrub(), named.path(), "host desktop=KDE\nlog\n".into());
+        assert!(text.starts_with("host desktop=KDE\n"), "{text}");
+        assert!(text.contains("[battletag]"), "{text}");
+        assert!(!text.contains("Player#1234"), "{text}");
+        assert!(text.ends_with("log\n"), "{text}");
+
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(
+            with_snapshot_note(&scrub(), missing.path(), "log\n".into()),
+            "log\n"
+        );
+    }
+
+    /// A Performance report carries the performance log and nothing else,
+    /// so a damaged game list adds no note to its `log.txt`. A crash report
+    /// from the same folder does carry it (#1080 nit 1, #1145 nit 9).
+    #[test]
+    fn a_performance_report_leaves_the_game_list_note_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let mut input = LogReportInput {
+            category: LogOnlyCategory::Crash,
+            text: String::new(),
+            resolution: Resolution {
+                width: 2560,
+                height: 1440,
+            },
+            ui_scale: None,
+            system: SystemInfo {
+                session_type: SessionType::X11,
+                capture_backend: crate::capture::CaptureBackend::X11,
+                cpu_threads: 16,
+                ocr_threads: 4,
+                reader: crate::config::ReaderSetting::New,
+                ocr: crate::config::OcrSetting::On,
+                ocr_blocked_calls: Vec::new(),
+                shadow_recognizer: false,
+                prerelease: true,
+                daemon_running: true,
+                last_exit: crate::report::marker::LastExit::Crashed,
+                host: None,
+            },
+            training: false,
+            scrub: scrub(),
+            window: crate::report::scrub::LogWindow::log_only(chrono::Utc::now()),
+            log_dir: dir.path().to_path_buf(),
+        };
+        let crash = build_log_report(&input).unwrap().log_text;
+        assert!(crash.contains("live_snapshot.json"), "{crash}");
+        input.category = LogOnlyCategory::Performance;
+        let performance = build_log_report(&input).unwrap().log_text;
+        assert!(!performance.contains("live_snapshot.json"), "{performance}");
+    }
+}
+
 /// `log.txt` with the scrubbed `host` line first, when there is one.
 fn with_host_line(ctx: &ScrubContext, host: Option<&str>, log_text: String) -> String {
     match host.map(str::trim).filter(|h| !h.is_empty()) {
@@ -350,6 +463,12 @@ pub fn build_log_report(input: &LogReportInput) -> Result<ReportZip, ReportError
         scrub::scrub_log(&input.scrub, &input.window, &raw_log)
     };
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
+    // A Performance report carries the performance log and nothing else.
+    let log_text = if input.category == LogOnlyCategory::Performance {
+        log_text
+    } else {
+        with_snapshot_note(&input.scrub, &input.log_dir, log_text)
+    };
     let reason_text = scrub_reason_text(&input.scrub, &input.text);
 
     let files = vec![ReportFile {
@@ -618,6 +737,7 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
         scrub::read_daemon_logs_since(&input.log_dir, input.window.start(), input.window.end());
     let log_text = scrub::scrub_log(&input.scrub, &input.window, &raw_log);
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
+    let log_text = with_snapshot_note(&input.scrub, &input.log_dir, log_text);
     let reason_text = scrub_reason_text(&input.scrub, &input.text);
 
     let mut images = Vec::new();

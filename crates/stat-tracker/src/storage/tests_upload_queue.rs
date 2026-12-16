@@ -17,7 +17,10 @@ async fn mark_synced_skips_row_revised_during_upload() {
     let claims = SyncClaim::capture(&before);
 
     // Outcome back-fill while the HTTP upload of `claims` is in flight.
-    store.set_session_outcome("s1", "defeat").await.unwrap();
+    store
+        .set_session_outcome("s1", "defeat", Some(crate::model::OUTCOME_SOURCE_END_TITLE))
+        .await
+        .unwrap();
 
     store.mark_synced(&claims).await.unwrap();
 

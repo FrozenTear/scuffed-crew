@@ -28,6 +28,7 @@ const SPA_CHOICE_FLAGS: u32 = 4;
 const SPA_PARAM_ENUM_FORMAT: u32 = 3;
 const SPA_PARAM_FORMAT: u32 = 4;
 const SPA_PARAM_BUFFERS: u32 = 5;
+const SPA_PARAM_META: u32 = 6;
 
 const SPA_MEDIA_TYPE_VIDEO: u32 = 2;
 const SPA_MEDIA_SUBTYPE_RAW: u32 = 1;
@@ -40,10 +41,19 @@ const SPA_FORMAT_VIDEO_MAX_FRAMERATE: u32 = 0x20005;
 
 const SPA_TYPE_OBJECT_FORMAT: u32 = 0x40003;
 const SPA_TYPE_OBJECT_PARAM_BUFFERS: u32 = 0x40004;
+const SPA_TYPE_OBJECT_PARAM_META: u32 = 0x40005;
 
 const SPA_PARAM_BUFFERS_BUFFERS: u32 = 1;
 const SPA_PARAM_BUFFERS_BLOCKS: u32 = 2;
 const SPA_PARAM_BUFFERS_DATA_TYPE: u32 = 6;
+
+/// `spa_param_meta`: type is 1, size is 2.
+const SPA_PARAM_META_TYPE: u32 = 1;
+const SPA_PARAM_META_SIZE: u32 = 2;
+/// `SPA_META_VideoCrop`.
+const SPA_META_VIDEO_CROP: u32 = 2;
+/// `sizeof(struct spa_meta_region)`.
+const VIDEO_CROP_META_SIZE: i32 = 16;
 
 /// `(1 << MemPtr) | (1 << MemFd)`. DMA-BUF is left out on purpose.
 const MEM_PTR_OR_FD: i32 = (1 << 1) | (1 << 2);
@@ -175,6 +185,19 @@ pub fn buffers_pod() -> Vec<u8> {
     pod.prop_pod(SPA_PARAM_BUFFERS_DATA_TYPE, |p| {
         p.choice(SPA_CHOICE_FLAGS, SPA_TYPE_INT, 4, &[MEM_PTR_OR_FD as u32]);
     });
+    pod.end(at);
+    pod.bytes
+}
+
+/// ParamMeta asking the producer for `SPA_META_VideoCrop`. Sent only for a
+/// window stream. Cursor metadata is still not requested.
+pub fn video_crop_meta_pod() -> Vec<u8> {
+    let mut pod = PodBuf::new();
+    let at = pod.begin(SPA_TYPE_OBJECT);
+    pod.u32(SPA_TYPE_OBJECT_PARAM_META);
+    pod.u32(SPA_PARAM_META);
+    pod.prop_pod(SPA_PARAM_META_TYPE, |p| p.id(SPA_META_VIDEO_CROP));
+    pod.prop_pod(SPA_PARAM_META_SIZE, |p| p.int(VIDEO_CROP_META_SIZE));
     pod.end(at);
     pod.bytes
 }
@@ -514,6 +537,40 @@ mod tests {
         }
         assert!(found, "shared-memory mask missing");
         assert_ne!(mask & (1 << 3), mask);
+    }
+
+    /// Id values inside SPA_TYPE_ID pods. A bare `2` also appears as
+    /// `SPA_PARAM_META_size`, so the crop type has to be the Id, not that key.
+    fn spa_id_values(bytes: &[u8]) -> Vec<u32> {
+        let mut values = Vec::new();
+        let mut at = 0;
+        while at + 12 <= bytes.len() {
+            let ty = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+            if ty == SPA_TYPE_ID {
+                let value = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap());
+                values.push(value);
+            }
+            at += 4;
+        }
+        values
+    }
+
+    #[test]
+    fn video_crop_meta_pod_asks_for_video_crop_and_not_cursor() {
+        let pod = video_crop_meta_pod();
+        assert_eq!(read_u32(&pod, 4), Some(SPA_TYPE_OBJECT));
+        assert_eq!(read_u32(&pod, 8), Some(SPA_TYPE_OBJECT_PARAM_META));
+        assert_eq!(read_u32(&pod, 12), Some(SPA_PARAM_META));
+        let ids = spa_id_values(&pod);
+        // SPA_META_Cursor is 5. The size property key is 2, the same number
+        // as SPA_META_VideoCrop, and must not count as the crop type.
+        assert_eq!(ids, vec![SPA_META_VIDEO_CROP], "{ids:?}");
+        assert!(!ids.contains(&5), "cursor meta must not be requested");
+        assert!(
+            pod.windows(4)
+                .any(|w| w == (VIDEO_CROP_META_SIZE as u32).to_le_bytes()),
+            "crop meta size"
+        );
     }
 
     #[test]

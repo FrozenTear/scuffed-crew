@@ -589,10 +589,11 @@ pub struct Status {
     /// under the capture method in Settings.
     pub capture_notice: String,
     /// Why the bans and picks reader (`cv-v1`) read nothing for the last game:
-    /// no pack, a pack that did not load, a read that failed, or a frame that
-    /// was not 2560x1440. The game is recorded all the same. Empty when the
-    /// last read worked or the reader is off. The app shows it in Tracker
-    /// health, next to the OCR line, whatever OCR is set to.
+    /// no pack, a pack that did not load, a read that failed, or a frame of
+    /// a size it does not take (and the picks left out of a 1920x1080
+    /// game). The game is recorded all the same. Empty when the last read
+    /// worked or the reader is off. The app shows it in Tracker health,
+    /// next to the OCR line, whatever OCR is set to.
     pub bans_picks_notice: String,
     /// What the focus gate (`capture_only_on_screen`) last saw. The app
     /// shows it in its top bar while a game runs.
@@ -607,6 +608,15 @@ pub struct Status {
     /// this run with no no on file. The app shows an ask on Overview, or a
     /// warning when `unreadable`. Games record all the same. `None` otherwise.
     pub vision_size: Option<VisionSizeStatus>,
+    /// The pre-game stage the daemon last saw, for the companion's pages
+    /// (`companion_stage`). `None` in a file from an older build, or when
+    /// the value is a shape this build cannot parse (the rest of the file
+    /// still loads).
+    #[serde(
+        default,
+        deserialize_with = "crate::companion_stage::deserialize_lenient"
+    )]
+    pub companion_stage: Option<crate::companion_stage::CompanionStage>,
 }
 
 /// The capture size in [`Status::vision_size`].
@@ -1251,6 +1261,7 @@ mod tests {
             focus_gate: FocusGateStatus::Unknown,
             input_notice: String::new(),
             vision_size: None,
+            companion_stage: None,
         }
     }
 
