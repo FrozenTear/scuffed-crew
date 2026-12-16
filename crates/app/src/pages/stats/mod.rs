@@ -1,4 +1,5 @@
 mod bans_picks;
+mod breakdown;
 mod game;
 mod heroes;
 mod history;
@@ -897,7 +898,8 @@ const STATS_CSS: &str = r#"
     }
 
     /* Overview: the frame blocks first (rank progress, time on role, recent
-       form), then role results, top heroes and mode win rates. */
+       form), then role results, top heroes and mode win rates, then the
+       full-width queue and role breakdown. */
     .stats-overview {
         display: flex;
         flex-direction: column;
@@ -1466,12 +1468,13 @@ pub fn Stats() -> Element {
         }
     });
 
+    let hist_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
     let matches = use_api_with::<MatchPage>(move || {
-        let base = match page_cursor() {
-            Some(c) => format!("/api/stats/me/matches?limit=25&cursor={c}"),
-            None => "/api/stats/me/matches?limit=25".to_string(),
-        };
+        let base = breakdown::my_matches_path(page_cursor().as_deref(), hist_queue());
         member_stats_url(&auth(), season.fetch_path(&base))
+    });
+    let breakdown_rows = use_api_with::<Vec<scuffed_types::BreakdownStats>>(move || {
+        member_stats_url(&auth(), season.fetch_path(breakdown::my_breakdown_path()))
     });
     // Overview form strip: same endpoint, limit=10, no new backend (Q3).
     let form_matches = use_api_with::<MatchPage>(move || {
@@ -1483,6 +1486,9 @@ pub fn Stats() -> Element {
     let hist_outcome = use_signal(|| "all");
     let hist_role = use_signal(|| "all");
     let hist_mode = use_signal(|| history_filter::ALL.to_string());
+    // Overview breakdown filters. Separate from History, including hist_role.
+    let breakdown_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
+    let breakdown_role = use_signal(|| history_filter::ALL.to_string());
 
     // Progressive disclosure: once the member has tracked matches, the setup
     // chrome collapses to one slim row. Zero-match members keep the full
@@ -1542,6 +1548,11 @@ pub fn Stats() -> Element {
             form_matches,
             open_history,
             chart_for.clone(),
+            breakdown::BreakdownControls {
+                rows: breakdown_rows,
+                queue: breakdown_queue,
+                role: breakdown_role,
+            },
         ),
         StatsTab::Heroes => heroes::heroes_tab(heroes, hero_role, hero_sort),
         StatsTab::Maps => maps::maps_tab(maps),
@@ -1549,9 +1560,13 @@ pub fn Stats() -> Element {
             matches,
             page_cursor,
             cursor_history,
-            hist_outcome,
-            hist_role,
-            hist_mode,
+            history::HistoryFilters {
+                outcome: hist_outcome,
+                role: hist_role,
+                mode: hist_mode,
+                queue: hist_queue,
+                breakdown: breakdown_rows,
+            },
             chart_for.clone(),
         ),
     };
@@ -2586,8 +2601,8 @@ mod signed_out_tests {
         );
         assert_eq!(
             prod.matches("member_stats_url(&auth()").count(),
-            7,
-            "summary, heroes, roles, maps, settings, history, and form"
+            8,
+            "summary, heroes, roles, maps, settings, history, form, and breakdown"
         );
         for path in [
             "\"/api/stats/me\"",
@@ -2595,7 +2610,8 @@ mod signed_out_tests {
             "role::my_roles_path()",
             "\"/api/stats/me/maps\"",
             "\"/api/stats/settings\"",
-            "\"/api/stats/me/matches?limit=25\"",
+            "breakdown::my_matches_path",
+            "breakdown::my_breakdown_path()",
             "\"/api/stats/me/matches?limit=10\"",
         ] {
             assert!(prod.contains(path), "missing member stats path {path}");
@@ -2612,6 +2628,7 @@ mod keyed_loop_tests {
     fn list_loops_key_their_items() {
         for (name, src) in [
             ("stats/mod.rs", include_str!("mod.rs")),
+            ("stats/breakdown.rs", include_str!("breakdown.rs")),
             ("stats/overview.rs", include_str!("overview.rs")),
             ("stats/rank.rs", include_str!("rank.rs")),
             ("stats/heroes.rs", include_str!("heroes.rs")),

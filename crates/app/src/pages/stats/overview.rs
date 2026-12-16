@@ -6,6 +6,7 @@ use scuffed_types::RoleStats;
 use crate::components::ui::{Pill, PillTone, SkeletonBars, btn_class};
 use crate::hooks::ApiResource;
 
+use super::breakdown::{BreakdownControls, queue_role_section};
 use super::game::{match_path, open_match};
 use super::history::outcome_word;
 use super::history_filter::{Outcome, outcome_kind};
@@ -121,9 +122,10 @@ fn games_text(n: u32) -> String {
 
 /// The Overview tab: rank progress, time on role and recent form first (the
 /// `d1-stats-signed` frame, under the three summary tiles the page renders),
-/// then role results, top heroes and mode results. `on_history` opens the
-/// History tab. `player` is the signed-in name the rank section's hidden
-/// summary and table caption use.
+/// then role results, top heroes and mode results, then the full-width queue
+/// and role breakdown. `on_history` opens the History tab. `player` is the
+/// signed-in name the rank section's hidden summary and table caption use.
+/// The breakdown's queue and role signals are not the History filters.
 pub(super) fn overview_tab(
     heroes: ApiResource<Vec<HeroStats>>,
     roles: ApiResource<Vec<RoleStats>>,
@@ -131,7 +133,13 @@ pub(super) fn overview_tab(
     form: ApiResource<MatchPage>,
     on_history: EventHandler<()>,
     chart_for: ChartFor,
+    breakdown: BreakdownControls,
 ) -> Element {
+    let BreakdownControls {
+        rows: breakdown_rows,
+        queue: queue_filter,
+        role: role_filter,
+    } = breakdown;
     let role_err = roles.error.read().clone();
     let role_data = roles.data.read();
     let rows = role_data.as_ref().and_then(|d| d.as_ref());
@@ -352,6 +360,7 @@ pub(super) fn overview_tab(
                     }
                 }
             }
+            {queue_role_section(breakdown_rows, queue_filter, role_filter)}
         }
     }
 }
@@ -403,6 +412,7 @@ fn form_row(m: &PersonalMatch, now: &DateTime<Utc>) -> Element {
 mod tests {
     use super::*;
     use crate::hooks::ApiResource;
+    use scuffed_types::BreakdownStats;
 
     fn resource_of<T: Clone + 'static>(value: Option<T>) -> ApiResource<T> {
         let refresh = use_signal(|| 0u64);
@@ -483,6 +493,14 @@ mod tests {
         format!("{}{}", &html[..head_end], &html[roles..])
     }
 
+    fn breakdown_args(rows: Option<Vec<BreakdownStats>>) -> BreakdownControls {
+        BreakdownControls {
+            rows: resource_of(rows),
+            queue: use_signal(|| None),
+            role: use_signal(|| "all".to_string()),
+        }
+    }
+
     fn populated() -> Element {
         let heroes = resource_of(Some(Vec::<HeroStats>::new()));
         let roles = resource_of(Some(vec![
@@ -515,6 +533,7 @@ mod tests {
                 player: Some("Player01".to_string()),
                 past_season: false,
             },
+            breakdown_args(Some(Vec::new())),
         )
     }
 
@@ -532,6 +551,7 @@ mod tests {
                 form,
                 EventHandler::new(|_| {}),
                 ChartFor::default(),
+                breakdown_args(None),
             )
         }
 
@@ -604,6 +624,7 @@ mod tests {
                 form,
                 EventHandler::new(|_| {}),
                 ChartFor::default(),
+                breakdown_args(Some(Vec::new())),
             )
         }
         let html = render(failed);
@@ -629,6 +650,7 @@ mod tests {
                 form,
                 EventHandler::new(|_| {}),
                 ChartFor::default(),
+                breakdown_args(Some(Vec::new())),
             )
         }
 
@@ -647,7 +669,15 @@ mod tests {
             html.contains("<p class=\"visually-hidden\" role=\"status\"></p>"),
             "{html}"
         );
-        assert_eq!(html.matches("role=\"status\"").count(), 1, "{html}");
+        assert_eq!(
+            html.matches("role=\"status\"").count(),
+            2,
+            "overview and the queue breakdown each have one status line: {html}"
+        );
+        assert!(
+            html.contains("No games in this season."),
+            "an empty breakdown says the season has no games: {html}"
+        );
     }
 
     #[test]
@@ -666,6 +696,7 @@ mod tests {
             "Role results",
             "Top heroes",
             "Mode win rates",
+            "By queue and role",
         ] {
             assert!(
                 html.contains(&format!("\">{title}</h2>")),
@@ -674,8 +705,14 @@ mod tests {
         }
         assert_eq!(
             html.matches("<h2 class=\"ui-section-title\"").count(),
-            5,
+            6,
             "every overview block uses the shared section title: {html}"
+        );
+        let role_results = html.find("Role results").unwrap();
+        let by_queue = html.find("By queue and role").unwrap();
+        assert!(
+            role_results < by_queue,
+            "the breakdown sits after Role results: {html}"
         );
         // The frame order: time on role, then recent form, then the rest.
         let roles = html.find("Time on role").unwrap();

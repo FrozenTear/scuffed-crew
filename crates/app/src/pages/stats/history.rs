@@ -9,8 +9,14 @@ use crate::pages::stats_member::{
     STATS_VIEWS_CSS, STATS_VIEWS_CSS_ID, stats_load_error, status_or_refusal,
 };
 
+use scuffed_types::{BreakdownQueue, BreakdownStats};
+
 use super::MatchPage;
 use super::bans_picks::{BANS_PICKS_CARD_CSS, bans_picks_line};
+use super::breakdown::{
+    HISTORY_FILTER_NOTE, history_empty_line, history_queue_chip_id, page_local_filter_active,
+    queue_chips, queue_label, select_history_queue,
+};
 use super::game::{match_path, open_match};
 use super::history_filter::{
     ALL, HISTORY_CSS, Outcome, UNKNOWN_MAP, filter_rows, map_rows, map_table, mode_label,
@@ -328,14 +334,54 @@ fn marked_text(
     }
 }
 
+/// What the History list should draw. A pending request is always
+/// [`HistoryFrame::Loading`], even when the resource still holds the
+/// previous page. The chips, chart, filters and pager stay mounted.
+/// Only the match list is a skeleton, and the pager has no cursor to send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryFrame {
+    Loading,
+    Failed,
+    Empty,
+    Page,
+}
+
+pub(super) fn history_frame(
+    pending: bool,
+    has_page: bool,
+    page_empty: bool,
+    failed: bool,
+    queue_set: bool,
+) -> HistoryFrame {
+    if pending || (!has_page && !failed) {
+        return HistoryFrame::Loading;
+    }
+    if !has_page {
+        return HistoryFrame::Failed;
+    }
+    if page_empty && !queue_set {
+        HistoryFrame::Empty
+    } else {
+        HistoryFrame::Page
+    }
+}
+
 /// What screen readers hear for the tab. Always rendered, only the text
 /// changes.
-fn history_status(loaded: Option<usize>, failed: bool, shown: usize) -> String {
+fn history_status(
+    loaded: Option<usize>,
+    failed: bool,
+    shown: usize,
+    queue_set: bool,
+    page_local: bool,
+) -> String {
     match loaded {
         // The failure card is an alert that says it; the status line stays
         // quiet so it is not announced twice.
         None if failed => String::new(),
         None => "Loading match history.".to_string(),
+        Some(0) if queue_set && page_local => history_empty_line(true).to_string(),
+        Some(0) if queue_set => history_empty_line(false).to_string(),
         Some(0) => "No games recorded yet.".to_string(),
         Some(_) if shown == 0 => "No games match these filters on this page.".to_string(),
         Some(1) if shown == 1 => "Showing 1 game.".to_string(),
@@ -385,29 +431,160 @@ fn step_class(off: bool) -> &'static str {
     }
 }
 
+/// History's page filters plus the season queue. One value so the tab
+/// function stays within the clippy argument cap.
+pub(super) struct HistoryFilters {
+    pub outcome: Signal<&'static str>,
+    pub role: Signal<&'static str>,
+    pub mode: Signal<String>,
+    pub queue: Signal<Option<BreakdownQueue>>,
+    pub breakdown: ApiResource<Vec<BreakdownStats>>,
+}
+
+/// One empty card per held game. The count is the only input: the cards
+/// carry no map, hero, result, or stat from that page.
+fn history_list_skeleton(count: usize) -> Element {
+    rsx! {
+        div { class: "match-list", aria_hidden: "true",
+            {match_list_head()}
+            ul { class: "match-cards history-list-slot",
+                for i in 0..count {
+                    li { key: "{i}", class: "match-card match-row-compact history-skel-card" }
+                }
+            }
+        }
+    }
+}
+
+fn match_list_head() -> Element {
+    rsx! {
+        div { class: "match-list-head", aria_hidden: "true",
+            span { class: "match-h-outcome" }
+            span { class: "match-h-id" }
+            div { class: "match-stats",
+                span { class: "match-h-stat", "E" }
+                span { class: "match-h-stat", "D" }
+                span { class: "match-h-stat", "A" }
+                span { class: "match-h-stat match-h-wide", "DMG" }
+                span { class: "match-h-stat match-h-wide", "HEAL" }
+            }
+            span { class: "match-h-date" }
+        }
+    }
+}
+
+fn history_queue_row(
+    queues: Vec<BreakdownQueue>,
+    selected: Option<BreakdownQueue>,
+    queue_filter: Signal<Option<BreakdownQueue>>,
+    page_cursor: Signal<Option<String>>,
+    cursor_history: Signal<Vec<Option<String>>>,
+) -> Element {
+    rsx! {
+        div { class: "stats-view-filter",
+            span { class: "stats-view-filter-label", aria_hidden: "true", "Queue" }
+            ChipRow { label: "Queue".to_string(), scroll: true,
+                ChipButton {
+                    key: "{ALL}",
+                    id: history_queue_chip_id(None),
+                    class: "chip".to_string(),
+                    label: "All".to_string(),
+                    pressed: selected.is_none(),
+                    onclick: move |_| select_history_queue(
+                        queue_filter,
+                        page_cursor,
+                        cursor_history,
+                        None,
+                    ),
+                }
+                for queue in queues {
+                    Fragment { key: "{queue.as_str()}",
+                        {
+                            let label = queue_label(queue).to_string();
+                            rsx! {
+                                ChipButton {
+                                    key: "{queue.as_str()}",
+                                    id: history_queue_chip_id(Some(queue)),
+                                    class: "chip".to_string(),
+                                    label,
+                                    pressed: selected == Some(queue),
+                                    onclick: move |_| select_history_queue(
+                                        queue_filter,
+                                        page_cursor,
+                                        cursor_history,
+                                        Some(queue),
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn history_tab(
     matches: ApiResource<MatchPage>,
     mut page_cursor: Signal<Option<String>>,
     mut cursor_history: Signal<Vec<Option<String>>>,
-    mut outcome_filter: Signal<&'static str>,
-    mut role_filter: Signal<&'static str>,
-    mut mode_filter: Signal<String>,
+    filters: HistoryFilters,
     chart_for: ChartFor,
 ) -> Element {
+    let mut outcome_filter = filters.outcome;
+    let mut role_filter = filters.role;
+    let mut mode_filter = filters.mode;
+    let queue_filter = filters.queue;
+    let breakdown = filters.breakdown;
     let failed = matches.error.read().is_some();
+    // Pending stays true while the previous page is still in the slot, so
+    // the frame ignores that page until the new request finishes.
+    let pending = matches.data.state()() == UseResourceState::Pending;
     let data = matches.data.read();
-    let page = data.as_ref().and_then(|d| d.as_ref());
+    let held = data.as_ref().and_then(|d| d.as_ref());
     let of = outcome_filter();
     let rf = role_filter();
     let mf = mode_filter();
-    let rows = page
-        .map(|page| filter_rows(&page.data, of, rf, &mf))
+    let qf = queue_filter();
+    let page_local = page_local_filter_active(of, rf, &mf);
+    let frame = history_frame(
+        pending,
+        held.is_some(),
+        held.is_some_and(|page| page.data.is_empty()),
+        failed,
+        qf.is_some(),
+    );
+    let breakdown_guard = breakdown.data.read();
+    let breakdown_rows = breakdown_guard
+        .as_ref()
+        .and_then(|data| data.as_ref())
+        .cloned()
         .unwrap_or_default();
+    drop(breakdown_guard);
+    let queues = queue_chips(&breakdown_rows, qf);
+    let rows = match frame {
+        HistoryFrame::Page => held
+            .map(|page| filter_rows(&page.data, of, rf, &mf))
+            .unwrap_or_default(),
+        HistoryFrame::Loading | HistoryFrame::Failed | HistoryFrame::Empty => Vec::new(),
+    };
     let history_err = matches.error.read().clone();
+    let status_len = match frame {
+        HistoryFrame::Page | HistoryFrame::Empty => held.map(|page| page.data.len()),
+        HistoryFrame::Loading | HistoryFrame::Failed => None,
+    };
     let status = status_or_refusal(
-        history_status(page.map(|page| page.data.len()), failed, rows.len()),
+        history_status(
+            status_len,
+            matches!(frame, HistoryFrame::Failed),
+            rows.len(),
+            qf.is_some(),
+            page_local,
+        ),
         "match history",
-        history_err.as_deref().filter(|_| page.is_none()),
+        history_err
+            .as_deref()
+            .filter(|_| matches!(frame, HistoryFrame::Failed)),
     );
     // The cursor trail holds one entry per page opened, so its length is the
     // page number. The API returns no total, so there is no "of N".
@@ -415,314 +592,355 @@ pub(super) fn history_tab(
     let can_prev = page_no > 1;
     // An empty first page is "no games yet". An empty later page cannot
     // happen: a cursor is only returned when rows follow.
-    let no_games = page.is_some_and(|page| page.data.is_empty());
-
-    let body = match page {
-        None if failed => stats_load_error(
+    let body = match frame {
+        HistoryFrame::Failed => stats_load_error(
             "match history",
             matches.error.read().clone(),
             matches.refresh,
         ),
-        None => rsx! { SkeletonBars { rows: 5 } },
-        Some(_) if no_games => rsx! { HistoryEmpty {} },
-        Some(page) => {
-            let has_next = page.next_cursor.is_some();
-            let next_c = page.next_cursor.clone();
-            let modes = page_modes(&page.data, &mf);
-            // Map results ignore the outcome chip: filtering to wins would
-            // make every map read 100%.
-            let maps = map_rows(filter_rows(&page.data, ALL, rf, &mf));
-            // Opt in: empty unless some loaded game has rank progress. The
-            // outcome word lets the readout and table say Win or Loss.
-            let rank_chart = chart_series(rank_series_with_outcomes(page.data.iter().map(|m| {
-                (
-                    m.id.as_str(),
-                    m.played_at,
-                    m.rank.as_ref(),
-                    Some(m.outcome.as_str()),
-                )
-            })));
+        HistoryFrame::Loading if held.is_none() => rsx! { SkeletonBars { rows: 5 } },
+        // No queue filter and an empty page: the season has no games. A queue
+        // filter that matches nothing stays on this tab so the chips can change.
+        HistoryFrame::Empty => rsx! { HistoryEmpty {} },
+        // Settled page and a refetch of one share this template. A refetch
+        // keeps the chart, chips, filters and pager mounted and puts a
+        // skeleton in the list. The pager is disabled and has no cursor.
+        HistoryFrame::Page | HistoryFrame::Loading => match held {
+            None => rsx! { SkeletonBars { rows: 5 } },
+            Some(page) => {
+                let list_pending = matches!(frame, HistoryFrame::Loading);
+                let prev_off = list_pending || !can_prev;
+                let next_c = if list_pending {
+                    None
+                } else {
+                    page.next_cursor.clone()
+                };
+                let has_next = next_c.is_some();
+                let modes = page_modes(&page.data, &mf);
+                // Same filter as the settled list: Outcome, Role and Mode.
+                let visible = filter_rows(&page.data, of, rf, &mf);
+                // An empty held page uses the same five placeholders as a
+                // first load. Rows still on screen keep their own count.
+                let skeleton_count = if page.data.is_empty() {
+                    5
+                } else {
+                    visible.len()
+                };
+                // Map results ignore the outcome chip: filtering to wins would
+                // make every map read 100%.
+                let maps = map_rows(filter_rows(&page.data, ALL, rf, &mf));
+                // Opt in: empty unless some loaded game has rank progress. The
+                // outcome word lets the readout and table say Win or Loss.
+                let rank_chart =
+                    chart_series(rank_series_with_outcomes(page.data.iter().map(|m| {
+                        (
+                            m.id.as_str(),
+                            m.played_at,
+                            m.rank.as_ref(),
+                            Some(m.outcome.as_str()),
+                        )
+                    })));
 
-            rsx! {
-                if !rank_chart.is_empty() {
-                    RankChart {
-                        series: rank_chart,
-                        window: RankWindow::Page(page_no),
+                rsx! {
+                    if !rank_chart.is_empty() {
+                        RankChart {
+                            series: rank_chart,
+                            window: RankWindow::Page(page_no),
                         player: chart_for.player.clone(),
                         past_season: chart_for.past_season,
+                        queue_scope: qf.map(|queue| queue_label(queue).to_string()),
+                        pending: list_pending,
                     }
-                }
-                section { class: "ui-stack", aria_labelledby: "history-games-title",
-                    h2 { id: "history-games-title", class: "ui-section-title", "Games" }
-                    div { class: "stats-view-toolbar",
-                        div { class: "stats-view-filter",
-                            span { class: "stats-view-filter-label", aria_hidden: "true", "Outcome" }
-                            ChipRow { label: "Outcome", scroll: true,
-                                {[["all", "All"], ["win", "Win"], ["loss", "Loss"], ["draw", "Draw"]].iter().map(|&[k, label]| {
-                                    rsx! {
-                                        ChipButton {
-                                            key: "{k}",
-                                            id: outcome_chip_id(k),
-                                            class: "chip".to_string(),
-                                            label: label.to_string(),
-                                            pressed: of == k,
-                                            onclick: move |_| outcome_filter.set(k),
-                                        }
-                                    }
-                                })}
-                            }
-                        }
-                        div { class: "stats-view-filter",
-                            span { class: "stats-view-filter-label", aria_hidden: "true", "Role" }
-                            ChipRow { label: "Role", scroll: true,
-                                {[["all", "All"], ["Tank", "Tank"], ["Damage", "Damage"], ["Support", "Support"]].iter().map(|&[k, label]| {
-                                    rsx! {
-                                        ChipButton {
-                                            key: "{k}",
-                                            class: "chip".to_string(),
-                                            label: label.to_string(),
-                                            pressed: rf.eq_ignore_ascii_case(k),
-                                            onclick: move |_| role_filter.set(k),
-                                        }
-                                    }
-                                })}
-                            }
-                        }
-                        div { class: "stats-view-filter",
-                            span { class: "stats-view-filter-label", aria_hidden: "true", "Mode" }
-                            ChipRow { label: "Mode", scroll: true,
-                                ChipButton {
-                                    key: "{ALL}",
-                                    class: "chip".to_string(),
-                                    label: "All".to_string(),
-                                    pressed: mf == ALL,
-                                    onclick: move |_| mode_filter.set(ALL.to_string()),
-                                }
-                                for mode in modes {
-                                    Fragment { key: "{mode}", {
-                                        let active = mf.eq_ignore_ascii_case(&mode);
-                                        let pick = mode.clone();
+                    }
+                    section { class: "ui-stack", aria_labelledby: "history-games-title",
+                        h2 { id: "history-games-title", class: "ui-section-title", "Games" }
+                        div { class: "stats-view-toolbar",
+                            {history_queue_row(
+                                queues.clone(),
+                                qf,
+                                queue_filter,
+                                page_cursor,
+                                cursor_history,
+                            )}
+                            div { class: "stats-view-filter",
+                                span { class: "stats-view-filter-label", aria_hidden: "true", "Outcome" }
+                                ChipRow { label: "Outcome", scroll: true,
+                                    {[["all", "All"], ["win", "Win"], ["loss", "Loss"], ["draw", "Draw"]].iter().map(|&[k, label]| {
                                         rsx! {
                                             ChipButton {
-                                                key: "{mode}",
+                                                key: "{k}",
+                                                id: outcome_chip_id(k),
                                                 class: "chip".to_string(),
-                                                label: mode.clone(),
-                                                pressed: active,
-                                                onclick: move |_| mode_filter.set(pick.clone()),
+                                                label: label.to_string(),
+                                                pressed: of == k,
+                                                onclick: move |_| outcome_filter.set(k),
                                             }
                                         }
-                                    } }
+                                    })}
                                 }
                             }
-                        }
-                    }
-                    p { class: "stats-view-note", "Filters apply to the games loaded on this page." }
-
-                    if rows.is_empty() {
-                        div { class: "stats-view-card history-no-match",
-                            p { class: "stats-view-note",
-                                if has_next {
-                                    "No games on this page match these filters. Clear them, or open the next page."
-                                } else {
-                                    "No games on this page match these filters. Clear them to see every game."
-                                }
-                            }
-                            button {
-                                r#type: "button",
-                                id: "history-clear-filters",
-                                class: "btn is-ghost",
-                                onclick: move |_| {
-                                    outcome_filter.set(ALL);
-                                    role_filter.set(ALL);
-                                    mode_filter.set(ALL.to_string());
-                                    // This button leaves with the empty card:
-                                    // focus the first filter it reset.
-                                    focus_element_by_id_soon(outcome_chip_id(ALL));
-                                },
-                                "Clear filters"
-                            }
-                        }
-                    } else {
-                        // W5b: fixed columns for E/D/A | dmg | heal so values
-                        // align across rows (tabular-nums, right-aligned). Header
-                        // uses the same grid track template as each card.
-                        div { class: "match-list",
-                            div { class: "match-list-head", aria_hidden: "true",
-                                span { class: "match-h-outcome" }
-                                span { class: "match-h-id" }
-                                div { class: "match-stats",
-                                    span { class: "match-h-stat", "E" }
-                                    span { class: "match-h-stat", "D" }
-                                    span { class: "match-h-stat", "A" }
-                                    span { class: "match-h-stat match-h-wide", "DMG" }
-                                    span { class: "match-h-stat match-h-wide", "HEAL" }
-                                }
-                                span { class: "match-h-date" }
-                            }
-                            ul { class: "match-cards",
-                                for m in rows.iter() {
-                                    Fragment { key: "{m.id}", {
-                                        let date = game_date(&m.played_at);
-                                        let abs = m.played_at.format("%Y-%m-%d %H:%M UTC").to_string();
-                                        let machine_date = m.played_at.to_rfc3339();
-                                        let result = outcome_word(&m.outcome);
-                                        let map_label = if m.map_name.trim().is_empty() {
-                                            UNKNOWN_MAP.to_string()
-                                        } else {
-                                            m.map_name.clone()
-                                        };
-                                        let role_label = game_role_label(&m.role, &m.hero);
-                                        let fields = m.suspect_fields.as_deref().unwrap_or(&[]);
-                                        let map_unsure = cell_is_unsure(fields, "map");
-                                        let mode_unsure = cell_is_unsure(fields, "mode");
-                                        let result_unsure = cell_is_unsure(fields, "result");
-                                        let hero_unsure = cell_is_unsure(fields, "hero");
-                                        let mit_unsure = cell_is_unsure(fields, "mit");
-                                        let new_reader =
-                                            show_new_reader_badge(m.recognizer.as_deref().unwrap_or(""));
-                                        let mode_text = mode_label(&m.game_mode, &m.map_name);
-                                        let mit_text = format!("MIT {}", m.mitigation);
-                                        let href = match_path(&m.id);
-                                        let target_id = m.id.clone();
+                            div { class: "stats-view-filter",
+                                span { class: "stats-view-filter-label", aria_hidden: "true", "Role" }
+                                ChipRow { label: "Role", scroll: true,
+                                    {[["all", "All"], ["Tank", "Tank"], ["Damage", "Damage"], ["Support", "Support"]].iter().map(|&[k, label]| {
                                         rsx! {
-                                            // Stretched link: the anchor is an empty overlay that
-                                            // covers the whole row, and the marked values sit
-                                            // above it, so no button is ever inside the link.
-                                            RowNotesScope { key: "{m.id}",
-                                                li {
-                                                    class: "match-card match-card-link match-row-compact",
-                                                    a {
-                                                        class: "match-card-overlay",
-                                                        href: "{href}",
-                                                        title: "{abs}",
-                                                        onclick: move |evt: MouseEvent| open_match(evt, target_id.clone()),
-                                                        span { class: "visually-hidden", "View game: {result} on {map_label}, {date}" }
-                                                    }
-                                                    {outcome_badge(&m.id, "match-outcome", &m.outcome, result_unsure)}
-                                                    div { class: "match-identity match-identity-compact",
-                                                        div { class: "match-hero-line",
-                                                            {marked_value(&m.id, "match-hero", &m.hero, "Hero", false, hero_unsure)}
-                                                            if new_reader {
-                                                                span {
-                                                                    class: "ui-pill ui-pill--info reader-badge",
-                                                                    title: NEW_READER_TITLE,
-                                                                    span { class: "reader-badge-full", "{NEW_READER_BADGE}" }
-                                                                    span { class: "reader-badge-short", "{NEW_READER_BADGE_SHORT}" }
+                                            ChipButton {
+                                                key: "{k}",
+                                                class: "chip".to_string(),
+                                                label: label.to_string(),
+                                                pressed: rf.eq_ignore_ascii_case(k),
+                                                onclick: move |_| role_filter.set(k),
+                                            }
+                                        }
+                                    })}
+                                }
+                            }
+                            div { class: "stats-view-filter",
+                                span { class: "stats-view-filter-label", aria_hidden: "true", "Mode" }
+                                ChipRow { label: "Mode", scroll: true,
+                                    ChipButton {
+                                        key: "{ALL}",
+                                        class: "chip".to_string(),
+                                        label: "All".to_string(),
+                                        pressed: mf == ALL,
+                                        onclick: move |_| mode_filter.set(ALL.to_string()),
+                                    }
+                                    for mode in modes {
+                                        Fragment { key: "{mode}", {
+                                            let active = mf.eq_ignore_ascii_case(&mode);
+                                            let pick = mode.clone();
+                                            rsx! {
+                                                ChipButton {
+                                                    key: "{mode}",
+                                                    class: "chip".to_string(),
+                                                    label: mode.clone(),
+                                                    pressed: active,
+                                                    onclick: move |_| mode_filter.set(pick.clone()),
+                                                }
+                                            }
+                                        } }
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "stats-view-note", "{HISTORY_FILTER_NOTE}" }
+
+                        if list_pending && (!visible.is_empty() || page.data.is_empty()) {
+                            {history_list_skeleton(skeleton_count)}
+                        } else if visible.is_empty() {
+                            div { class: "stats-view-card history-no-match",
+                                p { class: "stats-view-note", "{history_empty_line(page_local)}" }
+                                button {
+                                    r#type: "button",
+                                    id: "history-clear-filters",
+                                    class: "btn is-ghost",
+                                    onclick: move |_| {
+                                        outcome_filter.set(ALL);
+                                        role_filter.set(ALL);
+                                        mode_filter.set(ALL.to_string());
+                                        select_history_queue(
+                                            queue_filter,
+                                            page_cursor,
+                                            cursor_history,
+                                            None,
+                                        );
+                                        // This button leaves with the empty card:
+                                        // focus the first filter it reset.
+                                        focus_element_by_id_soon(outcome_chip_id(ALL));
+                                    },
+                                    "Clear filters"
+                                }
+                            }
+                        } else {
+                            // W5b: fixed columns for E/D/A | dmg | heal so values
+                            // align across rows (tabular-nums, right-aligned). Header
+                            // uses the same grid track template as each card.
+                            div { class: "match-list",
+                                {match_list_head()}
+                                ul { class: "match-cards",
+                                    for m in visible.iter() {
+                                        Fragment { key: "{m.id}", {
+                                            let date = game_date(&m.played_at);
+                                            let abs = m.played_at.format("%Y-%m-%d %H:%M UTC").to_string();
+                                            let machine_date = m.played_at.to_rfc3339();
+                                            let result = outcome_word(&m.outcome);
+                                            let map_label = if m.map_name.trim().is_empty() {
+                                                UNKNOWN_MAP.to_string()
+                                            } else {
+                                                m.map_name.clone()
+                                            };
+                                            let role_label = game_role_label(&m.role, &m.hero);
+                                            let fields = m.suspect_fields.as_deref().unwrap_or(&[]);
+                                            let map_unsure = cell_is_unsure(fields, "map");
+                                            let mode_unsure = cell_is_unsure(fields, "mode");
+                                            let result_unsure = cell_is_unsure(fields, "result");
+                                            let hero_unsure = cell_is_unsure(fields, "hero");
+                                            let mit_unsure = cell_is_unsure(fields, "mit");
+                                            let new_reader =
+                                                show_new_reader_badge(m.recognizer.as_deref().unwrap_or(""));
+                                            let mode_text = mode_label(&m.game_mode, &m.map_name);
+                                            let mit_text = format!("MIT {}", m.mitigation);
+                                            let href = match_path(&m.id);
+                                            let target_id = m.id.clone();
+                                            rsx! {
+                                                // Stretched link: the anchor is an empty overlay that
+                                                // covers the whole row, and the marked values sit
+                                                // above it, so no button is ever inside the link.
+                                                RowNotesScope { key: "{m.id}",
+                                                    li {
+                                                        class: "match-card match-card-link match-row-compact",
+                                                        a {
+                                                            class: "match-card-overlay",
+                                                            href: "{href}",
+                                                            title: "{abs}",
+                                                            onclick: move |evt: MouseEvent| open_match(evt, target_id.clone()),
+                                                            span { class: "visually-hidden", "View game: {result} on {map_label}, {date}" }
+                                                        }
+                                                        {outcome_badge(&m.id, "match-outcome", &m.outcome, result_unsure)}
+                                                        div { class: "match-identity match-identity-compact",
+                                                            div { class: "match-hero-line",
+                                                                {marked_value(&m.id, "match-hero", &m.hero, "Hero", false, hero_unsure)}
+                                                                if new_reader {
+                                                                    span {
+                                                                        class: "ui-pill ui-pill--info reader-badge",
+                                                                        title: NEW_READER_TITLE,
+                                                                        span { class: "reader-badge-full", "{NEW_READER_BADGE}" }
+                                                                        span { class: "reader-badge-short", "{NEW_READER_BADGE_SHORT}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                            div { class: "match-map",
+                                                                {marked_value(&m.id, "match-map-name", &map_label, "Map", false, map_unsure)}
+                                                                span { class: "match-map-sep", " · " }
+                                                                {marked_value(&m.id, "match-mode", &mode_text, "Mode", false, mode_unsure)}
+                                                                span { class: "match-map-sep", " · " }
+                                                                "{role_label}"
+                                                                if mit_unsure {
+                                                                    span { class: "match-map-sep", " · " }
+                                                                    {marked_value(&m.id, "stat-flagged", &mit_text, "Mitigation", false, true)}
                                                                 }
                                                             }
                                                         }
-                                                        div { class: "match-map",
-                                                            {marked_value(&m.id, "match-map-name", &map_label, "Map", false, map_unsure)}
-                                                            span { class: "match-map-sep", " · " }
-                                                            {marked_value(&m.id, "match-mode", &mode_text, "Mode", false, mode_unsure)}
-                                                            span { class: "match-map-sep", " · " }
-                                                            "{role_label}"
-                                                            if mit_unsure {
-                                                                span { class: "match-map-sep", " · " }
-                                                                {marked_value(&m.id, "stat-flagged", &mit_text, "Mitigation", false, true)}
-                                                            }
+                                                        div { class: "match-stats",
+                                                            {marked_value(
+                                                                &m.id,
+                                                                "match-stat",
+                                                                &m.elims.to_string(),
+                                                                "Eliminations",
+                                                                true,
+                                                                cell_is_unsure(fields, "e"),
+                                                            )}
+                                                            {marked_value(
+                                                                &m.id,
+                                                                "match-stat",
+                                                                &m.deaths.to_string(),
+                                                                "Deaths",
+                                                                true,
+                                                                cell_is_unsure(fields, "d"),
+                                                            )}
+                                                            {marked_value(
+                                                                &m.id,
+                                                                "match-stat",
+                                                                &m.assists.to_string(),
+                                                                "Assists",
+                                                                true,
+                                                                cell_is_unsure(fields, "a"),
+                                                            )}
+                                                            {marked_value(
+                                                                &m.id,
+                                                                "match-stat match-stat-wide",
+                                                                &m.damage.to_string(),
+                                                                "Damage",
+                                                                true,
+                                                                cell_is_unsure(fields, "dmg"),
+                                                            )}
+                                                            {marked_value(
+                                                                &m.id,
+                                                                "match-stat match-stat-wide",
+                                                                &m.healing.to_string(),
+                                                                "Healing",
+                                                                true,
+                                                                cell_is_unsure(fields, "h"),
+                                                            )}
                                                         }
+                                                        time { class: "match-date", datetime: "{machine_date}", title: "{abs}", "{date}" }
+                                                        {rank_badge_line(&m.id, m.rank.as_ref())}
+                                                        {bans_picks_line(&m.id, m.bans_picks.as_ref())}
                                                     }
-                                                    div { class: "match-stats",
-                                                        {marked_value(
-                                                            &m.id,
-                                                            "match-stat",
-                                                            &m.elims.to_string(),
-                                                            "Eliminations",
-                                                            true,
-                                                            cell_is_unsure(fields, "e"),
-                                                        )}
-                                                        {marked_value(
-                                                            &m.id,
-                                                            "match-stat",
-                                                            &m.deaths.to_string(),
-                                                            "Deaths",
-                                                            true,
-                                                            cell_is_unsure(fields, "d"),
-                                                        )}
-                                                        {marked_value(
-                                                            &m.id,
-                                                            "match-stat",
-                                                            &m.assists.to_string(),
-                                                            "Assists",
-                                                            true,
-                                                            cell_is_unsure(fields, "a"),
-                                                        )}
-                                                        {marked_value(
-                                                            &m.id,
-                                                            "match-stat match-stat-wide",
-                                                            &m.damage.to_string(),
-                                                            "Damage",
-                                                            true,
-                                                            cell_is_unsure(fields, "dmg"),
-                                                        )}
-                                                        {marked_value(
-                                                            &m.id,
-                                                            "match-stat match-stat-wide",
-                                                            &m.healing.to_string(),
-                                                            "Healing",
-                                                            true,
-                                                            cell_is_unsure(fields, "h"),
-                                                        )}
-                                                    }
-                                                    time { class: "match-date", datetime: "{machine_date}", title: "{abs}", "{date}" }
-                                                    {rank_badge_line(&m.id, m.rank.as_ref())}
-                                                    {bans_picks_line(&m.id, m.bans_picks.as_ref())}
                                                 }
                                             }
+                                        } }
+                                    }
+                                }
+                            }
+                        }
+                        // The match list pages by cursor and the API returns no
+                        // total, so this is Previous and Next in the shared pager
+                        // look, with the page number as the status line. The ends
+                        // are aria-disabled, so focus is not dropped.
+                        div { class: "pager", id: "history-pager",
+                            p { class: "pager-meta", id: "history-pager-meta", role: "status", "Page {page_no}" }
+                            nav { class: "pager-pages", aria_label: "Match history pages",
+                                button {
+                                    r#type: "button",
+                                    id: "history-pager-prev",
+                                    class: step_class(prev_off),
+                                    aria_label: "Previous page",
+                                    aria_disabled: if prev_off { "true" },
+                                    onclick: move |_| {
+                                        if list_pending {
+                                            return;
                                         }
-                                    } }
+                                        let mut hist = cursor_history();
+                                        if hist.len() > 1 {
+                                            hist.pop();
+                                            let prev = hist.last().cloned().flatten();
+                                            cursor_history.set(hist);
+                                            page_cursor.set(prev);
+                                        }
+                                    },
+                                    "Previous"
+                                }
+                                button {
+                                    r#type: "button",
+                                    id: "history-pager-next",
+                                    class: step_class(!has_next),
+                                    aria_label: "Next page",
+                                    aria_disabled: if !has_next { "true" },
+                                    onclick: move |_| {
+                                        if list_pending {
+                                            return;
+                                        }
+                                        if let Some(nc) = &next_c {
+                                            let mut hist = cursor_history();
+                                            if push_next_page(&mut hist, nc) {
+                                                cursor_history.set(hist);
+                                                page_cursor.set(Some(nc.clone()));
+                                            }
+                                        }
+                                    },
+                                    "Next"
                                 }
                             }
                         }
                     }
-                    // The match list pages by cursor and the API returns no
-                    // total, so this is Previous and Next in the shared pager
-                    // look, with the page number as the status line. The ends
-                    // are aria-disabled, so focus is not dropped.
-                    div { class: "pager", id: "history-pager",
-                        p { class: "pager-meta", id: "history-pager-meta", role: "status", "Page {page_no}" }
-                        nav { class: "pager-pages", aria_label: "Match history pages",
-                            button {
-                                r#type: "button",
-                                id: "history-pager-prev",
-                                class: step_class(!can_prev),
-                                aria_label: "Previous page",
-                                aria_disabled: if !can_prev { "true" },
-                                onclick: move |_| {
-                                    let mut hist = cursor_history();
-                                    if hist.len() > 1 {
-                                        hist.pop();
-                                        let prev = hist.last().cloned().flatten();
-                                        cursor_history.set(hist);
-                                        page_cursor.set(prev);
-                                    }
-                                },
-                                "Previous"
-                            }
-                            button {
-                                r#type: "button",
-                                id: "history-pager-next",
-                                class: step_class(!has_next),
-                                aria_label: "Next page",
-                                aria_disabled: if !has_next { "true" },
-                                onclick: move |_| {
-                                    if let Some(nc) = &next_c {
-                                        let mut hist = cursor_history();
-                                        if push_next_page(&mut hist, nc) {
-                                            cursor_history.set(hist);
-                                            page_cursor.set(Some(nc.clone()));
-                                        }
-                                    }
-                                },
-                                "Next"
+                    if list_pending {
+                        // The held page's map rows stay off screen. The
+                        // skeleton has one bar per map so this block keeps
+                        // its place under the pager.
+                        if !maps.is_empty() {
+                            section { class: "ui-stack history-maps history-maps-slot", aria_hidden: "true",
+                                h2 { class: "ui-section-title", "Map results" }
+                                div { class: "history-maps-note-slot" }
+                                SkeletonBars { rows: maps.len() }
                             }
                         }
+                    } else {
+                        {map_table(&maps)}
                     }
                 }
-                {map_table(&maps)}
             }
-        }
+        },
     };
 
     rsx! {
@@ -731,7 +949,7 @@ pub(super) fn history_tab(
         crate::styles::StyleOnce { id: "stats-history-bans-picks", css: BANS_PICKS_CARD_CSS }
         crate::styles::StyleOnce { id: "scuffed-css-pages-stats-rank-css", css: RANK_CSS }
         div { class: "stats-view-body",
-            p { class: "visually-hidden", role: "status", "{status}" }
+            p { id: "history-status", class: "visually-hidden", role: "status", "{status}" }
             {body}
         }
     }
@@ -882,9 +1100,13 @@ mod tests {
                 resource_of(Some(page)),
                 use_signal(|| None::<String>),
                 use_signal(|| vec![None::<String>]),
-                use_signal(|| "draw"),
-                use_signal(|| "all"),
-                use_signal(|| "all".to_string()),
+                HistoryFilters {
+                    outcome: use_signal(|| "draw"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| None),
+                    breakdown: resource_of(Some(Vec::new())),
+                },
                 ChartFor::default(),
             )
         }
@@ -895,16 +1117,24 @@ mod tests {
     }
 
     #[test]
-    fn no_match_copy_offers_the_next_page_only_when_there_is_one() {
+    fn no_match_copy_names_a_page_local_filter() {
         let last = filtered_out(None);
         assert!(last.contains("history-no-match"), "{last}");
-        assert!(!last.contains("open the next page"), "{last}");
-        assert!(last.contains("Clear them to see every game."), "{last}");
+        assert!(
+            last.contains("No games on this page match these filters."),
+            "{last}"
+        );
+        assert!(
+            last.contains(super::HISTORY_FILTER_NOTE)
+                || last.contains("Queue applies to the whole season."),
+            "{last}"
+        );
         let more = filtered_out(Some("c2"));
         assert!(
-            more.contains("Clear them, or open the next page."),
+            more.contains("No games on this page match these filters."),
             "{more}"
         );
+        assert!(!more.contains("open the next page"), "{more}");
         // Clear filters removes itself; focus goes to the Outcome All chip.
         assert!(
             last.contains(&format!("id=\"{}\"", outcome_chip_id(ALL))),
@@ -917,6 +1147,58 @@ mod tests {
         assert!(
             handler.contains("focus_element_by_id_soon(outcome_chip_id(ALL))"),
             "{handler}"
+        );
+    }
+
+    #[test]
+    fn queue_only_empty_names_the_season() {
+        fn view() -> Element {
+            history_tab(
+                resource_of(Some(super::super::MatchPage {
+                    data: Vec::new(),
+                    next_cursor: None,
+                })),
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| Some(scuffed_types::BreakdownQueue::Role5v5)),
+                    breakdown: resource_of(Some(vec![scuffed_types::BreakdownStats {
+                        queue: Some(scuffed_types::BreakdownQueue::Role5v5),
+                        role: Some("Tank".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("No games in this queue this season."),
+            "{html}"
+        );
+        assert!(html.contains("id=\"history-queue-role_5v5\""), "{html}");
+        assert!(html.contains("aria-pressed=\"true\""), "{html}");
+        assert!(
+            html.contains("Queue applies to the whole season."),
+            "{html}"
+        );
+        assert!(!html.contains("No games recorded yet"), "{html}");
+        assert!(
+            !html.contains("No games on this page match these filters."),
+            "{html}"
         );
     }
 
@@ -952,9 +1234,13 @@ mod tests {
                 matches,
                 page_cursor,
                 cursor_history,
-                outcome,
-                role,
-                mode,
+                HistoryFilters {
+                    outcome,
+                    role,
+                    mode,
+                    queue: use_signal(|| None),
+                    breakdown: resource_of(Some(Vec::new())),
+                },
                 ChartFor::default(),
             )
         }
@@ -1111,7 +1397,7 @@ mod tests {
         }
         // The always-rendered status line and the cursor pager.
         assert!(
-            html.contains("<p class=\"visually-hidden\" role=\"status\">Showing 3 of 3 games on this page.</p>"),
+            html.contains("<p id=\"history-status\" class=\"visually-hidden\" role=\"status\">Showing 3 of 3 games on this page.</p>"),
             "{html}"
         );
         assert!(
@@ -1542,18 +1828,374 @@ mod tests {
     }
 
     #[test]
-    fn status_line_names_every_state() {
-        assert_eq!(history_status(None, false, 0), "Loading match history.");
-        // The failure card is the alert: the status line does not repeat it.
-        assert_eq!(history_status(None, true, 0), "");
-        assert_eq!(history_status(Some(0), false, 0), "No games recorded yet.");
+    fn a_pending_refetch_drops_the_held_page() {
         assert_eq!(
-            history_status(Some(5), false, 0),
+            history_frame(true, true, false, false, true),
+            HistoryFrame::Loading,
+            "a queue click must not keep the previous page"
+        );
+        assert_eq!(
+            history_frame(true, true, true, false, true),
+            HistoryFrame::Loading
+        );
+        assert_eq!(
+            history_frame(false, true, false, false, true),
+            HistoryFrame::Page
+        );
+        assert_eq!(
+            history_frame(false, true, true, false, false),
+            HistoryFrame::Empty
+        );
+        assert_eq!(
+            history_frame(false, true, true, false, true),
+            HistoryFrame::Page
+        );
+        assert_eq!(
+            history_frame(false, false, false, true, false),
+            HistoryFrame::Failed
+        );
+        assert_eq!(
+            history_frame(false, false, false, false, false),
+            HistoryFrame::Loading
+        );
+        assert_eq!(
+            history_status(None, false, 12, true, false),
+            "Loading match history."
+        );
+    }
+
+    #[test]
+    fn history_tab_keeps_the_pager_while_a_queue_refetch_is_pending() {
+        use std::cell::Cell;
+        thread_local! {
+            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+        }
+        fn view() -> Element {
+            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            QUEUE.set(Some(queue_filter));
+            let mut game = row("g1", "ocr-v1", &[], "ZzHeroHold", "ZzMapHold", "control", 0);
+            game.outcome = "victory".into();
+            game.damage = 917_131;
+            let page = super::super::MatchPage {
+                data: vec![game],
+                next_cursor: Some("00000019".into()),
+            };
+            let refresh = use_signal(|| 0u64);
+            let error = use_signal(|| None::<String>);
+            let failed = use_signal(|| false);
+            let truncated = use_signal(|| false);
+            let shown = use_signal(|| 0usize);
+            let page_budget = use_signal(|| 1usize);
+            let data = use_resource(move || {
+                let waiting = queue_filter().is_some();
+                let page = page.clone();
+                async move {
+                    if waiting {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(page)
+                }
+            });
+            history_tab(
+                ApiResource {
+                    data,
+                    refresh,
+                    error,
+                    failed,
+                    truncated,
+                    shown,
+                    page_budget,
+                },
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: queue_filter,
+                    breakdown: resource_of(Some(vec![scuffed_types::BreakdownStats {
+                        queue: Some(BreakdownQueue::Role5v5),
+                        role: Some("Support".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        let settled = dioxus_ssr::render(&dom);
+        assert!(settled.contains("match-card"), "{settled}");
+        assert!(settled.contains("id=\"history-pager-next\""), "{settled}");
+        let settled_next = settled.find("id=\"history-pager-next\"").expect("next");
+        let settled_next_end = settled[settled_next..].find('>').expect("next tag");
+        assert!(
+            !settled[settled_next..settled_next + settled_next_end].contains("aria-disabled"),
+            "next is usable once the page has settled: {settled}"
+        );
+        assert!(settled.contains("id=\"history-status\""), "{settled}");
+        assert!(settled.contains("ZzHeroHold"), "{settled}");
+        assert!(settled.contains("ZzMapHold"), "{settled}");
+        assert!(settled.contains("917131"), "{settled}");
+        assert!(settled.contains(">Win<"), "{settled}");
+
+        // A queue write restarts the resource. The future stays pending, so
+        // the held page is still in the slot and the same template stays up.
+        // SSR has no document, so focus is checked in the browser.
+        dom.in_scope(ScopeId::APP, || {
+            let mut queue = QUEUE.get().expect("queue signal");
+            queue.set(Some(BreakdownQueue::Role5v5));
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            !html.contains("match-card-overlay"),
+            "pending must not draw the held games: {html}"
+        );
+        assert!(html.contains("history-skel-card"), "{html}");
+        assert!(!html.contains("ZzHeroHold"), "{html}");
+        assert!(!html.contains("ZzMapHold"), "{html}");
+        assert!(!html.contains("917131"), "{html}");
+        assert!(
+            settled.contains("scope=\"row\""),
+            "the settled page has a map row to hide: {settled}"
+        );
+        assert!(
+            !html.contains("scope=\"row\""),
+            "pending must not draw the held map rows: {html}"
+        );
+        assert!(
+            !html.contains("stats-row-muted"),
+            "pending must not draw the held map rows: {html}"
+        );
+        assert!(html.contains("history-maps-slot"), "{html}");
+        assert!(html.contains("history-list-slot"), "{html}");
+        assert_eq!(
+            html.matches("history-skel-card").count(),
+            1,
+            "one skeleton card for the held game: {html}"
+        );
+        assert_eq!(
+            html.matches("ui-skel-row").count(),
+            1,
+            "one bar for the held map: {html}"
+        );
+        assert!(html.contains("id=\"history-queue-role_5v5\""), "{html}");
+        assert!(html.contains("id=\"history-queue-all\""), "{html}");
+        assert!(html.contains("aria-pressed=\"true\""), "{html}");
+        assert!(html.contains("id=\"history-pager\""), "{html}");
+        assert!(html.contains("id=\"history-pager-meta\""), "{html}");
+        assert!(html.contains("id=\"history-status\""), "{html}");
+        assert!(html.contains("aria-disabled=\"true\""), "{html}");
+        assert!(html.contains("id=\"history-pager-next\""), "{html}");
+        assert!(html.contains("id=\"history-pager-prev\""), "{html}");
+        let next_at = html.find("id=\"history-pager-next\"").expect("next");
+        let next_tag_end = html[next_at..].find('>').expect("next tag");
+        assert!(
+            html[next_at..next_at + next_tag_end].contains("aria-disabled=\"true\""),
+            "{html}"
+        );
+        let prev_at = html.find("id=\"history-pager-prev\"").expect("prev");
+        let prev_tag_end = html[prev_at..].find('>').expect("prev tag");
+        assert!(
+            html[prev_at..prev_at + prev_tag_end].contains("aria-disabled=\"true\""),
+            "{html}"
+        );
+        assert!(html.contains("ui-skel"), "{html}");
+        assert!(html.contains(">Loading match history.</p>"), "{html}");
+        assert!(html.contains(">Page 1</p>"), "{html}");
+        assert!(html.matches("role=\"status\"").count() >= 2, "{html}");
+    }
+
+    /// Settled HTML, then the HTML after the queue signal restarts the
+    /// resource and the future stays pending.
+    fn pending_with_outcome(
+        outcome: &'static str,
+        games: Vec<super::super::PersonalMatch>,
+    ) -> (String, String) {
+        use std::cell::{Cell, RefCell};
+        thread_local! {
+            static OUTCOME: Cell<&'static str> = const { Cell::new("all") };
+            static GAMES: RefCell<Vec<super::super::PersonalMatch>> = const { RefCell::new(Vec::new()) };
+            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+        }
+        OUTCOME.set(outcome);
+        GAMES.with(|slot| *slot.borrow_mut() = games);
+        fn view() -> Element {
+            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            QUEUE.set(Some(queue_filter));
+            let page = super::super::MatchPage {
+                data: GAMES.with(|slot| slot.borrow().clone()),
+                next_cursor: Some("00000019".into()),
+            };
+            let refresh = use_signal(|| 0u64);
+            let error = use_signal(|| None::<String>);
+            let failed = use_signal(|| false);
+            let truncated = use_signal(|| false);
+            let shown = use_signal(|| 0usize);
+            let page_budget = use_signal(|| 1usize);
+            let data = use_resource(move || {
+                let waiting = queue_filter().is_some();
+                let page = page.clone();
+                async move {
+                    if waiting {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(page)
+                }
+            });
+            history_tab(
+                ApiResource {
+                    data,
+                    refresh,
+                    error,
+                    failed,
+                    truncated,
+                    shown,
+                    page_budget,
+                },
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| OUTCOME.get()),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: queue_filter,
+                    breakdown: resource_of(Some(Vec::new())),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        let settled = dioxus_ssr::render(&dom);
+        dom.in_scope(ScopeId::APP, || {
+            let mut queue = QUEUE.get().expect("queue signal");
+            queue.set(Some(BreakdownQueue::Role5v5));
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let pending = dioxus_ssr::render(&dom);
+        (settled, pending)
+    }
+
+    fn game(id: &str, hero: &str, map_name: &str, outcome: &str) -> super::super::PersonalMatch {
+        let mut game = row(id, "ocr-v1", &[], hero, map_name, "control", 0);
+        game.outcome = outcome.to_string();
+        game
+    }
+
+    #[test]
+    fn a_page_local_filter_sizes_the_pending_list_to_the_visible_rows() {
+        let (settled, pending) = pending_with_outcome(
+            "draw",
+            vec![
+                game("draw", "ZzDrawHero", "ZzDrawMap", "draw"),
+                game("win-a", "ZzWinHero", "ZzWinMap", "victory"),
+                game("win-b", "ZzOtherHero", "ZzOtherMap", "victory"),
+            ],
+        );
+        assert_eq!(
+            settled.matches("match-card-overlay").count(),
+            1,
+            "{settled}"
+        );
+        assert!(settled.contains("ZzDrawHero"), "{settled}");
+        assert_eq!(pending.matches("history-skel-card").count(), 1, "{pending}");
+        assert!(!pending.contains("ZzDrawHero"), "{pending}");
+        assert!(!pending.contains("ZzDrawMap"), "{pending}");
+        assert!(!pending.contains("ZzWinHero"), "{pending}");
+        assert!(!pending.contains("ZzWinMap"), "{pending}");
+        assert!(!pending.contains("ZzOtherHero"), "{pending}");
+        assert!(!pending.contains("match-card-overlay"), "{pending}");
+    }
+
+    #[test]
+    fn a_page_local_filter_with_no_visible_rows_keeps_the_empty_card() {
+        let (settled, pending) = pending_with_outcome(
+            "draw",
+            vec![
+                game("win-a", "ZzWinHero", "ZzWinMap", "victory"),
+                game("win-b", "ZzOtherHero", "ZzOtherMap", "victory"),
+            ],
+        );
+        assert!(!settled.contains("match-card-overlay"), "{settled}");
+        assert!(settled.contains("history-no-match"), "{settled}");
+        assert_eq!(pending.matches("history-skel-card").count(), 0, "{pending}");
+        assert!(pending.contains("history-no-match"), "{pending}");
+        assert!(
+            pending.contains("No games on this page match these filters."),
+            "{pending}"
+        );
+        assert!(!pending.contains("ZzWinHero"), "{pending}");
+        assert!(!pending.contains("ZzWinMap"), "{pending}");
+    }
+
+    fn an_empty_held_page_shows_placeholders_not_the_empty_card(outcome: &'static str) {
+        let (_settled, pending) = pending_with_outcome(outcome, Vec::new());
+        assert_eq!(pending.matches("history-skel-card").count(), 5, "{pending}");
+        assert!(!pending.contains("history-no-match"), "{pending}");
+        assert!(
+            !pending.contains("No games in this queue this season."),
+            "{pending}"
+        );
+        assert!(
+            !pending.contains("No games on this page match these filters."),
+            "{pending}"
+        );
+        assert!(pending.contains(">Loading match history.</p>"), "{pending}");
+        assert!(pending.contains("id=\"history-pager\""), "{pending}");
+    }
+
+    #[test]
+    fn an_empty_held_page_with_no_filter_shows_placeholders() {
+        an_empty_held_page_shows_placeholders_not_the_empty_card("all");
+    }
+
+    #[test]
+    fn an_empty_held_page_with_a_page_local_filter_shows_placeholders() {
+        an_empty_held_page_shows_placeholders_not_the_empty_card("draw");
+    }
+
+    #[test]
+    fn status_line_names_every_state() {
+        assert_eq!(
+            history_status(None, false, 0, false, false),
+            "Loading match history."
+        );
+        // The failure card is the alert: the status line does not repeat it.
+        assert_eq!(history_status(None, true, 0, false, false), "");
+        assert_eq!(
+            history_status(Some(0), false, 0, false, false),
+            "No games recorded yet."
+        );
+        assert_eq!(
+            history_status(Some(0), false, 0, true, false),
+            "No games in this queue this season."
+        );
+        assert_eq!(
+            history_status(Some(0), false, 0, true, true),
+            "No games on this page match these filters."
+        );
+        assert_eq!(
+            history_status(Some(5), false, 0, false, true),
             "No games match these filters on this page."
         );
-        assert_eq!(history_status(Some(1), false, 1), "Showing 1 game.");
         assert_eq!(
-            history_status(Some(20), false, 7),
+            history_status(Some(1), false, 1, false, false),
+            "Showing 1 game."
+        );
+        assert_eq!(
+            history_status(Some(20), false, 7, false, false),
             "Showing 7 of 20 games on this page."
         );
     }
