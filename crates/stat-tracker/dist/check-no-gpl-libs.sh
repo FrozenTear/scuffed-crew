@@ -35,6 +35,11 @@ notice_for() {
         libxdo.so.3*) printf '%s\n' native/xdotool-3.20160805.1-COPYRIGHT ;;
         libbsd.so.0*) printf '%s\n' native/libbsd-0.11.5-copyright ;;
         libmd.so.0*) printf '%s\n' native/libmd-1.0.4-copyright ;;
+        libxcb.so.1*|libxcb-randr.so.0*) printf '%s\n' native/libxcb-1.14-copyright ;;
+        libXau.so.6*) printf '%s\n' native/libxau-1.0.9-copyright ;;
+        libXdmcp.so.6*) printf '%s\n' native/libxdmcp-1.1.3-copyright ;;
+        libexpat.so.1*) printf '%s\n' native/libexpat-2.4.7-copyright ;;
+        libffi.so.8*) printf '%s\n' native/libffi-3.4.2-copyright ;;
         *) return 1 ;;
     esac
 }
@@ -50,7 +55,7 @@ files=("${dir}"/*)
 shopt -u nullglob dotglob
 [[ ${#files[@]} -gt 0 ]] || fail "no libraries in ${dir}"
 
-allowed_ocr='^(libtesseract\.so\.5(\..*)?|liblept\.so\.5(\..*)?|libpng16\.so\.16(\..*)?)$'
+allowed_ocr='^(libtesseract\.so\.5(\..*)?|liblept\.so\.5(\..*)?|libpng16\.so\.16(\..*)?|libxcb\.so\.1(\..*)?|libxcb-randr\.so\.0(\..*)?|libXau\.so\.6(\..*)?|libXdmcp\.so\.6(\..*)?|libexpat\.so\.1(\..*)?|libffi\.so\.8(\..*)?|libbsd\.so\.0(\..*)?|libmd\.so\.0(\..*)?)$'
 allowed_gui='^(libxdo\.so\.3(\..*)?|libbsd\.so\.0(\..*)?|libmd\.so\.0(\..*)?)$'
 case "${require}" in
     ocr) allow="${allowed_ocr}" ;;
