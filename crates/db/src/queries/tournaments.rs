@@ -14,21 +14,19 @@ use crate::{with_timeout, Database, DbResult};
 /// Unique index on `(tournament_id, team_id)` for `tournament_participant`.
 const PARTICIPANT_TEAM_INDEX: &str = "tp_tournament_team_idx";
 
-/// True when `msg` is the unique-index rejection for [`PARTICIPANT_TEAM_INDEX`].
-/// SurrealDB v3 reports it as "Database index `tp_tournament_team_idx` already
-/// contains [...]". Same shape as `is_display_name_key_conflict`: lowercase,
-/// then the index name plus "already", "unique" or "indexexist", so wording
-/// changes still map but no other index's rejection becomes this 409.
-fn is_participant_team_conflict(msg: &str) -> bool {
-    let msg = msg.to_ascii_lowercase();
-    msg.contains(PARTICIPANT_TEAM_INDEX)
-        && (msg.contains("already") || msg.contains("unique") || msg.contains("indexexist"))
+/// True when `e` is the unique-index rejection for [`PARTICIPANT_TEAM_INDEX`]:
+/// "Database index `tp_tournament_team_idx` already contains [...]", anchored
+/// like the other matchers in [`crate::errors`]. The index name next to
+/// "unique" or "IndexExists" is not enough, so 4.x's `IndexBuildFailed`
+/// ("... cannot enforce UNIQUE ...") stays a 500 instead of this 409.
+fn is_participant_team_conflict(e: &surrealdb::Error) -> bool {
+    crate::errors::is_unique_conflict_on(e, PARTICIPANT_TEAM_INDEX)
 }
 
 /// Map the unique-index rejection for [`PARTICIPANT_TEAM_INDEX`] (the same
 /// team added twice to one tournament) to `DbError::Conflict`.
 fn map_participant_team_conflict(e: surrealdb::Error) -> crate::DbError {
-    if is_participant_team_conflict(&e.to_string()) {
+    if is_participant_team_conflict(&e) {
         crate::DbError::Conflict("Team is already in this tournament".into())
     } else {
         crate::DbError::Surreal(e)
@@ -1675,26 +1673,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn participant_team_conflict_matches_index_name_and_wording() {
+    fn participant_team_conflict_needs_the_anchored_index_message() {
+        let conflict =
+            |msg: &str| is_participant_team_conflict(&surrealdb::Error::internal(msg.into()));
         let hit = [
             "Database index `tp_tournament_team_idx` already contains ['t1', 'team-alpha'], with record `tournament_participant:x`",
             "Database index `TP_TOURNAMENT_TEAM_IDX` ALREADY contains [...]",
-            "IndexExists { index: \"tp_tournament_team_idx\" }",
-            "unique constraint on tp_tournament_team_idx",
         ];
         for msg in hit {
-            assert!(is_participant_team_conflict(msg), "{msg}");
+            assert!(conflict(msg), "{msg}");
         }
         let miss = [
             // Another unique index is not this 409.
             "Database index `member_display_name_key_idx` already contains ['x']",
             "Database index `patch_note_slug_idx` already contains ['x']",
+            // Loose needles the old matcher accepted.
+            "IndexExists { index: \"tp_tournament_team_idx\" }",
+            "unique constraint on tp_tournament_team_idx",
+            "tp_tournament_team_idx already used",
+            // 4.x: the index failed to build. Not a duplicate team.
+            "Database index `tp_tournament_team_idx` on table `tournament_participant` failed to build, \
+             so it cannot enforce UNIQUE for this write: fix the duplicate values and run REBUILD INDEX, \
+             or REMOVE INDEX",
             // The index name alone, with no conflict wording.
             "Failed to define index tp_tournament_team_idx",
             "connection reset",
         ];
         for msg in miss {
-            assert!(!is_participant_team_conflict(msg), "{msg}");
+            assert!(!conflict(msg), "{msg}");
         }
     }
 
