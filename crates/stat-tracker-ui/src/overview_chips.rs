@@ -19,10 +19,10 @@
 //! Needs a look on Games only; the role and result changes then come
 //! with it.
 //!
-//! "All queues" is drawn disabled: a game has a stored queue only when the
-//! queue title reader (off by default) recognized its title, so there is
-//! no queue filter yet. "Crew: anyone" is drawn disabled until the tracker
-//! stores a crew for each game.
+//! "All queues" is drawn disabled: a game has a queue only when the rank
+//! readers (off by default) saw it was Competitive, and that queue can
+//! still be unknown, so there is no queue filter yet. "Crew: anyone" is
+//! drawn disabled until the tracker stores a crew for each game.
 
 use iced::widget::{Row, button, container, pick_list, row, text};
 use iced::{Alignment, Background, Border, Element, Padding, Theme};
@@ -324,10 +324,7 @@ where
             handle_color: TEXT_2,
             background: Background::Color(SURFACE),
             border: Border {
-                color: match status {
-                    iced::widget::pick_list::Status::Active => BORDER,
-                    _ => ACCENT,
-                },
+                color: theme::pick_list_edge(status),
                 width: 1.0,
                 radius: theme::RADIUS_CHIP.into(),
             },

@@ -485,9 +485,7 @@ pub(crate) async fn run_loop(
                 .await
                 {
                     tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: another window is focused");
-                    if let Some(dump) = pregame_dump.as_mut() {
-                        dump.note_focus_pause(Instant::now());
-                    }
+                    daemon::pregame_dump::PregameDump::note_focus_pause_of(pregame_dump.as_mut(), Instant::now());
                     continue;
                 }
                 if unfocused_pregame
@@ -564,6 +562,7 @@ pub(crate) async fn run_loop(
                                 daemon::focus::GateDecision::Pause,
                                 &mut st,
                             );
+                            daemon::pregame_dump::PregameDump::note_focus_pause_of(pregame_dump.as_mut(), Instant::now());
                             tracing::trace!(target: "scuffed_stat_tracker", "poll tick skipped: fallback frame while another window is focused");
                             continue;
                         }
@@ -920,7 +919,7 @@ pub(crate) async fn run_loop(
                             accolade_map,
                         );
 
-                        daemon::companion_stage::publish(data_dir, &phase);
+                        daemon::companion_stage::publish(data_dir, &phase, &tick);
                         // Boundaries live in `boundary::decide_poll`. A map vote
                         // or a hero ban after a board-followed hint splits and
                         // seals it. A hero select only arms. A confirmed word
@@ -1067,6 +1066,7 @@ pub(crate) async fn run_loop(
                     capture::close_if_open().await;
                 }
                 game_was_running = running;
+                daemon::pack_reload::between_games(&ctx, &st, running, pregame_dump, rank_feed);
                 if binary_checked.elapsed() >= std::time::Duration::from_secs(60) {
                     binary_checked = tokio::time::Instant::now();
                     if let Some(path) = stat_tracker::replace::replaced_binary_path() {

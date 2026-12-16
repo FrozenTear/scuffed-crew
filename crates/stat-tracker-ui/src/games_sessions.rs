@@ -7,8 +7,8 @@ use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
 
 use crate::model::{Game, Outcome, game_card_in_progress};
 
-/// A one-mark strip is a stray dot. Overview (settled games) and Games
-/// (ticks) both show the strip from two marks.
+/// A one-mark strip is a stray dot. Overview and Games both show the
+/// strip from two settled games, leaving out the game being played.
 pub fn shows_form_strip(marks: usize) -> bool {
     marks >= 2
 }

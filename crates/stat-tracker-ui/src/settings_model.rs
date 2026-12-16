@@ -191,6 +191,9 @@ impl AdvancedSection {
         }
     }
 
+    /// One line under the row: the current values, so a closed row says
+    /// how it is set without opening it. It names only what the open row
+    /// holds.
     pub fn summary(self, v: &AdvancedValues) -> String {
         match self {
             AdvancedSection::CaptureReading => {

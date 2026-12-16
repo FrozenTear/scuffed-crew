@@ -14,6 +14,7 @@ pub(crate) mod gui_presence;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;
+pub(crate) mod pack_reload;
 mod poll;
 pub(crate) mod postgame_dump;
 pub(crate) mod pregame_ban_title;
@@ -82,6 +83,8 @@ mod tests_pregame_tick;
 mod tests_query_server;
 #[cfg(test)]
 mod tests_rank_training;
+#[cfg(test)]
+mod tests_rejected_frame_log;
 #[cfg(test)]
 mod tests_report_kit;
 #[cfg(test)]

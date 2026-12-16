@@ -3,8 +3,8 @@ use crate::cli::FixtureKind;
 use crate::fixtures;
 use crate::model::Game;
 use crate::overlay_marks::{
-    TONIGHT_PIP, TONIGHT_STRIP_MAX, page_indicator_labels, safe_page_footer_label,
-    tonight_strip_labels,
+    IndicatorLabels, TONIGHT_PIP, TONIGHT_STRIP_MAX, indicator_labels, page_indicator_dots,
+    page_indicator_labels, safe_page_footer_label, tonight_strip_labels,
 };
 use crate::snapshot::games_from_snapshot;
 use chrono::{TimeZone, Utc};
@@ -98,11 +98,16 @@ fn repeated_checks_reuse_the_gate_and_log_debug_once() {
         let cached = check.gate.cached_scan().expect("first scan is cached");
         assert!(!cached.1);
         assert!(!check.is_running(&names));
-        assert_eq!(
-            check.gate.cached_scan(),
-            Some(cached),
-            "same names reuse the gate and its cache"
-        );
+        // The stamp holds only when the second check surely came inside the
+        // gate's 5 s cache (`CACHE_TTL` in the tracker's game_running.rs): a
+        // runner stalled past it rescans, as it should.
+        if cached.0.elapsed() < std::time::Duration::from_secs(5) {
+            assert_eq!(
+                check.gate.cached_scan(),
+                Some(cached),
+                "same names reuse the gate and its cache"
+            );
+        }
         assert!(!check.is_running(&[]));
         assert!(
             check.gate.cached_scan().is_none(),
@@ -146,6 +151,9 @@ fn capture_log(f: impl FnOnce()) -> String {
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
         .finish();
+    // A second dispatcher stays alive so a callsite is not frozen off by
+    // a thread that logged with no subscriber. See `Logged::during` in
+    // crates/stat-tracker/src/daemon/tests_report_kit.rs.
     static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
     KEEP_TWO.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     tracing::subscriber::with_default(subscriber, || {
@@ -165,8 +173,9 @@ fn fixture_counts_as_game_running() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    assert!(detect_game_running(&dir, &[], true));
-    assert!(!detect_game_running(&dir, &[], false));
+    let now = chrono::Utc::now();
+    assert!(ProcessCheck::new(&[]).detect(&dir, &[], true, DEFAULT_SESSION_WINDOW_SECS, now));
+    assert!(!ProcessCheck::new(&[]).detect(&dir, &[], false, DEFAULT_SESSION_WINDOW_SECS, now));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -340,6 +349,19 @@ fn overlay_view_builds_for_empty_and_sample() {
     let clock = games[0].played_at;
     let empty = build_model(&[], &[], &SeasonSel::AllTime, clock, false, false);
     let _ = view(&empty);
+    let mut unreadable = empty.clone();
+    unreadable.list_unreadable = true;
+    // The view draws the warning card and leaves the heroes block out.
+    assert!(unreadable.last_game.is_none());
+    assert_eq!(
+        super::empty_card(unreadable.list_unreadable).0,
+        crate::snapshot_notice::GAMES_LIST_WARNING
+    );
+    assert!(super::heroes_hidden(
+        &unreadable.top_heroes,
+        unreadable.list_unreadable
+    ));
+    let _ = view(&unreadable);
     let sample = build_model(
         &games,
         &sample_seasons(),
@@ -415,7 +437,11 @@ fn every_page_and_the_hold_build_a_view() {
         page_indicator_labels(&tonight.pages),
         vec![TONIGHT_PIP, "Tonight"]
     );
-    for page in [Page::MapVote, Page::PicksAndBans, Page::Matchup, Page::Tip] {
+    assert_eq!(
+        page_indicator_dots(&tonight.pages),
+        vec![true, false, false, false]
+    );
+    for page in [Page::MapVote, Page::BansAndPicks, Page::Matchup, Page::Tip] {
         let model = OverlayModel {
             pages: PageState {
                 page,
@@ -431,6 +457,14 @@ fn every_page_and_the_hold_build_a_view() {
             assert!(labels.contains(&TONIGHT_PIP), "{page:?}");
             assert!(labels.contains(&page.name()), "{page:?}");
         }
+        // Four dots with this page's lit, and none on Tip.
+        let dots = match page {
+            Page::MapVote => vec![false, true, false, false],
+            Page::BansAndPicks => vec![false, false, true, false],
+            Page::Matchup => vec![false, false, false, true],
+            _ => vec![],
+        };
+        assert_eq!(page_indicator_dots(&model.pages), dots, "{page:?}");
         // A stub page draws no Tonight content.
         assert!(content_height(&model) < tonight_h, "{page:?}");
     }
@@ -444,6 +478,18 @@ fn every_page_and_the_hold_build_a_view() {
         vec![TONIGHT_PIP, "Tonight", overlay_pages::HELD_TAG]
     );
     assert_eq!(
+        indicator_labels(&held.pages),
+        IndicatorLabels {
+            pip: Some(TONIGHT_PIP),
+            name: "Tonight",
+            tag: Some(overlay_pages::HELD_TAG),
+        }
+    );
+    assert_eq!(
+        page_indicator_dots(&held.pages),
+        vec![true, false, false, false]
+    );
+    assert_eq!(
         safe_page_footer_label(&held.pages, overlay_pages::DEFAULT_SAFE_BIND).as_deref(),
         Some("Safe page with Super+Shift+G")
     );
@@ -451,6 +497,39 @@ fn every_page_and_the_hold_build_a_view() {
         safe_page_footer_label(&tonight.pages, overlay_pages::DEFAULT_SAFE_BIND),
         None
     );
+}
+
+#[test]
+fn an_unreadable_list_uses_warn_and_an_empty_list_stays_quiet() {
+    let (copy, ink) = super::empty_card(true);
+    assert_eq!(copy, crate::snapshot_notice::GAMES_LIST_WARNING);
+    assert_eq!(ink, crate::theme::WARN);
+    let (copy, ink) = super::empty_card(false);
+    assert_eq!(
+        copy,
+        "No games yet tonight. Press Tab in-game to capture the scoreboard."
+    );
+    assert_eq!(ink, crate::theme::TEXT_3);
+}
+
+/// The Top heroes block is left out only for an empty hero list from an
+/// unreadable games list (#1080 nit 4, #1145 nit 26).
+#[test]
+fn the_heroes_block_hides_only_for_an_unreadable_empty_list() {
+    assert!(super::heroes_hidden(&[], true));
+    assert!(!super::heroes_hidden(&[], false));
+    let games = sample_games();
+    let model = build_model(
+        &games,
+        &sample_seasons(),
+        &SeasonSel::AllTime,
+        games[0].played_at,
+        true,
+        true,
+    );
+    assert!(!model.top_heroes.is_empty());
+    assert!(!super::heroes_hidden(&model.top_heroes, true));
+    assert!(!super::heroes_hidden(&model.top_heroes, false));
 }
 
 #[test]

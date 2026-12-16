@@ -35,13 +35,11 @@ use stat_tracker::report::{
     GameReportInput, LogOnlyCategory, LogReportInput, ReportZip, Resolution,
 };
 
+use crate::app::Message;
+use crate::scroll_gutter::{guttered_area, guttered_scrollable, wrap_text};
 use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, ON_ACCENT, SIZE_BODY,
     SIZE_FEATURED, SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
-};
-use crate::{
-    app::Message,
-    scroll_gutter::{guttered_area, guttered_scrollable, wrap_text},
 };
 
 #[path = "report_rank.rs"]

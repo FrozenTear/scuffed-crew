@@ -113,6 +113,57 @@ fn a_screen_that_settled_nothing_keeps_the_window_open() {
     assert_eq!(feed.stored_count(), 0);
 }
 
+/// A store that takes every rank update (`true`) or none (`false`).
+struct Takes(bool);
+
+impl crate::daemon::rank::RankStore for Takes {
+    async fn attach_rank_update(
+        &self,
+        _session_id: &str,
+        _rank: &RankUpdate,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.0)
+    }
+}
+
+#[tokio::test]
+async fn a_rank_the_store_took_closes_the_window_through_the_loop_step() {
+    // the feed counts a rank only when the store took it, and the loop
+    // step sees that count change and closes the window before its end
+    let st = session(None, test_now());
+    let accolade = Some((Some(OutcomeSource::ResultWord), true));
+    let none = Some((None, true));
+    for took in [true, false] {
+        let mut feed = RankFeed::with_read(Arc::new(|_| None));
+        let mut fast = RankFastPoll::default();
+        let ticked = tokio::time::Instant::now();
+        let step = |fast: &mut RankFastPoll,
+                    feed: &RankFeed,
+                    seen: Option<(Option<OutcomeSource>, bool)>| {
+            fast.sooner(&st, Some(feed), seen, ticked, REGULAR, None)
+        };
+        assert_eq!(step(&mut fast, &feed, accolade), None, "{took}");
+        assert!(step(&mut fast, &feed, none).is_some(), "{took}: open");
+        let now = Utc::now();
+        feed.observe(Some(Some(update(1))), Some("game"), now);
+        feed.observe(
+            Some(Some(update(1))),
+            Some("game"),
+            now + chrono::Duration::seconds(1),
+        );
+        let stored = crate::daemon::rank::close(&mut feed, &Takes(took), None).await;
+        assert_eq!(stored, took);
+        assert_eq!(feed.stored_count(), u32::from(took), "{took}");
+        let after = step(&mut fast, &feed, none);
+        if took {
+            assert_eq!(after, None, "the store took a rank: closed");
+            assert!(fast.last_accolade.is_none());
+        } else {
+            assert!(after.is_some(), "nothing stored: still open");
+        }
+    }
+}
+
 // ---- the pace ----
 
 #[test]
@@ -268,6 +319,37 @@ fn the_slow_mid_match_cadence_is_never_sped_up() {
         now,
         REGULAR
     ));
+}
+
+#[test]
+fn paces_fast_takes_the_route_this_process_chose() {
+    use stat_tracker::capture::ShotRoute;
+    // `paces_fast` is the call the loop makes: the route this process
+    // chose, which the test binary never sets (no per-grab route, no
+    // stream), so it is the wayshot or X11 case
+    assert_eq!(capture::shot_route(), ShotRoute::None);
+    assert!(!capture::stream_route_active());
+    let now = test_now();
+    let idle = session(None, now);
+    let mid = session(Some(game(detect::MatchOutcome::Unknown, None, now)), now);
+    for from_stream in [false, true] {
+        assert!(
+            paces_fast(&idle, now, REGULAR, from_stream),
+            "{from_stream}"
+        );
+        // the slow mid-match cadence is never sped up
+        assert!(
+            !paces_fast(&mid, now, REGULAR, from_stream),
+            "{from_stream}"
+        );
+        for st in [&idle, &mid] {
+            assert_eq!(
+                paces_fast(st, now, REGULAR, from_stream),
+                paces_fast_on(ShotRoute::None, false, from_stream, st, now, REGULAR),
+                "{from_stream}"
+            );
+        }
+    }
 }
 
 // ---- the poll of a short rank screen ----

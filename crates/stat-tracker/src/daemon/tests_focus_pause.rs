@@ -428,6 +428,8 @@ async fn a_non_overwatch_frame_during_the_pregame_is_never_kept() {
             }),
             ..Rejects::default()
         },
+        vote: super::pregame_dump::VoteRead::Unread,
+        ban_slots: None,
     };
     assert!(
         keeps_checked(want, &near_miss),

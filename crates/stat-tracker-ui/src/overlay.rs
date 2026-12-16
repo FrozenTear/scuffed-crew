@@ -24,6 +24,10 @@ use stat_tracker::game_running::GameProcessGate;
 use crate::aggregate::{Record, aggregate};
 use crate::cli::{Cli, FixtureKind};
 use crate::model::{Game, Outcome, Role, SeasonSel, display_hero_name};
+use crate::overlay_marks::{
+    indicator_labels, page_indicator_dots, safe_page_footer_label, tonight_strip_cells,
+    tonight_strip_labels,
+};
 use crate::overlay_pages::{self, Page, PageState};
 use crate::overview::tonight_games;
 use crate::seasons;
@@ -78,7 +82,7 @@ pub fn overlay_visible(hold: &OverlayHold, game_running: bool) -> bool {
     game_running && matches!(hold, OverlayHold::Auto)
 }
 
-/// Bind / release a session hide. `key` is [`live_session_key`].
+/// Bind / release a session hide. `key` is [`resolve_live_session_key`].
 ///
 /// Hide sticks until the **process** ends (`key` is `None`). A new match id
 /// or a `process` ↔ `session_id` swap while Overwatch is still up keeps the
@@ -105,26 +109,11 @@ pub fn toggle_hold(hold: OverlayHold, key: Option<&str>) -> OverlayHold {
 
 /// Identity of the live game, if any.
 ///
-/// **Process-first:** `active_game.json` never opens the gate, the daemon
-/// leaves that file on disk after a match (FrozenTear's last-night Defeat). Empty
-/// process names are not running. While the process is live the file may
-/// supply a `session_id` only for an *unfinished* game inside `window_secs`;
-/// otherwise the key is `process` (hide-before-first-Tab).
-pub fn live_session_key(
-    data_dir: &Path,
-    process_names: &[String],
-    fixture: bool,
-    window_secs: u64,
-) -> Option<String> {
-    resolve_live_session_key(
-        data_dir,
-        fixture,
-        window_secs,
-        Utc::now(),
-        fixture || process_is_running(process_names),
-    )
-}
-
+/// Process-first: `active_game.json` never opens the gate. The daemon
+/// leaves that file on disk after a match. Empty process names are not
+/// running. While the process is live the file may supply a `session_id`
+/// only for an unfinished game inside `window_secs`; otherwise the key
+/// is `process` (hide before the first Tab).
 pub fn resolve_live_session_key(
     data_dir: &Path,
     fixture: bool,
@@ -205,7 +194,9 @@ pub fn active_game_session_id(data_dir: &Path) -> Option<String> {
 /// One game-process gate for a GUI process. The main window polls about once
 /// a second, and the companion refreshes when the snapshot changes. A new
 /// gate on each call has no cache, so the on-change line fires every time.
-/// Rebuild this only when the configured names change.
+/// Rebuild this only when the configured names change. The scan itself is
+/// cached for about 5 seconds, so a start or an exit can show up that late,
+/// plus the 1 second tick.
 ///
 /// The line is debug ([`GameProcessGate::for_gui`]). The daemon's own gate
 /// stays at info. Empty names are not running: the daemon treats empty as
@@ -255,28 +246,16 @@ impl ProcessCheck {
     }
 }
 
-/// One-shot process scan. Empty names mean not running.
+/// One-shot process scan, for tests only. Empty names mean not running.
 ///
 /// A poll must keep a [`ProcessCheck`] and call it again. This builds a
 /// fresh debug gate, so it logs the change every time it is called.
-pub fn process_is_running(names: &[String]) -> bool {
+#[cfg(test)]
+fn process_is_running(names: &[String]) -> bool {
     if names.is_empty() {
         return false;
     }
     GameProcessGate::for_gui(names).is_running()
-}
-
-/// Fixture mode pretends the game is running so the toggle can open the
-/// overlay for layout shots. Live mode is the configured process scan only;
-/// a leftover `active_game.json` does not count.
-pub fn detect_game_running(data_dir: &Path, process_names: &[String], fixture: bool) -> bool {
-    ProcessCheck::new(process_names).detect(
-        data_dir,
-        process_names,
-        fixture,
-        DEFAULT_SESSION_WINDOW_SECS,
-        Utc::now(),
-    )
 }
 
 /// Layer-shell numbers the runner applies. Kept free of Wayland types so
@@ -377,6 +356,10 @@ pub struct OverlayModel {
     pub safe_bind: String,
     /// `live_snapshot.json` is present and did not parse.
     pub list_unreadable: bool,
+    /// Per-map records in the season window, for the Map vote page.
+    pub map_stats: Vec<crate::per_map::MapStats>,
+    /// The Map vote page from the read vote names and [`Self::map_stats`].
+    pub map_vote: crate::overlay_map_vote::MapVotePage,
 }
 
 impl OverlayModel {
@@ -400,6 +383,13 @@ pub fn build_model(
 ) -> OverlayModel {
     let window = seasons::window_for(season, seasons);
     let season_stats = aggregate(games, window, None);
+    let in_window = crate::aggregate::filter_games(
+        games,
+        &crate::aggregate::GameFilter {
+            window,
+            ..Default::default()
+        },
+    );
     let tonight: Vec<&Game> = tonight_games(games, clock);
     let tonight_owned: Vec<Game> = tonight.iter().copied().cloned().collect();
     let tonight_stats = aggregate(&tonight_owned, None, None);
@@ -441,6 +431,8 @@ pub fn build_model(
         pages: PageState::default(),
         safe_bind: overlay_pages::DEFAULT_SAFE_BIND.to_string(),
         list_unreadable: false,
+        map_stats: crate::per_map::map_stats(&in_window),
+        map_vote: Default::default(),
     }
 }
 
@@ -464,8 +456,11 @@ pub fn content_height(model: &OverlayModel) -> u32 {
         h += 22;
     }
     if model.pages.page != Page::Tonight {
-        // Pages other than Tonight are stubs for now: indicator and footer.
+        // Indicator and footer, plus the Map vote body on that page.
         h += 36 + 16;
+        if model.pages.page == Page::MapVote {
+            h += GRID_GAP as u32 + crate::overlay_map_vote::body_height(&model.map_vote);
+        }
         if model.hotkey_hint.is_some() {
             h += 22;
         }
@@ -631,8 +626,11 @@ pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
     let mut body = column![page_indicator(&model.pages)]
         .spacing(GRID_GAP)
         .width(Fill);
-    // Only Tonight has its content yet; the other pages show the indicator
+    // Tonight and Map vote have content; the other pages show the indicator
     // and the footer. Nothing hint-related is ever drawn on Tonight.
+    if model.pages.page == Page::MapVote {
+        body = body.push(crate::overlay_map_vote::view(&model.map_vote));
+    }
     if model.pages.page == Page::Tonight {
         body = body.push(header_row(model));
         body = body.push(last_game_card(
@@ -681,21 +679,30 @@ fn status_dot<'a>(live: bool) -> Element<'a, OverlayViewMessage> {
         .into()
 }
 
+/// Copy and ink for the empty last-game card. An unreadable list is the
+/// warning color. A list that read and is empty stays quiet.
+fn empty_card(list_unreadable: bool) -> (&'static str, iced::Color) {
+    if list_unreadable {
+        (crate::snapshot_notice::GAMES_LIST_WARNING, theme::WARN)
+    } else {
+        (
+            "No games yet tonight. Press Tab in-game to capture the scoreboard.",
+            TEXT_3,
+        )
+    }
+}
+
 fn last_game_card(
     game: Option<&OverlayLastGame>,
     list_unreadable: bool,
 ) -> Element<'_, OverlayViewMessage> {
     let Some(game) = game else {
-        let copy = if list_unreadable {
-            crate::snapshot_notice::GAMES_LIST_WARNING
-        } else {
-            "No games yet tonight. Press Tab in-game to capture the scoreboard."
-        };
+        let (copy, ink) = empty_card(list_unreadable);
         return container(
             text(copy)
                 .size(SIZE_BODY)
                 .font(FONT_MEDIUM)
-                .color(TEXT_3)
+                .color(ink)
                 .width(Fill)
                 .wrapping(iced::widget::text::Wrapping::Word),
         )
@@ -801,8 +808,6 @@ pub fn outcome_letter(outcome: Outcome) -> &'static str {
     }
 }
 
-use crate::overlay_marks::{page_indicator_labels, tonight_strip_cells, tonight_strip_labels};
-
 fn tonight_strip(outcomes: &[Outcome]) -> Element<'static, OverlayViewMessage> {
     let labels = tonight_strip_labels(outcomes);
     let mut row = row![label("Tonight")].spacing(6).align_y(Alignment::Center);
@@ -844,50 +849,41 @@ fn tonight_strip(outcomes: &[Outcome]) -> Element<'static, OverlayViewMessage> {
 /// is spelled out, so colour is never the only cue. Tip shows only its
 /// name. The hold adds its tag beside the name.
 fn page_indicator(pages: &PageState) -> Element<'static, OverlayViewMessage> {
-    let ind = overlay_pages::indicator(pages);
-    let labels = page_indicator_labels(pages);
+    let labels = indicator_labels(pages);
     let mut row = row![].spacing(6).align_y(Alignment::Center);
-    let mut label_i = 0;
-    if let Some(lit) = ind.dot {
-        for i in 0..Page::IN_MATCH.len() {
-            let dot = page_dot(i == lit);
-            row = if i == 0 {
-                let pip = text(labels[label_i])
-                    .size(SIZE_LABEL)
-                    .font(FONT_BOLD)
-                    .color(if lit == 0 { TEXT } else { TEXT_3 });
-                label_i += 1;
+    for (i, lit) in page_indicator_dots(pages).into_iter().enumerate() {
+        let dot = page_dot(lit);
+        row = match labels.pip {
+            Some(pip) if i == 0 => {
+                let pip = text(pip).size(SIZE_LABEL).font(FONT_BOLD).color(if lit {
+                    TEXT
+                } else {
+                    TEXT_3
+                });
                 row.push(row![pip, dot].spacing(3).align_y(Alignment::Center))
-            } else {
-                row.push(dot)
-            };
-        }
+            }
+            _ => row.push(dot),
+        };
     }
     row = row.push(
-        text(labels[label_i])
+        text(labels.name)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
             .color(TEXT),
     );
-    label_i += 1;
-    if ind.held {
+    if let Some(tag) = labels.tag {
         row = row.push(
-            container(
-                text(labels[label_i])
-                    .size(SIZE_LABEL)
-                    .font(FONT_SEMIBOLD)
-                    .color(TEXT),
-            )
-            .padding(Padding::from([2, 8]))
-            .style(|_t| container::Style {
-                background: Some(Background::Color(theme::ACCENT_SOFT)),
-                border: Border {
-                    color: theme::ACCENT,
-                    width: 1.0,
-                    radius: theme::RADIUS_CHIP.into(),
-                },
-                ..container::Style::default()
-            }),
+            container(text(tag).size(SIZE_LABEL).font(FONT_SEMIBOLD).color(TEXT))
+                .padding(Padding::from([2, 8]))
+                .style(|_t| container::Style {
+                    background: Some(Background::Color(theme::ACCENT_SOFT)),
+                    border: Border {
+                        color: theme::ACCENT,
+                        width: 1.0,
+                        radius: theme::RADIUS_CHIP.into(),
+                    },
+                    ..container::Style::default()
+                }),
         );
     }
     container(row).height(18).center_y(18).into()
@@ -908,11 +904,18 @@ fn page_dot(lit: bool) -> Element<'static, OverlayViewMessage> {
         .into()
 }
 
+/// Whether the Top heroes block is left out: only for an empty hero list
+/// read from an unreadable games list, where "No heroes yet" would be
+/// wrong. The warning card above already says the list cannot be read.
+fn heroes_hidden(heroes: &[OverlayHero], list_unreadable: bool) -> bool {
+    heroes.is_empty() && list_unreadable
+}
+
 fn heroes_block(
     heroes: &[OverlayHero],
     list_unreadable: bool,
 ) -> Element<'static, OverlayViewMessage> {
-    if heroes.is_empty() && list_unreadable {
+    if heroes_hidden(heroes, list_unreadable) {
         return column![].into();
     }
     let mut col = column![label("Top heroes tonight")].spacing(8).width(Fill);
@@ -967,7 +970,7 @@ fn footer_row(model: &OverlayModel) -> Element<'_, OverlayViewMessage> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let safe = crate::overlay_marks::safe_page_footer_label(&model.pages, &model.safe_bind);
+    let safe = safe_page_footer_label(&model.pages, &model.safe_bind);
     let mut col = column![chips].spacing(6).width(Fill);
     for hint in [model.hotkey_hint.clone(), safe].into_iter().flatten() {
         col = col.push(
@@ -1058,6 +1061,8 @@ pub(crate) struct OverlayApp {
     surface_height: u32,
     list_warn_logged: Option<String>,
     process_check: ProcessCheck,
+    /// The tracker poll, for the vote stage freshness bound.
+    poll: Duration,
 }
 
 impl OverlayApp {
@@ -1096,6 +1101,8 @@ impl OverlayApp {
         model.safe_bind = keys.safe_bind;
         model.pages = crate::companion_keys::start_companion_pages(&cli.data_dir);
         model.list_unreadable = loaded.unreadable.is_some();
+        let poll = config.auto_detect.poll_interval(config.reader.is_new());
+        model.map_vote = vote_page(&cli.data_dir, &model, poll);
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
@@ -1106,6 +1113,7 @@ impl OverlayApp {
             surface_height,
             list_warn_logged,
             process_check,
+            poll,
         }
     }
 
@@ -1153,12 +1161,26 @@ impl OverlayApp {
                     live,
                 );
                 self.model.list_unreadable = loaded.unreadable.is_some();
+                self.poll = config.auto_detect.poll_interval(config.reader.is_new());
             }
         }
         self.model.pages = crate::companion_keys::load_page_state(&self.data_dir);
+        self.model.map_vote = vote_page(&self.data_dir, &self.model, self.poll);
         self.model.safe_bind = keys.safe_bind;
         self.model.hotkey_hint = hint;
     }
+}
+
+/// The Map vote page from the status file's vote names (read only on that
+/// page) and the model's per-map stats.
+fn vote_page(
+    data_dir: &Path,
+    model: &OverlayModel,
+    poll: Duration,
+) -> crate::overlay_map_vote::MapVotePage {
+    let now = Utc::now().timestamp();
+    let names = crate::overlay_map_vote::vote_names(data_dir, &model.pages, now, poll);
+    crate::overlay_map_vote::build_page(&model.map_stats, names.as_deref())
 }
 
 /// Layer-shell runner. Needs a Wayland compositor; this Cloud Agent VM does not

@@ -101,10 +101,11 @@ pub const PILL_CHEVRON: f32 = 12.0;
 /// at 1000 px, so "Couldn't start" never touches the Settings tab).
 pub const ERROR_GAP: f32 = 16.0;
 
-/// Whether the status pill draws its down chevron (spec 1.3): from
-/// [`crate::nav::STATUS_LONG_MIN`] wide, never while a verb runs, and
-/// on the unreadable pill whenever it has words (the chevron is its menu
-/// part; the "?" button has none). Under 1200 px the Error pill drops it.
+/// Whether the status pill draws its down chevron (spec 1.3): never while
+/// a verb runs; on the unreadable pill whenever it has words (the chevron
+/// is its menu part; the "?" button has none); and on every other pill
+/// (Ready, Error and the rest) only from [`crate::nav::STATUS_LONG_MIN`]
+/// (1200 px) wide, so under that width none of them draws it.
 pub fn pill_chevron(status: HeaderStatus, form: StatusForm, width: f32) -> bool {
     match status {
         _ if crate::tracker_status::is_busy(status) => false,

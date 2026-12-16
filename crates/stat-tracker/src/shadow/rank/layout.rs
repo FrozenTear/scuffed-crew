@@ -476,12 +476,20 @@ pub fn role_icon(img: &RgbImage) -> RoleLine {
     let Some(k) = (0..cr.len() - 1).max_by_key(|&k| (cr[k + 1].0 - cr[k].1, usize::MAX - k)) else {
         return RoleLine::Unclear;
     };
-    tight_glyph(
-        &band.cols(cr[0].0, cr[k].1),
-        x0 + cr[0].0 as u32,
-        y0 + a as u32,
-    )
-    .map_or(RoleLine::Unclear, RoleLine::Icon)
+    // The line ends at the last row with enough white pixels across the
+    // whole band. The Tank shield tapers to a point below the role name,
+    // and those rows hold too few pixels, so the line stops above the tip
+    // and the cut shield loses it. Without the tip the shield still scores
+    // about 0.74 against Tank but leads Support by only about 0.05, under
+    // the margin bar. Keep the icon columns down to the first row below
+    // the line that has no ink in them, within the same search box.
+    let (left, right) = (cr[0].0, cr[k].1);
+    let mut end = b;
+    while end < w.h && w.sub(left, end, right, end + 1).row_counts(ON)[0] > 0.0 {
+        end += 1;
+    }
+    tight_glyph(&w.sub(left, a, right, end), x0 + left as u32, y0 + a as u32)
+        .map_or(RoleLine::Unclear, RoleLine::Icon)
 }
 
 /// The division digits on the two small emblems at the ends of the progress

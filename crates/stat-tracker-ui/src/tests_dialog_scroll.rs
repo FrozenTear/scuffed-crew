@@ -250,7 +250,8 @@ fn report_log_wraps_a_no_space_host_header_line() {
     use crate::report::{ReportDialog, ReportUi};
     use stat_tracker::report::{LogOnlyCategory, ReportZip};
     use std::sync::Arc;
-    let host = "drm=card1:i915[DP-1:3840x2160@60,HDMI-A-1:1920x1080@60,DP-2:2560x1440@144,HDMI-A-2:1280x720@60]";
+    let host = "drm=card1:i915[DP-1:3840x2160@60,HDMI-A-1:1920x1080@60,\
+                DP-2:2560x1440@144,HDMI-A-2:1280x720@60]";
     let token = host.to_string() + &"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(6);
     let mut crash = ReportDialog::new(Some(LogOnlyCategory::Crash), true);
     crash.built = Some(Ok(Arc::new(ReportZip {
@@ -265,10 +266,13 @@ fn report_log_wraps_a_no_space_host_header_line() {
     let ui = ReportUi::Dialog(Box::new(crash));
     assert_clear("report no-space log", GRID_GAP, || crate::report::view(&ui));
     // Layout boxes are clipped to the guttered width, so assert_clear
-    // still passes if WordOrGlyph is dropped. The host-header token also
-    // has hyphens (HDMI-A-1), which Word wrapping can break after. A
-    // second, unbreakable token must actually wrap: its laid-out height
-    // has to be more than one line.
+    // still passes if WordOrGlyph is dropped. Word wrapping alone breaks
+    // only at word break points (such as after the hyphens in HDMI-A-1),
+    // and a real host header can hold a run with no break point that is
+    // wider than the log: WordOrGlyph then breaks it between glyphs, so
+    // that run cannot pass the gutter. A second token with no
+    // break point at all must actually wrap: its laid-out height has to
+    // be more than one line.
     let nospace = "drm=".to_string() + &"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(8);
     let mut wrap_dialog = ReportDialog::new(Some(LogOnlyCategory::Crash), true);
     wrap_dialog.built = Some(Ok(Arc::new(ReportZip {
@@ -755,7 +759,8 @@ fn what_leaves_card_clicks_do_not_close() {
         let on_dim = Point::new(8.0, window.1 / 2.0);
         assert!(
             card.contains(on_title) && card.contains(on_text) && card.contains(on_pad),
-            "{window:?}: a card click is outside the card {card:?}:              title {on_title:?}, text {on_text:?}, pad {on_pad:?}"
+            "{window:?}: a card click is outside the card {card:?}: \
+             title {on_title:?}, text {on_text:?}, pad {on_pad:?}"
         );
         assert!(
             !card.contains(on_dim),
@@ -777,25 +782,28 @@ fn what_leaves_card_clicks_do_not_close() {
 }
 
 /// Esc closes What leaves once, through the dialog layer's on_escape
-/// (Dialog::new(..., Some(close()))), not a second app subscription.
+/// (Dialog::new(..., Some(close()))), not a second app subscription. It
+/// does so at every window size the other What leaves tests use.
 #[test]
 fn what_leaves_escape_closes_once() {
     let (_dir, mut app) = crate::fixtures::test_app();
     let _ = app.update(Message::SettingsPage(Msg::Open(OpenMsg::WhatLeaves(true))));
-    let messages = press_esc(what_leaves_top(&app), WINDOWS[0]);
-    let closes = messages
-        .iter()
-        .filter(|m| {
-            matches!(
-                m,
-                Message::SettingsPage(Msg::Open(OpenMsg::WhatLeaves(false)))
-            )
-        })
-        .count();
-    assert_eq!(
-        closes, 1,
-        "Esc should close What leaves once, got {messages:?}"
-    );
+    for window in WINDOWS {
+        let messages = press_esc(what_leaves_top(&app), window);
+        let closes = messages
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    Message::SettingsPage(Msg::Open(OpenMsg::WhatLeaves(false)))
+                )
+            })
+            .count();
+        assert_eq!(
+            closes, 1,
+            "{window:?}: Esc should close What leaves once, got {messages:?}"
+        );
+    }
 }
 
 /// The window sizes the backdrop tests run at: the default and the minimum.

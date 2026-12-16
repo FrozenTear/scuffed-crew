@@ -321,8 +321,9 @@ pub struct TrainingCropEntry {
     /// 32 lowercase hex characters, made by the server.
     pub id: String,
     pub kind: CropKind,
-    /// Hero key (`soldier-76`, see `scuffed_types::hero_key`). Always set
-    /// for a visible `hero_icon`. Absent on a hidden admin-list item.
+    /// Hero key (`soldier-76`, see `scuffed_types::hero_key`). Set for a
+    /// visible labeled `hero_icon`. Absent when the row is hidden or when
+    /// it is an unlabeled `career_panel` `hero_icon`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hero: Option<String>,
     /// Stored PNG size after the server re-encoded it. 0 on a hidden

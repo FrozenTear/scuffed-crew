@@ -503,14 +503,19 @@ pub enum RankRole {
 
 /// Queue a game was played in (`rank.queue`): queue kind and team size.
 ///
-/// Set by the tracker from the queue title and the board's team size, and
-/// sent for Competitive games only: Quick Play, Stadium and arcade games omit
-/// the `rank` object (and so `rank.queue`) entirely. `Unknown` means a
-/// Competitive game whose queue could not be read, and is also what any
-/// value this server does not know reads as, so a newer tracker never fails
-/// an upload. The server does not check `game_mode` against it, so a queue
-/// sent for another mode is stored as is. No value at all (an older tracker)
-/// stays `None`, never a guess.
+/// Set by the tracker from the queue title, the board's team size and, with
+/// no confident title, the rank screen's role line. The tracker sends it
+/// with every `rank` object. It sends that object when it read a rank
+/// screen field or a confident pre-game title that names role or open
+/// queue, unless it can tell the game is not Competitive: a confident title
+/// with the word QUICK, UNRANKED, ARCADE, STADIUM or CUSTOM. With neither
+/// read, it sends no object. So a game of another mode can still send one,
+/// when its title was not read with confidence. `Unknown` means a
+/// game whose queue could not be read, and is also what any value this
+/// server does not know reads as, so a newer tracker never fails an upload.
+/// The server does not check `game_mode` against it, so a queue sent for
+/// another mode is stored as is. No value at all (an older tracker) stays
+/// `None`, never a guess.
 ///
 /// Wire values are snake_case with an underscore before the team size
 /// (`role_6v6`); serde's `snake_case` alone would give `role6v6`.

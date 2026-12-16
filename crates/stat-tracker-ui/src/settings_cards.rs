@@ -32,6 +32,8 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_3,
 };
 
+/// Next to About. The texts are the installed copy of the tarball's license tree.
+const LICENSES_HINT: &str = "Open-source licenses, including SurrealDB's Business Source License 1.1, are in share/licenses/scuffed-stat-tracker.";
 /// Help under "Show Companion during games" (spec).
 const COMPANION_HELP: &str = "A small click-through card with your live stats.";
 /// What the switch gates ([`crate::companion_gate`]).
@@ -134,11 +136,11 @@ pub(crate) fn companion(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             column![
                 field_caption("Shortcut"),
                 container(input).width(Fill).max_width(FIELD_SHORT),
-                hint(SHORTCUT_FIELD_HELP),
             ]
             .spacing(4),
         );
     }
+    // The page rows end with the one bind hint, after every bind field.
     let mut rows = vec![show, shortcut.into()];
     rows.extend(companion_page_rows(app, demo));
     divided(rows)
@@ -504,14 +506,10 @@ pub(crate) fn website_connection(app: &TrackerApp, demo: bool) -> Element<'_, Me
         ),
     );
     let can_apply = typed_differs && !locked;
-    let mut apply_btn = button(
-        text("Apply")
-            .size(SIZE_META)
-            .font(FONT_BOLD)
-            .color(if can_apply { theme::ON_ACCENT } else { TEXT }),
-    )
-    .padding(Padding::from([7, 16]))
-    .style(crate::settings_page::primary_btn(can_apply));
+    // No label colour: the label takes the style's text colour.
+    let mut apply_btn = button(text("Apply").size(SIZE_META).font(FONT_BOLD))
+        .padding(Padding::from([7, 16]))
+        .style(crate::settings_page::primary_btn(can_apply));
     if can_apply {
         apply_btn = apply_btn.on_press(Message::SettingsPage(Msg::Commit(Commit::Sync)));
     }
@@ -663,6 +661,7 @@ pub(crate) fn troubleshooting(app: &TrackerApp, demo: bool) -> Element<'_, Messa
     );
     let actions = column![
         hint(REPORT_HINT),
+        hint(LICENSES_HINT),
         Row::new()
             .spacing(8)
             .align_y(Alignment::Center)
@@ -746,6 +745,25 @@ mod tests {
             crate::account_card::WHAT_LEAVES_LINK.ends_with(" ›"),
             "spec p6"
         );
+    }
+
+    /// With the hide shortcut on, the bind hint shows once, after every
+    /// bind field, in both layouts.
+    #[test]
+    fn the_bind_hint_shows_once() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.settings.overlay_hotkey_enabled = true;
+        for texts in [
+            crate::chrome::texts_of(companion(&app, false)),
+            crate::chrome::texts_of(settings::companion_body(&app, false)),
+        ] {
+            let hints = texts
+                .iter()
+                .filter(|t| t.starts_with("Super = Windows key"))
+                .count();
+            assert_eq!(hints, 1, "{texts:?}");
+            assert!(texts.iter().any(|t| t == SHORTCUT_FIELD_HELP), "{texts:?}");
+        }
     }
 
     /// The process id used to sit under Tracker ready ("Process 3"). It

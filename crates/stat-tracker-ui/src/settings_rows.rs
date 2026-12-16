@@ -554,10 +554,7 @@ where
             handle_color: TEXT_2,
             background: Background::Color(SURFACE),
             border: Border {
-                color: match status {
-                    iced::widget::pick_list::Status::Active => BORDER,
-                    _ => ACCENT,
-                },
+                color: theme::pick_list_edge(status),
                 width: 1.0,
                 radius: 8.0.into(),
             },

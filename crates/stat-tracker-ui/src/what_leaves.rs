@@ -39,7 +39,7 @@ pub(crate) const BANS_PICKS_LINE: &str = "With Read bans and picks on (it starts
 
 /// The rank fields in the game upload: read values only, never a picture.
 /// Rank screen pictures go only as training crops, when that kind is on.
-pub(crate) const RANK_LINE: &str = "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. Quick Play, Unranked, Arcade, Stadium and Custom games send none of this.";
+pub(crate) const RANK_LINE: &str = "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. When the tracker can tell the game is not Competitive, it sends none of this.";
 
 /// Heading and lines for each thing that is sent.
 pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
@@ -58,7 +58,7 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
         "Training crops, only the kinds you turn on at the website",
         &[
             "Small pictures of what the tracker read, at their own size. From a Tab it keeps for its game: the map name banner, and with the New reader your hero portrait from the career panel and the number cells of your own row. From the rank screen after a competitive game, up to three parts: your role icon and name when you queued for a role, the rank emblem and tier, and the progress bar with your progress, the \"Higher ranked than N%\" percentile and its change.",
-            "With each: a random number for the game, the screen size and which screen it came from. The website also keeps the tracker version (its User-Agent) with each one. With a hero portrait, the hero, the name of the hero picture pack it was matched with, and how sure the reader was. With a number cell, its column and your hero. With a rank screen part, which part it is and where on the screen it was cut. Never whole screens or other players' rows, and never a part where the game shows names or chat, but text another program draws over the game can still show in one.",
+            "With each: a random number for the game, the screen size and which screen it came from. The website also keeps the tracker version (its User-Agent) with each one. With a hero portrait, the hero when the tracker recognized it, the name of the hero picture pack it was compared with, and how sure the reader was. With a number cell, its column and your hero. With a rank screen part, which part it is and where on the screen it was cut. Never whole screens or other players' rows, and never a part where the game shows names or chat, but text another program draws over the game can still show in one.",
             "Sent with your token while Upload games is on. Delete my training crops, under Website account, removes them from the website.",
             "While Upload games is on, the tracker itself asks the website which kinds you allow, with your token, when it starts and every 10 minutes, even with every kind off, and before each send. That question sends no pictures and no games.",
         ],
@@ -93,7 +93,7 @@ pub(crate) fn layer(app: &TrackerApp) -> Option<crate::dialog_focus::Dialog<'_>>
     open.then(|| crate::dialog_focus::Dialog::new(dialog(), Some(close())))
 }
 
-pub(crate) fn close() -> Message {
+fn close() -> Message {
     Message::SettingsPage(Msg::Open(OpenMsg::WhatLeaves(false)))
 }
 
@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(SECTIONS[0].1[3], RANK_LINE);
         assert_eq!(
             RANK_LINE,
-            "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. Quick Play, Unranked, Arcade, Stadium and Custom games send none of this."
+            "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. When the tracker can tell the game is not Competitive, it sends none of this."
         );
         let help = crate::settings_keys::RANK_HELP;
         assert!(

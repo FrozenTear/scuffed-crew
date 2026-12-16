@@ -205,8 +205,8 @@ fn from_kind_and_size(kind: QueueKind, size: u8, confidence: Option<f32>) -> Opt
 }
 
 /// Decide `rank.queue` from the confident title (any word order, case and
-/// punctuation), the board's team size, and, when the title does not name
-/// a queue, the rank screen's role line on a 6-player board.
+/// punctuation), the board's team size, and, when there is no confident
+/// title, the rank screen's role line on a 6-player board.
 ///
 /// Rules:
 /// - Title names ROLE and the size is 6: `role_6v6`. With 5: `role_5v5`.

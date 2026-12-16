@@ -51,6 +51,7 @@ pub struct HeroIconEntry {
     /// 32 lowercase hex characters, made by the server.
     pub id: String,
     /// Hero display name, for example `"Lúcio"` or `"Soldier: 76"`.
+    /// `""` when the stored hero is empty.
     pub hero: String,
     /// Stored PNG size after the server re-encoded it.
     pub size_bytes: u64,

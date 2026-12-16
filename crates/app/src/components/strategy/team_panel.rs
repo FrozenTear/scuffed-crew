@@ -258,17 +258,16 @@ pub fn TeamPanel(
                                 match hero_in_slot {
                                     Some(sel) => {
                                         {
-                                            let hid = &sel.hero_id;
-                                            let (hname, hrole) = assigned_hero(hid);
+                                            let hid = sel.hero_id.clone();
+                                            let (hname, hrole) = assigned_hero(&hid);
                                             let role_color = hrole.color_hex();
-                                            let icon_path = super::hero_catalog::icon_path(hid);
 
                                             rsx! {
                                                 div { class: "assigned-hero",
-                                                    img {
+                                                    super::hero_icon::RosterIcon {
+                                                        id: hid,
+                                                        name: hname.to_string(),
                                                         class: "slot-hero-icon",
-                                                        src: "{icon_path}",
-                                                        alt: "{hname}",
                                                     }
                                                     span {
                                                         class: "slot-hero-name",

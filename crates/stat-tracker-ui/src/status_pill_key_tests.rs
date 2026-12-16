@@ -23,8 +23,8 @@ fn tab_enter_enter_on_an_open_row_does_not_restart_or_delete() {
     assert!(!app.pill.focused);
     assert_eq!(app.games_tab.focus, Focus::DeleteButton);
     assert!(!app.pill.focused && !owns_keys(&app));
-    let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
-    let _ = app.update(Message::Games(crate::games_table::Msg::Enter));
+    row_enter(&mut app);
+    row_enter(&mut app);
     assert_eq!(app.pill.in_flight, None);
     assert_eq!(app.pill.menu, None);
     assert_eq!(app.confirm_delete, None, "Delete is not left armed");
@@ -675,8 +675,8 @@ fn a_replayed_tab_moves_the_confirm() {
     assert!(!app.pill.focused);
 }
 
-/// Enter the way the listeners see it. The status button's listener runs
-/// first. The Games listener runs only while it is subscribed.
+/// Enter the way the app sees it: the status button's listener is the
+/// only one, and it forwards Enter to an open row.
 fn row_enter(app: &mut crate::app::TrackerApp) {
     // The status button is the one listener. It forwards Enter to the row.
     let _ = app.update(Message::Pill(Msg::Key(Key::Enter)));
@@ -703,4 +703,60 @@ fn message_from_tab_task(task: iced::Task<Message>) -> Message {
         Some(iced_runtime::Action::Output(message)) => message,
         _ => panic!("F18: the count did not answer"),
     }
+}
+
+/// The row-key mapping the app runs: [`pill_key`] reads the key, and the
+/// status button forwards it to an open row ([`forward_row_key`]). Delete
+/// opens the delete strip, Space presses its focused Cancel, and Down and
+/// Up move the picker's highlight, each by its own arm.
+#[test]
+fn the_status_button_forwards_each_row_key_to_its_own_action() {
+    use crate::fixtures_games::NORMAL;
+    use crate::games_picker::{Field, Picker};
+    use crate::games_rows::Focus;
+    use iced::event::Status;
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key as K, Modifiers};
+
+    let plain = Modifiers::empty();
+    assert_eq!(pill_key(&K::Named(Named::Delete), plain), Some(Key::Delete));
+    assert_eq!(pill_key(&K::Character(" ".into()), plain), Some(Key::Space));
+    // A focused text input takes Delete and Space: neither reaches a row.
+    for taken in [Named::Delete, Named::Space] {
+        let message = key_message(&K::Named(taken), plain, Status::Captured);
+        assert!(message.is_none(), "{taken:?}: {message:?}");
+    }
+
+    let (_dir, mut app) = games();
+    app.daemon.pid = Some(4242);
+    app.expanded = Some(NORMAL.into());
+    assert!(crate::games_panel::listens(&app));
+    let _ = app.update(Message::Pill(Msg::Key(Key::Delete)));
+    assert_eq!(
+        app.confirm_delete.as_deref(),
+        Some(NORMAL),
+        "Delete opens the strip"
+    );
+    assert_eq!(app.games_tab.focus, Focus::Cancel);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Space)));
+    assert_eq!(app.confirm_delete, None, "Space pressed Cancel");
+    assert_eq!(app.games_tab.focus, Focus::DeleteButton);
+    assert!(app.games.iter().any(|g| g.session_id == NORMAL));
+
+    app.games_tab.picker = Some(Picker {
+        sid: NORMAL.into(),
+        field: Field::Map,
+        query: String::new(),
+        picked: None,
+        active: 0,
+        top: 0,
+    });
+    let active = |app: &crate::app::TrackerApp| app.games_tab.picker.as_ref().map(|p| p.active);
+    let _ = app.update(Message::Pill(Msg::Key(Key::Down)));
+    assert_eq!(active(&app), Some(1), "Down moves the highlight down");
+    let _ = app.update(Message::Pill(Msg::Key(Key::Up)));
+    assert_eq!(active(&app), Some(0), "Up moves it back up");
+    assert_eq!(app.pill.in_flight, None);
+    assert_eq!(app.pill.menu, None);
+    assert!(!app.pill.focused);
 }

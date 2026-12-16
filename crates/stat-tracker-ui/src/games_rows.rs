@@ -574,9 +574,10 @@ where
                 if rows.is_empty() {
                     continue;
                 }
+                let settled = crate::overview_page::settled_of(group.iter().copied(), live);
                 sections.push(Section {
                     head: Some(head),
-                    ticks: form_ticks(&group),
+                    ticks: form_ticks(&settled),
                     rows,
                 });
             }
@@ -619,7 +620,7 @@ where
 }
 
 /// Under the last table (spec p2), after the split rule.
-const SORT_NOTE: &str = "Columns sort; unsure and empty values always sort last. Length runs from the game's start screen to its result. When either was not seen, it is your first to last Tab press, so the game ran at least that long. The queue shows by the map only when the queue title reader (off by default) recognized its title. Rank shows only when the rank reader (off by default) read the rank screen after the game; it does not sort. Crew is not recorded yet.";
+const SORT_NOTE: &str = "Columns sort; unsure and empty values always sort last. Length runs from the game's start screen to its result. When either was not seen, it is your first to last Tab press, so the game ran at least that long. The queue shows by the map only when the rank readers (off by default) saw the game was Competitive; a queue they could not name says unknown. Rank shows only when the rank reader (off by default) read the rank screen after the game; it does not sort. Crew is not recorded yet.";
 /// No games stored at all.
 pub const EMPTY_NONE: &str = "No games yet. A game shows here once the tracker saves it.";
 /// Games stored, none left by the filters.
@@ -920,6 +921,31 @@ pub(crate) mod tests {
         assert_eq!(after.summary, "1 game · 0-1 · 20 min");
     }
 
+    /// One settled game plus the game being played is one mark, so Games
+    /// hides the strip the same way Overview does.
+    #[test]
+    fn a_live_game_does_not_fill_out_the_form_strip() {
+        let settled = timed(Outcome::Win, "2026-10-18T20:00:00Z", "2026-10-18T20:20:00Z");
+        let mut live = timed(
+            Outcome::Unknown,
+            "2026-10-18T20:30:00Z",
+            "2026-10-18T20:40:00Z",
+        );
+        live.session_id = "live-one".into();
+        let games = vec![settled, live];
+        let shown: Vec<&Game> = games.iter().collect();
+        let out = layout_in(
+            &games,
+            &shown,
+            TabState::default(),
+            Grid::Wide,
+            1800,
+            Some("live-one"),
+            &utc(),
+        );
+        assert_eq!(out.sections[0].ticks, vec![Tick::Up]);
+    }
+
     fn ids(games: &[&Game]) -> Vec<String> {
         games.iter().map(|g| g.session_id.clone()).collect()
     }
@@ -1213,12 +1239,16 @@ pub(crate) mod tests {
         assert!(SORT_NOTE.contains("it does not sort"));
         assert!(!SORT_NOTE.contains("Rank and crew are not recorded"));
         assert!(!SORT_NOTE.contains("queue and crew are not recorded"));
-        // Every player sees the note, and the reader is off by default, so
-        // it must not promise a queue chip without saying so.
+        // Every player sees the note, and the readers are off by default, so
+        // it must not promise a queue chip without saying so. The chip shows
+        // whenever the upload sends a rank (a rank screen read, or a title
+        // naming ROLE or OPEN), with an unknown queue too, not only after a
+        // recognized title.
         assert!(SORT_NOTE.contains(
-            "The queue shows by the map only when the queue title reader (off by default) recognized its title."
+            "The queue shows by the map only when the rank readers (off by default) saw the game was Competitive; a queue they could not name says unknown."
         ));
         assert!(!SORT_NOTE.contains("The queue shows by the map when"));
+        assert!(!SORT_NOTE.contains("recognized its title"));
         // The rank reader (Read my rank after Comp games) starts off too.
         assert!(SORT_NOTE.contains(
             "Rank shows only when the rank reader (off by default) read the rank screen after the game; it does not sort."

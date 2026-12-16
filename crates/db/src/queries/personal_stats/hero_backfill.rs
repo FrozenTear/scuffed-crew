@@ -308,6 +308,16 @@ mod tests {
         );
     }
 
+    /// A stale stored role on the pack key rewrites to the shared table.
+    /// Hudson is Damage, so a Tank stamp does not stick.
+    #[test]
+    fn hudson_follows_the_shared_hero_table() {
+        assert_eq!(
+            backfill_target("hudson", "Tank"),
+            Some(("Hudson", "Damage".to_string()))
+        );
+    }
+
     #[test]
     fn target_leaves_canonical_unknown_and_placeholder_rows() {
         // Already canonical: hero and role both untouched, even a stale role.
