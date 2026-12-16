@@ -36,11 +36,13 @@ fn tab_retry_predicate_retries_only_retryable_results() {
     let frame = || image::DynamicImage::new_rgb8(4, 4);
     let rejected = FrameAnalysisOutcome::NotAScoreboard {
         outcome: detect::MatchOutcome::Unknown,
+        source: None,
         frame: frame(),
         scan,
     };
     let unsure = FrameAnalysisOutcome::TeamSizeUncertain {
         outcome: detect::MatchOutcome::Unknown,
+        source: None,
         frame: frame(),
         scan,
     };
@@ -118,6 +120,7 @@ async fn a_board_the_reader_refuses_is_retried_while_tab_is_held() {
     // refused board replaces an earlier reject.
     let preflight_reject = FrameAnalysisOutcome::NotAScoreboard {
         outcome: detect::MatchOutcome::Unknown,
+        source: None,
         frame: image::DynamicImage::new_rgb8(4, 4),
         scan: detect::hero_portrait::RowScan {
             dip_count: 0,
@@ -189,11 +192,13 @@ async fn a_refused_board_outranks_an_unsure_team_size_and_keeps_its_outcome() {
     };
     let unsure = || FrameAnalysisOutcome::TeamSizeUncertain {
         outcome: detect::MatchOutcome::Unknown,
+        source: None,
         frame: image::DynamicImage::new_rgb8(4, 4),
         scan,
     };
     let preflight_reject = FrameAnalysisOutcome::NotAScoreboard {
         outcome: detect::MatchOutcome::Unknown,
+        source: None,
         frame: image::DynamicImage::new_rgb8(4, 4),
         scan,
     };

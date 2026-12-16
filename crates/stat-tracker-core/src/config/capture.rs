@@ -71,6 +71,56 @@ impl<'de> Deserialize<'de> for CaptureRoute {
     }
 }
 
+/// `capture_mode` in config.toml. Missing means [`Self::Screen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    /// The monitor, as capture works today.
+    #[default]
+    Screen,
+    /// The Overwatch window, through the portal window source.
+    Window,
+}
+
+impl CaptureMode {
+    pub const fn is_screen(self) -> bool {
+        matches!(self, Self::Screen)
+    }
+
+    pub const fn is_window(self) -> bool {
+        matches!(self, Self::Window)
+    }
+
+    /// `screen` or `window`. Case does not matter. Anything else is `None`,
+    /// and config load then uses screen so a typo does not stop the daemon.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "screen" => Some(Self::Screen),
+            "window" => Some(Self::Window),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CaptureMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse(&raw).unwrap_or_else(|| {
+            let shown =
+                if raw.len() <= 16 && raw.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+                    raw.as_str()
+                } else {
+                    "(value hidden)"
+                };
+            tracing::warn!(capture_mode = %shown, "unknown capture_mode; using screen");
+            Self::Screen
+        }))
+    }
+}
+
 /// Env var that wins over [`Config::capture_route`] when it is non-empty.
 pub const CAPTURE_ENV: &str = "STAT_TRACKER_CAPTURE";
 

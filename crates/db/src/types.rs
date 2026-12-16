@@ -1705,9 +1705,11 @@ pub struct TrainingCrop {
     pub id: String,
     pub member_id: String,
     pub kind: scuffed_types::CropKind,
-    /// Hero key (`soldier-76`, see `scuffed_types::hero_key`). Always set
-    /// for `hero_icon`. Older rows that stored the display name read as the
-    /// key too.
+    /// Hero key (`soldier-76`, see `scuffed_types::hero_key`). Set for a
+    /// visible labeled `hero_icon`. Absent when the row is hidden or when
+    /// it is an unlabeled `career_panel` `hero_icon`. Older rows that stored
+    /// the display name read as the key too. An empty stored hero reads
+    /// back as `None`.
     pub hero: Option<String>,
     /// `<id>.png`. Never taken from user input.
     pub file_name: String,

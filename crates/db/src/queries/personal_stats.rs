@@ -19,6 +19,9 @@ use scuffed_types::StatsVisibility;
 /// Per-role aggregates with the read-time role fill.
 mod role_fill;
 
+/// Queue and role breakdown, plus the filtered match list.
+mod breakdown;
+
 /// DB4: boot backfill of stored hero keys onto canonical display names.
 mod hero_backfill;
 pub(crate) use hero_backfill::backfill_personal_match_hero_keys;
@@ -685,6 +688,11 @@ impl Database {
     }
 
     /// Match history, optionally restricted to a season window.
+    ///
+    /// No queue or role filter. `GET /api/stats/member/{id}/matches` uses
+    /// this. `GET /api/stats/me/matches` uses
+    /// [`Database::list_personal_matches_scoped`], which is the same query
+    /// plus those filters. Omitting both filters returns this list.
     pub async fn list_personal_matches_in(
         &self,
         member_id: &str,
@@ -692,27 +700,8 @@ impl Database {
         offset: u32,
         season: Option<SeasonWindow>,
     ) -> DbResult<Vec<PersonalMatch>> {
-        with_timeout(async {
-            let fetch = limit + 1;
-            let mut q = self
-                .client
-                .query(format!(
-                    "SELECT * FROM personal_match WHERE member_id = $mid{} ORDER BY played_at DESC LIMIT $lim START $off",
-                    season_filter(season)
-                ))
-                .bind(("mid", member_id.to_string()))
-                .bind(("lim", fetch))
-                .bind(("off", offset));
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
-            let mut result = q.await?;
-            let matches: Vec<DbPersonalMatch> = result.take(0)?;
-            Ok(matches.into_iter().map(db_to_personal_match).collect())
-        })
-        .await
+        self.list_personal_matches_scoped(member_id, limit, offset, season, None, None)
+            .await
     }
 
     /// One of `member_id`'s games by its record key (the `id` on the match

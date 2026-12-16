@@ -24,13 +24,36 @@
 //! a screen, not even when the tick ends a held screen because the open
 //! game changed ([`RankFeed::observe_tick`]). Focus-paused ticks read nothing
 //! and reach none of this. The screen is gone after [`RANK_SETTLE_MISSES`]
-//! analyzed ticks in a row miss it, when another game's screen starts or
+//! analyzed ticks in a row miss it and [`RANK_SETTLE_GAP`] has passed since
+//! its newest read (the ticks alone would mean a shorter wait when the poll
+//! is faster, [`super::rank_fast`]), when another game's screen starts or
 //! the open game changes or closes, when the game process stops
 //! ([`close`]), or when the tracker shuts down ([`finish_on_shutdown`]).
-//! Then [`settle`] keeps each field only when the newest read
-//! that has it agrees with the read right before it, so a value caught
+//! Then [`settle_held`] keeps each field when the newest read that has it
+//! agrees with the read right before it ([`settle`]), so a value caught
 //! while it still counts up, or one the screen has since replaced, is not
-//! kept. The result is stored on that game once
+//! kept. When no such pair exists, a field still comes from a lone read
+//! whose poll tick came at least [`RANK_LONE_READ_MIN_AGE`] after the
+//! tick of the screen's first read (the first frame rank-v1 read, so one
+//! that showed its "RANK PROGRESS:" label), at a confidence of at least
+//! [`RANK_LONE_READ_MIN_CONFIDENCE`], when no other read of the screen
+//! has a different value for it: every read since the screen came up
+//! counts (`Held::screen`), not only the newest [`RANK_HELD_READS`]
+//! ticks the pair rule sees. The first read on or after a held-back tick (a
+//! focus pause or a failed analysis) restarts that clock, since the frames that
+//! set the bound were all taken with the game in focus, and every read
+//! from before the pause then has age zero. So a screen read only once, or
+//! only once since a pause, gets nothing from a lone read (the pair rule
+//! can still keep a pair that spans the pause). Of alt-tabs, only one the
+//! focus gate sees restarts it: an alt-tab the gate does not see (GNOME Wayland,
+//! or the gate off) drops no history, so its time away counts. The lone
+//! read is only the fallback inside that settle: it never makes the screen
+//! settle sooner, so the misses and the gap above still decide when. Its
+//! clock is the monotonic clock, not the wall clock the gap rule uses, so
+//! a wall clock that steps (an NTP step) or a suspend with the screen held
+//! does not count toward the age. A fallback frame the poll skips while another window has
+//! focus (`daemon::focus::skip_fallback`) is a focus pause like any other.
+//! The result is stored on that game once
 //! (`LocalStore::attach_rank_update`), which queues it for upload when the
 //! upload changes. The mode banner word goes on to the queue title wiring
 //! as the pending next mode hint
@@ -46,6 +69,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use image::RgbImage;
@@ -60,13 +84,63 @@ use super::pregame_dump::PregameDump;
 /// reads.
 pub(crate) type RankReadFn = Arc<dyn Fn(&RgbImage) -> Option<RankUpdate> + Send + Sync>;
 
-/// The most reads held for one rank screen (the newest are kept).
+/// The most ticks held for one rank screen for the pair rule (the newest
+/// are kept). The lone read's check that no other read disagrees sees
+/// every read of the screen, not only these (`Held::screen`).
 pub(crate) const RANK_HELD_READS: usize = 16;
 
 /// How many analyzed ticks in a row must miss the rank screen before its
 /// held reads settle. One miss (a misread word, a header change during a
 /// rank-up) is a break between reads, not the end of the screen.
 pub(crate) const RANK_SETTLE_MISSES: u8 = 2;
+
+/// How long after the newest read of a rank screen the misses may settle
+/// its held reads: the wall time the miss count alone meant at the regular
+/// 1.5 s poll, where the second miss comes 3 s after the last read, less a
+/// margin for the jitter of tick times. A faster poll (the post-accolade
+/// window, [`super::rank_fast`]) gets its second miss after 1 s, which would
+/// settle the reads from before a dark or misread gap of 0.5 to 2 s inside
+/// one screen, and the store keeps the first rank of a game, so the reads
+/// after the gap would be refused. Both must hold: at a poll of 1.25 s or
+/// slower the count is mostly the later one, so the screen settles on the
+/// same tick as before. The clock is read after the tick's read and frame
+/// saves, so a long tick can still settle one regular tick later.
+pub(crate) const RANK_SETTLE_GAP: Duration = Duration::from_millis(2_500);
+
+/// A field no pair of reads agrees on may come from a lone read whose
+/// poll tick came at least this long after the tick of the screen's first
+/// read ([`settle_held`]), on the monotonic time each tick passes to
+/// [`RankFeed::observe`]. That time is taken after the tick's analysis,
+/// so it can trail the frame's grab by that analysis time; both reads
+/// trail by about the same, and the margin below covers far more than
+/// that. The values on the rank screen count up after it appears, so
+/// an early read can be caught mid-animation. Measured on 54
+/// local games with 2 or more captured rank screen frames (1440p, 389
+/// frames, 1 to 6 s apart): counted from the first frame with the "RANK
+/// PROGRESS:" label, which always read at least one field, the latest
+/// read that still differed from the screen's final value came at 3 s (a
+/// rank down where the bar wraps), and the frame after it read the final
+/// values. Counted from the first captured rank screen frame, which in 29
+/// games did not show the label yet, it came at 6 s. 12 s is kept with a
+/// wide margin. The capture frames are 1 to 6 s apart, so the true end of
+/// the count up is only known to within that step. All of those frames
+/// were taken with the game in focus: no frame shows whether the count up
+/// runs while Overwatch is in the background, so the first read after a
+/// pause the focus gate sees (or a failed analysis) starts the clock again
+/// ([`RankFeed::observe_tick`]); an alt-tab the gate does not see still
+/// counts toward the bound.
+pub(crate) const RANK_LONE_READ_MIN_AGE: Duration = Duration::from_secs(12);
+
+/// The lowest confidence a field from a lone read may have to be kept
+/// ([`settle_held`]). On the labelled 1440p rank screens a single read was
+/// never wrong on any field at any confidence, and count up reads were
+/// wrong at confidences up to 1.0, so the age gate does the real work.
+/// 0.7 keeps most good digit reads (the lowest correct one was 0.64) and
+/// leaves out the Open role, which is fixed at 0.5
+/// ([`stat_tracker::shadow::rank::OPEN_CONFIDENCE`]) and only means no role
+/// icon was seen, which a frame mid-transition can also give. A floor
+/// chosen by judgement, not measured against wrong reads.
+pub(crate) const RANK_LONE_READ_MIN_CONFIDENCE: f32 = 0.7;
 
 /// On how many ticks in all a settled update the store refused is tried:
 /// the tick it settled on and the ticks after it.
@@ -92,22 +166,60 @@ impl RankStore for crate::storage::LocalStore {
 /// The reads of the rank screen on screen now.
 struct Held {
     session: String,
+    /// The monotonic time of the screen's first read, or of the first read
+    /// after the newest pause: the lone-read clock starts here
+    /// ([`settle_held`]). `None` until rank-v1 reads a
+    /// frame. A frame the end detector took for the rank screen that
+    /// rank-v1 did not read (a false fire on another screen, a fade-in, a
+    /// frame size it does not take) never starts it. The first read after
+    /// a pause starts it again ([`Self::paused`]).
+    first_read: Option<Instant>,
+    /// A held-back tick came since the newest read: the stability history
+    /// was dropped, by a focus pause (an alt-tab the focus gate sees) or a
+    /// failed analysis. No data shows whether the count up runs while
+    /// Overwatch is in the background, so the next read restarts the clock
+    /// at its own tick's time: the time away does not count, and every read
+    /// from before the pause then has age zero. An alt-tab the gate does
+    /// not see (GNOME Wayland, or the gate off) drops no history, so it
+    /// sets nothing here and its time away counts.
+    paused: bool,
     /// When the newest read was taken.
     at: DateTime<Utc>,
-    /// One per rank screen tick, oldest first; `None` for a frame read as
-    /// the rank screen that gave no read, and for a break (a tick that
-    /// missed the screen between two that showed it).
-    reads: VecDeque<Option<RankUpdate>>,
+    /// One per rank screen tick, oldest first, each with the monotonic time
+    /// of its tick (the `mono` of [`RankFeed::observe`]); `None` for a frame
+    /// read as the rank screen that gave no read, and for a break (a tick
+    /// that missed the screen between two that showed it).
+    reads: VecDeque<(Option<RankUpdate>, Instant)>,
+    /// Every value each field was read as on this screen, from all its
+    /// reads, also those [`RANK_HELD_READS`] pushed out of `reads`: the
+    /// lone read's check that no other read disagrees ([`settle_held`]).
+    screen: ScreenReads,
     /// Analyzed ticks in a row that missed the screen since the newest read.
     missed: u8,
 }
 
 impl Held {
-    fn push(&mut self, read: Option<RankUpdate>) {
+    /// The screen has been gone for [`RANK_SETTLE_MISSES`] ticks and
+    /// [`RANK_SETTLE_GAP`]. A clock that went back settles by the count
+    /// alone, as before the gap existed.
+    fn gone(&self, now: DateTime<Utc>) -> bool {
+        if self.missed < RANK_SETTLE_MISSES {
+            return false;
+        }
+        match now.signed_duration_since(self.at).to_std() {
+            Ok(quiet) => quiet >= RANK_SETTLE_GAP,
+            Err(_) => true,
+        }
+    }
+
+    fn push(&mut self, read: Option<RankUpdate>, mono: Instant) {
+        if let Some(r) = &read {
+            self.screen.add(r);
+        }
         while self.reads.len() >= RANK_HELD_READS {
             self.reads.pop_front();
         }
-        self.reads.push_back(read);
+        self.reads.push_back((read, mono));
     }
 }
 
@@ -120,17 +232,38 @@ pub(crate) struct Settled {
     pub(crate) at: DateTime<Utc>,
 }
 
+/// The pack in `data_dir` as the feed's read function: 2560x1440 frames
+/// only, with one log line per run for another size.
+pub(crate) fn load_read(
+    data_dir: &Path,
+) -> Result<RankReadFn, stat_tracker::shadow::rank::TemplateError> {
+    // One flag for every pack loaded this run, so a newer pack does not
+    // log the size again.
+    static SIZE_LOGGED: AtomicBool = AtomicBool::new(false);
+    let read = load_for_game(data_dir)?;
+    Ok(Arc::new(move |img| {
+        let (width, height) = img.dimensions();
+        if (width, height) != (FRAME_W, FRAME_H) && !SIZE_LOGGED.swap(true, Ordering::Relaxed) {
+            tracing::info!(target: "scuffed_stat_tracker", width, height, "rank update: only 2560x1440 frames are read, this frame size gives no rank (logged once per run)");
+        }
+        read(img)
+    }))
+}
+
 pub(crate) struct RankFeed {
     read: RankReadFn,
     held: Option<Held>,
     /// A settled update the store did not take, and the tries left.
     pub(crate) unsaved: Option<(Settled, u8)>,
+    /// Updates the store has taken since the feed was made.
+    stored: u32,
 }
 
 impl RankFeed {
     /// The live feed: `None`, nothing read, unless config `rank_reader` or
     /// the env override ([`RankSetting::for_config`]) is on and the pack
-    /// loads. Read once at start: a change applies after a restart.
+    /// loads. A config change applies after a restart; a newer pack the
+    /// keeper installs is taken between games ([`super::pack_reload`]).
     pub(crate) fn for_config(rank_reader: bool, data_dir: &Path) -> Option<Self> {
         let env = RankSetting::env_override();
         let setting = RankSetting::for_config(rank_reader, env);
@@ -144,19 +277,10 @@ impl RankFeed {
         if !setting.is_on() {
             return None;
         }
-        match load_for_game(data_dir) {
+        match load_read(data_dir) {
             Ok(read) => {
                 tracing::info!(target: "scuffed_stat_tracker", "rank update: reader on");
-                let size_logged = AtomicBool::new(false);
-                Some(Self::with_read(Arc::new(move |img| {
-                    let (width, height) = img.dimensions();
-                    if (width, height) != (FRAME_W, FRAME_H)
-                        && !size_logged.swap(true, Ordering::Relaxed)
-                    {
-                        tracing::info!(target: "scuffed_stat_tracker", width, height, "rank update: only 2560x1440 frames are read, this frame size gives no rank (logged once per run)");
-                    }
-                    read(img)
-                })))
+                Some(Self::with_read(read))
             }
             Err(e) => {
                 tracing::warn!(target: "scuffed_stat_tracker", "rank update reader on but not loaded, games record without a rank: {e}");
@@ -165,12 +289,25 @@ impl RankFeed {
         }
     }
 
+    /// Take a newer pack's read function: the held screen, the unsaved
+    /// update and the stored count stay ([`super::pack_reload`]).
+    pub(crate) fn set_read(&mut self, read: RankReadFn) {
+        self.read = read;
+    }
+
     pub(crate) fn with_read(read: RankReadFn) -> Self {
         Self {
             read,
             held: None,
             unsaved: None,
+            stored: 0,
         }
+    }
+
+    /// How many rank updates the store has taken so far: a change between
+    /// two ticks is a rank stored on one of them.
+    pub(crate) fn stored_count(&self) -> u32 {
+        self.stored
     }
 
     /// The read function, for the poll's analysis thread.
@@ -187,17 +324,25 @@ impl RankFeed {
 
     /// One analyzed poll tick. `seen` is the tick's rank screen read
     /// ([`read_rank_screen`]): `None` when the frame was not the rank
-    /// screen. `game` is the game the rank screen belongs to (the open game,
-    /// when it was active recently). A read is held for `game`. A tick that
-    /// misses the screen is a break between reads; the held reads settle
-    /// ([`settle`]) after [`RANK_SETTLE_MISSES`] such ticks in a row, or
-    /// at once when `game` is `None` or another game. The result is returned
-    /// when it holds any field.
+    /// screen, `Some(None)` for a rank screen frame rank-v1 did not read,
+    /// `Some(Some(read))` for a read. `game` is the game the rank screen
+    /// belongs to (the open game, when it was active recently). A read is
+    /// held for `game`. A tick that misses the screen is a break between
+    /// reads; the held reads settle ([`settle_held`]) after
+    /// [`RANK_SETTLE_MISSES`] such ticks in a row that span
+    /// [`RANK_SETTLE_GAP`] since the newest read, or at once when `game` is
+    /// `None` or another game. The result is returned when it holds any
+    /// field. `now` is the tick's poll time: the gap rule
+    /// ([`RANK_SETTLE_GAP`]) counts from it, and a settled update carries
+    /// the newest read's. `mono` is the tick's time on the monotonic
+    /// clock: the lone-read age ([`settle_held`]) counts from it, so a
+    /// wall clock step or a suspend is no age.
     pub(crate) fn observe(
         &mut self,
         seen: Option<Option<RankUpdate>>,
         game: Option<&str>,
         now: DateTime<Utc>,
+        mono: Instant,
     ) -> Option<Settled> {
         let Some(game) = game else {
             return self.finish();
@@ -209,7 +354,7 @@ impl RankFeed {
         let Some(read) = seen else {
             if let Some(h) = self.held.as_mut() {
                 h.missed = h.missed.saturating_add(1);
-                if h.missed >= RANK_SETTLE_MISSES {
+                if h.gone(now) {
                     return self.finish();
                 }
             }
@@ -217,17 +362,27 @@ impl RankFeed {
         };
         let held = self.held.get_or_insert_with(|| Held {
             session: game.to_string(),
+            first_read: None,
+            paused: false,
             at: now,
             reads: VecDeque::new(),
+            screen: ScreenReads::default(),
             missed: 0,
         });
         if held.missed > 0 {
             // the screen came back after a missed tick: a break, so the
             // reads on either side of it never count as a pair
-            held.push(None);
+            held.push(None, mono);
             held.missed = 0;
         }
-        held.push(read);
+        if read.is_some() {
+            if std::mem::take(&mut held.paused) {
+                held.first_read = Some(mono);
+            } else {
+                held.first_read.get_or_insert(mono);
+            }
+        }
+        held.push(read, mono);
         held.at = now;
         done
     }
@@ -237,20 +392,30 @@ impl RankFeed {
     /// because a screen was held before the tick, and the end detector never
     /// classified it. So when that screen is for another game than `game`
     /// (or `game` is `None`), the tick finishes it, and the frame starts no
-    /// screen for the new game: it counts as no read.
+    /// screen for the new game: it counts as no read. A held-back tick on
+    /// the held screen's own game marks a pause: the first read on or after
+    /// it restarts the lone-read clock ([`Held::paused`]). A fallback frame
+    /// the poll skipped while another window had focus
+    /// (`daemon::focus::skip_fallback`) is such a pause too: its
+    /// `daemon::focus::poll_pause` drops the stability history, so the next
+    /// analyzed tick on the held screen is held back here.
     pub(crate) fn observe_tick(
         &mut self,
         seen: Option<Option<RankUpdate>>,
         held_back: bool,
         game: Option<&str>,
         now: DateTime<Utc>,
+        mono: Instant,
     ) -> Option<Settled> {
         let other_game = self
             .held
             .as_ref()
             .is_some_and(|h| game != Some(h.session.as_str()));
         let seen = if held_back && other_game { None } else { seen };
-        self.observe(seen, game, now)
+        if held_back && let Some(h) = self.held.as_mut().filter(|_| !other_game) {
+            h.paused = true;
+        }
+        self.observe(seen, game, now, mono)
     }
 
     /// Settle the held reads now, whatever the misses: the game process
@@ -262,14 +427,38 @@ impl RankFeed {
     /// Settle the held reads, if any.
     fn finish(&mut self) -> Option<Settled> {
         let held = self.held.take()?;
-        let reads: Vec<Option<RankUpdate>> = held.reads.into();
-        let rank = settle(&reads);
+        // an entry before the clock's start (before the screen's first read,
+        // or a read from before the newest pause) is 0: no lone read
+        let age = |at: Instant| {
+            held.first_read
+                .map_or(Duration::ZERO, |f| at.saturating_duration_since(f))
+        };
+        let (reads, ages): (Vec<Option<RankUpdate>>, Vec<Duration>) = held
+            .reads
+            .into_iter()
+            .map(|(read, at)| (read, age(at)))
+            .unzip();
+        let (rank, lone) = settle_held(&reads, &ages, &held.screen);
+        if !lone.is_empty() {
+            let fields: Vec<String> = lone
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{} ({:.1} s after the lone-read clock started, confidence {:.3})",
+                        l.field,
+                        l.age.as_secs_f32(),
+                        l.confidence
+                    )
+                })
+                .collect();
+            tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), fields = %fields.join(", "), "rank update: kept fields from one late confident read that no other read disagrees with (no pair of reads agreed on them)");
+        }
         if rank.is_empty() {
             let read = reads.iter().filter(|r| r.is_some()).count();
             if read == 0 {
                 tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), "rank update: the reader read none of the rank screen frames (a frame size other than 2560x1440, not a rank update screen, or unreadable), no rank for the game");
             } else {
-                tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), read, "rank update: no field read the same on its newest two reads in a row, no rank for the game");
+                tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), read, lone_read = "none qualified", "rank update: no field read the same on its newest two reads in a row, no rank for the game");
             }
             return None;
         }
@@ -359,7 +548,10 @@ pub(crate) fn read_rank_screen(
 /// that has the field is kept only when the read right before it has the
 /// same value, at the lower of the two confidences; otherwise the field is
 /// `None`. So a single read, a value still counting up, and a value the
-/// screen has replaced on its newest read (`[A, A, B]`) keep nothing.
+/// screen has replaced on its newest read (`[A, A, B]`) keep nothing
+/// here. This is the pair rule alone; the feed stores [`settle_held`],
+/// which falls back to a late confident lone read only for a field this
+/// rule leaves `None`.
 ///
 /// A read with no value for the field (a frame with no read, a read that
 /// lacks the field, or a break for a missed tick) is not a value that
@@ -384,11 +576,173 @@ pub(crate) fn settle(reads: &[Option<RankUpdate>]) -> RankUpdate {
     }
 }
 
-/// A rank field: whether two reads hold the same value, and the field at
-/// the lower of two confidences.
+/// The held reads (oldest first) as one update, as the feed stores it.
+/// `ages` are the entries' tick times after the lone-read clock started:
+/// the screen's first read, or the first read after the newest pause (zero
+/// for an entry before it, so for every read from before the pause).
+/// Per field the pair rule ([`settle`]) goes first, unchanged. When it
+/// keeps nothing, the field comes from a lone read only when all of these
+/// hold:
+/// - the newest read that has the field was taken at least
+///   [`RANK_LONE_READ_MIN_AGE`] after the clock started (the
+///   screen's first read, or the first read after the newest pause);
+/// - every other read of the screen that has the field has the same
+///   value (`screen`: every read since the screen came up, also those
+///   pushed out of `reads`, not only the one next to it);
+/// - the lowest confidence among all those reads is at least
+///   [`RANK_LONE_READ_MIN_CONFIDENCE`], and that lowest confidence is the
+///   one kept.
+///
+/// So a field read on two frames at least that far apart, with nothing
+/// read in between, or read once that long after another read that lacked
+/// it, is kept, while two reads that disagree, an early read alone, a
+/// screen read only once, and a weak read keep nothing. Also returned: the
+/// fields a lone read gave.
+pub(crate) fn settle_held(
+    reads: &[Option<RankUpdate>],
+    ages: &[Duration],
+    screen: &ScreenReads,
+) -> (RankUpdate, Vec<LoneField>) {
+    let pair = settle(reads);
+    let mut lone = Vec::new();
+    // the pair rule's field, else the lone read's (named in `lone`)
+    macro_rules! or_lone {
+        ($f:ident) => {
+            pair.$f.or_else(|| {
+                let seen = screen.agreed_on(stringify!($f), &screen.values.$f);
+                let (kept, age) = lone_read(reads, ages, |r| &r.$f, seen)?;
+                lone.push(LoneField {
+                    field: stringify!($f),
+                    age,
+                    confidence: kept.confidence(),
+                });
+                Some(kept)
+            })
+        };
+    }
+    let rank = RankUpdate {
+        role: or_lone!(role),
+        role_rank: or_lone!(role_rank),
+        division: or_lone!(division),
+        progress_pct: or_lone!(progress_pct),
+        progress_change: or_lone!(progress_change),
+        change_tags: or_lone!(change_tags),
+        higher_than_pct: or_lone!(higher_than_pct),
+        hero_sr: or_lone!(hero_sr),
+        hero_sr_change: or_lone!(hero_sr_change),
+        next_mode_hint: or_lone!(next_mode_hint),
+    };
+    (rank, lone)
+}
+
+/// A field [`settle_held`] kept from a lone read: its name, the age of the
+/// read and the confidence kept.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LoneField {
+    pub(crate) field: &'static str,
+    pub(crate) age: Duration,
+    pub(crate) confidence: f32,
+}
+
+fn lone_read<X: Agree>(
+    reads: &[Option<RankUpdate>],
+    ages: &[Duration],
+    get: impl Fn(&RankUpdate) -> &Option<X>,
+    seen: Option<&X>,
+) -> Option<(X, Duration)> {
+    let field = |i: usize| reads.get(i)?.as_ref().and_then(|r| get(r).as_ref());
+    let newest = (0..reads.len()).rev().find(|&i| field(i).is_some())?;
+    let age = *ages.get(newest)?;
+    if age < RANK_LONE_READ_MIN_AGE {
+        return None;
+    }
+    // every read of the screen has this value (`seen` is `None` when two
+    // disagree), at the lowest confidence any of them gave it
+    let newest = field(newest)?;
+    let seen = seen.filter(|s| s.same(newest))?;
+    let kept = newest.lower(seen);
+    (kept.confidence() >= RANK_LONE_READ_MIN_CONFIDENCE).then_some((kept, age))
+}
+
+/// Every value each field of one rank screen was read as, over all its
+/// reads, where the feed holds only the newest [`RANK_HELD_READS`] ticks:
+/// per field the value at the lowest confidence any read gave it, and the
+/// fields two reads gave different values. The lone read's check that no
+/// other read of the screen disagrees ([`settle_held`]).
+#[derive(Debug, Default)]
+pub(crate) struct ScreenReads {
+    values: RankUpdate,
+    split: Vec<&'static str>,
+}
+
+impl ScreenReads {
+    /// The record of `reads` alone, as if they were every read of the
+    /// screen.
+    #[cfg(test)]
+    pub(crate) fn of(reads: &[Option<RankUpdate>]) -> Self {
+        let mut screen = Self::default();
+        for read in reads.iter().flatten() {
+            screen.add(read);
+        }
+        screen
+    }
+
+    fn add(&mut self, read: &RankUpdate) {
+        let (values, split) = (&mut self.values, &mut self.split);
+        macro_rules! add {
+            ($($f:ident),*) => {
+                $(fold(&mut values.$f, &read.$f, stringify!($f), split);)*
+            };
+        }
+        add!(
+            role,
+            role_rank,
+            division,
+            progress_pct,
+            progress_change,
+            change_tags,
+            higher_than_pct,
+            hero_sr,
+            hero_sr_change,
+            next_mode_hint
+        );
+    }
+
+    /// The field's value when every read of the screen that has it
+    /// agrees, else `None`.
+    fn agreed_on<'a, X>(&self, field: &str, value: &'a Option<X>) -> Option<&'a X> {
+        if self.split.contains(&field) {
+            None
+        } else {
+            value.as_ref()
+        }
+    }
+}
+
+/// One read's value of a field into its [`ScreenReads`] record.
+fn fold<X: Agree>(
+    seen: &mut Option<X>,
+    read: &Option<X>,
+    field: &'static str,
+    split: &mut Vec<&'static str>,
+) {
+    let Some(read) = read else {
+        return;
+    };
+    match seen {
+        None => *seen = Some(read.clone()),
+        Some(s) if s.same(read) => *s = s.lower(read),
+        Some(_) if !split.contains(&field) => split.push(field),
+        Some(_) => {}
+    }
+}
+
+/// A rank field: whether two reads hold the same value, the field at the
+/// lower of two confidences, and its confidence.
 trait Agree: Clone {
     fn same(&self, other: &Self) -> bool;
     fn lower(&self, other: &Self) -> Self;
+    fn confidence(&self) -> f32;
 }
 
 macro_rules! agree {
@@ -402,6 +756,9 @@ macro_rules! agree {
                     confidence: self.confidence.min(other.confidence),
                     ..self.clone()
                 }
+            }
+            fn confidence(&self) -> f32 {
+                self.confidence
             }
         }
     };
@@ -445,10 +802,13 @@ pub(crate) async fn tick(
     store: &impl RankStore,
     dump: Option<&mut PregameDump>,
 ) -> bool {
-    tick_at(feed, seen, held_back, game, store, dump, Utc::now()).await
+    let (now, mono) = (Utc::now(), Instant::now());
+    tick_at(feed, seen, held_back, game, store, dump, now, mono).await
 }
 
-/// [`tick`] with the time of this tick's read.
+/// [`tick`] at this tick's poll time (`now`, the wall clock) and
+/// monotonic time (`mono`), which a test sets.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn tick_at(
     feed: &mut RankFeed,
     seen: Option<Option<RankUpdate>>,
@@ -457,8 +817,9 @@ pub(crate) async fn tick_at(
     store: &impl RankStore,
     dump: Option<&mut PregameDump>,
     now: DateTime<Utc>,
+    mono: Instant,
 ) -> bool {
-    let settled = feed.observe_tick(seen, held_back, game, now);
+    let settled = feed.observe_tick(seen, held_back, game, now, mono);
     apply(feed, settled, store, dump).await
 }
 
@@ -522,11 +883,16 @@ async fn apply(
 /// (`COMPETITIVE: 6V6 OPEN QUEUE`, `COMPETITIVE: ROLE QUEUE`), and the next
 /// game's pre-game title reads `OPEN QUEUE` or `ROLE QUEUE`. So a leading
 /// `COMPETITIVE` word is dropped, then a team size word right after it
-/// (`5V5` or `6V6`), before the hint is handed on
-/// ([`super::queue_title::hint_agrees`], which stays strict). Words are
-/// split as [`stat_tracker::model::queue_key`] splits them, so a colon,
-/// dash or underscore between them works the same. What is left is the rest
-/// of the banner from its first word, as read. With no leading
+/// (`5V5`, or `6V6` before an open queue), before the hint is handed on
+/// ([`super::queue_title::hint_agrees`], which compares the same words in
+/// any order). A `6V6` before a role queue is kept (#654): Role Queue 6v6
+/// is its own queue, so `COMPETITIVE: 6V6 ROLE QUEUE` hands on
+/// `6V6 ROLE QUEUE`, which never agrees with the 5v5 `ROLE QUEUE` title.
+/// With today's pack (a bare `ROLE QUEUE` class only) every 6v6 role queue
+/// hint is therefore dropped, not confirmed: local only, and by design.
+/// Words are split as [`stat_tracker::model::queue_key`] splits them, so a
+/// colon, dash or underscore between them works the same. What is left is
+/// the rest of the banner from its first word, as read. With no leading
 /// `COMPETITIVE` word, or nothing after the dropped words, the banner is
 /// kept as read, trimmed. The upload and the game record still keep the
 /// banner word as read.
@@ -543,10 +909,15 @@ pub(crate) fn queue_hint(banner: &str) -> &str {
         return text;
     }
     let mut next = words.next();
-    if next.is_some_and(|(_, word)| {
-        word.eq_ignore_ascii_case("5V5") || word.eq_ignore_ascii_case("6V6")
-    }) {
-        next = words.next();
+    if let Some((at, word)) = next {
+        let six = word.eq_ignore_ascii_case("6V6");
+        let rest = &text[at + word.len()..];
+        if six && stat_tracker::rank_queue::title_is_role(rest) {
+            return &text[at..];
+        }
+        if six || word.eq_ignore_ascii_case("5V5") {
+            next = words.next();
+        }
     }
     match next {
         Some((at, _)) => &text[at..],
@@ -558,6 +929,7 @@ async fn store_rank(feed: &mut RankFeed, store: &impl RankStore, s: Settled, tri
     match store.attach_rank_update(&s.session, &s.rank).await {
         Ok(true) => {
             tracing::info!(target: "scuffed_stat_tracker", session = %s.session, "rank update stored");
+            feed.stored = feed.stored.wrapping_add(1);
             true
         }
         Ok(false) => {
@@ -586,3 +958,11 @@ mod tests;
 #[cfg(test)]
 #[path = "tests_rank_wiring.rs"]
 mod tests_wiring;
+
+#[cfg(test)]
+#[path = "tests_rank_role.rs"]
+mod tests_role;
+
+#[cfg(test)]
+#[path = "tests_rank_lone.rs"]
+mod tests_lone;

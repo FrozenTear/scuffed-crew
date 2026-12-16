@@ -30,6 +30,7 @@ pub const HEROES: &[&str] = &[
     "Genji",
     "Hanzo",
     "Hazard",
+    "Hudson",
     "Illari",
     "Jetpack Cat",
     "Junker Queen",
@@ -305,6 +306,11 @@ pub const HERO_NAMES: &[HeroName] = &[
         role: HeroRole::Tank,
     },
     HeroName {
+        file: "hudson.png",
+        display: "Hudson",
+        role: HeroRole::Damage,
+    },
+    HeroName {
         file: "illari.png",
         display: "Illari",
         role: HeroRole::Support,
@@ -529,6 +535,7 @@ pub const HERO_PACK_FILES: &[&str] = &[
     "genji.png",
     "hanzo.png",
     "hazard.png",
+    "hudson.png",
     "illari.png",
     "jetpack-cat.png",
     "junker-queen.png",
@@ -579,6 +586,46 @@ pub const HERO_PACK_FILES: &[&str] = &[
     "special/skull_05.png",
     "special/skull_06.png",
 ];
+
+/// Pack file stems left out of [`hero_pack_icon_stems`], the stems the
+/// bans-picks icon pack is read by.
+///
+/// Empty: `hudson` is in the stems. `hudson.png` is optional in installed
+/// bans-picks packs until the published bans-picks pack is republished with
+/// it, so the bans-picks loader still accepts an older pack folder without
+/// it.
+pub const HERO_PACK_ICON_DEFERRED_STEMS: &[&str] = &[];
+
+/// Hero portrait pack file stems whose portrait art is not in published
+/// heroes packs yet. Empty: the published heroes-v1, heroes-v2 and
+/// heroes-v2-1080 packs (20261209.1) ship `hudson.png`, so a full heroes
+/// portrait pack has [`HERO_PORTRAIT_PACK_HERO_COUNT`] portraits.
+pub const HERO_PORTRAIT_PACK_DEFERRED_STEMS: &[&str] = &[];
+
+/// How many hero portraits a full published heroes portrait pack has:
+/// [`HERO_NAMES`] minus [`HERO_PORTRAIT_PACK_DEFERRED_STEMS`].
+pub const HERO_PORTRAIT_PACK_HERO_COUNT: usize =
+    HERO_NAMES.len() - HERO_PORTRAIT_PACK_DEFERRED_STEMS.len();
+
+/// How many hero icons [`hero_pack_icon_stems`] yields: [`HERO_NAMES`] minus
+/// [`HERO_PACK_ICON_DEFERRED_STEMS`].
+///
+/// The bans-picks loader looks for one file per stem and refuses the folder
+/// when a required one is missing; `hudson.png` is optional there. The
+/// heroes-v1 and heroes-v2 loaders do not use this count: they load the pngs
+/// that are present, and a v2 set is complete when it covers the v1 classes.
+/// A full heroes portrait pack check expects
+/// [`HERO_PORTRAIT_PACK_HERO_COUNT`] hero pngs.
+pub const HERO_PACK_ICON_HERO_COUNT: usize = HERO_NAMES.len() - HERO_PACK_ICON_DEFERRED_STEMS.len();
+
+/// Hero pack keys that must be present in icon template folders. Omits
+/// [`HERO_PACK_ICON_DEFERRED_STEMS`].
+pub fn hero_pack_icon_stems() -> impl Iterator<Item = &'static str> {
+    HERO_NAMES
+        .iter()
+        .map(|hero| pack_file_stem(hero.file))
+        .filter(|stem| !HERO_PACK_ICON_DEFERRED_STEMS.contains(stem))
+}
 
 /// File name without a directory or `.png`. `special/placeholder_01.png` is
 /// `placeholder_01`. A display name is left as written.
@@ -1090,6 +1137,34 @@ mod tests {
         assert_eq!(role_for_hero_name("  sombra "), Some(HeroRole::Support));
         assert_eq!(role_for_hero_name("Torbjörn"), Some(HeroRole::Damage));
         assert_eq!(role_for_hero_name("soldier-76"), Some(HeroRole::Damage));
+        assert_eq!(role_for_hero_name("Hudson"), Some(HeroRole::Damage));
+        assert_eq!(role_for_hero_name("HUDSON"), Some(HeroRole::Damage));
+    }
+
+    #[test]
+    fn hero_pack_icon_stems_cover_every_hero_including_hudson() {
+        assert!(HERO_PACK_ICON_DEFERRED_STEMS.is_empty());
+        assert_eq!(hero_pack_icon_stems().count(), HERO_PACK_ICON_HERO_COUNT);
+        assert_eq!(HEROES.len(), HERO_PACK_ICON_HERO_COUNT);
+        assert!(hero_pack_icon_stems().any(|s| s == "hudson"));
+    }
+
+    #[test]
+    fn portrait_pack_count_includes_hudson() {
+        assert!(HERO_PORTRAIT_PACK_DEFERRED_STEMS.is_empty());
+        assert_eq!(HERO_PORTRAIT_PACK_HERO_COUNT, HEROES.len());
+        assert_eq!(HERO_PORTRAIT_PACK_HERO_COUNT, HERO_PACK_ICON_HERO_COUNT);
+    }
+
+    /// Season 6 (2026-12-08): Hudson is Damage per Blizzard Season 6 post.
+    #[test]
+    fn hudson_matches_by_name_and_role() {
+        assert_eq!(match_hero_in_text("HUDSON").as_deref(), Some("Hudson"));
+        assert_eq!(match_hero_in_text("Hudson").as_deref(), Some("Hudson"));
+        assert_eq!(canonical_hero("hudson"), "Hudson");
+        assert_eq!(resolve_hero_query(Some("hudson")), Ok(Some("Hudson")));
+        assert_eq!(role_for_hero_name("Hudson"), Some(HeroRole::Damage));
+        assert_eq!(hero_key("Hudson"), Some("hudson"));
     }
 
     /// Pins the roles the tracker stamps on a game. A stored role is whatever
@@ -1110,8 +1185,7 @@ mod tests {
         }
     }
 
-    /// Each enum variant folds to exactly one shared name, and the shared
-    /// names with no variant are exactly the three tracker-only heroes.
+    /// Each enum variant folds to exactly one shared [`HEROES`] name.
     #[test]
     fn hero_variants_and_shared_names_cover_each_other() {
         use crate::stats::Hero;
@@ -1135,6 +1209,9 @@ mod tests {
             .filter(|name| catalog_hero(&fold_hero_key(name)).is_none())
             .collect();
         unresolved.sort_unstable();
-        assert_eq!(unresolved, ["D.Mon", "Jetpack Cat", "Shion"]);
+        assert!(
+            unresolved.is_empty(),
+            "HEROES without Hero enum: {unresolved:?}"
+        );
     }
 }

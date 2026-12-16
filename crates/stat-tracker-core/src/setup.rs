@@ -125,7 +125,7 @@ Kiriko Lifeweaver Lucio Mauga Mei\n";
 
 const TRAINING_HEROES_2: &str = "\
 Mercy Mizuki Moira Orisa Pharah\n\
-Ramattra Reaper Reinhardt Roadhog Sierra\n\
+Ramattra Reaper Reinhardt Roadhog Hudson Sierra\n\
 Sigma Shion Sojourn Soldier: 76 Sombra Symmetra\n\
 Torbjorn Tracer Vendetta Venture Widowmaker\n\
 Winston Wrecking Ball Wuyang Zarya Zenyatta\n";

@@ -2,6 +2,7 @@
 //! are read, how the reads of one rank screen settle, what lands on the
 //! game record and in the upload, and that no failure costs the game.
 
+use super::tests_lone::mono;
 use super::*;
 use crate::daemon::queue_title::QueueTitleFeed;
 use stat_tracker::detect::stability::FrameStability;
@@ -52,8 +53,24 @@ fn frame() -> RgbImage {
     RgbImage::new(2560, 1440)
 }
 
+/// The next tick of a 1.5 s poll in this thread, so the miss budget (tick
+/// count and [`RANK_SETTLE_GAP`]) matches a regular poll when tests use
+/// [`tick`] or the replay [`poll`] without a clock of their own.
+fn next_poll_time() -> DateTime<Utc> {
+    use std::cell::Cell;
+    thread_local! {
+        static NOW: Cell<Option<DateTime<Utc>>> = const { Cell::new(None) };
+    }
+    NOW.with(|c| {
+        let n = c.get().unwrap_or_else(Utc::now) + chrono::Duration::milliseconds(1500);
+        c.set(Some(n));
+        n
+    })
+}
+
 /// [`super::tick`] on a tick the stability gate did not hold back, as the
-/// store and hint tests run it.
+/// store and hint tests run it. Each call is one regular interval after
+/// the last in this thread ([`next_poll_time`]).
 async fn tick(
     feed: &mut RankFeed,
     seen: Option<Option<RankUpdate>>,
@@ -61,7 +78,8 @@ async fn tick(
     store: &impl RankStore,
     dump: Option<&mut PregameDump>,
 ) -> bool {
-    super::tick(feed, seen, false, game, store, dump).await
+    let now = next_poll_time();
+    super::tick_at(feed, seen, false, game, store, dump, now, mono(now)).await
 }
 
 /// The store, with its rank writes failing while `fail` is set.
@@ -208,43 +226,64 @@ fn an_agreed_field_has_the_lower_confidence() {
 fn reads_are_held_for_their_game_and_settle_when_the_screen_is_gone() {
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
     let now = Utc::now();
-    assert_eq!(feed.observe(Some(Some(full(40))), Some("g1"), now), None);
-    assert_eq!(feed.observe(Some(Some(full(40))), Some("g1"), now), None);
+    let at = |ms: i64| now + chrono::Duration::milliseconds(ms);
+    assert_eq!(
+        feed.observe_at(Some(Some(full(40))), Some("g1"), at(0)),
+        None
+    );
+    assert_eq!(
+        feed.observe_at(Some(Some(full(40))), Some("g1"), at(1500)),
+        None
+    );
     // one missed tick is not the end of the screen
-    assert_eq!(feed.observe(None, Some("g1"), now), None);
+    assert_eq!(feed.observe_at(None, Some("g1"), at(3000)), None);
     assert_eq!(RANK_SETTLE_MISSES, 2);
-    let s = feed.observe(None, Some("g1"), now).expect("settled");
+    assert_eq!(RANK_SETTLE_GAP, Duration::from_millis(2_500));
+    // two misses still hold until the gap has passed: a 1 s dark stretch
+    // at the 500 ms pace is two misses after 1 s, not the end of the screen
+    assert_eq!(
+        feed.observe_at(None, Some("g1"), at(1500 + 2_499)),
+        None,
+        "two misses, but under RANK_SETTLE_GAP"
+    );
+    let s = feed
+        .observe_at(None, Some("g1"), at(1500 + 2_500))
+        .expect("settled");
     assert_eq!(s.session, "g1");
     assert_eq!(s.rank, full(40));
     // nothing held any more
-    assert_eq!(feed.observe(None, Some("g1"), now), None);
-    assert_eq!(feed.observe(None, Some("g1"), now), None);
+    assert_eq!(feed.observe_at(None, Some("g1"), at(5000)), None);
+    assert_eq!(feed.observe_at(None, Some("g1"), at(6500)), None);
     // a missed tick between two reads breaks the pair
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(None, Some("g1"), now);
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(None, Some("g1"), now);
-    assert_eq!(feed.observe(None, Some("g1"), now), None, "no pair");
+    feed.observe_at(Some(Some(full(40))), Some("g1"), at(8000));
+    feed.observe_at(None, Some("g1"), at(9500));
+    feed.observe_at(Some(Some(full(40))), Some("g1"), at(11000));
+    feed.observe_at(None, Some("g1"), at(12500));
+    assert_eq!(
+        feed.observe_at(None, Some("g1"), at(14000)),
+        None,
+        "no pair"
+    );
     // the open game closing (no game any more) settles at once
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    let s = feed.observe(None, None, now).expect("settled on close");
+    feed.observe_at(Some(Some(full(40))), Some("g1"), now);
+    feed.observe_at(Some(Some(full(40))), Some("g1"), now);
+    let s = feed.observe_at(None, None, now).expect("settled on close");
     assert_eq!(s.session, "g1");
     // as does the game process stopping
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
+    feed.observe_at(Some(Some(full(40))), Some("g1"), now);
+    feed.observe_at(Some(Some(full(40))), Some("g1"), now);
     assert_eq!(feed.close().map(|s| s.session).as_deref(), Some("g1"));
     assert_eq!(feed.close(), None);
     // another game's screen settles the first game's reads
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    feed.observe(Some(Some(full(40))), Some("g1"), now);
-    let s = feed.observe(Some(Some(full(50))), Some("g2"), now);
+    feed.observe_at(Some(Some(full(40))), Some("g1"), now);
+    feed.observe_at(Some(Some(full(40))), Some("g1"), now);
+    let s = feed.observe_at(Some(Some(full(50))), Some("g2"), now);
     assert_eq!(s.map(|s| s.session).as_deref(), Some("g1"));
     // a rank screen with no game to put it on is not held
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
-    feed.observe(Some(Some(full(40))), None, now);
-    feed.observe(Some(Some(full(40))), None, now);
-    assert_eq!(feed.observe(None, None, now), None);
+    feed.observe_at(Some(Some(full(40))), None, now);
+    feed.observe_at(Some(Some(full(40))), None, now);
+    assert_eq!(feed.observe_at(None, None, now), None);
 }
 
 // ---- the game record ----
@@ -371,6 +410,7 @@ async fn the_banner_word_becomes_the_next_games_pending_hint() {
             &store,
             Some(&mut dump),
             at,
+            mono(at),
         )
         .await;
     }
@@ -1134,14 +1174,14 @@ fn a_reader_on_with_no_usable_pack_records_games_and_warns() {
 // ---- Numbani 2026-11-13: a focus pause must not cost the rank ----
 
 /// A synthetic frame: pixel (0, 0) says what it shows.
-fn shows(what: u8) -> RgbImage {
+pub(super) fn shows(what: u8) -> RgbImage {
     let mut img = frame();
     img.put_pixel(0, 0, image::Rgb([what, 0, 0]));
     img
 }
-const PROGRESSION: u8 = 1;
-const RANK: u8 = 2;
-const MENU: u8 = 3;
+pub(super) const PROGRESSION: u8 = 1;
+pub(super) const RANK: u8 = 2;
+pub(super) const MENU: u8 = 3;
 
 /// rank-v1 on the synthetic frames: only the rank screen reads.
 fn rank_v1(calls: &Arc<AtomicUsize>) -> RankReadFn {
@@ -1167,13 +1207,29 @@ fn poll(
     let read = feed.reader();
     let held_back = fixed && rank_held_back(feed.holds_screen(), first_seen);
     let seen = read_rank_screen(Some(&read), source, held_back, img);
-    feed.observe_tick(seen, held_back, Some("g1"), Utc::now())
+    feed.observe_tick_at(seen, held_back, Some("g1"), next_poll_time())
+}
+
+/// [`poll`] at a poll time of the test's own, for a test that sets the
+/// spacing of its ticks (the lone-read age and [`RANK_SETTLE_GAP`] count
+/// from it).
+pub(super) fn poll_at(
+    feed: &mut RankFeed,
+    source: Option<OutcomeSource>,
+    first_seen: bool,
+    img: &RgbImage,
+    now: DateTime<Utc>,
+) -> Option<Settled> {
+    let read = feed.reader();
+    let held_back = rank_held_back(feed.holds_screen(), first_seen);
+    let seen = read_rank_screen(Some(&read), source, held_back, img);
+    feed.observe_tick_at(seen, held_back, Some("g1"), now)
 }
 
 /// A black frame with white bars inside the rank word crop (x 1% to 25%,
 /// y 14.5% to 22.5% of the 16:9 frame): lit, so the stability gate checks
 /// it, but no real rank word.
-fn lit_word_crop() -> RgbImage {
+pub(super) fn lit_word_crop() -> RgbImage {
     let mut rgb = frame();
     for y in (1440 * 160 / 1000)..(1440 * 200 / 1000) {
         for x in (2560 * 20 / 1000)..(2560 * 200 / 1000) {
@@ -1188,7 +1244,7 @@ fn lit_word_crop() -> RgbImage {
 /// The poll loop's stability step on `rgb`: forget the last tick's first
 /// sightings, run the outcome detector, and ask whether it held the rank
 /// word back on a first sighting.
-fn first_seen_on(rgb: &RgbImage, stability: &mut FrameStability) -> bool {
+pub(super) fn first_seen_on(rgb: &RgbImage, stability: &mut FrameStability) -> bool {
     use stat_tracker::detect::match_end::{
         FinalScoreSource, ResultWords, Titles, detect_outcome_signal_polled,
     };
@@ -1284,7 +1340,7 @@ fn a_frame_is_held_back_only_with_a_screen_held_and_a_first_sighting() {
         None
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    feed.observe(Some(Some(full(40))), Some("g1"), Utc::now());
+    feed.observe_at(Some(Some(full(40))), Some("g1"), Utc::now());
     assert_eq!(
         read_rank_screen(Some(&read), None, gated(&feed), &shows(RANK)),
         Some(Some(full(40)))
@@ -1310,8 +1366,8 @@ fn a_held_back_frame_on_a_new_game_finishes_the_old_screen_only() {
     let now = Utc::now();
     let held_g1 = || {
         let mut feed = RankFeed::with_read(Arc::clone(&read));
-        feed.observe_tick(Some(Some(full(40))), false, Some("g1"), now);
-        feed.observe_tick(Some(Some(full(40))), false, Some("g1"), now);
+        feed.observe_tick_at(Some(Some(full(40))), false, Some("g1"), now);
+        feed.observe_tick_at(Some(Some(full(40))), false, Some("g1"), now);
         feed
     };
     for game in [Some("g2"), None] {
@@ -1320,7 +1376,7 @@ fn a_held_back_frame_on_a_new_game_finishes_the_old_screen_only() {
         assert!(held_back);
         let seen = read_rank_screen(Some(&read), None, held_back, &shows(RANK));
         assert_eq!(seen, Some(Some(full(40))), "rank-v1 reads it");
-        let done = feed.observe_tick(seen, held_back, game, now);
+        let done = feed.observe_tick_at(seen, held_back, game, now);
         let done = done.expect("the old game's screen settles");
         assert_eq!((done.session.as_str(), done.rank), ("g1", full(40)));
         assert!(!feed.holds_screen(), "{game:?}: nothing starts from it");
@@ -1330,19 +1386,19 @@ fn a_held_back_frame_on_a_new_game_finishes_the_old_screen_only() {
     // a held-back read for the held game is still held
     let mut feed = held_g1();
     assert_eq!(
-        feed.observe_tick(Some(Some(full(40))), true, Some("g1"), now),
+        feed.observe_tick_at(Some(Some(full(40))), true, Some("g1"), now),
         None
     );
     assert!(feed.holds_screen());
     // a classified read for a new game still starts that game's screen
     let mut feed = held_g1();
-    let done = feed.observe_tick(Some(Some(full(50))), false, Some("g2"), now);
+    let done = feed.observe_tick_at(Some(Some(full(50))), false, Some("g2"), now);
     assert_eq!(done.map(|s| s.session), Some("g1".to_string()));
     assert!(
         feed.holds_screen(),
         "the classified frame starts g2's screen"
     );
-    feed.observe_tick(Some(Some(full(50))), false, Some("g2"), now);
+    feed.observe_tick_at(Some(Some(full(50))), false, Some("g2"), now);
     let g2 = feed.close().expect("g2 settles");
     assert_eq!((g2.session.as_str(), g2.rank), ("g2", full(50)));
 }

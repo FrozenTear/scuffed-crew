@@ -20,13 +20,13 @@ use crate::form_widgets::{action_btn, hint};
 use crate::settings_open::{OpenMsg, sync_key};
 use crate::settings_rows::sub_heading;
 use crate::settings_update::Msg;
-use crate::theme::{self, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT, TEXT_2};
+use crate::theme::{self, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT_2};
 
 /// Sub-heading inside Website account.
 pub(crate) const HEADING: &str = "TRAINING CROPS";
 
 /// What the section is about, and what this version sends.
-pub(crate) const ABOUT: &str = "Small pictures of what the tracker read, sent to the website so its readers can learn. Each kind stays off until you turn it on at the website. This version sends map names, and with the New reader your hero portrait and your own row's numbers, and nothing while Upload games is off. No names, chat or whole screens.";
+pub(crate) const ABOUT: &str = "Small pictures of what the tracker read, sent to the website so its readers can learn. Each kind stays off until you turn it on at the website. This version sends map names, up to three small parts of the rank screen after a competitive game (your role, rank emblem and tier, and progress bar with your percentile and its change), and with the New reader your hero portrait and your own row's numbers, and nothing while Upload games is off. Never whole screens, and never a part where the game shows names or chat, but text another program draws over the game can still show in one.";
 
 /// The confirm line before the delete.
 pub(crate) const CONFIRM: &str = "Delete every training crop you sent, of every kind? The website removes them for good, and crops waiting on this PC are removed too. Your choices on the website stay as they are.";
@@ -304,15 +304,10 @@ pub(crate) fn section(app: &TrackerApp) -> Option<Element<'_, Message>> {
         let actions = if state.confirm_delete {
             row![
                 action_btn("Cancel", false, page(TrainingMsg::CancelDelete)),
-                button(
-                    text("Yes, delete them")
-                        .size(SIZE_META)
-                        .font(FONT_SEMIBOLD)
-                        .color(TEXT),
-                )
-                .padding(Padding::from([8, 16]))
-                .style(theme::danger_btn(true))
-                .on_press(page(TrainingMsg::ConfirmDelete)),
+                button(text("Yes, delete them").size(SIZE_META).font(FONT_SEMIBOLD))
+                    .padding(Padding::from([8, 16]))
+                    .style(theme::danger_btn(true))
+                    .on_press(page(TrainingMsg::ConfirmDelete)),
             ]
         } else {
             row![
@@ -369,7 +364,12 @@ mod tests {
         };
         assert_eq!(
             consent_lines(&consent),
-            ["Hero icons: off", "Stat digits: on", "Map names: on"]
+            [
+                "Hero icons: off",
+                "Stat digits: on",
+                "Map names: on",
+                "Rank screens: off"
+            ]
         );
         for url in ["https://crew.example", "https://crew.example/"] {
             let line = where_to_change(url);

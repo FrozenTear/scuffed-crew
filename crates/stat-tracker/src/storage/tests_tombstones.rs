@@ -175,7 +175,12 @@ async fn a_capture_landing_after_a_delete_does_not_resurrect_the_game() {
         .await
         .unwrap();
     store
-        .append_capture("gone", SurrealDatetime::from(Utc::now()), "victory")
+        .append_capture(
+            "gone",
+            SurrealDatetime::from(Utc::now()),
+            "victory",
+            Some(crate::model::OUTCOME_SOURCE_END_TITLE),
+        )
         .await
         .unwrap();
     append_match_log(dir.path(), &snap("gone", 2));

@@ -438,11 +438,20 @@ fn summary_tiles(season: Tally, kd: KdTile) -> Element {
     }
 }
 
-/// Fetch-failed state with a retry button (bumps the resource's refresh counter).
-pub(crate) fn load_error_state(what: &'static str, mut refresh: Signal<u64>) -> Element {
+/// Fetch-failed state with a retry button (bumps the resource's refresh
+/// counter). `reason` is the resource's mapped error (`ApiResource::error`),
+/// so the line says why (QA on 748); none leaves the lead alone.
+pub(crate) fn load_error_state(
+    what: &'static str,
+    reason: Option<String>,
+    mut refresh: Signal<u64>,
+) -> Element {
     rsx! {
         LoadError {
-            message: format!("Couldn't load {what}."),
+            message: crate::client_error::join_lead(
+                &format!("Couldn't load {what}."),
+                reason.as_deref().unwrap_or_default(),
+            ),
             on_retry: move |_| refresh += 1,
         }
     }
@@ -1439,7 +1448,7 @@ pub fn Stats() -> Element {
                 .await
             {
                 Ok(_) => toast.show(Toast::success("Settings saved.")),
-                Err(e) => toast.show(Toast::error(format!("Save failed: {e}"))),
+                Err(e) => toast.show(Toast::error_from("Save failed", &e)),
             }
             settings_saving.set(false);
         });
@@ -1752,7 +1761,7 @@ pub fn Stats() -> Element {
                                 }
                                 p { "On other distros, or without an AUR helper, use the install script:" }
                                 code { class: "tracker-install",
-                                    "curl -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/main/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_CHANNEL=prerelease bash"
+                                    "curl -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/main/crates/stat-tracker/dist/bootstrap.sh | bash"
                                 }
                                 p {
                                     "After installing, start the GUI, then paste this server's URL and a "
@@ -2452,16 +2461,20 @@ mod tracker_platform_copy_tests {
     }
 
     #[test]
-    fn install_script_command_installs_the_prerelease_the_note_names() {
+    fn install_script_command_installs_the_stable_release_the_note_names() {
         let src = include_str!("mod.rs");
         let prod = src.split("mod tracker_platform_copy_tests").next().unwrap();
         let script = "crates/stat-tracker/dist/bootstrap.sh";
         let at = prod.find(script).expect("install script command");
         let line = prod[at..].lines().next().unwrap();
-        // The channel is assigned on bash, not curl, so bootstrap.sh sees it.
+        // No channel means stable, so 0.6 test builds are not offered here.
         assert!(
-            line.contains("| STAT_TRACKER_CHANNEL=prerelease bash"),
-            "the install script must take the prerelease channel the note names: {line}"
+            line.ends_with("bootstrap.sh | bash\""),
+            "the install script must install the stable release the note names: {line}"
+        );
+        assert!(
+            !prod.contains("STAT_TRACKER_CHANNEL=prerelease"),
+            "the /stats install command must not opt members into prereleases"
         );
     }
 
@@ -3365,7 +3378,7 @@ mod shell_tests {
     fn load_error_is_the_shared_card_with_retry() {
         fn view() -> Element {
             let refresh = use_signal(|| 0u64);
-            load_error_state("role breakdown", refresh)
+            load_error_state("role breakdown", None, refresh)
         }
         let html = render(view);
         assert!(
@@ -3375,6 +3388,23 @@ mod shell_tests {
         assert!(html.contains("load role breakdown.</p>"), "{html}");
         assert!(html.contains("class=\"fetch-error__retry\""), "{html}");
         assert!(html.contains(">Retry</button>"), "{html}");
+
+        // QA on 748: with the resource's reason, the line says why.
+        fn offline() -> Element {
+            let refresh = use_signal(|| 0u64);
+            load_error_state(
+                "recent matches",
+                Some(crate::client_error::NETWORK_ERROR_MESSAGE.to_string()),
+                refresh,
+            )
+        }
+        let html = render(offline);
+        assert!(
+            html.contains(
+                "Couldn&#39;t load recent matches. Could not reach the server. Check your connection and try again.</p>"
+            ),
+            "{html}"
+        );
     }
 
     #[test]

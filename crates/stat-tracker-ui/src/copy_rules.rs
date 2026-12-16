@@ -29,11 +29,21 @@ const SOURCES: &[(&str, &str)] = &[
     ("games_state.rs", include_str!("games_state.rs")),
     ("games_table.rs", include_str!("games_table.rs")),
     ("hero_pack_hint.rs", include_str!("hero_pack_hint.rs")),
+    ("heroes_banned.rs", include_str!("heroes_banned.rs")),
+    (
+        "heroes_banned_view.rs",
+        include_str!("heroes_banned_view.rs"),
+    ),
     ("heroes_page.rs", include_str!("heroes_page.rs")),
     ("icons.rs", include_str!("icons.rs")),
     ("maps_tab.rs", include_str!("maps_tab.rs")),
     ("nav.rs", include_str!("nav.rs")),
     ("nav_fit.rs", include_str!("nav_fit.rs")),
+    ("overlay_map_vote.rs", include_str!("overlay_map_vote.rs")),
+    (
+        "overlay_map_vote_tests.rs",
+        include_str!("overlay_map_vote_tests.rs"),
+    ),
     ("overview_chips.rs", include_str!("overview_chips.rs")),
     ("overview_heroes.rs", include_str!("overview_heroes.rs")),
     ("overview_main.rs", include_str!("overview_main.rs")),
@@ -52,6 +62,14 @@ const SOURCES: &[(&str, &str)] = &[
     ("settings_rows.rs", include_str!("settings_rows.rs")),
     ("settings_save.rs", include_str!("settings_save.rs")),
     ("settings_update.rs", include_str!("settings_update.rs")),
+    (
+        "games/per_map.rs",
+        include_str!("../../stat-tracker/src/games/per_map.rs"),
+    ),
+    (
+        "games/tests_per_map.rs",
+        include_str!("../../stat-tracker/src/games/tests_per_map.rs"),
+    ),
     (
         "games/small_sample.rs",
         include_str!("../../stat-tracker/src/games/small_sample.rs"),

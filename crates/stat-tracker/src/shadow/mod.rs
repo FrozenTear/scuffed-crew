@@ -60,3 +60,5 @@ pub use reader::{
 
 #[cfg(test)]
 pub(crate) mod tests_fixtures;
+#[cfg(test)]
+mod tests_hudson;

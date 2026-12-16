@@ -12,10 +12,12 @@ use ashpd::desktop::{PersistMode, Session};
 use futures_util::StreamExt;
 
 use super::policy::{is_share_declined, must_close_session};
-use super::token::{read_token, token_path, write_token};
+use super::token::{read_token_for, remove_mode_token, write_token_for};
+use super::window::{self, ListedSource};
 use super::{Live, arm_portal_watch, mark_portal_closed, portal_backend, pw};
 use crate::capture::geom::OutputRect;
 use crate::capture::outputs;
+use crate::config::CaptureMode;
 
 pub(super) enum OpenFail {
     Select(String),
@@ -138,13 +140,15 @@ pub(super) async fn open_session(
 ) -> Result<Live, String> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     portal_backend::log_answered(&desktop);
-    let token = read_token(data_dir);
+    let mode = super::super::state::prefs().mode;
+    let token = read_token_for(data_dir, mode);
     match open_once(
         data_dir,
         output_name,
         token.as_deref(),
         PersistMode::ExplicitlyRevoked,
         max_fps,
+        mode,
     )
     .await
     {
@@ -153,13 +157,14 @@ pub(super) async fn open_session(
             tracing::info!(
                 "portal backend did not accept a persistent restore token; asking again without it"
             );
-            let _ = std::fs::remove_file(token_path(data_dir));
+            let _ = remove_mode_token(data_dir, mode);
             match open_once(
                 data_dir,
                 output_name,
                 None,
                 PersistMode::ExplicitlyRevoked,
                 max_fps,
+                mode,
             )
             .await
             {
@@ -210,12 +215,20 @@ impl Drop for SessionClose {
     }
 }
 
+pub(super) fn source_type(mode: CaptureMode) -> SourceType {
+    match window::share_source(mode) {
+        window::ShareSource::Monitor => SourceType::Monitor,
+        window::ShareSource::Window => SourceType::Window,
+    }
+}
+
 async fn open_once(
     data_dir: &Path,
     output_name: Option<&str>,
     token: Option<&str>,
     persist: PersistMode,
     max_fps: u32,
+    mode: CaptureMode,
 ) -> Result<Live, OpenFail> {
     let proxy = match Screencast::new().await {
         Ok(proxy) => proxy,
@@ -253,7 +266,7 @@ async fn open_once(
     };
     let guard = SessionClose::arm(session);
     let mut options = SelectSourcesOptions::default()
-        .set_sources(enumflags2::BitFlags::from(SourceType::Monitor))
+        .set_sources(enumflags2::BitFlags::from(source_type(mode)))
         .set_multiple(false)
         .set_cursor_mode(CursorMode::Hidden)
         .set_persist_mode(persist);
@@ -282,10 +295,10 @@ async fn open_once(
         Err(err) => return Err(guard.fail(OpenFail::Other(err.to_string())).await),
     };
     if let Some(restore) = streams.restore_token() {
-        write_token(data_dir, restore);
+        write_token_for(data_dir, mode, restore);
     }
     let outputs = outputs::output_geometry().await;
-    let Some(chosen) = pick_stream(streams.streams(), output_name, &outputs) else {
+    let Some(chosen) = pick_stream(streams.streams(), output_name, &outputs, mode) else {
         return Err(guard
             .fail(OpenFail::Other(
                 "screencast start returned no stream".into(),
@@ -301,7 +314,12 @@ async fn open_once(
         Ok(fd) => fd,
         Err(err) => return Err(guard.fail(OpenFail::Other(err.to_string())).await),
     };
-    let handle = match pw::open_stream(std::os::fd::AsRawFd::as_raw_fd(&fd), node, max_fps) {
+    let handle = match pw::open_stream(
+        std::os::fd::AsRawFd::as_raw_fd(&fd),
+        node,
+        max_fps,
+        mode.is_window(),
+    ) {
         Ok(handle) => handle,
         Err(err) => return Err(guard.fail(OpenFail::Other(err)).await),
     };
@@ -350,11 +368,25 @@ pub(super) fn select_error(err: String, had_token: bool) -> OpenFail {
     }
 }
 
+fn listed_source(stream: &Stream) -> ListedSource {
+    match stream.source_type() {
+        Some(SourceType::Window) => ListedSource::Window,
+        Some(SourceType::Monitor) => ListedSource::Monitor,
+        _ => ListedSource::Unspecified,
+    }
+}
+
 fn pick_stream<'a>(
     streams: &'a [Stream],
     output_name: Option<&str>,
     outputs: &[OutputRect],
+    mode: CaptureMode,
 ) -> Option<&'a Stream> {
+    if mode.is_window() {
+        let listed: Vec<ListedSource> = streams.iter().map(listed_source).collect();
+        let index = window::pick_window_index(&listed)?;
+        return streams.get(index);
+    }
     let monitors: Vec<&Stream> = streams
         .iter()
         .filter(|stream| stream.source_type() == Some(SourceType::Monitor))
@@ -408,5 +440,20 @@ pub fn monitor_matches(
                 && h == i32::try_from(output.height).unwrap_or(i32::MAX)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_mode_requests_a_window_and_keeps_persist_mode_2() {
+        assert_eq!(source_type(CaptureMode::Window), SourceType::Window);
+        assert_eq!(source_type(CaptureMode::Screen), SourceType::Monitor);
+        assert_eq!(
+            PersistMode::ExplicitlyRevoked as u32,
+            window::PERSIST_MODE_EXPLICITLY_REVOKED
+        );
     }
 }

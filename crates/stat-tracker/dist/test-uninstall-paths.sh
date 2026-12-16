@@ -50,7 +50,9 @@ chmod +x "$FAKE_CTL"
 
 stage_pkg() {
     local pkg="$1"
-    mkdir -p "$pkg/bin" "$pkg/assets" "$pkg/lib/scuffed-stat-tracker/ocr"
+    mkdir -p "$pkg/bin" "$pkg/assets" "$pkg/lib/scuffed-stat-tracker/ocr" \
+        "$pkg/share/licenses/scuffed-stat-tracker"
+    printf 'license-fixture\n' > "$pkg/share/licenses/scuffed-stat-tracker/NOTICE.txt"
     printf '%s\n' '#!/bin/sh' 'echo scuffed-stat-tracker 0.0.0-test' > "$pkg/bin/scuffed-stat-tracker"
     printf '%s\n' '#!/bin/sh' 'echo stat-tracker-gui' > "$pkg/bin/stat-tracker-gui"
     chmod +x "$pkg/bin/scuffed-stat-tracker" "$pkg/bin/stat-tracker-gui"
@@ -89,7 +91,7 @@ assert_manifest_matches_list() {
                 covered=1
                 break
             fi
-            if [[ "$cat" == "libdir" && "$line" == "$path"/* ]]; then
+            if [[ "$cat" == "libdir" || "$cat" == "licenses" ]] && [[ "$line" == "$path"/* ]]; then
                 covered=1
                 break
             fi
@@ -142,6 +144,8 @@ assert_removed_install() {
     [[ ! -e "$prefix/bin/stat-tracker-gui" ]] || fail "GUI binary survived"
     [[ ! -e "$prefix/bin/scuffed-stat-tracker-uninstall" ]] || fail "uninstaller survived"
     [[ ! -e "$prefix/lib/scuffed-stat-tracker" ]] || fail "library directory survived"
+    [[ ! -e "$prefix/share/licenses/scuffed-stat-tracker/NOTICE.txt" ]] || fail "license file survived"
+    [[ ! -e "$prefix/share/licenses/scuffed-stat-tracker" ]] || fail "license tree survived"
     [[ ! -e "$home/.local/share/applications/scuffed-stat-tracker.desktop" ]] || fail "desktop entry survived"
     [[ ! -e "$home/.config/systemd/user/scuffed-stat-tracker.service" ]] || fail "systemd unit survived"
     [[ ! -e "$home/.config/systemd/user/scuffed-stat-tracker-session.service" ]] || fail "session unit survived"
@@ -288,11 +292,36 @@ env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     || fail "neighbor library was removed with the tesseract 4 leftover"
 pass "uninstall removes leftover libtesseract.so.4 that the manifest omitted"
 
+# SIGKILL cannot trap the installer's stage removal. Uninstall removes
+# that stage and the hidden previous binaries, and leaves other names.
+run_install "$HOME_DIR" "$PREFIX"
+mkdir -p "$PREFIX/lib/.scuffed-stat-tracker-smoke/bin"
+printf 'staged\n' > "$PREFIX/lib/.scuffed-stat-tracker-smoke/bin/scuffed-stat-tracker"
+printf 'held-daemon\n' > "$PREFIX/bin/.scuffed-stat-tracker.previous"
+printf 'held-gui\n' > "$PREFIX/bin/.stat-tracker-gui.previous"
+printf 'neighbor\n' > "$PREFIX/bin/neighbor-tool"
+printf 'keep\n' > "$PREFIX/lib/.keep-me"
+env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    bash "$UNINSTALL" --yes >/dev/null
+[[ ! -e "$PREFIX/lib/.scuffed-stat-tracker-smoke" ]] \
+    || fail "load-check stage survived uninstall"
+[[ ! -e "$PREFIX/bin/.scuffed-stat-tracker.previous" ]] \
+    || fail "previous daemon survived uninstall"
+[[ ! -e "$PREFIX/bin/.stat-tracker-gui.previous" ]] \
+    || fail "previous desktop app survived uninstall"
+[[ "$(cat "$PREFIX/bin/neighbor-tool")" == "neighbor" ]] \
+    || fail "neighbor next to a previous binary was removed"
+[[ "$(cat "$PREFIX/lib/.keep-me")" == "keep" ]] \
+    || fail "unrelated dotfile under lib was removed"
+pass "uninstall removes the load-check stage and the previous binaries"
+
 # No manifest: show the fixed list, remove those paths, leave the neighbor
 # and config.toml.
 run_install "$HOME_DIR" "$PREFIX"
 rm -f "$MANIFEST"
 printf 'neighbor\n' > "$PREFIX/bin/neighbor-tool"
+printf 'other-license\n' > "$PREFIX/share/licenses/other-pkg-LICENSE"
 printf 'sync_token = "secret-token"\n' > "$HOME_DIR/.config/scuffed-stat-tracker/config.toml"
 env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     SCUFFED_SYSTEMCTL="$FAKE_CTL" \
@@ -306,6 +335,10 @@ grep -q "$PREFIX/bin/stat-tracker-gui" "$TMP/fallback.err" \
     || fail "fallback removed the neighbor file"
 [[ -f "$HOME_DIR/.config/scuffed-stat-tracker/config.toml" ]] \
     || fail "fallback removed config.toml"
+[[ ! -e "$PREFIX/share/licenses/scuffed-stat-tracker" ]] \
+    || fail "fallback left the license tree"
+[[ "$(cat "$PREFIX/share/licenses/other-pkg-LICENSE")" == "other-license" ]] \
+    || fail "fallback removed an unrelated license file"
 pass "missing manifest shows the fixed list and leaves config.toml"
 
 # Ownership, not the path. A prefix whose path contains /usr/bin is still

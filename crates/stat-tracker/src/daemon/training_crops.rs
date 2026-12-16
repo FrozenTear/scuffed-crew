@@ -17,9 +17,14 @@
 //!   the card's own left and top edges ([`snap_to_card`]) and kept only
 //!   when its far edges hold and its outer tops agree with the cut's top.
 //!   A Tab where an edge is not found, a far edge does not hold, or an
-//!   outer top is off the cut keeps none. Only when the panel read passed
-//!   its gate and names the Tab's hero authority. ocr-v1 reads no panel
-//!   box, so it offers none.
+//!   outer top is off the cut keeps none. Labeled with the Tab's hero
+//!   authority when the panel read passed its gate and names it. With no
+//!   authority (no icon read passed its gate, a suspect panel read, or the
+//!   own row and the panel naming different heroes) the card is kept
+//!   unlabeled, for the site to label: a hero the packs do not recognize
+//!   is the one whose portrait is needed. The same snap decides whether a
+//!   card is there. An authority that the panel read does not name keeps
+//!   none. ocr-v1 reads no panel box, so it offers none.
 //! * `stat_digits`: the own row's six stat cells, each on its own window
 //!   under the header labels ([`training_stat_columns`]), never the name
 //!   column and never another row. Only under the new reader, when its own
@@ -39,12 +44,20 @@
 //!   row, which a hover or a party tint can light on another player's row),
 //!   so it offers none.
 //!
-//! One set per kind per game (`hero_icon`: per hero), so a game does not
-//! fill the outbox. A miss (no box, no card edge, no header, chat over the
+//! One set per kind per game (`hero_icon`: per hero, and one unlabeled),
+//! so a game does not fill the outbox. The Tab claims that key before
+//! its save starts on the blocking thread ([`claim_offered`]), so two
+//! close Tabs cannot both save it. A `hero_icon` or `stat_digits` save
+//! that keeps nothing, or loses a digit cell, releases the claim, so a
+//! later Tab of the same game retries. Rank crops (`rank_training.rs`, PR 746) keep their claim
+//! when no region fits or some were kept: every frame of one rank screen
+//! gives about the same regions, so a retry would only spend the encodes
+//! again. A later Tab is a new board, so a hero or digit retry can come
+//! out differently. A miss (no box, no card edge, no header, chat over the
 //! row, or a card over the 256 px edge cap) skips that crop and nothing
-//! else. If a `hero_icon` is still refused after that downscale, that hero
-//! is not marked offered, so a later Tab of the same game can retry. A
-//! consented crop lost to an error leaves the training warning. The Tab
+//! else. If a `hero_icon` is still refused after that downscale, that
+//! hero is not marked offered, so a later Tab of the same game can retry.
+//! A consented crop lost to an error leaves the training warning. The Tab
 //! records either way.
 //!
 //! The card snap runs inline in `handle_capture`, after the Tab's row is
@@ -96,21 +109,31 @@ struct HeroCrop {
     /// `(x, y, width, height)` in frame pixels, inside the frame: the
     /// card [`snap_to_card`] found, not the panel read's box.
     rect: (u32, u32, u32, u32),
-    hero: String,
+    /// The Tab's hero authority, which the panel read named. `None` for an
+    /// unlabeled crop: the authority abstained ([`hero_icon_crop`]).
+    hero: Option<String>,
     score: f32,
     lead: f32,
     pack: &'static str,
+}
+
+impl HeroCrop {
+    /// The hero in this crop's offer key: its hero, or `""` for an unlabeled
+    /// crop (no hero key is empty), so a game offers one unlabeled crop.
+    fn offer_hero(&self) -> &str {
+        self.hero.as_deref().unwrap_or("")
+    }
 }
 
 /// `(game, kind, hero)` keys already offered in this run, newest last.
 static OFFERED: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 const OFFERED_KEEP: usize = 64;
 
-fn offer_key(session_id: &str, kind: sync::UploadKind, hero: &str) -> String {
+pub(super) fn offer_key(session_id: &str, kind: sync::UploadKind, hero: &str) -> String {
     format!("{session_id}\n{}\n{hero}", kind.as_str())
 }
 
-fn offered(key: &str) -> bool {
+pub(super) fn offered(key: &str) -> bool {
     OFFERED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -118,13 +141,60 @@ fn offered(key: &str) -> bool {
         .any(|k| k == key)
 }
 
-fn mark_offered(key: String) {
+pub(super) fn mark_offered(key: String) {
+    claim_offered(key);
+}
+
+/// Mark `key` offered unless it already is, under one lock: `true` when
+/// this call marked it (the caller owns the offer), `false` when it was
+/// already offered or claimed.
+pub(super) fn claim_offered(key: String) -> bool {
     let mut keys = OFFERED.lock().unwrap_or_else(|e| e.into_inner());
-    if !keys.contains(&key) {
-        keys.push_back(key);
+    if keys.contains(&key) {
+        return false;
     }
+    keys.push_back(key);
     while keys.len() > OFFERED_KEEP {
         keys.pop_front();
+    }
+    true
+}
+
+/// Release a claim from [`claim_offered`], so a later frame may offer again.
+pub(super) fn unmark_offered(key: &str) {
+    OFFERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k| k != key);
+}
+
+/// Blocking crop tasks started and not yet done, so a test can wait for
+/// them to land instead of sleeping.
+#[cfg(test)]
+pub(super) static CROP_TASKS_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Held for writing, it keeps every blocking crop task from starting its
+/// work, so a test can offer two Tabs before the first one saves.
+#[cfg(test)]
+pub(super) static CROP_TASK_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Counts one blocking crop task in [`CROP_TASKS_IN_FLIGHT`] until dropped.
+#[cfg(test)]
+struct InFlight;
+
+#[cfg(test)]
+impl InFlight {
+    fn start() -> Self {
+        CROP_TASKS_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InFlight
+    }
+}
+
+#[cfg(test)]
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        CROP_TASKS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -142,16 +212,24 @@ pub(crate) fn archive_tab_training_crops(
     source: TabCropSource<'_>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     use stat_tracker::sync::UploadKind::{HeroIcon, StatDigits};
+    // Each kind is claimed here, before the save starts on the blocking
+    // thread, so two close Tabs cannot both pass the offered check and
+    // save the same kind twice. The task releases a claim when it kept
+    // nothing of that kind (no cell cut, every crop refused or lost, or
+    // consent turned off mid-save) or loses a digit cell, so a later Tab
+    // retries.
     let hero = sync::training_kind_on(data_dir, HeroIcon)
         .then(|| hero_icon_crop(frame, session_id, source.panel, source.pack_hero))
-        .flatten();
-    // A Tab under the big stat gate is not marked offered, so a later Tab
-    // of this game retries.
+        .flatten()
+        .filter(|crop| claim_offered(offer_key(session_id, HeroIcon, crop.offer_hero())));
+    // A Tab under the big stat gate claims nothing, so a later Tab of this
+    // game retries.
     let digit_row = (sync::training_kind_on(data_dir, StatDigits)
         && stat_digits_qualify(source.damage, source.healing, source.mitigation)
         && !offered(&offer_key(session_id, StatDigits, "")))
     .then(|| stat_digit_row(source.row, source.own_row))
-    .flatten();
+    .flatten()
+    .filter(|_| claim_offered(offer_key(session_id, StatDigits, "")));
     if hero.is_none() && digit_row.is_none() {
         return None;
     }
@@ -160,14 +238,22 @@ pub(crate) fn archive_tab_training_crops(
     let frame = frame.clone();
     let team_size = source.team_size;
     let digits_hero = source.hero.unwrap_or_default().to_string();
+    #[cfg(test)]
+    let in_flight = InFlight::start();
     Some(tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _in_flight = in_flight;
+        #[cfg(test)]
+        drop(CROP_TASK_GATE.read().unwrap_or_else(|e| e.into_inner()));
         let size = (frame.width(), frame.height());
         if let Some(crop) = hero {
             keep_hero_icon(&dir, &session, size, &frame, crop);
         }
         if let Some(row) = digit_row {
             let cells = stat_digit_crops(&frame, row, team_size);
-            if !cells.is_empty() {
+            if cells.is_empty() {
+                unmark_offered(&offer_key(&session, StatDigits, ""));
+            } else {
                 keep_stat_digits(&dir, &session, size, &digits_hero, cells);
             }
         }
@@ -245,12 +331,26 @@ pub(crate) fn stat_digits_qualify(
         .any(|n| n >= STAT_DIGITS_MIN_BIG_STAT)
 }
 
-/// The career panel's portrait card in `frame`: only when the panel read
-/// passed the panel gate and names `pack_hero`, the Tab's hero authority,
-/// the game `session_id` has not offered that hero's crop yet, the card's
-/// side is within the `hero_icon` edge cap, and [`snap_to_card`] finds the
-/// card next to the read's box. `None` for no read (ocr-v1, no hero pack),
-/// an abstain, a hero already offered, a card over the 256 px edge cap
+/// The career panel's portrait card in `frame`, labeled or unlabeled.
+///
+/// * Labeled with `pack_hero`, the Tab's hero authority, only when the
+///   panel read passed the panel gate and names that same hero. An
+///   authority the panel read does not name (the own row alone named it)
+///   cuts none, as before.
+/// * Unlabeled when there is no authority (`pack_hero` is `None`): no icon
+///   read passed its gate, the panel read was suspect, or the own row and
+///   the panel named different heroes. A hero the game has no template
+///   for (a new hero, or a pack image unlike the in-game icon) is read
+///   this way, and its portrait is what the site needs to label. One per
+///   game, under the key of no hero ([`HeroCrop::offer_hero`]).
+///
+/// Either way only when the game `session_id` has not offered that crop
+/// yet, the card's side is within the `hero_icon` edge cap, and
+/// [`snap_to_card`] finds the card next to the read's box. The snap's
+/// checks (near edges, far edges, outer tops) are what keep the card: a
+/// box off the card keeps nothing. `None` for no read (ocr-v1, no hero
+/// pack), an authority the panel did not name, a crop already offered, a
+/// card over the 256 px edge cap
 /// (a game height of 1624 or more, including 4K: skipped, not resized
 /// to fit the edge cap, so never kept), a box outside the frame, or no
 /// card found. The
@@ -263,9 +363,18 @@ fn hero_icon_crop(
     pack_hero: Option<&str>,
 ) -> Option<HeroCrop> {
     let panel = panel?;
-    let hero = panel.accepted()?;
-    if pack_hero != Some(hero) || offered(&offer_key(session_id, sync::UploadKind::HeroIcon, hero))
-    {
+    // With an authority, the panel must name it (the labeled crop). With
+    // none, the crop is unlabeled whatever the panel read named.
+    if pack_hero.is_some() && panel.accepted() != pack_hero {
+        return None;
+    }
+    let hero = pack_hero.map(str::to_string);
+    let key = offer_key(
+        session_id,
+        sync::UploadKind::HeroIcon,
+        hero.as_deref().unwrap_or(""),
+    );
+    if offered(&key) {
         return None;
     }
     let (max_w, max_h) = sync::UploadKind::HeroIcon.crop_kind().max_edges();
@@ -297,7 +406,7 @@ fn hero_icon_crop(
     };
     Some(HeroCrop {
         rect: (x, y, side, side),
-        hero: hero.to_string(),
+        hero,
         score: panel.read.score,
         lead: panel.read.lead,
         pack: panel.pack.as_str(),
@@ -781,7 +890,7 @@ pub(crate) enum HeroIconEncodeMiss {
 /// [`HERO_ICON_BYTE_FALLBACK_SIDE`], then 16 px smaller at a time down to
 /// [`HERO_ICON_BYTE_SHRINK_FLOOR`]. `Err` when it cannot be encoded, or
 /// when even that floor is still over the cap: the caller must not store
-/// it or mark the hero offered.
+/// it, and releases the hero's claim.
 pub(crate) fn encode_hero_icon(image: &image::DynamicImage) -> Result<Vec<u8>, HeroIconEncodeMiss> {
     debug_assert_eq!(
         image.width(),
@@ -830,7 +939,8 @@ pub(crate) fn encode_hero_icon(image: &image::DynamicImage) -> Result<Vec<u8>, H
 }
 
 /// Apply an [`encode_hero_icon`] result: keep a fitting PNG, warn on an
-/// encode error, and skip an over-cap miss without marking the hero offered.
+/// encode error, and skip an over-cap miss. Either miss releases the hero's
+/// claim, so a later Tab of the game can retry.
 pub(crate) fn keep_hero_icon_result(
     dir: &Path,
     session: &str,
@@ -840,14 +950,19 @@ pub(crate) fn keep_hero_icon_result(
 ) {
     match result {
         Ok(png) => keep_encoded_hero_icon(dir, session, hero, meta, png),
-        Err(HeroIconEncodeMiss::Encode) => sync::warn_crop_lost(dir, sync::UploadKind::HeroIcon),
-        Err(HeroIconEncodeMiss::OverCap) => {}
+        Err(miss) => {
+            if matches!(miss, HeroIconEncodeMiss::Encode) {
+                sync::warn_crop_lost(dir, sync::UploadKind::HeroIcon);
+            }
+            unmark_offered(&offer_key(session, sync::UploadKind::HeroIcon, hero));
+        }
     }
 }
 
-/// Keep an already-encoded `hero_icon` PNG. The hero is marked offered
-/// only when at least one crop was actually kept, so a cap refusal or a
-/// write error can be retried on a later Tab of the same game.
+/// Keep an already-encoded `hero_icon` PNG. The hero stays marked offered
+/// only when at least one crop was actually kept; a cap refusal or a write
+/// error releases its claim, so a later Tab of the same game can retry.
+/// `hero` is the offer key's hero, `""` for an unlabeled crop.
 pub(crate) fn keep_encoded_hero_icon(
     dir: &Path,
     session: &str,
@@ -858,7 +973,7 @@ pub(crate) fn keep_encoded_hero_icon(
     let kind = sync::UploadKind::HeroIcon;
     match sync::keep_tab_crops(dir, session, kind, vec![(meta, png)]) {
         Some(n) if n > 0 => mark_offered(offer_key(session, kind, hero)),
-        _ => {}
+        _ => unmark_offered(&offer_key(session, kind, hero)),
     }
 }
 
@@ -869,15 +984,26 @@ fn keep_hero_icon(
     frame: &image::DynamicImage,
     crop: HeroCrop,
 ) {
-    let Some(meta) = sync::hero_icon_meta(w, h, &crop.hero, crop.score, crop.lead, crop.pack)
-    else {
+    let hero = crop.offer_hero();
+    let meta = match crop.hero.as_deref() {
+        Some(name) => sync::hero_icon_meta(w, h, name, crop.score, crop.lead, crop.pack),
+        None => Some(sync::unlabeled_hero_icon_meta(
+            w, h, crop.score, crop.lead, crop.pack,
+        )),
+    };
+    let Some(meta) = meta else {
+        unmark_offered(&offer_key(session, sync::UploadKind::HeroIcon, hero));
         return;
     };
     let (x, y, cw, ch) = crop.rect;
     let cut = frame.crop_imm(x, y, cw, ch);
-    keep_hero_icon_result(dir, session, &crop.hero, meta, encode_hero_icon(&cut));
+    keep_hero_icon_result(dir, session, hero, meta, encode_hero_icon(&cut));
 }
 
+/// Keep this Tab's `stat_digits` cells. Like [`keep_encoded_hero_icon`],
+/// the game stays marked offered only when at least one cell was kept and
+/// none was lost; otherwise its claim is released, so a later Tab of the
+/// same game can retry.
 fn keep_stat_digits(
     dir: &Path,
     session: &str,
@@ -897,14 +1023,19 @@ fn keep_stat_digits(
             None => lost = true,
         }
     }
-    // keep_tab_crops warns itself on an error; a later Tab of the game may
-    // then try again.
-    if sync::keep_tab_crops(dir, session, kind, crops).is_none() {
-        return;
+    // keep_tab_crops warns itself on an error. As for a hero icon, the
+    // game stays marked offered only when at least one cell was kept and
+    // none was lost. A write error, a lost cell, or a save that kept no
+    // cell (every cell refused, or consent turned off mid-save) releases
+    // the game's claim, so a later Tab of the game may try again; while
+    // consent stays off, later Tabs cut nothing.
+    let key = offer_key(session, kind, "");
+    match sync::keep_tab_crops(dir, session, kind, crops) {
+        Some(_) if lost => {
+            sync::warn_crop_lost(dir, kind);
+            unmark_offered(&key);
+        }
+        Some(n) if n > 0 => mark_offered(key),
+        _ => unmark_offered(&key),
     }
-    if lost {
-        sync::warn_crop_lost(dir, kind);
-        return;
-    }
-    mark_offered(offer_key(session, kind, ""));
 }

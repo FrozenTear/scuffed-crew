@@ -205,13 +205,14 @@ fn switch_is_on_by_default_and_only_off_words_turn_it_off() {
 }
 
 #[test]
-fn hero_keys_are_the_54_pack_keys() {
+fn hero_keys_are_the_pack_icon_keys() {
     let keys = hero_keys();
-    assert_eq!(keys.len(), 54);
+    assert_eq!(keys.len(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
     let mut sorted = keys.clone();
     sorted.sort();
     sorted.dedup();
-    assert_eq!(sorted.len(), 54);
+    assert_eq!(sorted.len(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
+    assert!(keys.iter().any(|k| k == "hudson"));
     for k in ["wrecking-ball", "soldier-76", "dva", "dmon", "lucio"] {
         assert!(keys.iter().any(|x| x == k), "{k}");
     }
@@ -379,18 +380,27 @@ fn without_a_no_preference_template_that_icon_is_none() {
 }
 
 #[test]
-fn a_frame_that_is_not_2560x1440_is_refused() {
+fn a_frame_that_is_not_2560x1440_or_1920x1080_is_refused() {
     let r = reader();
+    for (w, h) in [(1280, 720), (2560, 1080), (1920, 1200), (3840, 2160)] {
+        let odd = RgbImage::from_pixel(w, h, BG);
+        assert!(r.read_ban_results(&odd, None).is_none(), "{w}x{h}");
+        assert!(r.read_ban_vote(&odd).is_none(), "{w}x{h}");
+        assert!(r.read_hero_select(&odd).is_none(), "{w}x{h}");
+        assert!(at_frame_size(&odd).is_none(), "{w}x{h}");
+    }
+    // 1080p: the ban results and the ban vote are read (upscaled), the
+    // hero select is not, so the combined read is refused too.
     let small = RgbImage::from_pixel(1920, 1080, BG);
-    assert!(r.read_ban_results(&small, None).is_none());
+    assert!(r.read_ban_results(&small, None).is_some());
+    assert!(r.read_ban_vote(&small).is_some());
     assert!(r.read_hero_select(&small).is_none());
-    assert!(r.read_ban_vote(&small).is_none());
-    assert!(
-        r.read_ban_vote(&RgbImage::from_pixel(2560, 1080, BG))
-            .is_none()
-    );
     assert!(r.read(&small, &small).is_none());
 }
+
+// The 1920x1080 path (issue #931).
+#[path = "tests_1080.rs"]
+mod tests_1080;
 
 #[test]
 fn the_combined_read_has_the_documented_json_shape() {
@@ -627,11 +637,62 @@ fn missing_templates_name_the_missing_heroes_and_keep_the_reader_off() {
     let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
         Reader::load(dir.path()),
-        Err(TemplateError::Missing(k)) if k.len() == 54
+        Err(TemplateError::Missing(k))
+            if k.len()
+                == scuffed_types::HERO_PACK_ICON_HERO_COUNT - 1
+                && !k.iter().any(|x| x == "hudson")
     ));
     write_set(dir.path(), &["ana", "mei"], false, (TEMPLATE_W, TEMPLATE_H));
     match TemplateSet::load_dir(dir.path()) {
         Err(TemplateError::Missing(k)) => assert_eq!(k, vec!["ana", "mei"]),
+        other => panic!("{:?}", other.err()),
+    }
+}
+
+#[test]
+fn old_pack_without_hudson_loads_and_hudson_is_not_recognizable() {
+    // The published 55-file pack has no hudson.png.
+    let dir = tempfile::tempdir().unwrap();
+    write_set(dir.path(), &["hudson"], true, (TEMPLATE_W, TEMPLATE_H));
+    let s = TemplateSet::load_dir(dir.path()).expect("a pack without hudson.png loads");
+    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT - 1);
+    assert!((0..s.hero_count()).all(|i| s.key(i) != "hudson"));
+}
+
+#[test]
+fn pack_with_hudson_loads_hudson_like_every_other_hero() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(TEMPLATE_DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    write_set(&folder, &[], true, (TEMPLATE_W, TEMPLATE_H));
+    assert!(folder.join("hudson.png").exists());
+    let s = TemplateSet::load_dir(&folder).expect("a pack with hudson.png loads");
+    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
+    let hudson = (0..s.hero_count()).find(|&i| s.key(i) == "hudson");
+    assert!(hudson.is_some(), "hudson is a loaded class");
+
+    let r = Reader::load(dir.path()).unwrap();
+    let mut bans = ["reaper", "hudson", "mei", "ana"];
+    let img = ban_frame(bans, [OWN; 4], None);
+    let out = r.read_ban_results(&img, None).unwrap();
+    assert_eq!(key(&out.bans[1].read), Some("hudson"));
+    bans[1] = "lucio";
+    let img = ban_frame(bans, [OWN; 4], None);
+    let out = r.read_ban_results(&img, None).unwrap();
+    assert_eq!(key(&out.bans[1].read), Some("lucio"));
+}
+
+#[test]
+fn old_pack_missing_another_hero_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    write_set(
+        dir.path(),
+        &["hudson", "ana"],
+        false,
+        (TEMPLATE_W, TEMPLATE_H),
+    );
+    match TemplateSet::load_dir(dir.path()) {
+        Err(TemplateError::Missing(k)) => assert_eq!(k, vec!["ana"]),
         other => panic!("{:?}", other.err()),
     }
 }
@@ -649,9 +710,12 @@ fn a_template_of_the_wrong_size_is_refused() {
 #[test]
 fn set_reports_its_classes() {
     let s = set();
-    assert_eq!(s.hero_count(), 54);
+    assert_eq!(s.hero_count(), scuffed_types::HERO_PACK_ICON_HERO_COUNT);
     assert!(s.has_no_preference());
-    assert_eq!(s.key(54), NO_PREFERENCE_KEY);
+    assert_eq!(
+        s.key(scuffed_types::HERO_PACK_ICON_HERO_COUNT),
+        NO_PREFERENCE_KEY
+    );
 }
 
 #[test]

@@ -1,5 +1,7 @@
 pub mod api;
+pub mod application_message;
 pub mod auth;
+pub mod brand;
 pub mod hero_icons;
 pub mod heroes;
 pub mod nostr;
@@ -14,6 +16,14 @@ pub mod strategy;
 pub mod training_crops;
 
 pub use api::*;
+pub use application_message::{
+    APPLICATION_IP_BURST, APPLICATION_IP_REPLENISH_SECS, APPLICATION_RESUBMIT_COOLDOWN_SECS,
+    ApplicationPreferenceError, MAX_APPLICATION_MESSAGE_CHARS,
+    MAX_APPLICATION_PREFERENCE_ITEM_CHARS, MAX_APPLICATION_PREFERENCE_ITEMS,
+    MAX_WITHDRAWN_APPLICATIONS, MIN_APPLICATION_MESSAGE_CHARS, WITHDRAWN_APPLICATION_WINDOW_DAYS,
+    WITHDRAWN_APPLICATION_WINDOW_SECS, application_message_chars, application_message_long_enough,
+    application_message_within_max, check_application_preferences,
+};
 pub use auth::*;
 pub use hero_icons::{
     HERO_ICON_MAX_BYTES, HERO_ICON_MAX_EDGE, HERO_ICON_MAX_FILES_PER_UPLOAD,
@@ -21,9 +31,11 @@ pub use hero_icons::{
     HERO_ICON_RATE_BURST, HERO_ICON_RATE_REFILL_SECS,
 };
 pub use heroes::{
-    HERO_NAMES, HERO_PACK_FILES, HERO_PACK_PLACEHOLDERS, HEROES, HeroName, canonical_hero,
-    find_hero, hero_for_pack_file, hero_key, hero_key_to_name, is_placeholder_hero,
-    match_hero_in_text, pack_file_stem, resolve_hero_query, role_for_hero_name,
+    HERO_NAMES, HERO_PACK_FILES, HERO_PACK_ICON_DEFERRED_STEMS, HERO_PACK_ICON_HERO_COUNT,
+    HERO_PACK_PLACEHOLDERS, HERO_PORTRAIT_PACK_DEFERRED_STEMS, HERO_PORTRAIT_PACK_HERO_COUNT,
+    HEROES, HeroName, canonical_hero, find_hero, hero_for_pack_file, hero_key, hero_key_to_name,
+    hero_pack_icon_stems, is_placeholder_hero, match_hero_in_text, pack_file_stem,
+    resolve_hero_query, role_for_hero_name,
 };
 pub use nostr::*;
 pub use org::*;

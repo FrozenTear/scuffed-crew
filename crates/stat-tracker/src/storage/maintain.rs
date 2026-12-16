@@ -308,7 +308,7 @@ impl LocalStore {
             fresh.insert_match(m).await?;
         }
         for s in &sessions {
-            fresh.create_session(s).await?;
+            fresh.create_session_kept(s).await?;
         }
         for t in &tombstones {
             fresh.insert_tombstone(t).await?;

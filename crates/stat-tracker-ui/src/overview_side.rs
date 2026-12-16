@@ -1,5 +1,5 @@
 //! The Overview's right panel (spec p1): the season card ("49%" over its
-//! games, a bar with the rate marked, "Last 20 55% ▲ +6 vs season" and its
+//! games, a bar with the rate marked, "Last 20 55% ▲ +6 vs all time" and its
 //! sparkline, then how the rate is counted), "Needs a look · all seasons"
 //! with Review games, and the Companion card with its switch.
 //!
@@ -7,12 +7,13 @@
 //! from 10 decided games; fewer show the record and "Too few games".
 //! Rank now and Peak wait for the rank reader.
 
+use iced::widget::text::Wrapping;
 use iced::widget::{Column, Row, button, column, container, row, text, toggler};
 use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
 
 use crate::aggregate::Record;
 use crate::app::{Message, TrackerApp};
-use crate::model::{Game, Outcome, game_card_in_progress};
+use crate::model::{Game, Outcome, SeasonSel};
 use crate::session_bits::sparkline;
 use crate::theme::{
     self, BORDER, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL,
@@ -24,17 +25,21 @@ use crate::small_sample::{decided, rate};
 /// The "Last 20" window.
 pub const LAST_N: usize = 20;
 
+/// Chip cap so a long season name stays inside the 300 px side panel:
+/// 18 px of padding on each side, then the Last line and the rate.
+const VERSUS_CHIP_MAX: f32 = crate::overview_page::SIDE_W - 36.0 - 120.0;
+
 /// The panel for `settled`: the filtered games less one still being played
 /// ([`crate::overview_page::settled`]).
 pub fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Message> {
-    column![
-        season_card(app, settled),
-        needs_look_card(app),
-        companion_card(app)
-    ]
-    .spacing(crate::overview_page::GAP)
-    .width(Fill)
-    .into()
+    let mut col = column![].spacing(crate::overview_page::GAP).width(Fill);
+    // An unreadable list is not "No games" and not "nothing to check".
+    if !app.games_list_unreadable() {
+        col = col
+            .push(season_card(app, settled))
+            .push(needs_look_card(app));
+    }
+    col.push(companion_card(app)).into()
 }
 
 fn panel<'a>(content: Element<'a, Message>, warn: bool) -> Element<'a, Message> {
@@ -110,18 +115,40 @@ pub fn last_n<'a>(shown: &[&'a Game]) -> Vec<&'a Game> {
         .collect()
 }
 
-/// "▲ +6 vs season" (or "▼ -3 vs season") when both rates show.
-pub fn versus(last: &Record, season: &Record) -> Option<String> {
+/// "▲ +6 vs all time" (or "▼ -3 vs Season 5") when both rates show.
+/// `against` is already the scope word ([`scope_word`]).
+pub fn versus(last: &Record, season: &Record, against: &str) -> Option<String> {
     let (a, b) = (rate(last)?, rate(season)?);
     let d = a - b;
     Some(match d.signum() {
-        1 => format!("▲ +{d} vs season"),
-        -1 => format!("▼ {d} vs season"),
-        _ => "same as season".to_string(),
+        1 => format!("▲ +{d} vs {against}"),
+        -1 => format!("▼ {d} vs {against}"),
+        _ => format!("same as {against}"),
     })
 }
 
-/// "▲ +6 vs season" with the arrow in the icon font
+/// "all time" for [`SeasonSel::AllTime`], or the season name as written.
+fn scope_word(sel: &SeasonSel, label: &str) -> String {
+    match sel {
+        SeasonSel::AllTime => "all time".to_string(),
+        SeasonSel::Season(_) => label.to_string(),
+    }
+}
+
+/// The card label and the chip's scope word, from one [`crate::overview_heroes::scope`] call.
+fn card_scope(app: &TrackerApp) -> (String, String) {
+    let label = crate::overview_heroes::scope(app);
+    let against = scope_word(&app.season, &label);
+    (label, against)
+}
+
+/// Settled games the empty Needs a look line counts. The live game is still
+/// in `app.games`, and it is not something to check yet.
+fn needs_look_checked(app: &TrackerApp) -> usize {
+    crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len()
+}
+
+/// "▲ +6 vs all time" with the arrow in the icon font
 /// ([`crate::overview_page::glyph`]).
 fn versus_text(vs: &str) -> Element<'static, Message> {
     let mut chars = vs.chars();
@@ -140,7 +167,8 @@ fn versus_text(vs: &str) -> Element<'static, Message> {
             text(rest)
                 .size(SIZE_LABEL)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT_2),
+                .color(TEXT_2)
+                .wrapping(Wrapping::WordOrGlyph),
         ]
         .align_y(Alignment::Center)
         .into()
@@ -149,6 +177,7 @@ fn versus_text(vs: &str) -> Element<'static, Message> {
             .size(SIZE_LABEL)
             .font(FONT_SEMIBOLD)
             .color(TEXT_2)
+            .wrapping(Wrapping::WordOrGlyph)
             .into()
     }
 }
@@ -184,9 +213,8 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
         recent.clear();
     }
     let last = record_of(recent.iter().copied());
-    let mut col = Column::new()
-        .spacing(8)
-        .push(widgets::label_text(&crate::overview_heroes::scope(app)));
+    let (scope, against) = card_scope(app);
+    let mut col = Column::new().spacing(8).push(widgets::label_text(&scope));
     let (big, big_color) = season_headline(&season);
     col = col.push(
         row![
@@ -218,9 +246,10 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
                     .font(FONT_BOLD)
                     .color(TEXT),
             );
-        if let Some(vs) = versus(&last, &season) {
+        if let Some(vs) = versus(&last, &season, &against) {
             line = line.push(
                 container(versus_text(&vs))
+                    .max_width(VERSUS_CHIP_MAX)
                     .padding(Padding::from([2, 8]))
                     .style(|_: &Theme| container::Style {
                         background: Some(Background::Color(BORDER)),
@@ -246,8 +275,12 @@ fn season_card<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Messag
 }
 
 /// What the count is made of: "150 without an outcome (3 of them in
-/// Season 5), 9 with an unknown hero".
+/// Season 5), 9 more with an unknown hero, 12 missing only a map".
+/// "more" is added only when a no-outcome part comes first. Each game is
+/// one reason ([`crate::nav::look_reason`]), the same split Seasons uses,
+/// so the parts add up to the card's count.
 pub fn needs_look_parts(app: &TrackerApp) -> String {
+    use crate::nav::{LookReason, look_reason};
     let live = app.live_game_session.as_deref();
     let window = app.season_window();
     let mut no_outcome = 0;
@@ -255,26 +288,21 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
     let mut no_hero = 0;
     let mut no_map = 0;
     for g in &app.games {
-        let playing = game_card_in_progress(&g.session_id, g.outcome, live);
-        if g.outcome == Outcome::Unknown && !playing {
-            no_outcome += 1;
-            if window.is_some_and(|w| w.contains(g.played_at)) {
-                no_outcome_here += 1;
+        match look_reason(g, live) {
+            Some(LookReason::NoOutcome) => {
+                no_outcome += 1;
+                if window.is_some_and(|w| w.contains(g.played_at)) {
+                    no_outcome_here += 1;
+                }
             }
-        }
-        if g.needs_review() {
-            let fields = g.review_fields();
-            if fields.contains(&"hero") {
-                no_hero += 1;
-            }
-            if fields.iter().any(|f| *f == "map" || *f == "mode") {
-                no_map += 1;
-            }
+            Some(LookReason::UnknownHero) => no_hero += 1,
+            Some(LookReason::NoMap) => no_map += 1,
+            None => {}
         }
     }
     let mut parts = Vec::new();
     if no_outcome > 0 {
-        let mut p = format!("{no_outcome} without an outcome");
+        let mut p = format!("{no_outcome} {}", LookReason::NoOutcome.overview_phrase());
         if window.is_some() {
             p.push_str(&format!(
                 " ({no_outcome_here} of them in {})",
@@ -284,12 +312,31 @@ pub fn needs_look_parts(app: &TrackerApp) -> String {
         parts.push(p);
     }
     if no_hero > 0 {
-        parts.push(format!("{no_hero} with an unknown hero"));
+        // "more" only follows a no-outcome part. Alone, it reads as extra
+        // games on top of the card's total.
+        let line = if no_outcome > 0 {
+            format!(
+                "{no_hero} more {}",
+                LookReason::UnknownHero.overview_phrase()
+            )
+        } else {
+            format!("{no_hero} {}", LookReason::UnknownHero.overview_phrase())
+        };
+        parts.push(line);
     }
     if no_map > 0 {
-        parts.push(format!("{no_map} with an unknown map"));
+        parts.push(format!("{no_map} {}", LookReason::NoMap.overview_phrase()));
     }
     parts.join(", ")
+}
+
+/// Empty "Needs a look" line. No games yet is not "every game is complete".
+pub fn needs_look_clear_line(games: usize) -> &'static str {
+    if games == 0 {
+        "Nothing to check yet."
+    } else {
+        "Nothing needs a look. Every game has a result, a map and a hero."
+    }
 }
 
 fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
@@ -299,7 +346,7 @@ fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
         .push(widgets::label_text("Needs a look · all seasons"));
     if count == 0 {
         col = col.push(
-            text("Nothing needs a look. Every game has a result, a map and a hero.")
+            text(needs_look_clear_line(needs_look_checked(app)))
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -333,7 +380,7 @@ fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
                     text("Review games")
                         .size(SIZE_META)
                         .font(FONT_BOLD)
-                        .color(TEXT),
+                        .color(theme::ON_ACCENT),
                 )
                 .center_x(Fill),
             )
@@ -449,10 +496,87 @@ mod tests {
     #[test]
     fn last_vs_season_needs_both_rates() {
         assert_eq!(
-            versus(&rec(11, 9, 0, 20), &rec(52, 55, 0, 110)).as_deref(),
-            Some("▲ +6 vs season")
+            versus(&rec(11, 9, 0, 20), &rec(52, 55, 0, 110), "all time").as_deref(),
+            Some("▲ +6 vs all time")
         );
-        assert_eq!(versus(&rec(3, 2, 0, 5), &rec(52, 55, 0, 110)), None);
+        assert_eq!(
+            versus(&rec(52, 55, 0, 110), &rec(11, 9, 0, 20), "Season 5").as_deref(),
+            Some("▼ -6 vs Season 5")
+        );
+        assert_eq!(
+            versus(&rec(11, 9, 0, 20), &rec(11, 9, 0, 20), "all time").as_deref(),
+            Some("same as all time")
+        );
+        assert_eq!(
+            versus(&rec(3, 2, 0, 5), &rec(52, 55, 0, 110), "Season 5"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_season_card_uses_the_picked_season() {
+        use chrono::TimeZone;
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.seasons.seasons = vec![scuffed_types::Season {
+            id: "s5".into(),
+            name: "Season 5".into(),
+            starts_at: chrono::Utc.with_ymd_and_hms(2026, 10, 6, 0, 0, 0).unwrap(),
+            ends_at: chrono::Utc.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap(),
+            is_current: true,
+        }];
+        app.season = crate::model::SeasonSel::Season("s5".into());
+        let (label, against) = card_scope(&app);
+        assert_eq!(label, "Season 5");
+        assert_eq!(against, "Season 5");
+        let _ = season_card(&app, &[]);
+        app.seasons.seasons[0].name = "All time".into();
+        assert_eq!(card_scope(&app).1, "All time");
+        app.season = crate::model::SeasonSel::AllTime;
+        let (label, against) = card_scope(&app);
+        assert_eq!(label, "All time");
+        assert_eq!(against, "all time");
+    }
+
+    #[test]
+    fn one_live_game_is_nothing_to_check_yet() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        let mut live = crate::snapshot::games_from_snapshot(&crate::fixtures::snapshot(
+            crate::cli::FixtureKind::Sample,
+        ))
+        .remove(0);
+        live.session_id = "live".into();
+        live.outcome = Outcome::Unknown;
+        live.map_name = "King's Row".into();
+        live.hero = "Ana".into();
+        app.games = vec![live];
+        app.live_game_session = Some("live".into());
+        assert_eq!(app.games.len(), 1);
+        assert_eq!(needs_look_checked(&app), 0);
+        assert_eq!(
+            crate::nav::needs_look_count(&app.games, app.live_game_session.as_deref()),
+            0
+        );
+        assert_eq!(
+            needs_look_clear_line(needs_look_checked(&app)),
+            "Nothing to check yet."
+        );
+        let _ = needs_look_card(&app);
+        app.live_game_session = None;
+        app.games[0].outcome = Outcome::Win;
+        assert_eq!(needs_look_checked(&app), 1);
+        assert_eq!(
+            needs_look_clear_line(needs_look_checked(&app)),
+            "Nothing needs a look. Every game has a result, a map and a hero."
+        );
+    }
+
+    #[test]
+    fn nothing_to_check_when_there_are_no_games() {
+        assert_eq!(needs_look_clear_line(0), "Nothing to check yet.");
+        assert_eq!(
+            needs_look_clear_line(3),
+            "Nothing needs a look. Every game has a result, a map and a hero."
+        );
     }
 
     #[test]

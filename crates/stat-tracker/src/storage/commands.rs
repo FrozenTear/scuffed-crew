@@ -61,7 +61,12 @@ impl LocalStore {
             } => {
                 // The raw outcome makes the row eligible for the next sync.
                 // The overlay marks it edited so the upload carries edited=true.
-                self.set_session_outcome(session_id, outcome).await?;
+                self.set_session_outcome(
+                    session_id,
+                    outcome,
+                    Some(crate::model::OUTCOME_SOURCE_MANUAL),
+                )
+                .await?;
                 self.edit_match(
                     session_id,
                     &MatchEdit {

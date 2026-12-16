@@ -349,33 +349,43 @@ impl LocalStore {
         Ok(kept)
     }
 
-    /// Back-fill a detected outcome onto a session and every capture snapshot it
-    /// contains, re-queuing those snapshots for sync so the corrected result
-    /// (e.g. a VICTORY read off the accolade screen after the stats were already
-    /// captured with `unknown`) propagates to the server.
+    /// Back-fill an outcome onto a session and every capture snapshot it
+    /// contains, re-queuing those snapshots for sync.
+    ///
+    /// A decided label is written only with `source` naming the read (the
+    /// result crop, an outcome screen, or `manual` when the member set it).
+    /// With no source the outcome is unread: `unknown`, marked
+    /// [`crate::model::OUTCOME_SOURCE_UNREAD`]. The rows stay.
     pub async fn set_session_outcome(
         &self,
         session_id: &str,
         outcome: &str,
+        source: Option<&str>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard();
+        let stored = crate::model::stored_outcome(outcome, source);
         self.db
             .query(
-                "UPDATE match_session SET final_outcome = $outcome WHERE session_id = $sid; \
-                 UPDATE personal_match SET outcome = $outcome, synced = false, \
-                 upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 WHERE session_id = $sid",
+                "UPDATE match_session SET final_outcome = $outcome, outcome_source = $source \
+                 WHERE session_id = $sid; \
+                 UPDATE personal_match SET outcome = $outcome, outcome_source = $source, \
+                 synced = false, upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
+                 WHERE session_id = $sid",
             )
-            .bind(("outcome", outcome.to_string()))
+            .bind(("outcome", stored.outcome.clone()))
+            .bind(("source", stored.source.clone()))
             .bind(("sid", session_id.to_string()))
             .await?;
         self.clear_session_suspects(session_id, "outcome").await?;
-        let outcome = outcome.to_string();
+        let outcome = stored.outcome;
+        let source = stored.source;
         rewrite_match_log_session(
             &self.data_dir,
             session_id,
             Some(&|m| {
                 m.outcome = outcome.clone();
+                m.outcome_source = source.clone();
                 m.upload_reject = None;
                 crate::suspect::clear_edited_suspects(&mut m.suspect_fields, "outcome");
             }),

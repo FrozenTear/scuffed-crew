@@ -302,13 +302,21 @@ async fn read_meta_part(field: &mut Field<'_>) -> Result<Vec<u8>, Reject> {
     Ok(data)
 }
 
+/// `slot_type` of the career panel portrait. The only `hero_icon` slot
+/// that may be stored with no hero.
+const CAREER_PANEL_SLOT: &str = "career_panel";
+
 /// Parse and check one `meta` part for `kind`.
 ///
 /// 400 `invalid_crop_meta` for bad JSON, an unknown field or a value out of
 /// bounds, and for a `rank` crop without a screen size of at least
 /// [`CropKind::min_screen`]. 400 `unknown_hero` for a hero that is not on
-/// the list, or a missing hero on a `hero_icon` crop. Returns the hero key (`soldier-76`,
-/// see [`hero_key`]) and the metadata to store.
+/// the list, for an empty `hero` string on anything but a `career_panel`
+/// `hero_icon`, and for a missing hero on a `hero_icon` crop whose
+/// `slot_type` is not [`CAREER_PANEL_SLOT`]. That one slot may omit `hero`
+/// or send `""` when no hero was recognized; the row is stored with no
+/// hero. Other kinds may still omit `hero`. Returns the hero key
+/// (`soldier-76`, see [`hero_key`]) and the metadata to store.
 pub(crate) fn parse_meta(
     kind: CropKind,
     bytes: &[u8],
@@ -323,15 +331,24 @@ pub(crate) fn parse_meta(
         return Err(invalid());
     }
     let (hero_raw, stored) = meta.split();
-    let hero = match hero_raw.as_deref() {
-        Some(raw) => match hero_key(raw) {
+    let raw = hero_raw.as_deref();
+    let unknown_hero = || reject(StatusCode::BAD_REQUEST, HERO_ICON_ERR_UNKNOWN_HERO);
+    // Empty and omitted are "no hero". Any other string must be a known hero.
+    let hero = match raw {
+        Some(value) if !value.is_empty() => match hero_key(value) {
             Some(key) => Some(key),
-            None => return Err(reject(StatusCode::BAD_REQUEST, HERO_ICON_ERR_UNKNOWN_HERO)),
+            None => return Err(unknown_hero()),
         },
-        None => None,
+        _ => None,
     };
-    if kind == CropKind::HeroIcon && hero.is_none() {
-        return Err(reject(StatusCode::BAD_REQUEST, HERO_ICON_ERR_UNKNOWN_HERO));
+    // A hero_icon still needs a known hero, except the career panel
+    // portrait. An empty string on any other kind or slot stays
+    // `unknown_hero`, the same as a present name that is not a hero.
+    // Other kinds may still leave `hero` out.
+    let career_panel =
+        kind == CropKind::HeroIcon && stored.slot_type.as_deref() == Some(CAREER_PANEL_SLOT);
+    if hero.is_none() && !career_panel && (kind == CropKind::HeroIcon || raw.is_some()) {
+        return Err(unknown_hero());
     }
     if let Some((min_w, min_h)) = kind.min_screen() {
         let large_enough = matches!(
@@ -1089,6 +1106,77 @@ mod tests {
         assert_eq!(
             code(parse_meta(CropKind::MapName, br#"{"hero":"nobody"}"#)),
             "400 unknown_hero"
+        );
+        // An empty string is not "omitted": it stays unknown everywhere
+        // except the career panel case below.
+        assert_eq!(
+            code(parse_meta(CropKind::MapName, br#"{"hero":""}"#)),
+            "400 unknown_hero"
+        );
+    }
+
+    #[test]
+    fn career_panel_hero_icon_may_omit_the_hero() {
+        let omitted = br#"{"slot_type":"career_panel","score":0.4}"#;
+        let (hero, meta) = must_ok(parse_meta(CropKind::HeroIcon, omitted), "omitted");
+        assert_eq!(hero, None);
+        assert_eq!(meta.slot_type.as_deref(), Some("career_panel"));
+        assert_eq!(meta.score, Some(0.4));
+        let empty = br#"{"slot_type":"career_panel","hero":""}"#;
+        let (hero, _) = must_ok(parse_meta(CropKind::HeroIcon, empty), "empty string");
+        assert_eq!(hero, None);
+        let named = br#"{"slot_type":"career_panel","hero":"Soldier: 76"}"#;
+        let (hero, _) = must_ok(parse_meta(CropKind::HeroIcon, named), "named");
+        assert_eq!(hero, Some("soldier-76"));
+        let null_hero = br#"{"slot_type":"career_panel","hero":null}"#;
+        let (hero, _) = must_ok(parse_meta(CropKind::HeroIcon, null_hero), "null");
+        assert_eq!(hero, None);
+
+        assert_eq!(
+            code(parse_meta(
+                CropKind::HeroIcon,
+                br#"{"slot_type":"career_panel","hero":"nobody"}"#
+            )),
+            "400 unknown_hero"
+        );
+        assert_eq!(
+            code(parse_meta(
+                CropKind::HeroIcon,
+                br#"{"slot_type":"career_panel","hero":" "}"#
+            )),
+            "400 unknown_hero"
+        );
+        assert_eq!(
+            code(parse_meta(CropKind::HeroIcon, br#"{"slot_type":"ally"}"#)),
+            "400 unknown_hero"
+        );
+        assert_eq!(
+            code(parse_meta(CropKind::HeroIcon, br#"{"hero":""}"#)),
+            "400 unknown_hero"
+        );
+        assert_eq!(
+            code(parse_meta(
+                CropKind::HeroIcon,
+                br#"{"slot_type":"Career_panel"}"#
+            )),
+            "400 unknown_hero"
+        );
+        // Other kinds still accept a missing hero, including this slot name.
+        assert_eq!(
+            code(parse_meta(
+                CropKind::StatDigits,
+                br#"{"slot_type":"career_panel"}"#
+            )),
+            "ok"
+        );
+        assert_eq!(code(parse_meta(CropKind::MapName, b"{}")), "ok");
+        assert_eq!(
+            code(parse_meta(
+                CropKind::Rank,
+                br#"{"slot_type":"career_panel"}"#
+            )),
+            "400 invalid_crop_meta",
+            "rank still needs a screen size, and a missing hero is not the reason"
         );
     }
 

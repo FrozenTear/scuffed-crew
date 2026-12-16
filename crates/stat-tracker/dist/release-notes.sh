@@ -92,13 +92,15 @@ flatten_subject_dashes() {
   printf '%s' "$text"
 }
 
-# "HOLD-MERGE:", "[HOLD-MERGE]" and "(HOLD-MERGE)" are internal merge-gate
-# markers in PR titles. Members read the commit list, so drop a leading
-# "HOLD-MERGE:" or "[HOLD-MERGE]" from each "- subject" line (or bare
-# subject line), and a "(HOLD-MERGE)" anywhere in it. The rest is kept.
+# "HOLD-MERGE:", a leading "HOLD-MERGE ", "[HOLD-MERGE]" and "(HOLD-MERGE)"
+# are internal merge-gate markers in PR titles. Members read the commit
+# list, so drop a leading "HOLD-MERGE:", "HOLD-MERGE " or "[HOLD-MERGE]"
+# from each "- subject" line (or bare subject line), a "[HOLD-MERGE]"
+# anywhere in it, and a "(HOLD-MERGE)" anywhere in it. The rest is kept.
 strip_hold_merge() {
   printf '%s' "$1" | sed -E \
-    -e 's/^(-[[:space:]]+)?(HOLD-MERGE:|\[HOLD-MERGE\])[[:space:]]*/\1/' \
+    -e 's/^(-[[:space:]]+)?(HOLD-MERGE:|HOLD-MERGE[[:space:]]+|\[HOLD-MERGE\])[[:space:]]*/\1/' \
+    -e 's/[[:space:]]*\[HOLD-MERGE\]//g' \
     -e 's/[[:space:]]*\(HOLD-MERGE\)//g'
 }
 
@@ -148,6 +150,8 @@ FOOTER="$(cat <<'EOF'
 **Also required:** Linux + Wayland (wlr-screencopy compositor or XDG portal), or X11 (experimental, auto-detected; force with `STAT_TRACKER_CAPTURE=x11`), plus membership in the `input` group. OCR models (`eng` + game-font `koverwatch`) are bundled.
 
 **Install:** extract the tarball and run `./install.sh` inside it. No Rust toolchain needed. Existing Dioxus installs: run the same installer (or `crates/stat-tracker/install.sh` from a source checkout) to replace `stat-tracker-gui`.
+
+**Licenses:** third-party texts ship in the tarball at share/licenses/scuffed-stat-tracker/, including SurrealDB's Business Source License 1.1.
 EOF
 )"
 no_long_dash "requirements footer" "$FOOTER"

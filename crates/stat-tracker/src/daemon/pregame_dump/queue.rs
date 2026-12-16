@@ -1,9 +1,17 @@
 //! The saver's tie to the queue title reader ([`super::super::queue_title`]):
 //! the pending next mode hint, and the read when a game is first recorded.
 //! The feed comes in through [`PregameDump::with_readers`].
+//!
+//! A stop during pre-game keeps a confident read of the frames this process
+//! held ([`super::queue_held`]). When this process has no confident title of
+//! its own for the game (no frames held, frames that read weak, or frames
+//! that are not this game), that read is the title, for the same session
+//! only. Anything else is the warning.
 
 use super::*;
-use crate::daemon::queue_title::{HintOutcome, PendingHint, QueueTitleFeed, ReadGame, apply_read};
+use crate::daemon::queue_title::{
+    HintOutcome, PendingHint, QueueTitleFeed, ReadGame, apply_read, confident,
+};
 use chrono::{DateTime, Utc};
 use stat_tracker::model::QueueTitle;
 use stat_tracker::shadow::queue_title::Field;
@@ -94,6 +102,17 @@ impl PregameDump {
         self.queue.is_some()
     }
 
+    /// The queue title feed, for a newer pack ([`crate::daemon::pack_reload`]).
+    pub(crate) fn queue_feed_mut(&mut self) -> Option<&mut QueueTitleFeed> {
+        self.queue.as_mut()
+    }
+
+    /// A queue title feed made after start, once its pack is installed. The
+    /// saver keeps running as it was made ([`Self::with_readers`]).
+    pub(crate) fn set_queue_feed(&mut self, feed: QueueTitleFeed) {
+        self.queue = Some(feed);
+    }
+
     /// The pending next mode hint's text and source game (tests of other
     /// wiring that hands one over).
     #[cfg(test)]
@@ -126,6 +145,7 @@ impl PregameDump {
         session_id: &str,
         open_session: Option<&str>,
     ) {
+        let root = self.root.clone();
         let Some(feed) = self.queue.as_mut() else {
             return;
         };
@@ -149,12 +169,13 @@ impl PregameDump {
         if existing.is_some() {
             feed.mark_read_for(session_id);
             tracing::info!(target: "scuffed_stat_tracker", session = session_id, "queue title: the game has one already, not read again");
+            super::queue_held::clear_session(&root, session_id);
             return;
         }
         if let Some((_, title)) = unsaved {
             feed.mark_read_for(session_id);
             tracing::info!(target: "scuffed_stat_tracker", session = session_id, "queue title: storing the read the store did not take");
-            store_title(feed, store, session_id, title).await;
+            store_title(feed, store, session_id, title, &root).await;
             return;
         }
         let started = match store.session_started(session_id).await {
@@ -182,20 +203,39 @@ impl PregameDump {
             Field::none()
         } else if feed.fits(started) {
             feed.read_now().await
-        } else {
-            match feed.fed_at() {
-                None => {
-                    tracing::info!(target: "scuffed_stat_tracker", session = session_id, "queue title: no pre-game frames held for this game");
-                }
-                Some(fed_at) => {
-                    tracing::info!(target: "scuffed_stat_tracker", session = session_id, %fed_at, %started, "queue title: the frames held are not this game's (game start does not fit), not read");
-                }
-            }
+        } else if let Some(fed_at) = feed.fed_at() {
+            tracing::info!(target: "scuffed_stat_tracker", session = session_id, %fed_at, %started, "queue title: the frames held are not this game's (game start does not fit), not read");
             // The game is decided: close its folder as a read does, so a
             // frame of it saved later is not read for the next game.
             feed.drop_frames();
             Field::none()
+        } else {
+            let read = match super::queue_held::recover(&root, session_id, started) {
+                Some(read) => {
+                    tracing::info!(target: "scuffed_stat_tracker", session = session_id, queue = read.value.as_deref().unwrap_or(""), "queue title: recovered the read held before the restart");
+                    read
+                }
+                None => {
+                    tracing::info!(target: "scuffed_stat_tracker", session = session_id, "queue title: no pre-game frames held for this game");
+                    Field::none()
+                }
+            };
+            // Same close as a read: a frame of this folder saved later is
+            // not read for the next game.
+            feed.drop_frames();
+            read
         };
+        // A read kept before a restart is used whenever this process has no
+        // confident title of its own for the game: no frames held, frames
+        // that read weak, or frames that are not this game. A
+        // confident read of this process wins.
+        let mut read = read;
+        if confident(&read).is_none()
+            && let Some(kept) = super::queue_held::recover(&root, session_id, started)
+        {
+            tracing::info!(target: "scuffed_stat_tracker", session = session_id, queue = kept.value.as_deref().unwrap_or(""), "queue title: this process has no confident title, using the read kept before the restart");
+            read = kept;
+        }
         let game = ReadGame {
             session: session_id,
             started,
@@ -222,7 +262,7 @@ impl PregameDump {
         } else {
             tracing::info!(target: "scuffed_stat_tracker", session = session_id, queue = title.value.as_deref().unwrap_or(""), confidence = title.confidence, "queue title read");
         }
-        store_title(feed, store, session_id, title).await;
+        store_title(feed, store, session_id, title, &root).await;
     }
 }
 
@@ -260,10 +300,15 @@ async fn store_title(
     store: &impl TitleStore,
     session_id: &str,
     title: QueueTitle,
+    root: &std::path::Path,
 ) {
     if let Err(e) = store.attach_queue_title(session_id, &title).await {
         feed.forget_read_for(session_id);
         feed.unsaved = Some((session_id.to_string(), title));
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "queue title: not stored, kept and stored on the game's next capture");
+    } else {
+        // The session has its title. A read kept for a restart must not
+        // land on a later capture of it, or stay around for the next one.
+        super::queue_held::clear_session(root, session_id);
     }
 }

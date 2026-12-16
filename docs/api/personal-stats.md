@@ -1,12 +1,12 @@
 # Personal stats
 
 The `/api/stats/me` routes return the signed-in member's own tracker stats:
-totals, games, and per-hero, per-role and per-map aggregates. Handlers are in
-`crates/site-server/src/routes/stats.rs`, queries in
+totals, games, and per-hero, per-role, per-map, and queue/role aggregates.
+Handlers are in `crates/site-server/src/routes/stats.rs`, queries in
 `crates/db/src/queries/personal_stats.rs`, and the response types in
 `crates/db/src/types.rs` and `crates/types/src/api/stats.rs`.
 
-All six routes are `GET` and read only. Games get there through
+All seven routes are `GET` and read only. Games get there through
 `POST /api/stats/upload` from the stat tracker (daemon token, not covered
 here).
 
@@ -15,10 +15,11 @@ here).
 | Route | Query | Answers |
 |-------|-------|---------|
 | `GET /api/stats/me` | `season` | `PersonalStats` |
-| `GET /api/stats/me/matches` | `season`, `cursor`, `limit` | `{"data": [PersonalMatch, ...], "next_cursor": "..."}` |
+| `GET /api/stats/me/matches` | `season`, `cursor`, `limit`, `queue`, `role` | `{"data": [PersonalMatch, ...], "next_cursor": "..."}` |
 | `GET /api/stats/me/matches/{id}` | none | `PersonalMatch` |
 | `GET /api/stats/me/heroes` | `season` | `[HeroStats, ...]` |
 | `GET /api/stats/me/roles` | `season` | `[RoleStats, ...]` |
+| `GET /api/stats/me/breakdown` | `season`, `group_by` | `[BreakdownStats, ...]` |
 | `GET /api/stats/me/maps` | `season` | `[MapStats, ...]` |
 
 ## Who can call them
@@ -42,7 +43,9 @@ by the leaderboards (`resolve_season_window`).
 `/api/stats/me/matches` is the only paged route. `limit` is 1 to 100,
 default 25; a value out of range is clamped. `cursor` is the `next_cursor`
 of the previous page. A cursor that does not decode starts from the first
-page. `next_cursor` is left out on the last page.
+page. `next_cursor` is left out on the last page. `queue` and `role` are
+applied before paging, so the cursor walks the filtered list. Omitting both
+is the same list as before those params existed.
 
 ## Errors
 
@@ -55,6 +58,9 @@ Every error body is `{"error":"..."}`.
 | 403 | `Not an org member` | The account has no member record |
 | 403 | `Membership inactive` | The member is not active |
 | 403 | `Account suspended` | The member is suspended |
+| 400 | `group_by must be queue,role, queue, or role` | `/me/breakdown` only, `group_by` is not one of those three |
+| 400 | `queue must be role_5v5, open_5v5, role_6v6, open_6v6, unknown, or none` | `/me/matches` only |
+| 400 | `role must be Tank, Damage, or Support` | `/me/matches` only |
 | 404 | `Season not found` | `season` names no season |
 | 404 | `Match not found` | `/me/matches/{id}` only, see below |
 | 500 | `Internal error` | A database or lookup failure |
@@ -87,6 +93,24 @@ The member's games, newest first (`played_at` descending).
 `role` is filled when the list is read: a known stored role is kept, an empty
 or unknown one takes the hero's role, and a hero that is not on the hero list
 keeps `""`. The stored game is not changed.
+
+`queue` and `role` are optional filters. A bad value is 400. Leaving both
+off does not change the list.
+
+`queue` is one of `role_5v5`, `open_5v5`, `role_6v6`, `open_6v6`, `unknown`,
+or `none`. 5v5 and 6v6 are separate. The queue string is `rank.queue.value`,
+because `rank.queue` is stored as `{value, confidence}`. `unknown` means that
+string is present and is not one of the four known queues (the stored value
+`unknown` is this bucket). `none` means there is no `rank`, no `rank.queue`,
+or no string in `rank.queue.value`.
+
+`role` is `Tank`, `Damage`, or `Support`. Those are the labels `/me/roles`
+returns, and the same words as `RankRole` for those three roles. `Open` is
+not a filled role and is rejected, and so is the lowercase form `tank`.
+The filter uses the filled role: the stored role when it is Tank, Damage, or
+Support in any case (surrounding spaces ignored), otherwise the current role
+of the hero. A hero that is not on the hero list does not match a role
+filter unless its stored role is already one of those three.
 
 `PersonalMatch` fields. Every field is always in the JSON.
 
@@ -146,6 +170,39 @@ grouped by role, filled the same way as on `/me/matches`, so only games whose
 hero is not on the hero list stay in the `""` row. Ordered by `matches`
 descending, then `role` ascending. The averages follow the same rules as
 `/me/heroes`.
+
+## GET /api/stats/me/breakdown
+
+One row per group for the season window. `group_by` is `queue,role` when it
+is omitted, or `queue`, or `role`. `queue, role` (with a space) and
+`role,queue` are 400.
+
+`queue` is left out of each object when `group_by` is `role`. `role` is left
+out when `group_by` is `queue`. When `role` is present it is the filled role
+from `/me/roles`, and `""` is the unknown-hero row. When `queue` is present
+it is one of the queue buckets from `/me/matches`.
+
+Counts include every game in the group. The averages follow `/me/roles`.
+When `group_by` is `queue` or `role`, sums and counts are added across the
+dropped dimension and then divided, so each average is the mean of the games.
+Order is `matches` descending, then `queue` ascending, then `role` ascending.
+
+```json
+[
+  {
+    "queue": "role_6v6",
+    "role": "Damage",
+    "matches": 4,
+    "wins": 2,
+    "losses": 2,
+    "draws": 0,
+    "avg_elims": 12.5,
+    "avg_deaths": 4.0,
+    "avg_damage": 8000.0,
+    "avg_healing": 500.0
+  }
+]
+```
 
 ## GET /api/stats/me/maps
 
