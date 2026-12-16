@@ -617,6 +617,8 @@ pub(super) fn history_tab(
                 };
                 let has_next = next_c.is_some();
                 let modes = page_modes(&page.data, &mf);
+                // Same filter as the settled list: Outcome, Role and Mode.
+                let visible = filter_rows(&page.data, of, rf, &mf);
                 // Map results ignore the outcome chip: filtering to wins would
                 // make every map read 100%.
                 let maps = map_rows(filter_rows(&page.data, ALL, rf, &mf));
@@ -716,12 +718,12 @@ pub(super) fn history_tab(
                         }
                         p { class: "stats-view-note", "{HISTORY_FILTER_NOTE}" }
 
-                        if list_pending {
-                            // One card per held game, so the pager stays put.
-                            // The first load, with no page yet, uses five bars
-                            // in the branch above.
-                            {history_list_skeleton(page.data.len())}
-                        } else if rows.is_empty() {
+                        if list_pending && !visible.is_empty() {
+                            // One empty card per row still on screen, so the
+                            // pager stays put. The first load, with no page
+                            // yet, uses five bars in the branch above.
+                            {history_list_skeleton(visible.len())}
+                        } else if visible.is_empty() {
                             div { class: "stats-view-card history-no-match",
                                 p { class: "stats-view-note", "{history_empty_line(page_local)}" }
                                 button {
@@ -752,7 +754,7 @@ pub(super) fn history_tab(
                             div { class: "match-list",
                                 {match_list_head()}
                                 ul { class: "match-cards",
-                                    for m in rows.iter() {
+                                    for m in visible.iter() {
                                         Fragment { key: "{m.id}", {
                                             let date = game_date(&m.played_at);
                                             let abs = m.played_at.format("%Y-%m-%d %H:%M UTC").to_string();
@@ -2008,6 +2010,130 @@ mod tests {
         assert!(html.contains(">Loading match history.</p>"), "{html}");
         assert!(html.contains(">Page 1</p>"), "{html}");
         assert!(html.matches("role=\"status\"").count() >= 2, "{html}");
+    }
+
+    /// Settled HTML, then the HTML after the queue signal restarts the
+    /// resource and the future stays pending.
+    fn pending_with_outcome(
+        outcome: &'static str,
+        games: Vec<super::super::PersonalMatch>,
+    ) -> (String, String) {
+        use std::cell::{Cell, RefCell};
+        thread_local! {
+            static OUTCOME: Cell<&'static str> = const { Cell::new("all") };
+            static GAMES: RefCell<Vec<super::super::PersonalMatch>> = const { RefCell::new(Vec::new()) };
+            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+        }
+        OUTCOME.set(outcome);
+        GAMES.with(|slot| *slot.borrow_mut() = games);
+        fn view() -> Element {
+            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            QUEUE.set(Some(queue_filter));
+            let page = super::super::MatchPage {
+                data: GAMES.with(|slot| slot.borrow().clone()),
+                next_cursor: Some("00000019".into()),
+            };
+            let refresh = use_signal(|| 0u64);
+            let error = use_signal(|| None::<String>);
+            let failed = use_signal(|| false);
+            let truncated = use_signal(|| false);
+            let shown = use_signal(|| 0usize);
+            let page_budget = use_signal(|| 1usize);
+            let data = use_resource(move || {
+                let waiting = queue_filter().is_some();
+                let page = page.clone();
+                async move {
+                    if waiting {
+                        std::future::pending::<()>().await;
+                    }
+                    Some(page)
+                }
+            });
+            history_tab(
+                ApiResource {
+                    data,
+                    refresh,
+                    error,
+                    failed,
+                    truncated,
+                    shown,
+                    page_budget,
+                },
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| OUTCOME.get()),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: queue_filter,
+                    breakdown: resource_of(Some(Vec::new())),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        let settled = dioxus_ssr::render(&dom);
+        dom.in_scope(ScopeId::APP, || {
+            let mut queue = QUEUE.get().expect("queue signal");
+            queue.set(Some(BreakdownQueue::Role5v5));
+        });
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        let pending = dioxus_ssr::render(&dom);
+        (settled, pending)
+    }
+
+    fn game(id: &str, hero: &str, map_name: &str, outcome: &str) -> super::super::PersonalMatch {
+        let mut game = row(id, "ocr-v1", &[], hero, map_name, "control", 0);
+        game.outcome = outcome.to_string();
+        game
+    }
+
+    #[test]
+    fn a_page_local_filter_sizes_the_pending_list_to_the_visible_rows() {
+        let (settled, pending) = pending_with_outcome(
+            "draw",
+            vec![
+                game("draw", "ZzDrawHero", "ZzDrawMap", "draw"),
+                game("win-a", "ZzWinHero", "ZzWinMap", "victory"),
+                game("win-b", "ZzOtherHero", "ZzOtherMap", "victory"),
+            ],
+        );
+        assert_eq!(
+            settled.matches("match-card-overlay").count(),
+            1,
+            "{settled}"
+        );
+        assert!(settled.contains("ZzDrawHero"), "{settled}");
+        assert_eq!(pending.matches("history-skel-card").count(), 1, "{pending}");
+        assert!(!pending.contains("ZzDrawHero"), "{pending}");
+        assert!(!pending.contains("ZzDrawMap"), "{pending}");
+        assert!(!pending.contains("ZzWinHero"), "{pending}");
+        assert!(!pending.contains("ZzWinMap"), "{pending}");
+        assert!(!pending.contains("ZzOtherHero"), "{pending}");
+        assert!(!pending.contains("match-card-overlay"), "{pending}");
+    }
+
+    #[test]
+    fn a_page_local_filter_with_no_visible_rows_keeps_the_empty_card() {
+        let (settled, pending) = pending_with_outcome(
+            "draw",
+            vec![
+                game("win-a", "ZzWinHero", "ZzWinMap", "victory"),
+                game("win-b", "ZzOtherHero", "ZzOtherMap", "victory"),
+            ],
+        );
+        assert!(!settled.contains("match-card-overlay"), "{settled}");
+        assert!(settled.contains("history-no-match"), "{settled}");
+        assert_eq!(pending.matches("history-skel-card").count(), 0, "{pending}");
+        assert!(pending.contains("history-no-match"), "{pending}");
+        assert!(
+            pending.contains("No games on this page match these filters."),
+            "{pending}"
+        );
+        assert!(!pending.contains("ZzWinHero"), "{pending}");
+        assert!(!pending.contains("ZzWinMap"), "{pending}");
     }
 
     #[test]
