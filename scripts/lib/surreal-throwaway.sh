@@ -3,8 +3,10 @@
 # Only the published port is bound to 127.0.0.1. Inside the container,
 # SurrealDB listens on 0.0.0.0:8000 on the default network. The throwaway
 # password is what keeps that port from being an open database. Storage is
-# memory. The container is not attached to a compose network. Credentials
-# travel to curl on stdin.
+# memory. Podman applies --memory and --memory-swap from
+# SCUFFED_THROWAWAY_MEMORY (default 2g). The two values are equal, so the
+# container has no swap and is killed when it hits the cap. The container
+# is not attached to a compose network. Credentials travel to curl on stdin.
 #
 # The caller's EXIT trap should call remove_count_container. That trap does
 # not run on SIGKILL. surreal_throwaway_counts removes the container when the
@@ -130,6 +132,31 @@ if missing:
 PY
 }
 
+# SCUFFED_THROWAWAY_MEMORY is a podman --memory size. Default 2g.
+# --memory-swap is set to the same value, so the throwaway cannot swap.
+# Documented in docs/deploy.md under Backups.
+throwaway_memory_limit() {
+    local cap="${SCUFFED_THROWAWAY_MEMORY:-2g}"
+    if [[ ! "${cap}" =~ ^[1-9][0-9]*([bB]|[kKmMgGtTpP][iI]?[bB]?)?$ ]]; then
+        echo "error: SCUFFED_THROWAWAY_MEMORY must be a podman memory size such as 2g or 512m." >&2
+        return 1
+    fi
+    printf '%s\n' "${cap}"
+}
+
+# Return 0 after printing when the throwaway container was OOM-killed.
+throwaway_report_memory_cap() {
+    local cap="$1"
+    local oom=""
+    [[ -n "${COUNT_CONTAINER_NAME}" ]] || return 1
+    oom="$(container_cli inspect "${COUNT_CONTAINER_NAME}" --format '{{.State.OOMKilled}}' 2>/dev/null || true)"
+    if [[ "${oom}" == "true" ]]; then
+        echo "error: throwaway SurrealDB hit its memory cap (${cap}). Raise SCUFFED_THROWAWAY_MEMORY (for example SCUFFED_THROWAWAY_MEMORY=4g) and run again. This script sets --memory-swap equal to --memory, so the container has no swap." >&2
+        return 0
+    fi
+    return 1
+}
+
 surreal_throwaway_counts() {
     local image="$1"
     local surql="$2"
@@ -137,7 +164,7 @@ surreal_throwaway_counts() {
     local db="$4"
     local counts_out="$5"
     local name="$6"
-    local work pass env_file port http ready table count_value
+    local work pass env_file port http ready table count_value mem
     sweep_throwaway_containers || return 1
     if [[ ! "${ns}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ || ! "${db}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
         echo "error: namespace or database is not an identifier." >&2
@@ -154,6 +181,7 @@ surreal_throwaway_counts() {
             return 1
             ;;
     esac
+    mem="$(throwaway_memory_limit)" || return 1
     work="$(mktemp -d)" || return 1
     chmod 700 "${work}" || return 1
     COUNT_WORK="${work}"
@@ -163,20 +191,31 @@ surreal_throwaway_counts() {
     printf 'SURREAL_USER=root\nSURREAL_PASS=%s\n' "${pass}" > "${env_file}" || return 1
     chmod 600 "${env_file}" || return 1
     # Default network only. Do not pass the compose network. Do not run as
-    # host root: memory storage needs no writable volume.
-    container_cli run -d \
+    # host root: memory storage needs no writable volume. --memory-swap
+    # equals --memory so the throwaway cannot swap. The published port
+    # stays on 127.0.0.1.
+    if ! container_cli run -d \
         --name "${name}" \
         --pull=never \
         --cap-drop=all \
         --security-opt=no-new-privileges \
+        --memory "${mem}" \
+        --memory-swap "${mem}" \
         --label scuffed.backup.throwaway=1 \
         -p "127.0.0.1::8000" \
         --env-file "${env_file}" \
         "${image}" \
-        start memory >/dev/null || return 1
-    port="$(container_cli inspect "${name}" --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}')" || return 1
+        start memory >/dev/null
+    then
+        throwaway_report_memory_cap "${mem}" || echo "error: could not start the throwaway SurrealDB." >&2
+        return 1
+    fi
+    if ! port="$(container_cli inspect "${name}" --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}')"; then
+        throwaway_report_memory_cap "${mem}" || true
+        return 1
+    fi
     if [[ -z "${port}" || ! "${port}" =~ ^[0-9]+$ ]]; then
-        echo "error: throwaway container has no localhost port." >&2
+        throwaway_report_memory_cap "${mem}" || echo "error: throwaway container has no localhost port." >&2
         return 1
     fi
     ready=0
@@ -185,13 +224,16 @@ surreal_throwaway_counts() {
             ready=1
             break
         fi
+        if throwaway_report_memory_cap "${mem}"; then
+            return 1
+        fi
         sleep 1
     done
     if [[ "${ready}" != 1 ]]; then
         echo "error: throwaway SurrealDB did not answer GET /version on 127.0.0.1:${port}." >&2
         return 1
     fi
-    http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
+    if ! http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
         -o "${work}/define.json" -w '%{http_code}' \
         -H "surreal-ns: ${ns}" \
         -H "surreal-db: ${db}" \
@@ -199,9 +241,15 @@ surreal_throwaway_counts() {
         -H "Content-Type: text/plain" \
         --data-binary "DEFINE NAMESPACE IF NOT EXISTS ${ns}; DEFINE DATABASE IF NOT EXISTS ${db};" \
         --max-time 60 \
-        "http://127.0.0.1:${port}/sql")" || return 1
-    require_statements_ok "${work}/define.json" "${http}" "define namespace" || return 1
-    http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
+        "http://127.0.0.1:${port}/sql")"; then
+        throwaway_report_memory_cap "${mem}" || true
+        return 1
+    fi
+    if ! require_statements_ok "${work}/define.json" "${http}" "define namespace"; then
+        throwaway_report_memory_cap "${mem}" || true
+        return 1
+    fi
+    if ! http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
         -o "${work}/import.json" -w '%{http_code}' \
         -H "surreal-ns: ${ns}" \
         -H "surreal-db: ${db}" \
@@ -209,12 +257,15 @@ surreal_throwaway_counts() {
         -H "Content-Type: application/octet-stream" \
         --data-binary @"${surql}" \
         --max-time 600 \
-        "http://127.0.0.1:${port}/import")" || return 1
-    if ! require_statements_ok "${work}/import.json" "${http}" "throwaway import"; then
-        echo "error: throwaway import failed." >&2
+        "http://127.0.0.1:${port}/import")"; then
+        throwaway_report_memory_cap "${mem}" || true
         return 1
     fi
-    http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
+    if ! require_statements_ok "${work}/import.json" "${http}" "throwaway import"; then
+        throwaway_report_memory_cap "${mem}" || echo "error: throwaway import failed." >&2
+        return 1
+    fi
+    if ! http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
         -o "${work}/info.json" -w '%{http_code}' \
         -H "surreal-ns: ${ns}" \
         -H "surreal-db: ${db}" \
@@ -222,8 +273,14 @@ surreal_throwaway_counts() {
         -H "Content-Type: text/plain" \
         --data-binary "INFO FOR DB;" \
         --max-time 120 \
-        "http://127.0.0.1:${port}/sql")" || return 1
-    require_statements_ok "${work}/info.json" "${http}" "INFO FOR DB" || return 1
+        "http://127.0.0.1:${port}/sql")"; then
+        throwaway_report_memory_cap "${mem}" || true
+        return 1
+    fi
+    if ! require_statements_ok "${work}/info.json" "${http}" "INFO FOR DB"; then
+        throwaway_report_memory_cap "${mem}" || true
+        return 1
+    fi
     if ! python3 -B - "${work}/info.json" > "${work}/tables" <<'PY'
 import json, sys
 body = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -243,7 +300,7 @@ PY
             echo "error: refusing unexpected table name from the throwaway database." >&2
             return 1
         fi
-        http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
+        if ! http="$(printf 'user = "root:%s"\n' "${pass}" | curl -sS -K - \
             -o "${work}/count.json" -w '%{http_code}' \
             -H "surreal-ns: ${ns}" \
             -H "surreal-db: ${db}" \
@@ -251,8 +308,14 @@ PY
             -H "Content-Type: text/plain" \
             --data-binary "SELECT count() FROM ${table} GROUP ALL;" \
             --max-time 120 \
-            "http://127.0.0.1:${port}/sql")" || return 1
-        require_statements_ok "${work}/count.json" "${http}" "count ${table}" || return 1
+            "http://127.0.0.1:${port}/sql")"; then
+            throwaway_report_memory_cap "${mem}" || true
+            return 1
+        fi
+        if ! require_statements_ok "${work}/count.json" "${http}" "count ${table}"; then
+            throwaway_report_memory_cap "${mem}" || true
+            return 1
+        fi
         count_value="$(python3 -B - "${work}/count.json" <<'PY'
 import json, sys
 body = json.load(open(sys.argv[1], encoding="utf-8"))
