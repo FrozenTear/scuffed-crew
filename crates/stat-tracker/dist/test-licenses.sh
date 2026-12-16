@@ -117,10 +117,16 @@ printf '%s\n' "$notelf_out" | grep -q 'libtesseract.so.5 is not an ELF file' \
     || fail "non-ELF soname was accepted: ${notelf_out}"
 pass "a non-ELF soname is rejected"
 
-no_readelf="$(printf '%s' "$PATH" | tr ':' '\n' | while read -r entry; do
-    [[ -n "$entry" && ! -x "$entry/readelf" ]] && printf '%s:' "$entry"
-done)"
-no_readelf="${no_readelf%:}"
+# Hide only readelf. Dropping every PATH directory that holds readelf also
+# drops dirname and the other coreutils on merged /usr systems, so the check
+# dies at its dirname call instead of reporting the missing readelf. Build a
+# bin dir of symlinks to the external tools the check uses, without readelf.
+no_readelf="$TMP/no-readelf-bin"
+mkdir -p "$no_readelf"
+for tool in dirname basename awk grep; do
+    ln -s "$(command -v "$tool")" "$no_readelf/$tool"
+done
+[[ ! -e "$no_readelf/readelf" ]] || fail "readelf leaked into the no-readelf bin dir"
 mkdir -p "$TMP/noreadelf"
 elf_so "$TMP/noreadelf/libtesseract.so.5" libc.so.6
 elf_so "$TMP/noreadelf/liblept.so.5" libc.so.6
