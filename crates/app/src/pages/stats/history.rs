@@ -334,6 +334,37 @@ fn marked_text(
     }
 }
 
+/// What the History list should draw. A pending request is always
+/// [`HistoryFrame::Loading`], even when the resource still holds the
+/// previous page, so that page's cursor and games are not on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryFrame {
+    Loading,
+    Failed,
+    Empty,
+    Page,
+}
+
+pub(super) fn history_frame(
+    pending: bool,
+    has_page: bool,
+    page_empty: bool,
+    failed: bool,
+    queue_set: bool,
+) -> HistoryFrame {
+    if pending || (!has_page && !failed) {
+        return HistoryFrame::Loading;
+    }
+    if !has_page {
+        return HistoryFrame::Failed;
+    }
+    if page_empty && !queue_set {
+        HistoryFrame::Empty
+    } else {
+        HistoryFrame::Page
+    }
+}
+
 /// What screen readers hear for the tab. Always rendered, only the text
 /// changes.
 fn history_status(
@@ -409,6 +440,79 @@ pub(super) struct HistoryFilters {
     pub breakdown: ApiResource<Vec<BreakdownStats>>,
 }
 
+fn history_queue_row(
+    queues: Vec<BreakdownQueue>,
+    selected: Option<BreakdownQueue>,
+    queue_filter: Signal<Option<BreakdownQueue>>,
+    page_cursor: Signal<Option<String>>,
+    cursor_history: Signal<Vec<Option<String>>>,
+) -> Element {
+    rsx! {
+        div { class: "stats-view-filter",
+            span { class: "stats-view-filter-label", aria_hidden: "true", "Queue" }
+            ChipRow { label: "Queue".to_string(), scroll: true,
+                ChipButton {
+                    key: "{ALL}",
+                    id: history_queue_chip_id(None),
+                    class: "chip".to_string(),
+                    label: "All".to_string(),
+                    pressed: selected.is_none(),
+                    onclick: move |_| select_history_queue(
+                        queue_filter,
+                        page_cursor,
+                        cursor_history,
+                        None,
+                    ),
+                }
+                for queue in queues {
+                    Fragment { key: "{queue.as_str()}",
+                        {
+                            let label = queue_label(queue).to_string();
+                            rsx! {
+                                ChipButton {
+                                    key: "{queue.as_str()}",
+                                    id: history_queue_chip_id(Some(queue)),
+                                    class: "chip".to_string(),
+                                    label,
+                                    pressed: selected == Some(queue),
+                                    onclick: move |_| select_history_queue(
+                                        queue_filter,
+                                        page_cursor,
+                                        cursor_history,
+                                        Some(queue),
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Queue chips stay up while a new queue's page is loading. The old games
+/// and the pager do not: Next would send the previous page's cursor with
+/// the new queue.
+fn history_queue_loading(
+    queues: Vec<BreakdownQueue>,
+    selected: Option<BreakdownQueue>,
+    queue_filter: Signal<Option<BreakdownQueue>>,
+    page_cursor: Signal<Option<String>>,
+    cursor_history: Signal<Vec<Option<String>>>,
+) -> Element {
+    rsx! {
+        section { class: "ui-stack", aria_labelledby: "history-games-title",
+            h2 { id: "history-games-title", class: "ui-section-title", "Games" }
+            div { class: "stats-view-toolbar",
+                {history_queue_row(queues, selected, queue_filter, page_cursor, cursor_history)}
+            }
+            p { class: "stats-view-note", "{HISTORY_FILTER_NOTE}" }
+            SkeletonBars { rows: 5 }
+        }
+    }
+}
+
 pub(super) fn history_tab(
     matches: ApiResource<MatchPage>,
     mut page_cursor: Signal<Option<String>>,
@@ -422,13 +526,23 @@ pub(super) fn history_tab(
     let queue_filter = filters.queue;
     let breakdown = filters.breakdown;
     let failed = matches.error.read().is_some();
+    // Pending stays true while the previous page is still in the slot, so
+    // the frame ignores that page until the new request finishes.
+    let pending = matches.data.state()() == UseResourceState::Pending;
     let data = matches.data.read();
-    let page = data.as_ref().and_then(|d| d.as_ref());
+    let held = data.as_ref().and_then(|d| d.as_ref());
     let of = outcome_filter();
     let rf = role_filter();
     let mf = mode_filter();
     let qf = queue_filter();
     let page_local = page_local_filter_active(of, rf, &mf);
+    let frame = history_frame(
+        pending,
+        held.is_some(),
+        held.is_some_and(|page| page.data.is_empty()),
+        failed,
+        qf.is_some(),
+    );
     let breakdown_guard = breakdown.data.read();
     let breakdown_rows = breakdown_guard
         .as_ref()
@@ -437,20 +551,29 @@ pub(super) fn history_tab(
         .unwrap_or_default();
     drop(breakdown_guard);
     let queues = queue_chips(&breakdown_rows, qf);
-    let rows = page
-        .map(|page| filter_rows(&page.data, of, rf, &mf))
-        .unwrap_or_default();
+    let rows = match frame {
+        HistoryFrame::Page => held
+            .map(|page| filter_rows(&page.data, of, rf, &mf))
+            .unwrap_or_default(),
+        HistoryFrame::Loading | HistoryFrame::Failed | HistoryFrame::Empty => Vec::new(),
+    };
     let history_err = matches.error.read().clone();
+    let status_len = match frame {
+        HistoryFrame::Page | HistoryFrame::Empty => held.map(|page| page.data.len()),
+        HistoryFrame::Loading | HistoryFrame::Failed => None,
+    };
     let status = status_or_refusal(
         history_status(
-            page.map(|page| page.data.len()),
-            failed,
+            status_len,
+            matches!(frame, HistoryFrame::Failed),
             rows.len(),
             qf.is_some(),
             page_local,
         ),
         "match history",
-        history_err.as_deref().filter(|_| page.is_none()),
+        history_err
+            .as_deref()
+            .filter(|_| matches!(frame, HistoryFrame::Failed)),
     );
     // The cursor trail holds one entry per page opened, so its length is the
     // page number. The API returns no total, so there is no "of N".
@@ -458,19 +581,27 @@ pub(super) fn history_tab(
     let can_prev = page_no > 1;
     // An empty first page is "no games yet". An empty later page cannot
     // happen: a cursor is only returned when rows follow.
-    let no_games = page.is_some_and(|page| page.data.is_empty());
-
-    let body = match page {
-        None if failed => stats_load_error(
+    let body = match frame {
+        HistoryFrame::Failed => stats_load_error(
             "match history",
             matches.error.read().clone(),
             matches.refresh,
         ),
-        None => rsx! { SkeletonBars { rows: 5 } },
+        // A queue change keeps the chips and drops the previous page, so
+        // Next cannot send that page's cursor with the new queue.
+        HistoryFrame::Loading if held.is_some() => history_queue_loading(
+            queues.clone(),
+            qf,
+            queue_filter,
+            page_cursor,
+            cursor_history,
+        ),
+        HistoryFrame::Loading => rsx! { SkeletonBars { rows: 5 } },
         // No queue filter and an empty page: the season has no games. A queue
         // filter that matches nothing stays on this tab so the chips can change.
-        Some(_) if no_games && qf.is_none() => rsx! { HistoryEmpty {} },
-        Some(page) => {
+        HistoryFrame::Empty => rsx! { HistoryEmpty {} },
+        HistoryFrame::Page => {
+            let page = held.expect("a settled page");
             let has_next = page.next_cursor.is_some();
             let next_c = page.next_cursor.clone();
             let modes = page_modes(&page.data, &mf);
@@ -501,46 +632,13 @@ pub(super) fn history_tab(
                 section { class: "ui-stack", aria_labelledby: "history-games-title",
                     h2 { id: "history-games-title", class: "ui-section-title", "Games" }
                     div { class: "stats-view-toolbar",
-                        div { class: "stats-view-filter",
-                            span { class: "stats-view-filter-label", aria_hidden: "true", "Queue" }
-                            ChipRow { label: "Queue".to_string(), scroll: true,
-                                ChipButton {
-                                    key: "{ALL}",
-                                    id: history_queue_chip_id(None),
-                                    class: "chip".to_string(),
-                                    label: "All".to_string(),
-                                    pressed: qf.is_none(),
-                                    onclick: move |_| select_history_queue(
-                                        queue_filter,
-                                        page_cursor,
-                                        cursor_history,
-                                        None,
-                                    ),
-                                }
-                                for queue in queues {
-                                    Fragment { key: "{queue.as_str()}",
-                                        {
-                                            let label = queue_label(queue).to_string();
-                                            rsx! {
-                                                ChipButton {
-                                                    key: "{queue.as_str()}",
-                                                    id: history_queue_chip_id(Some(queue)),
-                                                    class: "chip".to_string(),
-                                                    label,
-                                                    pressed: qf == Some(queue),
-                                                    onclick: move |_| select_history_queue(
-                                                        queue_filter,
-                                                        page_cursor,
-                                                        cursor_history,
-                                                        Some(queue),
-                                                    ),
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        {history_queue_row(
+                            queues.clone(),
+                            qf,
+                            queue_filter,
+                            page_cursor,
+                            cursor_history,
+                        )}
                         div { class: "stats-view-filter",
                             span { class: "stats-view-filter-label", aria_hidden: "true", "Outcome" }
                             ChipRow { label: "Outcome", scroll: true,
@@ -1693,6 +1791,82 @@ mod tests {
         assert_eq!(trail, vec![None, Some("c2".to_string())]);
         assert!(push_next_page(&mut trail, "c3"));
         assert_eq!(trail.len(), 3);
+    }
+
+    #[test]
+    fn a_pending_refetch_drops_the_held_page() {
+        assert_eq!(
+            history_frame(true, true, false, false, true),
+            HistoryFrame::Loading,
+            "a queue click must not keep the previous page"
+        );
+        assert_eq!(
+            history_frame(true, true, true, false, true),
+            HistoryFrame::Loading
+        );
+        assert_eq!(
+            history_frame(false, true, false, false, true),
+            HistoryFrame::Page
+        );
+        assert_eq!(
+            history_frame(false, true, true, false, false),
+            HistoryFrame::Empty
+        );
+        assert_eq!(
+            history_frame(false, true, true, false, true),
+            HistoryFrame::Page
+        );
+        assert_eq!(
+            history_frame(false, false, false, true, false),
+            HistoryFrame::Failed
+        );
+        assert_eq!(
+            history_frame(false, false, false, false, false),
+            HistoryFrame::Loading
+        );
+        assert_eq!(
+            history_status(None, false, 12, true, false),
+            "Loading match history."
+        );
+    }
+
+    #[test]
+    fn queue_loading_keeps_the_chips_and_hides_the_old_page() {
+        fn view() -> Element {
+            rsx! {
+                p { class: "visually-hidden", role: "status", "Loading match history." }
+                {history_queue_loading(
+                    vec![scuffed_types::BreakdownQueue::Role5v5],
+                    Some(scuffed_types::BreakdownQueue::Role5v5),
+                    use_signal(|| Some(scuffed_types::BreakdownQueue::Role5v5)),
+                    use_signal(|| None::<String>),
+                    use_signal(|| vec![None::<String>]),
+                )}
+            }
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(html.matches("role=\"status\"").count(), 1, "{html}");
+        assert!(
+            html.contains("role=\"status\">Loading match history.</p>"),
+            "{html}"
+        );
+        assert!(html.contains("id=\"history-queue-all\""), "{html}");
+        assert!(html.contains("id=\"history-queue-role_5v5\""), "{html}");
+        assert!(html.contains("aria-pressed=\"true\""), "{html}");
+        assert!(html.contains("ui-skel"), "{html}");
+        assert!(
+            html.contains("Queue applies to the whole season."),
+            "{html}"
+        );
+        assert!(!html.contains("id=\"history-pager\""), "{html}");
+        assert!(!html.contains("match-card"), "{html}");
+        assert!(!html.contains(">Next<"), "{html}");
+        assert!(
+            !html.contains("No games in this queue this season."),
+            "{html}"
+        );
     }
 
     #[test]
