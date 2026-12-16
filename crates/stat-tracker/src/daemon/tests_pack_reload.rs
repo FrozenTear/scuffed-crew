@@ -242,7 +242,7 @@ fn a_held_rank_screen_or_an_open_game_is_not_between_games() {
         ..RankUpdate::default()
     };
     let at = chrono::Utc::now();
-    feed.observe_tick(Some(Some(read)), false, Some("g1"), at);
+    feed.observe_tick(Some(Some(read)), false, Some("g1"), at, Instant::now());
     assert!(feed.holds_screen());
     assert!(!is_between_games(false, true, None, Some(&feed), now));
 }

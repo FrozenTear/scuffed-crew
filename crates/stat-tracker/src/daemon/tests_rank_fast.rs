@@ -144,12 +144,14 @@ async fn a_rank_the_store_took_closes_the_window_through_the_loop_step() {
         };
         assert_eq!(step(&mut fast, &feed, accolade), None, "{took}");
         assert!(step(&mut fast, &feed, none).is_some(), "{took}: open");
-        let now = Utc::now();
-        feed.observe(Some(Some(update(1))), Some("game"), now);
+        let (now, mono0) = (Utc::now(), Instant::now());
+        feed.observe(Some(Some(update(1))), Some("game"), now, mono0);
+        let later = now + chrono::Duration::seconds(1);
         feed.observe(
             Some(Some(update(1))),
             Some("game"),
-            now + chrono::Duration::seconds(1),
+            later,
+            mono0 + Duration::from_secs(1),
         );
         let stored = crate::daemon::rank::close(&mut feed, &Takes(took), None).await;
         assert_eq!(stored, took);
