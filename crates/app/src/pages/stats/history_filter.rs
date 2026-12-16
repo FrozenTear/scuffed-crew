@@ -328,15 +328,15 @@ pub(super) const HISTORY_CSS: &str = r#"
 }
 .match-list .match-card.history-skel-card,
 .match-list .match-card.history-skel-card:hover {
+  height: var(--density-row);
   background: color-mix(in srgb, var(--text) 12%, var(--surface-sunken));
   box-shadow: none;
-  color: transparent;
 }
-.match-list .match-card.history-skel-card * {
-  color: transparent;
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
+/* Phone history rows are two lines. This fixed box keeps the pager put. */
+@media (max-width: 720px) {
+  .match-list .match-card.history-skel-card {
+    height: calc(var(--density-row) + var(--space-10) + 0.96px);
+  }
 }
 "#;
 

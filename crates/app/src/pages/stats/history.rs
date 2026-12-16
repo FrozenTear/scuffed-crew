@@ -441,49 +441,15 @@ pub(super) struct HistoryFilters {
     pub breakdown: ApiResource<Vec<BreakdownStats>>,
 }
 
-/// One gray card per held game. The words are transparent and hidden from
-/// assistive tech; they stay in the layout so a wrapped phone row keeps the
-/// height of the card it stands in for, and the pager does not move.
-fn history_list_skeleton(matches: &[super::PersonalMatch]) -> Element {
+/// One empty card per held game. The count is the only input: the cards
+/// carry no map, hero, result, or stat from that page.
+fn history_list_skeleton(count: usize) -> Element {
     rsx! {
-        div { class: "match-list",
+        div { class: "match-list", aria_hidden: "true",
             {match_list_head()}
             ul { class: "match-cards history-list-slot",
-                for m in matches.iter() {
-                    li {
-                        key: "{m.id}",
-                        class: "match-card match-row-compact history-skel-card",
-                        aria_hidden: "true",
-                        span { class: "match-outcome",
-                            span { class: "stat-value-text ui-pill", "{outcome_word(&m.outcome)}" }
-                        }
-                        div { class: "match-identity match-identity-compact",
-                            div { class: "match-hero-line",
-                                span { class: "match-hero",
-                                    span { class: "stat-value-text", "{m.hero}" }
-                                }
-                            }
-                            div { class: "match-map",
-                                span { class: "match-map-name",
-                                    span { class: "stat-value-text", "{m.map_name}" }
-                                }
-                                span { class: "match-map-sep", " · " }
-                                span { class: "match-mode",
-                                    span { class: "stat-value-text", "{mode_label(&m.game_mode, &m.map_name)}" }
-                                }
-                                span { class: "match-map-sep", " · " }
-                                "{game_role_label(&m.role, &m.hero)}"
-                            }
-                        }
-                        div { class: "match-stats",
-                            span { class: "match-stat", "{m.elims}" }
-                            span { class: "match-stat", "{m.deaths}" }
-                            span { class: "match-stat", "{m.assists}" }
-                            span { class: "match-stat match-stat-wide", "{m.damage}" }
-                            span { class: "match-stat match-stat-wide", "{m.healing}" }
-                        }
-                        time { class: "match-date", "{game_date(&m.played_at)}" }
-                    }
+                for i in 0..count {
+                    li { key: "{i}", class: "match-card match-row-compact history-skel-card" }
                 }
             }
         }
@@ -754,7 +720,7 @@ pub(super) fn history_tab(
                             // One card per held game, so the pager stays put.
                             // The first load, with no page yet, uses five bars
                             // in the branch above.
-                            {history_list_skeleton(&page.data)}
+                            {history_list_skeleton(page.data.len())}
                         } else if rows.is_empty() {
                             div { class: "stats-view-card history-no-match",
                                 p { class: "stats-view-note", "{history_empty_line(page_local)}" }
@@ -1901,8 +1867,11 @@ mod tests {
         fn view() -> Element {
             let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
             QUEUE.set(Some(queue_filter));
+            let mut game = row("g1", "ocr-v1", &[], "ZzHeroHold", "ZzMapHold", "control", 0);
+            game.outcome = "victory".into();
+            game.damage = 917_131;
             let page = super::super::MatchPage {
-                data: vec![row("g1", "ocr-v1", &[], "Ana", "Ilios", "control", 0)],
+                data: vec![game],
                 next_cursor: Some("00000019".into()),
             };
             let refresh = use_signal(|| 0u64);
@@ -1968,6 +1937,10 @@ mod tests {
             "next is usable once the page has settled: {settled}"
         );
         assert!(settled.contains("id=\"history-status\""), "{settled}");
+        assert!(settled.contains("ZzHeroHold"), "{settled}");
+        assert!(settled.contains("ZzMapHold"), "{settled}");
+        assert!(settled.contains("917131"), "{settled}");
+        assert!(settled.contains(">Win<"), "{settled}");
 
         // A queue write restarts the resource. The future stays pending, so
         // the held page is still in the slot and the same template stays up.
@@ -1983,6 +1956,9 @@ mod tests {
             "pending must not draw the held games: {html}"
         );
         assert!(html.contains("history-skel-card"), "{html}");
+        assert!(!html.contains("ZzHeroHold"), "{html}");
+        assert!(!html.contains("ZzMapHold"), "{html}");
+        assert!(!html.contains("917131"), "{html}");
         assert!(
             settled.contains("scope=\"row\""),
             "the settled page has a map row to hide: {settled}"
