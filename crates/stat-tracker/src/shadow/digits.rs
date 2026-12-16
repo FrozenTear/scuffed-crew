@@ -23,10 +23,10 @@
 //! glyph (a 4 at 1440p) cannot shrink its band and get split into pieces.
 //!
 //! Pair checks: a correct glyph whose runner-up is its known look-alike (a 4
-//! next to a 6, a dim 0 next to a 3) can score below the suspect line on the
-//! whole-shape margin. Such a glyph is re-scored on only the pixels where the
-//! two templates differ, and the flag is cleared only when that check agrees
-//! with the top read (see [`pair_margin`]).
+//! next to a 6, a dim 0 next to a 3, a bright 3 next to an 8) can score below
+//! the suspect line on the whole-shape margin. Such a glyph is re-scored on
+//! only the pixels where the two templates differ, and the flag is cleared
+//! only when that check agrees with the top read (see [`pair_margin`]).
 //!
 //! Slanted cuts: inside a run of touching glyphs a vertical cut can slice a
 //! glyph (an overhanging 7 top bar above a 4's diagonal). Cut lines leaning
@@ -71,9 +71,10 @@ pub use crate::ocr_switch::live_recognizer_id;
 ///
 /// Raw margins are not comparable across digits: a correct '3' (runner-up
 /// '8') typically clears it by ~0.12 and can drop to 0.05, while a lone '1'
-/// sits around 0.43. The old raw cut of 0.06 flagged right 3s and 8s; on the
-/// labelled and stressed sets the worst wrong read it caught scores 0.29
-/// after calibration, so 0.35 keeps every such error flagged with headroom.
+/// sits around 0.43. The old raw cut of 0.06 flagged right 3s and 8s. Rerun
+/// for cv-v9 on the labelled, out-of-sample and stressed sets, the worst wrong
+/// reads only this line flags score 0.33, 0.30 and 0.29 (none a 3 over an 8);
+/// three dim zeros read as 1 in 1080 JPEG frames score 0.57 to 0.59, unflagged.
 pub const SUSPECT_CONF: f32 = 0.35;
 /// Partition margins (best reading minus best different reading) are scaled
 /// by this so `2 * pm / PM_REF` sits on the same 1.0-is-typical scale.
@@ -92,11 +93,10 @@ const MIN_INK_PER_GLYPH: f64 = 0.15;
 /// on the same 1.0-is-typical scale as the glyph margin.
 const PAIR_TYP: f64 = 0.95;
 /// Pair check scale for a 3 next to an 8: the median pair-check score of
-/// correctly read 3s (vs 8) on the labelled 1440 Tab set is 0.44 (0.43 to
-/// 0.45 with any one map held out). The check only tells a 3 from an 8, and
-/// at 1080 it barely does (median 0.04 there), so it seldom lifts at 1080;
-/// it never lowers. Correctly read 8s score -0.19 or lower at both sizes, and
-/// a lift needs at least `PAIR_FLOOR * PAIR_TYP_3V8` (0.11).
+/// correctly read 3s (vs 8) on the labelled 1440 Tab set (0.04 at 1080). A
+/// lift clears the line at a score of `SUSPECT_CONF * PAIR_TYP_3V8` (0.154).
+/// No true 8 reads as 3 on the labelled, out-of-sample or stressed sets; 8s
+/// blended or faded until they read 3 in the lift window score 0.13 or less.
 const PAIR_TYP_3V8: f64 = 0.44;
 /// A pair check only runs on a glyph whose own calibrated margin is at least
 /// this: the top read must still lead clearly; the check cannot rescue a
