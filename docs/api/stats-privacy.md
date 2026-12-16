@@ -169,13 +169,21 @@ How the rules apply:
   can be served from. The subject member's own setting decides who sees their
   pairing totals, like their other totals (`StatsVisibility::denial`).
 - **Minimum games.** The floor applies to every row the server returns,
-  including all-time rows. A row is one own hero, one teammate hero, one map,
-  and one season or all time. A row with fewer than 10 shared decided games
+  including all-time rows. A per-map row is one own hero, one teammate hero,
+  one map, and one season or all time. A row with fewer than 10 shared decided games
   is not returned at all: no counts, no record, no win rate. The floor is
   applied on the server after the season and map filters, not only in the
   app. Every total (across maps, seasons, heroes, or all time) is the sum of
   the rows that passed the floor only, so subtracting rows cannot reveal a
-  row that was held back. A hidden name is not anonymity in a crew this
+  row that was held back. The one exception is the all-maps row below.
+- **All-maps row.** Alongside the per-map rows, the server may return one
+  all-maps row per own hero and teammate hero, for one season or all time.
+  It counts every shared decided game for that pair across all maps, after
+  the same privacy filters, and has its own floor of 10 shared decided games.
+  Subtraction guard: the all-maps row is returned only when the per-map games
+  held back for that pair (maps under the floor) total 0 or at least 10.
+  Otherwise it is not returned, because subtracting the returned per-map rows
+  from it would reveal the record of a held-back map exactly. A hidden name is not anonymity in a crew this
   size, since a hero only one member plays points at that member. The floor
   stops a row from describing one or a few games. It does not hide who the
   teammate is.
