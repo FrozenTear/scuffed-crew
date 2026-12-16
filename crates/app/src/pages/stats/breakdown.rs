@@ -3,7 +3,7 @@
 //! Overview reads `GET /api/stats/me/breakdown?group_by=queue,role` and shows
 //! one server row per queue and role. Filters hide rows. They never add
 //! averages back together: a mean rebuilt as `avg * matches` counts games the
-//! server left out of that average (#1265 nit 3). A rolled-up total would
+//! server left out of that average (nit 3 of issue 1265). A rolled-up total would
 //! have to come from `group_by=queue` or `group_by=role`. This view does not
 //! draw one, so it does not call those groupings.
 //!
