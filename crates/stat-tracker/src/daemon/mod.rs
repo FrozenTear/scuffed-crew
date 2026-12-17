@@ -11,6 +11,7 @@ mod debug_dumps;
 mod event_loop;
 pub(crate) mod focus;
 pub(crate) mod gui_presence;
+pub(crate) mod hud_own_hero;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;
@@ -30,6 +31,7 @@ mod shutdown;
 pub(crate) mod snapshot_policy;
 mod sync_sched;
 mod tab;
+mod tab_keys;
 #[cfg(test)]
 mod tests_companion_stage;
 #[cfg(test)]
@@ -44,6 +46,8 @@ mod tests_focus_sources;
 mod tests_frame_copies;
 #[cfg(test)]
 mod tests_gui_presence;
+#[cfg(test)]
+mod tests_hud_own_hero;
 #[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
@@ -108,5 +112,6 @@ pub(crate) use session::*;
 pub(crate) use shutdown::*;
 pub(crate) use sync_sched::*;
 pub(crate) use tab::*;
+pub(crate) use tab_keys::*;
 pub(crate) use training_crops::*;
 pub(crate) use training_sched::*;

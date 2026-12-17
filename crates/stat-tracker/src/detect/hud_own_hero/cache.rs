@@ -53,10 +53,16 @@ const PRIVATE_DIR: &str = "private";
 const CACHE_DIR: &str = "hud-own-hero";
 const CACHE_FILE: &str = "cache.json";
 
-/// `<data_dir>/private/hud-own-hero/cache.json`, where a future caller
-/// should keep the cache. Nothing calls this yet.
+/// `<data_dir>/private/hud-own-hero/cache.json`, where the daemon keeps
+/// the cache (`daemon::hud_own_hero`). The uninstallers remove its folder.
 pub fn cache_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(PRIVATE_DIR).join(CACHE_DIR).join(CACHE_FILE)
+    cache_dir(data_dir).join(CACHE_FILE)
+}
+
+/// `<data_dir>/private/hud-own-hero`, the folder of [`cache_path`] (the
+/// uninstallers remove it whole).
+pub fn cache_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(PRIVATE_DIR).join(CACHE_DIR)
 }
 
 /// Result of [`HudPortraitCache::learn`].
@@ -78,6 +84,16 @@ pub enum LearnResult {
     HeroCapReached,
     /// The label is longer than [`MAX_LABEL_BYTES`]; nothing stored.
     LabelTooLong,
+    /// The label names no known hero (`scuffed_types::hero_key` has no key
+    /// for it); nothing stored.
+    UnknownHero,
+}
+
+/// The hero key `label` names (`D.Va`, `dva` and `DVA` are all `dva`), or
+/// `None` when it names no known hero. Every label the cache stores or
+/// looks up goes through this.
+pub fn hero_label(label: &str) -> Option<&'static str> {
+    scuffed_types::hero_key(label)
 }
 
 #[derive(Clone)]
@@ -130,6 +146,9 @@ fn check_heroes<'a>(
         if hero.len() > MAX_LABEL_BYTES {
             return Err("hero label too long");
         }
+        if hero_label(hero) != Some(hero) {
+            return Err("hero label is not a hero key");
+        }
         if variants.is_empty() || variants.len() > MAX_VARIANTS_PER_HERO {
             return Err("variant count out of range");
         }
@@ -150,6 +169,22 @@ fn check_heroes<'a>(
 
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// The folder of `path` and its parent (`hud-own-hero` and `private` for
+/// [`cache_path`]): each must be a real folder or not there at all, the
+/// rule of `own_row::SeedStore::open`. A link or a file there is refused
+/// before anything is read or swept.
+fn cache_folders_are_plain(path: &Path) -> std::io::Result<()> {
+    let nonempty = |p: &&Path| !p.as_os_str().is_empty();
+    let parent = path.parent().filter(nonempty);
+    let grand = parent.and_then(Path::parent).filter(nonempty);
+    for dir in [parent, grand].into_iter().flatten() {
+        if std::fs::symlink_metadata(dir).is_ok() && !is_real_dir(dir) {
+            return Err(bad_input("cache folder is not a plain folder"));
+        }
+    }
+    Ok(())
 }
 
 /// Create `dir` (one level, mode 0700) when it is missing, then require a
@@ -196,7 +231,8 @@ fn remove_stale_temps(path: &Path) {
         if !n.starts_with(&prefix) || !n.ends_with(".tmp") {
             continue;
         }
-        // DirEntry::metadata does not follow a link.
+        // DirEntry::metadata does not follow a link, so a link under a
+        // temp name is never a plain file and is skipped.
         let Ok(meta) = entry.metadata() else {
             continue;
         };
@@ -271,9 +307,12 @@ impl HudPortraitCache {
         self.heroes.len()
     }
 
-    /// Templates of `hero_id`.
+    /// Templates of the hero `hero_id` names, in any spelling
+    /// ([`hero_label`]). 0 for a label that names no known hero.
     pub fn variant_count(&self, hero_id: &str) -> usize {
-        self.heroes.get(hero_id).map_or(0, |v| v.len())
+        hero_label(hero_id)
+            .and_then(|key| self.heroes.get(key))
+            .map_or(0, |v| v.len())
     }
 
     /// Hero labels, sorted.
@@ -288,21 +327,36 @@ impl HudPortraitCache {
         (p, reason)
     }
 
-    /// Learn the portrait of `img` under `hero_id`, a label the caller
-    /// knows from elsewhere. Gated frames are not learned. A hero holds at
+    /// Learn the portrait of `img` under `hero_id`, a hero the caller
+    /// knows from elsewhere, in any spelling: it is stored under its hero
+    /// key ([`hero_label`]), and a label that names no known hero is
+    /// refused. Gated frames are not learned. A hero holds at
     /// most [`MatchConfig::max_variants_per_hero`] variants, and never more
     /// than [`MAX_VARIANTS_PER_HERO`] even when the config asks for more,
     /// so the cache can always be saved and loaded again.
     pub fn learn(&mut self, img: &RgbImage, hero_id: &str) -> LearnResult {
-        let (p, reason) = self.gate(img);
-        if let Some(r) = reason {
+        let p = self.portrait(img);
+        self.learn_read(&p, hero_id)
+    }
+
+    /// [`Self::learn`] of a portrait already read ([`super::HudReader`],
+    /// which uses the same mask).
+    pub fn learn_read(&mut self, p: &Portrait, hero_id: &str) -> LearnResult {
+        if let Some(r) = gate_reason(p, &self.config.gate) {
             return LearnResult::RejectedByGate(r);
         }
-        self.learn_portrait(&p, hero_id)
+        if hero_id.len() > MAX_LABEL_BYTES {
+            return LearnResult::LabelTooLong;
+        }
+        let Some(key) = hero_label(hero_id) else {
+            return LearnResult::UnknownHero;
+        };
+        self.learn_portrait(p, key)
     }
 
     /// [`Self::learn`] of a portrait [`extract`]ed with this cache's mask,
-    /// without the gate.
+    /// without the gate and with `hero_id` stored as it is (the caps tests
+    /// fill the cache past the roster with it).
     pub(super) fn learn_portrait(&mut self, p: &Portrait, hero_id: &str) -> LearnResult {
         if hero_id.len() > MAX_LABEL_BYTES {
             return LearnResult::LabelTooLong;
@@ -375,8 +429,13 @@ impl HudPortraitCache {
 
     /// The verdict for `img`: the gate, then score and margin.
     pub fn match_frame(&self, img: &RgbImage) -> HudMatch {
-        let (p, reason) = self.gate(img);
-        if let Some(r) = reason {
+        self.match_portrait(&self.portrait(img))
+    }
+
+    /// [`Self::match_frame`] of a portrait already read
+    /// ([`super::HudReader`], which uses the same mask).
+    pub fn match_portrait(&self, p: &Portrait) -> HudMatch {
+        if let Some(r) = gate_reason(p, &self.config.gate) {
             return HudMatch::Rejected {
                 reason: r,
                 best_score: None,
@@ -529,6 +588,11 @@ impl HudPortraitCache {
     /// [`MatchConfig::default`]. Leftover temp files of `path` older than
     /// ten minutes are removed first (best effort).
     ///
+    /// Refused with `InvalidInput` before anything is read or swept: a
+    /// folder of `path` or its parent folder that is a link or not a folder
+    /// (the rule of `own_row::SeedStore::open`), so nothing behind a link is
+    /// read or deleted.
+    ///
     /// Refused with `InvalidData`: a link or anything but a plain file
     /// (also when swapped in after the check: on unix the open does not
     /// follow a link and the opened handle is checked again), a file over
@@ -540,6 +604,7 @@ impl HudPortraitCache {
     /// mask pixels x 3 values in 0.0..=[`MAX_TEMPLATE_VALUE`]. A missing
     /// file is `NotFound`.
     pub fn load_from_path(path: &Path) -> std::io::Result<Self> {
+        cache_folders_are_plain(path)?;
         remove_stale_temps(path);
         let meta = std::fs::symlink_metadata(path)?;
         if !meta.is_file() {

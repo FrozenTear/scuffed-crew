@@ -120,6 +120,7 @@ fn every_field_set() -> Config {
         player_names: vec!["FrozenAlt".to_string(), "TearSmurf".to_string()],
         live_upload: false,
         rank_reader: true,
+        hud_own_hero_reader: true,
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
@@ -174,6 +175,7 @@ player_names = [
 ]
 live_upload = false
 rank_reader = true
+hud_own_hero_reader = true
 share_stat_pictures = true
 share_report_pictures = true
 capture_only_on_screen = false
@@ -286,6 +288,7 @@ fn pin_key_order() {
             "player_names",
             "live_upload",
             "rank_reader",
+            "hud_own_hero_reader",
             "share_stat_pictures",
             "share_report_pictures",
             "capture_only_on_screen",
@@ -350,6 +353,7 @@ fn pin_minimal_file_field_values() {
     assert_eq!(c.ocr.as_str(), "on");
     assert!(c.name_reader);
     assert!(c.bans_picks_reader);
+    assert!(!c.hud_own_hero_reader, "the HUD hero reader starts off");
 }
 
 #[test]

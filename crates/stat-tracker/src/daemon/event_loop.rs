@@ -345,6 +345,8 @@ pub(crate) async fn run_loop(
                 })
                 .await;
                 let stored_sid = stored_session(&sid, &result);
+                // HUD hero reader (opt-in): a trusted Tab hero arms learning.
+                daemon::hud_own_hero::after_capture(ctx.hud_own_hero.as_ref(), &result);
                 // The report handler is the same function the night harness
                 // calls. Sync stays here so a slow upload cannot hide inside it.
                 if apply_capture_report(&mut st, store, data_dir, &sid, result, Instant::now()).await {
@@ -591,6 +593,8 @@ pub(crate) async fn run_loop(
                             _ => None,
                         };
                         let img = captured.image;
+                        // HUD hero reader (opt-in, `None` while off): follows the game, reads the portrait corner.
+                        daemon::hud_own_hero::tick(ctx.hud_own_hero.as_ref(), st.active_game.as_ref(), outcome_only || unfocused_pregame, &img);
                         let dump_dir = dump_poll_frames.then(|| data_dir.join("debug").join("poll"));
                         // On-hit evidence (debug_ocr): confirm + first streak only.
                         // `--dump-poll-frames` still writes every tick as `poll_*`.
@@ -1394,27 +1398,6 @@ pub(crate) fn pregame_tick_want(
         return None;
     }
     Some((dump.want(now), dump.examples()))
-}
-
-pub(crate) fn then_end_tab_hold<F: std::future::Future>(
-    retries: F,
-) -> impl std::future::Future<Output = F::Output> {
-    use futures_util::FutureExt as _;
-    retries.inspect(|_| {
-        capture::end_tab_stream_hold();
-    })
-}
-
-/// The key event a dropped poll kept, else the next one from `next`. A kept
-/// event returns on the first poll, so the keyboard arm takes it at once.
-pub(crate) async fn pending_or_next<K>(
-    pending: &mut Option<K>,
-    next: impl std::future::Future<Output = K>,
-) -> K {
-    match pending.take() {
-        Some(key) => key,
-        None => next.await,
-    }
 }
 
 /// [`stop_for_shutdown_or_key`] with no key: the shutdown race alone.

@@ -7,7 +7,8 @@
 #   scuffed-stat-tracker-uninstall [--purge] [--yes]
 #
 #   --purge   also delete saved games and settings
-#             (the saved crops of your own name are deleted either way)
+#             (the saved crops of your own name and the saved hero
+#             portrait pictures are deleted either way)
 #   --yes     do not ask (keeps saved games unless --purge)
 #
 # Removes the files the installer recorded. It does not guess by name,
@@ -455,12 +456,14 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 # The crops of your own in-game name (`reader = "new"` keeps them to find
-# your row) never outlive the program: they go with or without --purge.
-# A link on the way is not followed. Other files in private/ stay.
-remove_own_name_seed() {
-    local d="$1" private seed resolved
+# your row) and the hero portrait pictures the HUD hero reader learns never
+# outlive the program: they go with or without --purge. A link on the way
+# is not followed. Other files in private/ stay.
+# Usage: remove_private_folder DATA_DIR NAME DONE_MESSAGE
+remove_private_folder() {
+    local d="$1" name="$2" done_msg="$3" private seed resolved
     private="$d/private"
-    seed="$private/own-name"
+    seed="$private/$name"
     [[ -e "$seed" || -L "$seed" ]] || return 0
     if [[ -L "$d" || -L "$private" || -L "$seed" || ! -d "$seed" ]]; then
         warn "not removing $seed (a link, not a folder; delete it by hand)"
@@ -477,9 +480,10 @@ remove_own_name_seed() {
         return 0
     fi
     rmdir -- "$(dirname "$resolved")" 2>/dev/null || true
-    info "Removed the saved crops of your own name."
+    info "$done_msg"
 }
-remove_own_name_seed "$DATA_DIR"
+remove_private_folder "$DATA_DIR" own-name "Removed the saved crops of your own name."
+remove_private_folder "$DATA_DIR" hud-own-hero "Removed the saved hero portrait pictures."
 
 if [[ $PURGE -eq 0 && $ASSUME_YES -eq 0 && -t 0 && -t 2 ]]; then
     reply=""

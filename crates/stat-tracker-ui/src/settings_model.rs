@@ -180,6 +180,7 @@ impl AdvancedSection {
                 "name_reader",
                 "bans_picks_reader",
                 "rank_reader",
+                "hud_own_hero_reader",
                 "shadow_recognizer",
                 "ocr_threads",
                 "share_report_pictures",
@@ -600,6 +601,8 @@ pub enum ConfigEdit {
     LiveUpload(bool),
     /// Read my rank after Comp games (`rank_reader`).
     RankReader(bool),
+    /// Read my hero from the HUD (`hud_own_hero_reader`).
+    HudOwnHeroReader(bool),
     /// Share stat pictures (`share_stat_pictures`).
     ShareStatPictures(bool),
     /// Report pictures (`share_report_pictures`).
@@ -648,6 +651,7 @@ impl ConfigEdit {
             ConfigEdit::NameReader(on) => config.name_reader = on,
             ConfigEdit::LiveUpload(on) => config.live_upload = on,
             ConfigEdit::RankReader(on) => config.rank_reader = on,
+            ConfigEdit::HudOwnHeroReader(on) => config.hud_own_hero_reader = on,
             ConfigEdit::ShareStatPictures(on) => config.share_stat_pictures = on,
             ConfigEdit::ShareReportPictures(on) => config.share_report_pictures = on,
             ConfigEdit::CaptureOnlyOnScreen(on) => config.capture_only_on_screen = on,

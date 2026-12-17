@@ -59,6 +59,7 @@ fn every_key_set() -> Config {
         player_names: vec!["FrozenAlt".to_string()],
         live_upload: false,
         rank_reader: true,
+        hud_own_hero_reader: true,
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
@@ -111,6 +112,7 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         player_names,
         live_upload,
         rank_reader,
+        hud_own_hero_reader,
         share_stat_pictures,
         share_report_pictures,
         capture_only_on_screen,
@@ -162,6 +164,7 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
     assert_eq!(player_names, file.player_names);
     assert_eq!(live_upload, file.live_upload);
     assert_eq!(rank_reader, file.rank_reader);
+    assert_eq!(hud_own_hero_reader, file.hud_own_hero_reader);
     assert_eq!(share_stat_pictures, file.share_stat_pictures);
     assert_eq!(share_report_pictures, file.share_report_pictures);
     assert_eq!(capture_only_on_screen, file.capture_only_on_screen);
@@ -190,6 +193,7 @@ fn a_form_saved_over_its_own_file_keeps_every_key() {
         "player_names = [",
         "live_upload = false",
         "rank_reader = true",
+        "hud_own_hero_reader = true",
         "share_stat_pictures = true",
         "share_report_pictures = true",
         "capture_only_on_screen = false",
@@ -342,6 +346,7 @@ fn the_reader_keys_sit_together_in_capture_and_reading() {
         "name_reader",
         "bans_picks_reader",
         "rank_reader",
+        "hud_own_hero_reader",
         "shadow_recognizer",
     ];
     let keys = AdvancedSection::CaptureReading.keys();

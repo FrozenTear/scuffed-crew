@@ -5,12 +5,13 @@
 //! [`HudPortraitCache::learn`], and later frames are matched against what
 //! was learned. No hero art ships with the tracker for this.
 //!
-//! Off by default, and not wired yet. Nothing in capture, the daemon,
-//! storage, sync, upload or game start and end calls this module, and there
-//! is no config key and no Cargo feature for it. [`enabled`] reads [`ENV`]
-//! (`on`, `1`, `true` or `yes` turns it on, anything else or unset leaves it
-//! off). A future wiring PR must check [`enabled`] before it reads a frame
-//! or touches the cache file.
+//! Off by default. Config `hud_own_hero_reader` turns it on, and [`ENV`]
+//! set to any non-blank value overrides that for one run
+//! ([`HudOwnHeroSetting::for_config`]): `on`, `1`, `true` or `yes` (any
+//! case) is on, anything else off. The daemon's wiring
+//! (`daemon::hud_own_hero`) builds nothing while it is off: no frame is
+//! read and the cache file and its folder are never touched. Nothing it
+//! reads is stored with a game or uploaded.
 //!
 //! # How it reads
 //!
@@ -18,8 +19,10 @@
 //!
 //! 1. Crop [`crop_box`]: x 70..210, y 1200..1362 at the 2560x1440
 //!    reference ([`REF_CROP`]), anchored at the bottom-left corner of the
-//!    whole frame and scaled by frame height / 1440. Fractional edges are
-//!    kept: the crop is cut by area, not rounded to whole pixels.
+//!    frame's 16:9 game rect (`frame::geometry::game_rect_16_9`, as the
+//!    sibling readers place their crops) and scaled by that rect's height
+//!    / 1440. Fractional edges are kept: the crop is cut by area, not
+//!    rounded to whole pixels.
 //! 2. Area resample the crop to a [`TPL_W`] x [`TPL_H`] RGB template.
 //! 3. Keep only the pixels inside a fixed pointy-top hexagon ([`REF_HEX`],
 //!    [`hex_mask`]): center (139.5, 1284.0), apothem 55.5 px at 1440p. That
@@ -38,7 +41,9 @@
 //!    Otherwise the frame is rejected, never a guess.
 //! 6. [`StableHeroTracker`] confirms a new hero only after
 //!    [`STABLE_FRAMES`] matched frames in a row name it. Rejected frames
-//!    neither advance nor reset that count.
+//!    neither advance nor reset that count. [`UNKNOWN_FRAMES`] live
+//!    portraits in a row that score under [`MIN_SCORE`] (a hero not
+//!    learned yet) drop the confirmed hero.
 //!
 //! A hero may hold up to [`MAX_VARIANTS_PER_HERO`] variants (skins). A new
 //! frame that scores at least [`SAME_VARIANT_SCORE`] against a variant the
@@ -65,20 +70,22 @@
 //!   (luma at most 43.3) and 50% bright (luma at most 62.0, deviation at
 //!   most 34.8).
 //!
-//! # Geometry gap
+//! # Geometry
 //!
-//! The crop is placed on the whole frame, not on the frame's 16:9 game
-//! rect. Only 16:9 frames were measured (real 1440p, synthetic 1080p).
-//! Ultrawide and 16:10 frames are an untested gap: on them the HUD may sit
-//! elsewhere and the crop may miss the portrait. The gate and the score
-//! bar should then reject the frame, but that is not measured either.
+//! The crop sits on the frame's 16:9 game rect: an ultrawide frame
+//! (3440x1440) is pillarboxed, so the crop moves right by the side bar,
+//! and a 16:10 frame (2560x1600) is letterboxed, so it moves up by the
+//! bottom bar. Only 16:9 frames were measured on real captures (1440p, and
+//! a synthetic 1080p). The other shapes follow the game rect the sibling
+//! readers use; a crop that misses the portrait there is turned away by the
+//! gate and the score bar, which is not measured on real frames yet.
 //!
 //! # The cache file
 //!
 //! Templates are masked portrait pixels only. The player name strip below
 //! the crop is never read. [`HudPortraitCache::save_to_path`] writes them as
-//! JSON, and [`cache_path`] names the place a future caller should use:
-//! `<data_dir>/private/hud-own-hero/cache.json`. Nothing calls it today. The
+//! JSON, and [`cache_path`] names the place the daemon uses:
+//! `<data_dir>/private/hud-own-hero/cache.json`. The
 //! file is written atomically: a 0600 temp file, synced, then renamed. The
 //! file never leaves the machine. No report bundle, upload or log line
 //! reads it. [`HudPortraitCache::load_from_path`] refuses a link, a file
@@ -90,27 +97,36 @@
 //! 0.0..=[`MAX_TEMPLATE_VALUE`]. [`HudPortraitCache::save_to_path`] refuses
 //! to write such a cache, so a save never leaves a file the next load
 //! refuses. Each save writes its own temp file, so two saves never mix,
-//! but the last one wins: a wiring PR should keep one owner that saves.
-//! `Debug` of the cache and of a [`Portrait`] shows labels, counts and
-//! gate signals, never pixel values.
+//! but the last one wins: the daemon's feed is the one owner that saves.
+//! Load refuses a linked or non-folder cache folder or parent folder
+//! before it reads or sweeps anything, as `own_row::SeedStore::open` does.
+//! Both uninstallers remove the folder. `Debug` of the cache and of a
+//! [`Portrait`] shows labels, counts and gate signals, never pixel values.
 //!
-//! Hero labels are opaque strings chosen by the caller. They are not
-//! checked against the hero roster here.
+//! Hero labels are hero keys (`scuffed_types::hero_key`, such as `dva` or
+//! `soldier-76`): [`HudPortraitCache::learn`] and
+//! [`HudPortraitCache::variant_count`] fold any spelling (`D.Va`, `dva`)
+//! to the one key, and `learn` refuses a label that names no known hero.
+//! Save and load refuse a label that is not a hero key, so one hero never
+//! splits in two.
 
 mod cache;
 mod smoother;
 
 pub use cache::{
     CACHE_FILE_VERSION, HudPortraitCache, LearnResult, MAX_CACHE_FILE, MAX_HEROES, MAX_LABEL_BYTES,
-    MAX_TEMPLATE_VALUE, cache_path,
+    MAX_TEMPLATE_VALUE, cache_dir, cache_path, hero_label,
 };
-pub use smoother::{STABLE_FRAMES, StableHeroTracker};
+pub use smoother::{STABLE_FRAMES, StableHeroTracker, UNKNOWN_FRAMES};
+
+use std::sync::Arc;
 
 use image::RgbImage;
 
-/// Turns the reader on when set to `on`, `1`, `true` or `yes` (any case).
-/// Unset, blank or any other value leaves it off. Nothing calls
-/// [`enabled`] yet: a future wiring PR must check it.
+/// Environment override of config `hud_own_hero_reader`: set to any
+/// non-blank value it decides for one run, `on`, `1`, `true` or `yes` (any
+/// case) on and anything else off. Unset or blank leaves the config in
+/// charge ([`HudOwnHeroSetting::for_config`]).
 pub const ENV: &str = "STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER";
 
 /// Whether an [`ENV`] value turns the reader on: `on`, `1`, `true` or `yes`
@@ -124,10 +140,49 @@ pub fn enabled_from(value: Option<&str>) -> bool {
     })
 }
 
-/// Whether the reader is on for this process: [`enabled_from`] of [`ENV`].
-/// Off by default.
-pub fn enabled() -> bool {
-    enabled_from(std::env::var(ENV).ok().as_deref())
+/// Whether the reader runs. Off unless config `hud_own_hero_reader` or
+/// [`ENV`] turns it on ([`Self::for_config`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudOwnHeroSetting {
+    #[default]
+    Off,
+    On,
+}
+
+impl HudOwnHeroSetting {
+    /// [`enabled_from`] of `s`: on or off.
+    pub fn parse(s: &str) -> Self {
+        if enabled_from(Some(s)) {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    /// An [`ENV`] value as an override: `None` when it is unset or blank,
+    /// else [`Self::parse`] of it.
+    pub fn override_of(value: Option<&str>) -> Option<Self> {
+        value.filter(|v| !v.trim().is_empty()).map(Self::parse)
+    }
+
+    /// [`ENV`] of this process as an override ([`Self::override_of`]).
+    pub fn env_override() -> Option<Self> {
+        Self::override_of(std::env::var(ENV).ok().as_deref())
+    }
+
+    /// The setting the tracker runs: `env` when set, else config
+    /// `hud_own_hero_reader`.
+    pub fn for_config(hud_own_hero_reader: bool, env: Option<Self>) -> Self {
+        env.unwrap_or(if hud_own_hero_reader {
+            Self::On
+        } else {
+            Self::Off
+        })
+    }
+
+    pub fn is_on(self) -> bool {
+        self == Self::On
+    }
 }
 
 /// Reference frame height the geometry was measured at.
@@ -175,17 +230,20 @@ pub struct CropBox {
     pub y1: f32,
 }
 
-/// The portrait crop for a frame `h` pixels tall: [`REF_CROP`] scaled by
-/// `h` / 1440 and anchored at the bottom-left corner. The frame width does
-/// not move it (see the geometry gap in the module docs).
-pub fn crop_box(h: u32) -> CropBox {
-    let s = h as f32 / REF_HEIGHT;
+/// The portrait crop for a `w` x `h` frame: [`REF_CROP`] scaled by the
+/// 16:9 game rect's height / 1440 and anchored at that rect's bottom-left
+/// corner (`frame::geometry::game_rect_16_9`). A 16:9 frame's rect is the
+/// whole frame.
+pub fn crop_box(w: u32, h: u32) -> CropBox {
+    let (gx, gy, _, gh) = crate::frame::geometry::game_rect_16_9(w, h);
+    let s = gh as f32 / REF_HEIGHT;
     let (rx0, ry0, rx1, ry1) = REF_CROP;
+    let bottom = (gy + gh) as f32;
     CropBox {
-        x0: rx0 * s,
-        x1: rx1 * s,
-        y0: h as f32 - (REF_HEIGHT - ry0) * s,
-        y1: h as f32 - (REF_HEIGHT - ry1) * s,
+        x0: gx as f32 + rx0 * s,
+        x1: gx as f32 + rx1 * s,
+        y0: bottom - (REF_HEIGHT - ry0) * s,
+        y1: bottom - (REF_HEIGHT - ry1) * s,
     }
 }
 
@@ -305,11 +363,17 @@ impl std::fmt::Debug for Portrait {
 
 /// Crop the portrait of `img` ([`crop_box`]), resample it to the template,
 /// keep the pixels inside `mask` ([`hex_mask`]) and compute the gate
-/// signals. `mask` must hold [`TPL_W`] x [`TPL_H`] entries (checked in
-/// debug builds); a longer one is cut to the template.
-pub fn extract(img: &RgbImage, mask: &[bool]) -> Portrait {
+/// signals. Private to this module: every caller passes [`hex_mask`] (the
+/// cache's own mask or [`HudReader`]'s), so `mask` always holds [`TPL_W`]
+/// x [`TPL_H`] entries (also checked in debug builds).
+fn extract(img: &RgbImage, mask: &[bool]) -> Portrait {
+    extract_box(img, mask, &crop_box(img.width(), img.height()))
+}
+
+/// [`extract`] of the crop `b` of `img`.
+fn extract_box(img: &RgbImage, mask: &[bool], b: &CropBox) -> Portrait {
     debug_assert_eq!(mask.len(), TPL_W * TPL_H, "mask size");
-    let template = area_resample(img, &crop_box(img.height()));
+    let template = area_resample(img, b);
     let mask = &mask[..mask.len().min(TPL_W * TPL_H)];
     let n = mask.iter().filter(|&&b| b).count();
     let mut masked = Vec::with_capacity(n * 3);
@@ -334,6 +398,78 @@ pub fn extract(img: &RgbImage, mask: &[bool]) -> Portrait {
         mean_chroma: chroma / nf,
         mean_luma,
         luma_std: var.sqrt(),
+    }
+}
+
+/// Reads the portrait of a frame off the poll loop's thread. The mask is
+/// made once and shared, so a clone is cheap.
+#[derive(Clone, Debug)]
+pub struct HudReader {
+    mask: Arc<[bool]>,
+}
+
+impl Default for HudReader {
+    fn default() -> Self {
+        Self {
+            mask: hex_mask().into(),
+        }
+    }
+}
+
+/// [`HudReader::read`] could not read the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// A frame with no pixels where the portrait sits. Not a failure: such
+    /// a frame shows no portrait.
+    EmptyFrame,
+    /// The read panicked. Caught: the poll tick goes on.
+    Panicked,
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ReadError::EmptyFrame => "an empty frame",
+            ReadError::Panicked => "the portrait read failed",
+        })
+    }
+}
+
+impl HudReader {
+    /// The portrait of `img` ([`extract`] with [`hex_mask`]). A panic in
+    /// the read is caught and is an error, never a failed poll tick.
+    pub fn read(&self, img: &RgbImage) -> Result<Portrait, ReadError> {
+        if img.width() == 0 || img.height() == 0 {
+            return Err(ReadError::EmptyFrame);
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(img, &self.mask)))
+            .map_err(|_| ReadError::Panicked)
+    }
+
+    /// [`Self::read`] of a captured frame in any pixel format. Only the
+    /// whole pixels under [`crop_box`] are cut out and turned into RGB,
+    /// never the whole frame, so this is cheap enough for the poll loop.
+    pub fn read_frame(&self, frame: &image::DynamicImage) -> Result<Portrait, ReadError> {
+        let (w, h) = (frame.width(), frame.height());
+        let b = crop_box(w, h);
+        let px = |v: f32, max: u32| (v.max(0.0) as u32).min(max);
+        let (x0, y0) = (px(b.x0.floor(), w), px(b.y0.floor(), h));
+        let (x1, y1) = (px(b.x1.ceil(), w), px(b.y1.ceil(), h));
+        if x1 <= x0 || y1 <= y0 {
+            return Err(ReadError::EmptyFrame);
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let sub = frame.crop_imm(x0, y0, x1 - x0, y1 - y0).to_rgb8();
+            let (ox, oy) = (x0 as f32, y0 as f32);
+            let inner = CropBox {
+                x0: b.x0 - ox,
+                y0: b.y0 - oy,
+                x1: b.x1 - ox,
+                y1: b.y1 - oy,
+            };
+            extract_box(&sub, &self.mask, &inner)
+        }))
+        .map_err(|_| ReadError::Panicked)
     }
 }
 
@@ -477,3 +613,5 @@ impl HudMatch {
 mod tests;
 #[cfg(test)]
 mod tests_shots;
+#[cfg(test)]
+mod tests_wiring;

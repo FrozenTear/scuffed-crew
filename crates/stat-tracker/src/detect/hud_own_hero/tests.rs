@@ -104,13 +104,14 @@ fn hero_pattern(k: usize) -> impl Fn(f32, f32) -> [f32; 3] {
     }
 }
 
-/// Hero `k` on a narrow 1440p frame (the crop needs only the left edge).
-fn hero_1440(k: usize) -> RgbImage {
-    render(256, 1440, hero_pattern(k))
+/// Hero `k` on a 2560x1440 frame. The crop sits on the 16:9 game rect, so
+/// the frame has the real shape; only its corner is drawn.
+pub(super) fn hero_1440(k: usize) -> RgbImage {
+    render(2560, 1440, hero_pattern(k))
 }
 
 fn flat(rgb: [f32; 3]) -> RgbImage {
-    render(256, 1440, move |_, _| rgb)
+    render(2560, 1440, move |_, _| rgb)
 }
 
 // ---- geometry and mask ----
@@ -161,7 +162,7 @@ fn mask_has_5054_pixels_and_a_sane_shape() {
 #[test]
 fn crop_box_scales_from_the_bottom_left() {
     assert_eq!(
-        crop_box(1440),
+        crop_box(2560, 1440),
         CropBox {
             x0: 70.0,
             y0: 1200.0,
@@ -169,7 +170,7 @@ fn crop_box_scales_from_the_bottom_left() {
             y1: 1362.0
         }
     );
-    let b = crop_box(1080);
+    let b = crop_box(1920, 1080);
     assert_eq!((b.x0, b.y0, b.x1, b.y1), (52.5, 900.0, 157.5, 1021.5));
 }
 
@@ -282,7 +283,7 @@ fn the_same_scene_at_1440p_and_1080p_correlates_highly() {
     for k in [0, 4, 9] {
         let big = render(2560, 1440, hero_pattern(k));
         let drawn = render(1920, 1080, hero_pattern(k));
-        let shrunk = resize_bilinear(&render(256, 1440, hero_pattern(k)), 192, 1080);
+        let shrunk = resize_bilinear(&render(2560, 1440, hero_pattern(k)), 1920, 1080);
         let a = extract(&big, &mask).masked;
         let b = extract(&drawn, &mask).masked;
         let c = extract(&shrunk, &mask).masked;
@@ -411,11 +412,22 @@ fn gate_thresholds_are_strict_lower_bounds_in_order() {
 
 // ---- matcher ----
 
-fn learned(ks: &[usize]) -> HudPortraitCache {
+/// The hero key of roster entry `k`, the label synthetic hero `k` is
+/// learned under (`ana`, `anran`, `ashe`, ...).
+pub(super) fn hk(k: usize) -> &'static str {
+    hero_label(scuffed_types::HERO_NAMES[k].display).expect("a roster hero has a key")
+}
+
+/// The hero key of `label`, for comparing with what the cache returns.
+fn key(label: &str) -> &'static str {
+    hero_label(label).expect("a known hero")
+}
+
+pub(super) fn learned(ks: &[usize]) -> HudPortraitCache {
     let mut cache = HudPortraitCache::default();
     for &k in ks {
         assert_eq!(
-            cache.learn(&hero_1440(k), &format!("H{k}")),
+            cache.learn(&hero_1440(k), hk(k)),
             LearnResult::AddedFirstVariant
         );
     }
@@ -450,7 +462,7 @@ fn distinct_heroes_match_with_score_and_margin() {
     let cache = learned(&[0, 1, 2, 3, 4, 5]);
     for k in 0..6 {
         // A 1080p rendering, so the query is not the learned pixels.
-        let q = render(192, 1080, hero_pattern(k));
+        let q = render(1920, 1080, hero_pattern(k));
         let HudMatch::Matched {
             hero_id,
             score,
@@ -460,7 +472,7 @@ fn distinct_heroes_match_with_score_and_margin() {
         else {
             panic!("hero {k} not matched");
         };
-        assert_eq!(hero_id, format!("H{k}"));
+        assert_eq!(hero_id, hk(k));
         assert!(score > 0.98, "hero {k} score {score}");
         assert!(margin > 0.5, "hero {k} margin {margin}");
         let (ru, rs) = runner_up.expect("a runner-up");
@@ -492,11 +504,14 @@ fn an_unknown_hero_is_low_confidence() {
 fn two_heroes_with_near_identical_templates_are_low_margin() {
     let mut cache = learned(&[0, 3]);
     let base = hero_pattern(0);
-    let twin = render(256, 1440, move |rx, ry| {
+    let twin = render(2560, 1440, move |rx, ry| {
         let [r, g, b] = base(rx, ry);
         [r + 6.0, g, b - 4.0]
     });
-    assert_eq!(cache.learn(&twin, "Twin"), LearnResult::AddedFirstVariant);
+    assert_eq!(
+        cache.learn(&twin, "Zenyatta"),
+        LearnResult::AddedFirstVariant
+    );
     match cache.match_frame(&hero_1440(0)) {
         HudMatch::Rejected {
             reason: RejectReason::LowMargin,
@@ -504,7 +519,7 @@ fn two_heroes_with_near_identical_templates_are_low_margin() {
             best_hero: Some(h),
         } => {
             assert!(s >= MIN_SCORE, "{s}");
-            assert!(h == "H0" || h == "Twin", "{h}");
+            assert!(h == hk(0) || h == key("Zenyatta"), "{h}");
         }
         other => panic!("{other:?}"),
     }
@@ -520,7 +535,7 @@ fn a_single_hero_cache_accepts_on_score_alone() {
             margin,
             runner_up,
         } => {
-            assert_eq!(hero_id, "H0");
+            assert_eq!(hero_id, hk(0));
             assert!(score > 0.999, "{score}");
             assert_eq!(runner_up, None);
             assert_eq!(margin, score + 1.0);
@@ -540,7 +555,7 @@ fn a_single_hero_cache_accepts_on_score_alone() {
 #[test]
 fn score_and_margin_bars_are_inclusive() {
     let base = learned(&[0, 1, 2]);
-    let q = render(192, 1080, hero_pattern(0));
+    let q = render(1920, 1080, hero_pattern(0));
     let ranked = base.scores(&q);
     let (s, r) = (ranked[0].1, ranked[1].1);
     let with = |f: &dyn Fn(&mut MatchConfig)| {
@@ -548,7 +563,7 @@ fn score_and_margin_bars_are_inclusive() {
         f(&mut c.config);
         c.match_frame(&q)
     };
-    assert_eq!(with(&|c| c.min_score = s).hero(), Some("H0"));
+    assert_eq!(with(&|c| c.min_score = s).hero(), Some(hk(0)));
     assert!(matches!(
         with(&|c| c.min_score = s.next_up()),
         HudMatch::Rejected {
@@ -557,7 +572,7 @@ fn score_and_margin_bars_are_inclusive() {
         }
     ));
     let m = s - r;
-    assert_eq!(with(&|c| c.min_margin = m).hero(), Some("H0"));
+    assert_eq!(with(&|c| c.min_margin = m).hero(), Some(hk(0)));
     assert!(matches!(
         with(&|c| c.min_margin = m.next_up()),
         HudMatch::Rejected {
@@ -570,16 +585,16 @@ fn score_and_margin_bars_are_inclusive() {
 #[test]
 fn same_variant_bar_is_inclusive() {
     let base = learned(&[0]);
-    let small = render(192, 1080, hero_pattern(0));
+    let small = render(1920, 1080, hero_pattern(0));
     let s = base.scores(&small)[0].1;
     assert!(s < 1.0, "{s}");
     let mut keep = base.clone();
     keep.config.same_variant_score = s;
-    assert_eq!(keep.learn(&small, "H0"), LearnResult::KeptExistingVariant);
+    assert_eq!(keep.learn(&small, hk(0)), LearnResult::KeptExistingVariant);
     let mut add = base.clone();
     add.config.same_variant_score = s.next_up();
     assert_eq!(
-        add.learn(&small, "H0"),
+        add.learn(&small, hk(0)),
         LearnResult::AddedNewVariant { variants: 2 }
     );
 }
@@ -615,7 +630,7 @@ fn learn_adds_keeps_caps_and_gates() {
         LearnResult::KeptExistingVariant
     );
     // The same scene at 1080p is the same variant too.
-    let small = render(192, 1080, hero_pattern(0));
+    let small = render(1920, 1080, hero_pattern(0));
     assert_eq!(
         cache.learn(&small, "D.Mon"),
         LearnResult::KeptExistingVariant
@@ -646,7 +661,7 @@ fn learn_adds_keeps_caps_and_gates() {
     for k in 0..6 {
         assert_eq!(
             cache.match_frame(&hero_1440(k)).hero(),
-            Some("D.Mon"),
+            Some(key("D.Mon")),
             "{k}"
         );
     }
@@ -660,7 +675,7 @@ fn learn_adds_keeps_caps_and_gates() {
         LearnResult::RejectedByGate(RejectReason::TooDim)
     );
     assert_eq!(cache.variant_count("Hudson"), 0);
-    assert_eq!(cache.heroes(), vec!["D.Mon".to_string()]);
+    assert_eq!(cache.heroes(), vec![key("D.Mon").to_string()]);
     assert_eq!((cache.hero_count(), cache.template_count()), (1, 6));
 }
 
@@ -718,11 +733,65 @@ fn learn_refuses_a_long_label_and_a_hero_past_the_cap() {
     assert_eq!(cache.hero_count(), MAX_HEROES);
 }
 
+/// Nit e: one hero never splits. Every spelling of a hero learns into the
+/// same key and is looked up the same way, and a label that names no hero
+/// is refused with nothing stored.
+#[test]
+fn learn_and_lookup_fold_every_spelling_to_one_hero_key() {
+    let mut cache = HudPortraitCache::default();
+    assert_eq!(
+        cache.learn(&hero_1440(0), "dva"),
+        LearnResult::AddedFirstVariant
+    );
+    assert_eq!(
+        cache.learn(&hero_1440(0), "D.Va"),
+        LearnResult::KeptExistingVariant
+    );
+    assert_eq!(
+        cache.learn(&hero_1440(1), "DVA"),
+        LearnResult::AddedNewVariant { variants: 2 }
+    );
+    assert_eq!(cache.heroes(), vec!["dva".to_string()]);
+    for spelling in ["dva", "D.Va", "d.va", "DVA"] {
+        assert_eq!(cache.variant_count(spelling), 2, "{spelling}");
+    }
+    assert_eq!(cache.match_frame(&hero_1440(1)).hero(), Some("dva"));
+    for unknown in ["Twin", "H0", "", "not a hero"] {
+        assert_eq!(
+            cache.learn(&hero_1440(2), unknown),
+            LearnResult::UnknownHero,
+            "{unknown:?}"
+        );
+        assert_eq!(cache.variant_count(unknown), 0, "{unknown:?}");
+    }
+    assert_eq!((cache.hero_count(), cache.template_count()), (1, 2));
+    // A file label that is a hero but not its key, or no hero at all, is
+    // refused on save and on load, so a hand-edited file cannot split one.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.json");
+    cache.save_to_path(&path).unwrap();
+    let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for label in ["D.Va", "Twin"] {
+        let mut v = good.clone();
+        let one = v["heroes"]["dva"].clone();
+        v["heroes"][label] = one;
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(refused(&path), std::io::ErrorKind::InvalidData, "{label}");
+    }
+    let mut split = cache.clone();
+    let p = cache.portrait(&hero_1440(3));
+    split.insert_template_unchecked("D.Va", p.masked);
+    assert_eq!(
+        split.save_to_path(&path).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
 #[test]
 fn debug_output_holds_no_pixel_values() {
     let cache = learned(&[0, 1]);
     let text = format!("{cache:?}");
-    assert!(text.contains("\"H0\": 1"), "{text}");
+    assert!(text.contains(&format!("\"{}\": 1", hk(0))), "{text}");
     assert!(text.len() < 400, "{text}");
     let p = cache.portrait(&hero_1440(0));
     let text = format!("{p:?}");
@@ -795,12 +864,85 @@ fn stable_tracker_n_is_at_least_one() {
     assert_eq!(t.observe(&matched("Mercy")), Some("Mercy"));
 }
 
+fn low_confidence() -> HudMatch {
+    HudMatch::Rejected {
+        reason: RejectReason::LowConfidence,
+        best_score: Some(0.4),
+        best_hero: Some("D.Mon".into()),
+    }
+}
+
+/// Nit d: a swap to a hero not learned yet gives live portraits that score
+/// under the bar. The old hero does not stay confirmed: after
+/// UNKNOWN_FRAMES of them in a row it drops to none. A match in between
+/// starts the count again; gate rejects and close calls do not count.
+#[test]
+fn a_swap_to_an_unlearned_hero_drops_the_confirmed_hero() {
+    assert_eq!(UNKNOWN_FRAMES, 5);
+    let mut t = StableHeroTracker::default();
+    for _ in 0..STABLE_FRAMES {
+        t.observe(&matched("D.Mon"));
+    }
+    assert_eq!(t.confirmed(), Some("D.Mon"));
+    for _ in 0..UNKNOWN_FRAMES - 1 {
+        assert_eq!(t.observe(&low_confidence()), Some("D.Mon"));
+    }
+    // A match resets the count, so a run of 4 never drops the hero.
+    assert_eq!(t.observe(&matched("D.Mon")), Some("D.Mon"));
+    for _ in 0..UNKNOWN_FRAMES - 1 {
+        assert_eq!(t.observe(&low_confidence()), Some("D.Mon"));
+    }
+    // Dead, Tab and close-call frames neither count nor reset.
+    let low_margin = HudMatch::Rejected {
+        reason: RejectReason::LowMargin,
+        best_score: Some(0.9),
+        best_hero: Some("D.Mon".into()),
+    };
+    assert_eq!(t.observe(&rejected()), Some("D.Mon"));
+    assert_eq!(t.observe(&low_margin), Some("D.Mon"));
+    // The 5th low-confidence frame in a row drops it, and a pending switch.
+    assert_eq!(t.observe(&low_confidence()), None);
+    assert_eq!((t.confirmed(), t.pending()), (None, None));
+    // Once the new hero is learned it confirms as any hero does.
+    for _ in 0..STABLE_FRAMES - 1 {
+        assert_eq!(t.observe(&matched("Hudson")), None);
+    }
+    assert_eq!(t.observe(&matched("Hudson")), Some("Hudson"));
+}
+
+/// Nit d: reset forgets the confirmed hero, a pending switch and the
+/// low-confidence count, as at the start of each game.
+#[test]
+fn reset_starts_a_new_game_with_no_hero() {
+    let mut t = StableHeroTracker::default();
+    for _ in 0..STABLE_FRAMES {
+        t.observe(&matched("D.Mon"));
+    }
+    t.observe(&matched("Hudson"));
+    for _ in 0..UNKNOWN_FRAMES - 1 {
+        t.observe(&low_confidence());
+    }
+    assert_eq!(t.confirmed(), Some("D.Mon"));
+    t.reset();
+    assert_eq!((t.confirmed(), t.pending()), (None, None));
+    // The count was reset too: one more low frame drops nothing new, and
+    // the next game's hero needs the full five frames.
+    t.observe(&low_confidence());
+    for _ in 0..STABLE_FRAMES - 1 {
+        assert_eq!(t.observe(&matched("Hudson")), None);
+    }
+    assert_eq!(t.observe(&matched("Hudson")), Some("Hudson"));
+    for _ in 0..UNKNOWN_FRAMES - 1 {
+        assert_eq!(t.observe(&low_confidence()), Some("Hudson"));
+    }
+}
+
 // ---- cache file ----
 
-fn file_cache() -> HudPortraitCache {
+pub(super) fn file_cache() -> HudPortraitCache {
     let mut cache = learned(&[0, 1, 2, 3]);
     assert_eq!(
-        cache.learn(&hero_1440(5), "H0"),
+        cache.learn(&hero_1440(5), hk(0)),
         LearnResult::AddedNewVariant { variants: 2 }
     );
     cache
@@ -808,7 +950,7 @@ fn file_cache() -> HudPortraitCache {
 
 fn queries() -> Vec<RgbImage> {
     let mut q: Vec<RgbImage> = (0..8).map(hero_1440).collect();
-    q.push(render(192, 1080, hero_pattern(2)));
+    q.push(render(1920, 1080, hero_pattern(2)));
     q.push(with_saturation(&hero_1440(1), 0.0));
     q
 }
@@ -832,7 +974,7 @@ fn json_round_trip_matches_the_same_and_is_private() {
     assert_eq!(back.config, MatchConfig::default());
     assert_eq!(back.heroes(), cache.heroes());
     assert_eq!(back.template_count(), cache.template_count());
-    assert_eq!(back.variant_count("H0"), 2);
+    assert_eq!(back.variant_count(hk(0)), 2);
     for (i, q) in queries().iter().enumerate() {
         assert_eq!(back.match_frame(q), cache.match_frame(q), "query {i}");
         assert_eq!(back.scores(q), cache.scores(q), "query {i}");
@@ -914,13 +1056,16 @@ fn load_refuses_a_bad_file() {
         (
             "short template",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H1"][0]["masked"].as_array_mut().unwrap().pop();
+                v["heroes"][hk(1)][0]["masked"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
             }),
         ),
         (
             "long template",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H1"][0]["masked"]
+                v["heroes"][hk(1)][0]["masked"]
                     .as_array_mut()
                     .unwrap()
                     .push(1.0.into());
@@ -929,38 +1074,38 @@ fn load_refuses_a_bad_file() {
         (
             "not finite",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H2"][0]["masked"][7] = serde_json::json!(1e39);
+                v["heroes"][hk(2)][0]["masked"][7] = serde_json::json!(1e39);
             }),
         ),
         (
             "value over 256",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H2"][0]["masked"][7] = serde_json::json!(300.0);
+                v["heroes"][hk(2)][0]["masked"][7] = serde_json::json!(300.0);
             }),
         ),
         (
             "negative value",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H2"][0]["masked"][7] = serde_json::json!(-1.0);
+                v["heroes"][hk(2)][0]["masked"][7] = serde_json::json!(-1.0);
             }),
         ),
         (
             "huge finite value",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H2"][0]["masked"][7] = serde_json::json!(3e38);
+                v["heroes"][hk(2)][0]["masked"][7] = serde_json::json!(3e38);
             }),
         ),
         (
             "long label",
             Box::new(|v: &mut serde_json::Value| {
-                let one = v["heroes"]["H1"].clone();
+                let one = v["heroes"][hk(1)].clone();
                 v["heroes"]["x".repeat(MAX_LABEL_BYTES + 1)] = one;
             }),
         ),
         (
             "too many heroes",
             Box::new(|v: &mut serde_json::Value| {
-                let one = v["heroes"]["H1"].clone();
+                let one = v["heroes"][hk(1)].clone();
                 for i in 0..MAX_HEROES {
                     v["heroes"][format!("extra {i}")] = one.clone();
                 }
@@ -969,20 +1114,20 @@ fn load_refuses_a_bad_file() {
         (
             "text value",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H2"][0]["masked"][7] = "x".into();
+                v["heroes"][hk(2)][0]["masked"][7] = "x".into();
             }),
         ),
         (
             "too many variants",
             Box::new(|v: &mut serde_json::Value| {
-                let one = v["heroes"]["H1"][0].clone();
-                v["heroes"]["H1"] = serde_json::Value::Array(vec![one; MAX_VARIANTS_PER_HERO + 1]);
+                let one = v["heroes"][hk(1)][0].clone();
+                v["heroes"][hk(1)] = serde_json::Value::Array(vec![one; MAX_VARIANTS_PER_HERO + 1]);
             }),
         ),
         (
             "no variant",
             Box::new(|v: &mut serde_json::Value| {
-                v["heroes"]["H1"] = serde_json::json!([]);
+                v["heroes"][hk(1)] = serde_json::json!([]);
             }),
         ),
     ];
@@ -994,13 +1139,13 @@ fn load_refuses_a_bad_file() {
     }
     // Six variants is still fine.
     let mut v = good.clone();
-    let one = v["heroes"]["H1"][0].clone();
-    v["heroes"]["H1"] = serde_json::Value::Array(vec![one; MAX_VARIANTS_PER_HERO]);
+    let one = v["heroes"][hk(1)][0].clone();
+    v["heroes"][hk(1)] = serde_json::Value::Array(vec![one; MAX_VARIANTS_PER_HERO]);
     std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
     assert_eq!(
         HudPortraitCache::load_from_path(&path)
             .unwrap()
-            .variant_count("H1"),
+            .variant_count(hk(1)),
         6
     );
 
@@ -1080,18 +1225,18 @@ fn save_refuses_what_load_would_refuse_and_keeps_the_old_file() {
     let p = HudPortraitCache::default().portrait(&hero_1440(0));
     let mut too_many_variants = file_cache();
     for _ in 0..MAX_VARIANTS_PER_HERO {
-        too_many_variants.insert_template_unchecked("H1", p.masked.clone());
+        too_many_variants.insert_template_unchecked(hk(1), p.masked.clone());
     }
     let mut too_many_heroes = file_cache();
     for i in 0..MAX_HEROES {
         too_many_heroes.insert_template_unchecked(&format!("extra {i}"), p.masked.clone());
     }
     let mut short = file_cache();
-    short.insert_template_unchecked("Short", vec![1.0; 30]);
+    short.insert_template_unchecked(key("Mercy"), vec![1.0; 30]);
     let mut out_of_range = file_cache();
     let mut bad = p.masked.clone();
     bad[3] = 3e38;
-    out_of_range.insert_template_unchecked("Bad", bad);
+    out_of_range.insert_template_unchecked(key("Hudson"), bad);
     for (name, cache) in [
         ("variants", too_many_variants),
         ("heroes", too_many_heroes),
@@ -1176,7 +1321,7 @@ fn the_file_holds_masked_values_and_geometry_only() {
     let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, ["heroes", "mask_pixels", "tpl_h", "tpl_w", "version"]);
-    let variant = v["heroes"]["H0"][0].as_object().unwrap();
+    let variant = v["heroes"][hk(0)][0].as_object().unwrap();
     assert_eq!(variant.keys().collect::<Vec<_>>(), ["masked"]);
     assert_eq!(variant["masked"].as_array().unwrap().len(), 5_054 * 3);
 }
@@ -1197,60 +1342,6 @@ fn enabled_from_reads_only_clear_yes_values() {
         assert!(!enabled_from(Some(off)), "{off:?}");
     }
     assert!(!enabled_from(None));
-    // Off by default. The read itself is not tested: tests never set
-    // the environment.
-    if std::env::var_os(ENV).is_none() {
-        assert!(!enabled());
-    }
-}
-
-/// Nothing outside this module names it: the one line in `detect/mod.rs`
-/// is the only reference. A wiring PR changes this test on purpose.
-#[test]
-fn nothing_outside_the_module_references_it() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let own = root.join("src/detect/hud_own_hero");
-    let mut seen = 0;
-    let mut stack = vec![
-        root.join("src"),
-        root.join("examples"),
-        root.join("tests"),
-        root.join("../stat-tracker-ui/src"),
-        root.join("../stat-tracker-core/src"),
-    ];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                if path != own {
-                    stack.push(path);
-                }
-                continue;
-            }
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            seen += 1;
-            let text = std::fs::read_to_string(&path).unwrap();
-            let hits: Vec<&str> = text
-                .lines()
-                .filter(|l| l.contains("hud_own_hero") || l.contains(ENV))
-                .collect();
-            if path == root.join("src/detect/mod.rs") {
-                assert_eq!(hits, ["pub mod hud_own_hero;"], "detect/mod.rs");
-            } else {
-                assert!(
-                    hits.is_empty(),
-                    "{} names the module: {hits:?}",
-                    path.display()
-                );
-            }
-        }
-    }
-    assert!(seen > 100, "walked only {seen} files");
 }
 
 // ---- NCC ----

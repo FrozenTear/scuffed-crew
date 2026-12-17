@@ -374,6 +374,78 @@ fn the_own_name_crops_are_removed_even_when_data_is_kept() {
     );
 }
 
+/// Nit c: the HUD hero portrait pictures (`private/hud-own-hero`) go the
+/// way the own-name crops go: listed, removed on every uninstall with the
+/// saved games kept, other files in `private/` kept, a link not followed.
+/// The shell uninstaller removes the same folder.
+#[test]
+fn the_hud_hero_pictures_are_removed_even_when_data_is_kept() {
+    use crate::uninstall::HUD_HERO_HEADING;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let prefix = home.join(".local");
+    fs::create_dir_all(&home).unwrap();
+    let data = spec_path(&home, &prefix, PathClass::Data);
+    let hud = stat_tracker::detect::hud_own_hero::cache_dir(&data);
+    assert_eq!(hud, data.join("private/hud-own-hero"));
+    let seed = data.join("private/own-name");
+    let exe = prefix.join("bin/stat-tracker-gui");
+
+    // listed, and removed with the data kept, beside the own-name crops
+    layout(&home, &prefix);
+    write(&hud.join("cache.json"), "pictures");
+    write(&seed.join("seeds.json"), "seed");
+    let groups = preview(&home, &prefix, false, &data, None);
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.heading == HUD_HERO_HEADING && g.paths == vec![hud.clone()])
+    );
+    let origin = decide(&exe, &home, None);
+    apply(&request(&home, &prefix, false, origin)).unwrap();
+    assert!(!hud.exists(), "the pictures survived a keep-data uninstall");
+    assert!(!seed.exists());
+    assert!(!data.join("private").exists(), "the empty folder was left");
+    assert!(data.join("stats.surrealkv/db").is_file(), "games database");
+
+    // the HUD folder alone, with another file in private/: that file stays
+    layout(&home, &prefix);
+    write(&hud.join("cache.json"), "pictures");
+    write(&data.join("private/keep.txt"), "mine");
+    let origin = decide(&exe, &home, None);
+    apply(&request(&home, &prefix, false, origin)).unwrap();
+    assert!(!hud.exists());
+    assert_eq!(
+        fs::read_to_string(data.join("private/keep.txt")).unwrap(),
+        "mine"
+    );
+
+    // a linked hud-own-hero folder is not followed, and not listed
+    #[cfg(unix)]
+    {
+        let elsewhere = dir.path().join("elsewhere");
+        write(&elsewhere.join("cache.json"), "not ours");
+        std::os::unix::fs::symlink(&elsewhere, &hud).unwrap();
+        layout(&home, &prefix);
+        assert!(
+            !preview(&home, &prefix, false, &data, None)
+                .iter()
+                .any(|g| g.heading == HUD_HERO_HEADING)
+        );
+        let origin = decide(&exe, &home, None);
+        apply(&request(&home, &prefix, false, origin)).unwrap();
+        assert!(elsewhere.join("cache.json").is_file());
+    }
+
+    // the shell uninstaller removes the same folder, with the same rules
+    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
+    assert!(
+        sh.contains("remove_private_folder \"$DATA_DIR\" hud-own-hero"),
+        "dist/uninstall.sh"
+    );
+    assert!(sh.contains("remove_private_folder \"$DATA_DIR\" own-name"));
+}
+
 #[test]
 fn keep_data_leaves_the_data_dir_and_outside_paths() {
     let dir = tempfile::tempdir().unwrap();
