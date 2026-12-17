@@ -25,20 +25,32 @@ use super::*;
 
 const SHOTS_ENV: &str = "SCUFFED_HUD_SHOTS_DIR";
 
-/// Ground truth hero per frame (hero names only).
+/// Ground truth hero per frame (hero keys only, the labels the cache
+/// stores: `hero_label` of D.Mon, Wrecking Ball, Soldier: 76, Hudson,
+/// Doctrine, Mizuki and Wuyang).
 const GT: [(usize, &str); 11] = [
-    (1, "D.Mon"),
-    (2, "D.Mon"),
-    (3, "Wrecking Ball"),
-    (4, "Wrecking Ball"),
-    (5, "Soldier: 76"),
-    (6, "Soldier: 76"),
-    (7, "Hudson"),
-    (8, "Hudson"),
-    (9, "Doctrine"),
-    (10, "Mizuki"),
-    (11, "Wuyang"),
+    (1, "dmon"),
+    (2, "dmon"),
+    (3, "wrecking-ball"),
+    (4, "wrecking-ball"),
+    (5, "soldier-76"),
+    (6, "soldier-76"),
+    (7, "hudson"),
+    (8, "hudson"),
+    (9, "doctrine"),
+    (10, "mizuki"),
+    (11, "wuyang"),
 ];
+
+/// Every ground truth label is the hero key `learn` stores, so the
+/// comparisons with what the cache returns are exact. Runs without the
+/// private frames.
+#[test]
+fn ground_truth_labels_are_hero_keys() {
+    for (_, label) in GT {
+        assert_eq!(hero_label(label), Some(label), "{label}");
+    }
+}
 
 type Shot = (usize, &'static str, RgbImage);
 
@@ -292,7 +304,7 @@ fn test4_multi_skin_learning_and_json() {
     assert_eq!(cache.variant_count("D.Mon"), 2);
     for i in [1, 2, 3, 4] {
         let o = cache.match_frame(f(i));
-        assert_eq!(o.hero(), Some("D.Mon"), "f{i:02}: {o:?}");
+        assert_eq!(o.hero(), Some("dmon"), "f{i:02}: {o:?}");
     }
     // Cap at 6 variants.
     for i in [5, 7, 9, 10] {

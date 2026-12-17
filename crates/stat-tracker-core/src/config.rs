@@ -243,6 +243,18 @@ pub struct Config {
     /// `QueueTitleSetting::for_config` in the stat-tracker crate).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rank_reader: bool,
+    /// Opt-in HUD hero portrait reader ("Read my hero from the HUD"):
+    /// learns the hero portrait in the HUD's bottom-left corner from the
+    /// heroes the scoreboard names, then follows hero switches during a
+    /// game. Its learned pictures stay on this computer
+    /// (`<data_dir>/private/hud-own-hero`); nothing it reads is stored with
+    /// a game or uploaded. Off (also when missing) and not written while
+    /// off. The daemon reads it at start.
+    /// `STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER`, when set and not blank,
+    /// overrides it (`HudOwnHeroSetting::for_config` in the stat-tracker
+    /// crate).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hud_own_hero_reader: bool,
     /// Opt-in "Share stat pictures": upload the grayscale stat area after
     /// each game to help train the reader (no names, kept 30 days on the
     /// server). Separate from [`Self::share_report_pictures`]. Off (also when
@@ -406,6 +418,7 @@ impl Default for Config {
             player_names: Vec::new(),
             live_upload: true,
             rank_reader: false,
+            hud_own_hero_reader: false,
             share_stat_pictures: false,
             share_report_pictures: false,
             capture_only_on_screen: true,

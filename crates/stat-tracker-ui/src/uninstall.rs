@@ -24,6 +24,11 @@ pub(crate) use crate::uninstall_names::is_tracker_data_name;
 #[path = "uninstall_leftovers.rs"]
 mod leftovers;
 
+#[path = "uninstall_private.rs"]
+mod private;
+pub(crate) use private::HUD_HERO_HEADING;
+use private::{hud_own_hero_dir, own_name_seed_dir, remove_private_pictures};
+
 /// Shell source of the install path list. Parsed, not executed.
 pub const INSTALL_PATHS_SH: &str = include_str!("../../stat-tracker/dist/install-paths.sh");
 
@@ -639,6 +644,13 @@ pub fn preview(
             paths: vec![seed],
         });
     }
+    if let Some(dir) = hud_own_hero_dir(data_dir, home, prefix) {
+        groups.push(PreviewGroup {
+            heading: HUD_HERO_HEADING,
+            note: "Pictures of the hero portrait in your HUD, learned to tell which hero you play. Always removed.",
+            paths: vec![dir],
+        });
+    }
     if delete_data {
         let data_note = if !confined_path(data_dir, home, prefix) {
             "This folder is outside your home folder, so it will be left in place."
@@ -755,9 +767,9 @@ fn apply_with_tracker_check(
     }
     let _ = run_systemctl(&req.systemctl, &["--user", "daemon-reload"]);
 
-    // The crops of the member's own name never outlive the program, kept
-    // data or not.
-    remove_own_name_seed(&req.data_dir, &req.home, &req.prefix);
+    // The crops of the member's own name and the HUD hero portrait
+    // pictures never outlive the program, kept data or not.
+    remove_private_pictures(&req.data_dir, &req.home, &req.prefix);
 
     if req.delete_data {
         let config = spec_path(&req.home, &req.prefix, PathClass::Config);
@@ -779,32 +791,6 @@ fn apply_with_tracker_check(
 
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
-}
-
-/// `<data_dir>/private/own-name` when it is there to remove: the crops of
-/// the member's own in-game name that `reader = "new"` keeps to find the own
-/// row. `None` when the saved-games folder is outside the home and install
-/// folders, or when a part of the path is a link or not a folder.
-fn own_name_seed_dir(data_dir: &Path, home: &Path, prefix: &Path) -> Option<PathBuf> {
-    if !confined_path(data_dir, home, prefix) {
-        return None;
-    }
-    let seed = stat_tracker::detect::own_row::seed_dir(data_dir);
-    let private = seed.parent()?;
-    (is_real_dir(data_dir) && is_real_dir(private) && is_real_dir(&seed)).then_some(seed)
-}
-
-/// Delete the own-name crops. They go on every uninstall, with the saved
-/// games kept or not. A link on the way is not followed, and a `private`
-/// folder that holds anything else stays.
-fn remove_own_name_seed(data_dir: &Path, home: &Path, prefix: &Path) {
-    let Some(seed) = own_name_seed_dir(data_dir, home, prefix) else {
-        return;
-    };
-    let _ = fs::remove_dir_all(&seed);
-    if let Some(private) = seed.parent() {
-        let _ = fs::remove_dir(private);
-    }
 }
 
 fn partial_message(removed: &[PathBuf], left: &[PathBuf]) -> String {

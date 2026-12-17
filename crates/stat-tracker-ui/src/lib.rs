@@ -65,6 +65,7 @@ mod heroes_banned;
 mod heroes_banned_view;
 mod heroes_page;
 pub mod hotkey;
+mod hud_own_hero_setting;
 pub mod icons;
 #[cfg(test)]
 mod include_tracked;

@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, OcrSetting, ReaderSetting};
 
+mod hud;
+pub use hud::{hud_own_hero_notice, publish_hud_own_hero_notice};
+
 /// File name of [`Status`] in the data dir.
 pub const STATUS_FILE: &str = "ocr_switch.json";
 /// The temp file [`write_status`] renames into place.
@@ -595,6 +598,10 @@ pub struct Status {
     /// worked or the reader is off. The app shows it in Tracker health,
     /// next to the OCR line, whatever OCR is set to.
     pub bans_picks_notice: String,
+    /// Why the opt-in HUD hero portrait reader stopped or could not save
+    /// what it learned. Games record all the same. Empty otherwise. Shown
+    /// in Tracker health after the bans and picks line.
+    pub hud_own_hero_notice: String,
     /// What the focus gate (`capture_only_on_screen`) last saw. The app
     /// shows it in its top bar while a game runs.
     pub focus_gate: FocusGateStatus,
@@ -694,7 +701,12 @@ impl Status {
     /// reason is shown in Settings.
     pub fn health_notice(&self) -> Option<String> {
         let ocr = self.effective.is_off().then(|| self.notice()).flatten();
-        let bans = Some(self.bans_picks_notice.clone()).filter(|n| !n.is_empty());
+        // The bans and picks line, then the HUD hero reader's.
+        let bans = [&self.bans_picks_notice, &self.hud_own_hero_notice]
+            .into_iter()
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .reduce(|a, b| format!("{a} {b}"));
         let rest = match (ocr, bans) {
             (Some(ocr), Some(bans)) => Some(format!("{ocr} {bans}")),
             (ocr, bans) => ocr.or(bans),
@@ -1258,6 +1270,7 @@ mod tests {
             share_notice: String::new(),
             capture_notice: String::new(),
             bans_picks_notice: String::new(),
+            hud_own_hero_notice: String::new(),
             focus_gate: FocusGateStatus::Unknown,
             input_notice: String::new(),
             vision_size: None,

@@ -143,6 +143,7 @@ fn sample(full: bool) -> Config {
         },
         live_upload: !full,
         rank_reader: full,
+        hud_own_hero_reader: full,
         share_stat_pictures: full,
         share_report_pictures: full,
         capture_only_on_screen: !full,
