@@ -30,7 +30,7 @@
 //!    border and the backdrop never count. The mask holds 5,054 of the
 //!    10,752 template pixels.
 //! 4. Gate ([`gate_reason`]): mean chroma (max minus min channel) below
-//!    15 is a grey or dead portrait, mean Rec.601 luma below 67 a dim one
+//!    15 is a grey or dead portrait, mean Rec.601 luma below 40 a dim one
 //!    (the Tab overlay), luma standard deviation below 40 a flat one. The
 //!    checks run in that order and the first that fails is the reason.
 //! 5. Score the masked RGB vector against every learned template by
@@ -51,24 +51,28 @@
 //!
 //! # Thresholds
 //!
-//! Measured on a private set of 11 real 2560x1440 frames (7 heroes, 4 of
-//! them seen twice) and a synthetic bilinear 1080p rendering of the same
-//! frames, each frame left out of the cache in turn:
+//! Measured on a private set of 13 real 2560x1440 frames across 8 heroes
+//! (the earlier 11 frames of 7 heroes, 4 of them seen twice, plus 2 frames
+//! of a dark Zenyatta skin) and a synthetic bilinear 1080p rendering of the
+//! earlier 11, each of those frames left out of the cache in turn:
 //!
 //! * same hero: lowest score 0.990 at 1440p, 0.987 across 1440p and 1080p
 //!   in either direction;
 //! * wrong hero: highest score 0.500 at 1440p, 0.504 across resolutions;
 //! * all 8 frames with a learned pair matched, all 3 frames of an unlearned
 //!   hero rejected, no false accept;
-//! * gate signals of the real frames: chroma at least 30.0, luma at least
-//!   69.5, luma deviation at least 44.5. The luma bar of 67 sits close
-//!   under the darkest real portrait (69.5), so a darker hero or map may
-//!   need it lowered;
-//! * synthetic dead and dimmed copies of all 11 frames are all turned away
-//!   by the gate, though score and margin alone would have accepted every
-//!   one of them: grey and 10% saturation (chroma at most 5.3), 35% bright
-//!   (luma at most 43.3) and 50% bright (luma at most 62.0, deviation at
-//!   most 34.8).
+//! * gate signals of the 13 real frames: chroma at least 30.4, luma at
+//!   least 51.9, luma deviation at least 45.1. The dark Zenyatta skin sits
+//!   at luma 51.9. The luma bar of 40 sits under that darkest measured
+//!   portrait, so a darker hero or map may still need it lowered;
+//! * synthetic 50% dim copies of all 13 frames stay rejected by
+//!   [`MIN_LUMA_STD`] = 40.0 (max luma std 35.1, max luma 61.9). Real Tab
+//!   frames (5 measured) are rejected by chroma, luma and std (max chroma
+//!   0.0, max luma 32.0, max luma std 0.0). Synthetic dead and dimmed
+//!   copies of the earlier 11 frames are all turned away by the gate,
+//!   though score and margin alone would have accepted every one of them:
+//!   grey and 10% saturation (chroma at most 5.3), 35% bright (luma at
+//!   most 43.3) and 50% bright (luma at most 62.0, deviation at most 34.8).
 //!
 //! # Geometry
 //!
@@ -217,7 +221,7 @@ pub const MAX_VARIANTS_PER_HERO: usize = 6;
 /// Lowest mean chroma of a live portrait.
 pub const MIN_CHROMA: f32 = 15.0;
 /// Lowest mean luma of a portrait not under the Tab overlay.
-pub const MIN_LUMA: f32 = 67.0;
+pub const MIN_LUMA: f32 = 40.0;
 /// Lowest luma standard deviation of a portrait with detail in it.
 pub const MIN_LUMA_STD: f32 = 40.0;
 
