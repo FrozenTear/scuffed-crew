@@ -1,6 +1,6 @@
 # Scuffed Tracker: status pill and pinned Settings bar
 
-Spec for two 0.6 interactions, against `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820`. Frames are in `/workspace/scuffed/tracker-ux/frames/`. Phone review sheets are in `/workspace/scuffed/tracker-ux/<home>/`.
+Spec for two 0.6 interactions, against `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820`. Frames are in `docs/design/frames/`. Phone review sheets are in `docs/design/frames/sheets/`.
 
 This does not change the daemon. Start, Stop and Restart stay as `daemon::run_verb` (`crates/stat-tracker-ui/src/daemon.rs:592`): the GUI stays open, and only the tracker process is started, stopped or restarted. Instant Settings writes stay instant. The pinned bar is for uncommitted typed drafts and for already saved changes that need a tracker restart.
 
@@ -240,7 +240,7 @@ Z order: below any modal (confirm, uninstall, setup) and below the report dialog
 
 ## Switch control
 
-Every on/off setting uses Design System's switch (`/workspace/scuffed/tracker-design/switch-spec.md`, state sheet `switch-spec.png`). No checkboxes and no radio-like dots for on/off. The Reader radio list and the Auto/Off segmented focus-gate control stay as they are.
+Every on/off setting uses Design System's switch (`switch-spec.md` in this folder, state sheet `frames/switch-spec.png`). No checkboxes and no radio-like dots for on/off. The Reader radio list and the Auto/Off segmented focus-gate control stay as they are.
 
 - Track 40 by 24 px, corner radius 12 px. Thumb 20 by 20 px, 2 px inset, 16 px travel.
 - Label (and any helper or tag) on the left, switch on the right, 16 px gap. No On/Off word beside the track. The whole setting row is the click and keyboard target.
