@@ -321,8 +321,16 @@ fn gate_passes_colour_and_rejects_grey_dim_and_flat() {
         reason(&with_saturation(&live, 0.1)),
         Some(RejectReason::GreyscaleOrDead)
     );
-    assert_eq!(reason(&dimmed(&live, 0.35)), Some(RejectReason::TooDim));
-    assert_eq!(reason(&dimmed(&live, 0.45)), Some(RejectReason::TooDim));
+    // 35% and 45% of this scene still sit above the luma bar of 40, so
+    // the flat-detail check is what turns them away.
+    assert_eq!(
+        reason(&dimmed(&live, 0.35)),
+        Some(RejectReason::LowContrast)
+    );
+    assert_eq!(
+        reason(&dimmed(&live, 0.45)),
+        Some(RejectReason::LowContrast)
+    );
     // Half bright is turned away too. Which check fires depends on how
     // close this scene sits to the luma bar, so only the reject is pinned.
     assert!(reason(&dimmed(&live, 0.5)).is_some());
@@ -356,7 +364,7 @@ fn match_config_defaults_are_the_v3_values() {
             max_variants_per_hero: 6,
             gate: GateConfig {
                 min_chroma: 15.0,
-                min_luma: 67.0,
+                min_luma: 40.0,
                 min_luma_std: 40.0,
             },
         }
@@ -370,7 +378,7 @@ fn match_config_defaults_are_the_v3_values() {
         ),
         (0.80, 0.15, 0.92, 6)
     );
-    assert_eq!((MIN_CHROMA, MIN_LUMA, MIN_LUMA_STD), (15.0, 67.0, 40.0));
+    assert_eq!((MIN_CHROMA, MIN_LUMA, MIN_LUMA_STD), (15.0, 40.0, 40.0));
     assert_eq!((TPL_W, TPL_H, REF_HEIGHT), (96, 112, 1440.0));
     assert_eq!(REF_CROP, (70.0, 1200.0, 210.0, 1362.0));
     assert_eq!(
@@ -385,7 +393,7 @@ fn gate_thresholds_are_strict_lower_bounds_in_order() {
     let g = GateConfig::default();
     assert_eq!(
         (g.min_chroma, g.min_luma, g.min_luma_std),
-        (15.0, 67.0, 40.0)
+        (15.0, 40.0, 40.0)
     );
     let p = |c: f32, l: f32, s: f32| Portrait {
         template: Vec::new(),
@@ -395,19 +403,37 @@ fn gate_thresholds_are_strict_lower_bounds_in_order() {
         luma_std: s,
     };
     let below = |v: f32| v - 0.01;
-    assert_eq!(gate_reason(&p(15.0, 67.0, 40.0), &g), None);
+    assert_eq!(gate_reason(&p(15.0, 40.0, 40.0), &g), None);
     assert_eq!(
         gate_reason(&p(below(15.0), 0.0, 0.0), &g),
         Some(RejectReason::GreyscaleOrDead)
     );
     assert_eq!(
-        gate_reason(&p(15.0, below(67.0), 0.0), &g),
+        gate_reason(&p(15.0, below(40.0), 0.0), &g),
         Some(RejectReason::TooDim)
     );
     assert_eq!(
-        gate_reason(&p(15.0, 67.0, below(40.0)), &g),
+        gate_reason(&p(15.0, 40.0, below(40.0)), &g),
         Some(RejectReason::LowContrast)
     );
+}
+
+/// A dark high-contrast live portrait (the measured dark Zenyatta skin)
+/// passes the gate. Its 50% dim copy and a bright hero's 50% dim copy
+/// both stay rejected.
+#[test]
+fn dark_high_contrast_live_portrait_passes_and_half_dim_copies_reject() {
+    let g = GateConfig::default();
+    let p = |c: f32, l: f32, s: f32| Portrait {
+        template: Vec::new(),
+        masked: Vec::new(),
+        mean_chroma: c,
+        mean_luma: l,
+        luma_std: s,
+    };
+    assert_eq!(gate_reason(&p(56.5, 51.9, 51.5), &g), None);
+    assert!(gate_reason(&p(28.2, 26.0, 25.8), &g).is_some());
+    assert!(gate_reason(&p(26.6, 61.9, 35.1), &g).is_some());
 }
 
 // ---- matcher ----
@@ -672,7 +698,7 @@ fn learn_adds_keeps_caps_and_gates() {
     );
     assert_eq!(
         cache.learn(&dimmed(&hero_1440(7), 0.4), "Hudson"),
-        LearnResult::RejectedByGate(RejectReason::TooDim)
+        LearnResult::RejectedByGate(RejectReason::LowContrast)
     );
     assert_eq!(cache.variant_count("Hudson"), 0);
     assert_eq!(cache.heroes(), vec![key("D.Mon").to_string()]);

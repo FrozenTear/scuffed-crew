@@ -259,14 +259,14 @@ fn test3_synthetic_dead_and_dim() {
             "{name}: rejected {reasons:?}; chroma {cmin:.1}..{cmax:.1}, luma {lmin:.1}..{lmax:.1}, std {smin:.1}..{smax:.1}"
         );
         // Every frame is rejected (a match panics above). Grey frames are
-        // rejected for chroma. Dimmed frames are rejected for luma or, as
-        // half brightness also brings chroma down to the bar (lowest 15.0
-        // today), for chroma; never only for flat detail.
+        // rejected for chroma. Dimmed frames are rejected for luma, chroma,
+        // or, once 50% brightness still sits above the luma bar, for flat
+        // detail (luma std under MIN_LUMA_STD).
         let only = |r: &str| reasons.get(r) == Some(&11);
         match name {
             "grey 0% sat" | "sat 10%" => assert!(only("GreyscaleOrDead"), "{name}"),
             _ => {
-                let gated = ["TooDim", "GreyscaleOrDead"]
+                let gated = ["TooDim", "GreyscaleOrDead", "LowContrast"]
                     .iter()
                     .map(|r| reasons.get(*r).copied().unwrap_or(0))
                     .sum::<usize>();
