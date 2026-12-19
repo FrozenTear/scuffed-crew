@@ -193,6 +193,14 @@ iced 0.14 has no accessibility API (`docs/design/companion-spec.md` section 6). 
 - Implementing the scoreboard teammate-hero reader, the crew pairing API, or the page-level 5v5 / 6v6 scope. This file specifies the Heroes UI those pieces feed.
 - Changing the hero card's own win-rate bar, the 10 decided game floor for the hero's own rate, or the Other heroes fold.
 
+## Reference frames
+
+GUI Review ALIGN pass. All sample data, heroes only, no player names. The "SAMPLE DATA" label on the frames is a mockup marker only and never ships in the product.
+
+- [Heroes cards at 1280 px](frames/teammate-pairings/1-heroes-cards-1280.png) (`docs/design/frames/teammate-pairings/1-heroes-cards-1280.png`)
+- [Heroes cards at 1000 px](frames/teammate-pairings/2-heroes-cards-1000.png) (`docs/design/frames/teammate-pairings/2-heroes-cards-1000.png`)
+- [Phone crop of card pill states](frames/teammate-pairings/3-phone-crop-cards.png) (`docs/design/frames/teammate-pairings/3-phone-crop-cards.png`)
+
 ## References
 
 - Issue #782: teammate hero pairing win rates, heroes only.
