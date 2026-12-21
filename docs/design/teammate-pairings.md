@@ -40,7 +40,18 @@ The Dec 16 sketch still shows the bare `Teammates` button. Cards in this spec us
 
 These are independent 1-on-1 hero pairings across games. Each pill is one teammate hero played alongside this hero. Four or five pills would read as a full 5v5 or 6v6 team around the hero.
 
-Three pills wrap cleanly to 1 or 2 rows at the sketch widths FrozenTear checked: about 277 px inner card width at a 1000 px window, and about 370 px inner width at a 1280 px window, in a 3-column grid. The live Heroes grid is five cards across, and two below 1100 px (`TWO_ACROSS_BELOW` in `heroes_page.rs`), with 12 px gaps (`GAP`) and card padding 16 px from a 1440 px window, or 12 by 16 px below it. Three pills still wrap on those live widths without bloating card height. Do not add a fourth or fifth pill to fill a wide card.
+The 3-column sketch widths FrozenTear checked are about 277 px inner card width at a 1000 px window and about 370 px inner width at a 1280 px window. Frames 1 and 2 are that 3-column sketch. They are not the live Heroes grid, and this spec does not change the live grid.
+
+The live Heroes grid is five cards across, and two below 1100 px (`TWO_ACROSS_BELOW` in `heroes_page.rs`), with 12 px gaps (`GAP`) and horizontal card padding 16 px (`card_metrics`). Inner card width is about 438 px at a 1000 px window (2 across), about 169 px at 1100 px (5 across), about 205 px at 1280 px (`WINDOW_PREF_W`, 5 across), and about 234 px at 1440 px (5 across). Gutters are `PAGE_PAD_X_NARROW` below 1440 px and `PAGE_PAD_X` from 1440 px.
+
+Measured pill widths from the sketch (about 6 px gaps): `Reinhardt 63%` 103 px, `Ana 56%` 72, `D.Va 43%` 75, `Cassidy 50%` 92, `Junker Queen 3-4` 121. On the live grid:
+
+- At 1000 px (2 across, about 438 px inner), those sample sets fit on 1 row.
+- At 1280 px (5 across, about 205 px inner), the Lucio, Ana, and D.Va sample sets wrap to 2 rows. Three pills near the `Reinhardt 63%` width wrap to 3 rows.
+- At 1100 px (5 across, about 169 px inner), Lucio and D.Va wrap to 2 rows, and Ana (`Reinhardt 58%`, `Cassidy 50%`, `Junker Queen 3-4`) wraps to 3 rows.
+- At 1440 px (5 across, about 234 px inner), the sample sets still wrap to 2 rows.
+
+Card heights stay uniform across a row (section 3). One 3-row card grows that whole five-card row. Pills wrap. They do not truncate. Do not add a fourth or fifth pill to fill a wide card.
 
 ### Pill content and colouring
 
@@ -137,7 +148,7 @@ List rows keep a compact `Teammates` toggle button in the trailing column, after
 
 ## 5. Extended Teammates panel
 
-Only one extended panel is open at a time, below the grid or the list. Opening another hero swaps the panel to that hero. Closing returns focus to the triggering control (the `All (N)` / `Hide` toggle, the List `Teammates` button, or the pill that opened it).
+Only one extended panel is open at a time, below the grid or the list. Opening another hero swaps the panel to that hero. Close, the open hero's `Hide` toggle, and Escape all close the panel. Returning keyboard focus to the triggering control waits on the later accessibility layer (section 6).
 
 Panel chrome, matching the Dec 16 sketch:
 
@@ -175,15 +186,24 @@ Once the Heroes page supports an active 5v5 / 6v6 scope:
 
 ## 6. Accessibility and keyboard
 
-iced 0.14 has no accessibility API (`docs/design/companion-spec.md` section 6). Build and keep the names below for the later accessibility layer, and put the same words in tooltips where the toolkit allows. Visible words still carry the meaning: percent on rated pills, record on under-floor pills, `Too few games` in the table.
+iced 0.14 has no accessibility API (`docs/design/companion-spec.md` section 6). iced 0.14 buttons take no keyboard focus (`docs/design/README.md`, `status_pill.rs`). On the 0.6 Heroes page, Tab currently stops at the status pill. This pairing UI ships mouse and touch activation, plus Escape to close the open panel. Tab traversal of pills, toggles, and panel controls waits on the later accessibility layer.
+
+Ship now:
+
+- Click or tap a pill, the Cards `All (N)` / `Hide` toggle, the List `Teammates` / `Hide` button, and the panel `Close`, Source, Queue size, Map, fold, and Retry controls.
+- Escape closes the open Teammates panel. If a confirm dialog or the status pill menu is open, Escape closes that first. If neither is open, Escape closes the Teammates panel.
+- Visible words carry the meaning: percent on rated pills, record on under-floor pills, `Too few games` in the table, and `Hide` on the open toggle. The open card's accent border repeats that the panel is open.
+- Put the names below in tooltips where the toolkit allows.
+
+Later accessibility layer. Build and keep these names now. Do not block the first ship on Tab stops that iced 0.14 buttons cannot take:
 
 - The Cards toggle and the List `Teammates` button have `aria-expanded`, `aria-controls` pointing at the extended panel, and accessible name `"Teammates with <hero>"`. When expanded, the visible label is `Hide`; the accessible name stays `"Teammates with <hero>"`.
 - Each pill is a real button. Accessible name includes the teammate hero, the win rate or the record, the games count (or the under-10 note), and the action. Examples: `"Reinhardt, 63 percent, 24 games with Lucio. Open teammates with Lucio."` and `"Junker Queen, record 3-4, 7 games with Lucio, too few games. Open teammates with Lucio."`
 - Colour is never the only cue: rated pills keep the percent; under-floor pills keep the record and stay muted.
-- Tab order is normal document order: page filters, Sort, Cards | List, then each card's pills and `All (N)` toggle (or each List row's `Teammates` button), then the open panel's Close, Source, Queue size, Map, table, fold, and Retry if shown.
-- Escape closes the extended panel and returns focus to the triggering control.
+- Tab order, once a focus ring exists: status pill, `Played | When banned`, page filters, Sort, Cards | List, then each card's `All (N)` toggle and then its pills (the toggle sits above the pills), or each List row's `Teammates` button, then the open panel's Close, Source, Queue size, Map, table, fold, and Retry if shown.
+- Escape still closes the panel. Focus then returns to the triggering control (the `All (N)` / `Hide` toggle, the List `Teammates` button, or the pill that opened it).
 - Enter or Space activates the focused pill or toggle.
-- Focus stays visible on pills, toggles, and panel controls. The toggle label `Hide` is the text cue that the panel is open. The open card's accent border repeats that state.
+- Focus stays visible on pills, toggles, and panel controls.
 
 ## 7. Out of scope
 
@@ -197,8 +217,10 @@ iced 0.14 has no accessibility API (`docs/design/companion-spec.md` section 6). 
 
 GUI Review ALIGN pass. All sample data, heroes only, no player names. The "SAMPLE DATA" label on the frames is a mockup marker only and never ships in the product.
 
-- [Heroes cards at 1280 px](frames/teammate-pairings/1-heroes-cards-1280.png) (`docs/design/frames/teammate-pairings/1-heroes-cards-1280.png`)
-- [Heroes cards at 1000 px](frames/teammate-pairings/2-heroes-cards-1000.png) (`docs/design/frames/teammate-pairings/2-heroes-cards-1000.png`)
+Frames 1 and 2 are the 3-column sketch at 1280 px and 1000 px. They show pill content, the open panel, and the empty line. They do not show the live Heroes grid (five across from 1100 px, two across below).
+
+- [3-column sketch at 1280 px](frames/teammate-pairings/1-heroes-cards-1280.png) (`docs/design/frames/teammate-pairings/1-heroes-cards-1280.png`)
+- [3-column sketch at 1000 px](frames/teammate-pairings/2-heroes-cards-1000.png) (`docs/design/frames/teammate-pairings/2-heroes-cards-1000.png`)
 - [Phone crop of card pill states](frames/teammate-pairings/3-phone-crop-cards.png) (`docs/design/frames/teammate-pairings/3-phone-crop-cards.png`)
 
 ## References
