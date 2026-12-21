@@ -60,11 +60,11 @@ fn lines(log: &Logged, msg: &str) -> Vec<String> {
 /// The reasons line [`TickScores::log_turned_down`] would log for a tick
 /// with only the checks of `want`.
 fn reasons_of(want: PregameWant, rgb: &RgbImage) -> String {
-    let (classified, scores) =
+    let (_, scores) =
         classify_scored_with(want, &detect::GamePhase::Unknown, rgb, no_title, |_| {
             BanCheck::default()
         });
-    scores.reasons(&classified.rejects).to_string()
+    scores.reasons().to_string()
 }
 
 #[test]

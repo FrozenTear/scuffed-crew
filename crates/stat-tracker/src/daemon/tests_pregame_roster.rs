@@ -59,9 +59,6 @@ impl Run {
             Seen::Roster if !want.roster => Seen::Other,
             seen => seen,
         };
-        if !want.loading {
-            checked.rejects.loading = None;
-        }
         if !want.ban_title {
             checked.rejects.ban_results = None;
         }
@@ -160,15 +157,18 @@ fn roster_miss() -> Classified {
     }
 }
 
-/// A loading slab whose text is too dim for the glyph level (a fade-in).
-fn loading_miss() -> Classified {
+/// A ban-results near miss: an example score close enough to log.
+fn ban_results_miss() -> Classified {
+    let check = super::pregame_ban_title::BanCheck {
+        pass: false,
+        shape: None,
+        score: Some(0.5),
+    };
+    assert!(check.near_miss());
     Classified {
         seen: Seen::Other,
         rejects: Rejects {
-            loading: Some(LoadingReject {
-                text: None,
-                ban_gate: false,
-            }),
+            ban_results: Some(check),
             ..Default::default()
         },
         vote: VoteRead::Unread,
@@ -177,7 +177,7 @@ fn loading_miss() -> Classified {
 }
 
 #[test]
-fn loading_ban_results_and_roster_are_separate_files() {
+fn ban_results_and_roster_are_separate_files_and_loading_is_never_saved() {
     let mut run = Run::new();
     run.tick(0, VOTE, 1);
     run.tick(10_000, Seen::Loading, 2);
@@ -192,7 +192,6 @@ fn loading_ban_results_and_roster_are_separate_files() {
         run.names(),
         vec![
             ("mapvote_first.png", 1),
-            ("loading.png", 2),
             ("heroban_first.png", 3),
             ("heroban_last.png", 4),
             // The first roster sample is not accepted yet.
@@ -216,20 +215,9 @@ fn a_game_with_no_loading_screen_still_saves_its_roster() {
     run.tick(26_000, SELECT, 9);
     let names: Vec<&str> = run.names().iter().map(|(n, _)| *n).collect();
     assert!(names.contains(&ROSTER_NAME), "{names:?}");
-    assert!(!names.contains(&LOADING_NAME), "{names:?}");
+    assert!(!names.contains(&"loading.png"), "{names:?}");
     // One roster frame: no last frame.
     assert!(!names.contains(&ROSTER_LAST_NAME), "{names:?}");
-}
-
-#[test]
-fn a_game_with_no_roster_still_saves_its_loading_screen() {
-    let mut run = Run::new();
-    run.tick(0, VOTE, 1);
-    run.tick(10_000, Seen::Loading, 2);
-    run.tick(20_000, BAN, 3);
-    run.tick(30_000, SELECT, 9);
-    assert_eq!(run.written(LOADING_NAME), vec![2]);
-    assert!(run.written(ROSTER_NAME).is_empty());
 }
 
 #[test]
@@ -298,7 +286,7 @@ fn outside_a_pre_game_the_roster_is_looked_for_but_no_reject_kept() {
 #[test]
 fn turned_down_frames_are_written_rate_limited_per_label() {
     let mut run = Run::new();
-    run.tick(0, VOTE, 1);
+    run.tick(0, BAN, 1);
     // A long stretch of near misses every poll for a minute.
     let mut ms = 1_500;
     let mut frame = 100;
@@ -314,31 +302,27 @@ fn turned_down_frames_are_written_rate_limited_per_label() {
         "{} writes: {written:?}",
         written.len()
     );
-    // Each label is limited on its own: a loading miss now still writes.
-    run.tick_checked(ms, loading_miss(), 999);
-    assert_eq!(run.written(RejectLabel::Loading.file_name()), vec![999]);
+    // Each label is limited on its own: a ban-results miss right after a
+    // roster miss still writes.
+    let mut run = Run::new();
+    run.tick(0, BAN, 1);
+    run.tick_checked(1_500, roster_miss(), 100);
+    run.tick_checked(3_000, ban_results_miss(), 999);
+    assert_eq!(run.written(RejectLabel::Roster.file_name()), vec![100]);
+    assert_eq!(run.written(RejectLabel::BanResults.file_name()), vec![999]);
     // Nothing turned down is saved under a real name.
-    assert_eq!(run.names(), vec![("mapvote_first.png", 1)]);
+    assert_eq!(
+        run.names(),
+        vec![("heroban_first.png", 1), ("heroban_last.png", 1)]
+    );
 }
 
 #[test]
 fn no_turned_down_frame_is_kept_outside_a_pre_game() {
     let mut run = Run::new();
     run.tick_checked(0, roster_miss(), 1);
-    run.tick_checked(1_500, loading_miss(), 2);
+    run.tick_checked(1_500, ban_results_miss(), 2);
     assert!(run.shots.is_empty(), "{:?}", run.shots);
-}
-
-#[test]
-fn a_held_loading_frame_dropped_at_a_release_is_kept_as_rejected() {
-    let mut run = Run::new();
-    run.tick(0, VOTE, 1);
-    run.tick(3_000, Seen::Loading, 2);
-    // The game closes before any hero ban or select.
-    run.release(4_500);
-    assert!(!run.tracker.holds_loading());
-    assert!(run.written(LOADING_NAME).is_empty());
-    assert_eq!(run.written(RejectLabel::Loading.file_name()), vec![2]);
 }
 
 #[test]
@@ -368,7 +352,7 @@ fn the_limiter_logs_changes_once_a_second_and_repeats_after_a_while() {
     let later = 1_000 + REJECT_LOG_SAME.as_millis() as u64;
     assert!(limiter.log_due(label, at(later), "b"));
     // Labels are limited apart.
-    assert!(limiter.log_due(RejectLabel::Loading, at(later), "b"));
+    assert!(limiter.log_due(RejectLabel::BanResults, at(later), "b"));
     // Frames: one per REJECTED_FRAME_EVERY.
     assert!(limiter.frame_due(label, at(0)));
     limiter.frame_written(label, at(0));
@@ -377,26 +361,7 @@ fn the_limiter_logs_changes_once_a_second_and_repeats_after_a_while() {
 }
 
 #[test]
-fn the_debug_line_carries_the_loading_rule_numbers() {
-    let t = detect::loading_screen::text_box(&two_word_band(1280, 720, (0.19, 0.74), Some(false)))
-        .expect("a text box");
-    let rejects = Rejects {
-        loading: Some(LoadingReject {
-            text: Some(t),
-            ban_gate: false,
-        }),
-        ..Default::default()
-    };
-    let details = rejects.details();
-    let (label, detail) = &details[0];
-    assert_eq!(*label, RejectLabel::Loading);
-    for part in ["A samples", "B width", "C word ratio", "spinner"] {
-        assert!(detail.contains(part), "{detail}");
-    }
-}
-
-#[test]
-fn classify_reports_turned_down_loading_and_roster_checks() {
+fn classify_reports_turned_down_loading_in_scores_only_never_as_a_reject_file() {
     let unknown = detect::GamePhase::Unknown;
     let want = PregameWant {
         loading: true,
@@ -404,27 +369,30 @@ fn classify_reports_turned_down_loading_and_roster_checks() {
         select_title: false,
         ban_title: false,
         roster: true,
-        rejected: 0,
+        rejected: RejectLabel::BanResults.bit() | RejectLabel::Roster.bit(),
     };
     let no_title = |_: &image::RgbImage| false;
     let no_ban = |_: &image::RgbImage| super::pregame_ban_title::BanCheck::default();
-    // A navy slab with no text yet: a loading candidate turned down by A.
-    let checked = classify_checked_with(want, &unknown, &navy_band(1280, 720), no_title, no_ban);
-    assert_eq!(checked.seen, Seen::Other);
+    // A navy slab with no text yet: recorded in TickScores for debug logs,
+    // never in Rejects, and keeps_checked does not keep its frame.
+    let (checked, scores) =
+        classify_scored_with(want, &unknown, &navy_band(1280, 720), no_title, no_ban);
+    assert_eq!(checked, Seen::Other.into());
+    assert!(!keeps_checked(want, &checked));
     assert_eq!(
-        checked.rejects.loading,
+        scores.loading_reject,
         Some(LoadingReject {
             text: None,
             ban_gate: false
         })
     );
-    // The APPLYING UPDATE band: turned down by C, with its numbers.
+    // The APPLYING UPDATE band: recorded in TickScores only, never in Rejects.
     let update = two_word_band(1280, 720, (0.19, 0.74), Some(false));
-    let checked = classify_checked_with(want, &unknown, &update, no_title, no_ban);
-    assert_eq!(checked.seen, Seen::Other);
-    let ratio = checked
-        .rejects
-        .loading
+    let (checked, scores) = classify_scored_with(want, &unknown, &update, no_title, no_ban);
+    assert_eq!(checked, Seen::Other.into());
+    assert!(!keeps_checked(want, &checked));
+    let ratio = scores
+        .loading_reject
         .and_then(|l| l.text)
         .and_then(|t| t.word_ratio);
     assert!(ratio.is_some_and(|r| r >= detect::loading_screen::WORD_RATIO_REJECT));
@@ -467,7 +435,7 @@ fn rejected_only_folders_take_no_game_slot_and_have_their_own_cap() {
     // 20 real games, oldest first, and 3 folders holding only a rejected
     // frame, older than every real game.
     for i in 0..PREGAME_KEEP_GAMES {
-        put(&root.join(format!("20260102_0000{i:02}")), LOADING_NAME);
+        put(&root.join(format!("20260102_0000{i:02}")), ROSTER_NAME);
     }
     for i in 0..3 {
         put(
@@ -480,7 +448,7 @@ fn rejected_only_folders_take_no_game_slot_and_have_their_own_cap() {
     // A 21st real game pushes out exactly the oldest real one, no
     // rejected-only folder.
     let mut made = Vec::new();
-    save(&root, "20261030_120000", LOADING_NAME, &mut made);
+    save(&root, "20261030_120000", ROSTER_NAME, &mut made);
     let left = names_in(&root);
     assert!(!left.contains(&"20260102_000000".to_string()), "{left:?}");
     assert!(left.contains(&"20260102_000001".to_string()), "{left:?}");
@@ -500,14 +468,14 @@ fn rejected_only_folders_take_no_game_slot_and_have_their_own_cap() {
         save(
             &root,
             &format!("20261030_13{g:02}00"),
-            RejectLabel::Loading.file_name(),
+            RejectLabel::BanResults.file_name(),
             &mut made,
         );
     }
     let left = names_in(&root);
     let rejected_only: Vec<_> = left
         .iter()
-        .filter(|f| !root.join(f).join(LOADING_NAME).exists())
+        .filter(|f| !root.join(f).join(ROSTER_NAME).exists())
         .collect();
     assert_eq!(rejected_only.len(), PREGAME_KEEP_REJECTED_ONLY, "{left:?}");
     for i in 0..3 {
@@ -521,10 +489,10 @@ fn rejected_only_folders_take_no_game_slot_and_have_their_own_cap() {
     // A rejected frame next to a real screen: a real game, in the cap.
     assert_eq!(
         names_in(&root.join("20261030_130000")),
-        vec![RejectLabel::Loading.file_name().to_string()]
+        vec![RejectLabel::BanResults.file_name().to_string()]
     );
-    save(&root, "20261030_130000", LOADING_NAME, &mut made);
-    assert!(root.join("20261030_130000").join(LOADING_NAME).exists());
+    save(&root, "20261030_130000", ROSTER_NAME, &mut made);
+    assert!(root.join("20261030_130000").join(ROSTER_NAME).exists());
 }
 
 #[test]

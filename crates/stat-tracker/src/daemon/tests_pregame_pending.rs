@@ -1,7 +1,8 @@
 //! Tests for the pending slot of the pre-game saves (`pregame_dump/pending.rs`):
-//! the loading and roster frames seen before their game folder opens, the
-//! two-sample roster rule, the slot's window, and its files on disk.
-//! Synthetic frames only.
+//! the roster frame seen before its game folder opens, the two-sample
+//! roster rule, the slot's window, its files on disk, and regression tests
+//! ensuring `loading.png` is never saved and loading frames never leak
+//! across games. Synthetic frames only.
 
 use super::pregame_dump::*;
 use super::tests_pregame_dump::Run;
@@ -47,41 +48,78 @@ fn window_ms() -> u64 {
 }
 
 #[test]
-fn a_loading_frame_before_the_map_vote_is_saved_in_the_votes_folder() {
+fn loading_frames_are_never_held_or_saved_as_loading_png() {
     let mut run = Run::new();
+    // Before any game folder: loading frames are ignored, not held or saved.
     run.tick(0, Seen::Loading, 1);
     run.tick(1_500, Seen::Other, 0);
-    assert!(run.tracker.holds_loading());
+    assert!(!run.tracker.holds_frame());
     assert!(run.shots.is_empty());
-    // The map vote after it opens the folder and takes it.
-    run.tick(3_000, VOTE, 2);
-    run.tick(6_000, BAN, 3);
-    assert_eq!(
-        run.files(),
-        [
-            ("game1", LOADING_NAME, 1),
-            ("game1", "mapvote_first.png", 2),
-            ("game1", "heroban_first.png", 3),
-        ]
-    );
-    assert!(!run.tracker.holds_loading());
-}
-
-#[test]
-fn a_pass_before_the_vote_never_shuts_out_the_games_own_loading_screen() {
-    // An older pass (the last match, an update band) is saved at the vote;
-    // the game's ENTERING GAME after the vote replaces it at the start.
-    let mut run = Run::new();
-    run.tick(0, Seen::Loading, 1);
+    // Opening a game via map vote or hero ban never writes loading.png or
+    // rejected_loading.png, and loading frames mid pre-game are never saved.
     run.tick(3_000, VOTE, 2);
     run.tick(6_000, Seen::Loading, 3);
     run.tick(7_500, Seen::Loading, 4);
     run.tick(9_000, BAN, 5);
-    assert_eq!(run.written_in("game1", LOADING_NAME), [1, 4]);
-    // Saved at the start: no more passes are wanted in this game.
     run.tick(10_500, Seen::Loading, 6);
     run.tick(12_000, SELECT, 7);
-    assert_eq!(run.written_in("game1", LOADING_NAME), [1, 4]);
+    run.release(13_500);
+    assert!(
+        run.shots
+            .iter()
+            .all(|(_, n, _)| *n != "loading.png" && *n != "rejected_loading.png"),
+        "{:?}",
+        run.shots
+    );
+    assert_eq!(
+        run.files(),
+        [
+            ("game1", "mapvote_first.png", 2),
+            ("game1", "heroban_first.png", 5),
+            ("game1", "heroban_last.png", 5),
+            ("game1", "heroselect_first.png", 7),
+        ]
+    );
+}
+
+#[test]
+fn loading_frames_never_leak_across_games() {
+    // Regression test for cross-game contamination: a loading screen seen
+    // during or after game 1 (even if injected directly into observe) must
+    // never be held or attached into game 2 when game 2 opens later.
+    let mut run = Run::new();
+    run.tick(0, VOTE, 1);
+    run.tick(3_000, BAN, 2);
+    run.tick(6_000, SELECT, 3);
+    run.tick(9_000, Seen::Loading, 4);
+    // Also feed Seen::Loading directly past want() to prove the tracker
+    // itself never stores or attaches any loading frame.
+    let injected_at = run.tracker.latest_game().unwrap().1 + Duration::from_secs(10);
+    let ops = run
+        .tracker
+        .observe(injected_at, Seen::Loading, Some(Arc::new(5)), || {
+            "unexpected".to_string()
+        });
+    assert!(ops.is_empty(), "{ops:?}");
+    assert!(!run.tracker.holds_frame());
+
+    // Minutes later (past PREGAME_GAME_GAP), game 2 opens via map vote and
+    // via hero ban: neither folder receives loading.png or rejected_loading.png.
+    let game2 = PREGAME_GAME_GAP.as_millis() as u64 + 30_000;
+    run.tick(game2, Seen::Loading, 6);
+    run.tick(game2 + 3_000, VOTE, 7);
+    run.tick(game2 + 6_000, BAN, 8);
+    let game3 = game2 + PREGAME_GAME_GAP.as_millis() as u64 + 30_000;
+    run.tick(game3, Seen::Loading, 9);
+    run.tick(game3 + 3_000, BAN, 10);
+    assert!(
+        run.shots
+            .iter()
+            .all(|(_, n, _)| *n != "loading.png" && *n != "rejected_loading.png"),
+        "{:?}",
+        run.shots
+    );
+    assert_eq!(run.games, 3);
 }
 
 #[test]
@@ -152,25 +190,6 @@ fn a_dropped_pending_stage_empties_the_slot() {
 }
 
 #[test]
-fn a_loading_frame_survives_the_old_twenty_second_wait() {
-    // In an open game: the start read 30 s after the last pass.
-    let mut run = Run::new();
-    run.tick(0, VOTE, 1);
-    run.tick(2_000, Seen::Loading, 2);
-    for ms in (3_500..=30_500).step_by(1_500) {
-        run.tick(ms, Seen::Other, 0);
-    }
-    assert!(run.tracker.holds_loading(), "held past 20 s");
-    run.tick(32_000, BAN, 3);
-    assert_eq!(run.written_in("game1", LOADING_NAME), [2]);
-    // With no game open: the vote a minute later still takes it.
-    let mut run = Run::new();
-    run.tick(0, Seen::Loading, 1);
-    run.tick(60_000, VOTE, 2);
-    assert_eq!(run.written_in("game1", LOADING_NAME), [1]);
-}
-
-#[test]
 fn a_roster_before_any_game_folder_is_attached_when_the_folder_opens() {
     let mut run = Run::new();
     run.tick(0, Seen::Roster, 1);
@@ -204,9 +223,7 @@ fn a_roster_before_any_game_folder_is_attached_when_the_folder_opens() {
 }
 
 #[test]
-fn roster_and_loading_frames_are_held_apart() {
-    // Either order: each is saved under its own name, neither replaces
-    // the other.
+fn a_loading_tick_does_not_displace_a_pending_roster() {
     for roster_first in [true, false] {
         let mut run = Run::new();
         if roster_first {
@@ -224,9 +241,8 @@ fn roster_and_loading_frames_are_held_apart() {
         assert_eq!(
             files,
             [
-                ("game1", LOADING_NAME, 20),
                 ("game1", "mapvote_first.png", 30),
-                ("game1", ROSTER_NAME, 11),
+                ("game1", ROSTER_NAME, 11)
             ],
             "roster first {roster_first}"
         );
@@ -264,17 +280,15 @@ fn the_pending_slot_drops_its_frames_after_its_window() {
     let mut run = Run::new();
     run.tick(0, Seen::Roster, 1);
     run.tick(1_500, Seen::Roster, 2);
-    run.tick(3_000, Seen::Loading, 3);
-    // Inside the window both are still held.
+    // Inside the window the staged roster is still held.
     run.tick(window_ms(), Seen::Other, 0);
-    assert!(run.tracker.holds_pending_roster() && run.tracker.holds_loading());
-    // Past it: the loading frame is let go, the staged roster deleted.
-    run.tick(3_000 + window_ms() + 1_500, Seen::Other, 0);
+    assert!(run.tracker.holds_pending_roster());
+    // Past it: the staged roster is deleted.
+    run.tick(1_500 + window_ms() + 1_500, Seen::Other, 0);
     assert!(!run.tracker.holds_pending_roster());
-    assert!(!run.tracker.holds_loading());
     assert!(run.staged.is_empty(), "{:?}", run.staged);
-    // A game folder after that gets neither.
-    run.tick(3_000 + window_ms() + 3_000, VOTE, 4);
+    // A game folder after that gets nothing from the slot.
+    run.tick(1_500 + window_ms() + 3_000, VOTE, 4);
     assert_eq!(run.files(), [("game1", "mapvote_first.png", 4)]);
 }
 
@@ -283,7 +297,6 @@ fn a_release_drops_the_pending_slot() {
     let mut run = Run::new();
     run.tick(0, Seen::Roster, 1);
     run.tick(1_500, Seen::Roster, 2);
-    run.tick(3_000, Seen::Loading, 3);
     run.release(4_500);
     assert!(!run.tracker.holds_pending_roster());
     assert!(!run.tracker.holds_frame());
@@ -297,14 +310,16 @@ fn a_release_drops_the_pending_slot() {
 
 #[test]
 fn a_lone_hero_select_with_no_game_does_not_take_the_slot() {
-    // The select between rounds opens no folder: the slot waits for one.
+    // The select between rounds opens no folder: the pending roster waits
+    // for a folder to open.
     let mut run = Run::new();
-    run.tick(0, Seen::Loading, 1);
-    run.tick(3_000, SELECT, 2);
-    assert!(run.tracker.holds_loading());
+    run.tick(0, Seen::Roster, 1);
+    run.tick(1_500, Seen::Roster, 2);
+    run.tick(3_000, SELECT, 3);
+    assert!(run.tracker.holds_pending_roster());
     assert!(run.shots.is_empty());
-    run.tick(6_000, BAN, 3);
-    assert_eq!(run.written_in("game1", LOADING_NAME), [1]);
+    run.tick(6_000, BAN, 4);
+    assert_eq!(run.written_in("game1", ROSTER_NAME), [2]);
 }
 
 impl Run {
@@ -598,7 +613,7 @@ fn an_end_signal_or_a_phase_read_ends_the_skip_at_once() {
     let t1 = start + Duration::from_secs(5);
     assert_eq!(tracker.want(t1), PregameWant::default());
     tracker.note_match_end(t1);
-    assert!(tracker.want(t1).roster && tracker.want(t1).loading);
+    assert!(tracker.want(t1).roster && !tracker.want(t1).loading);
     // Until the next scoreboard read.
     let t2 = t1 + Duration::from_secs(5);
     tracker.set_match_read(Some(t2));
@@ -615,7 +630,7 @@ fn an_end_signal_or_a_phase_read_ends_the_skip_at_once() {
     assert!(ops.is_empty(), "{ops:?}");
     let t4 = t3 + Duration::from_millis(1_500);
     let want = tracker.want(t4);
-    assert!(want.roster && want.loading, "{want:?}");
+    assert!(want.roster && !want.loading, "{want:?}");
     let (seen, _) = feed(&mut tracker, t4, &roster_frame(1920, 1080));
     assert_eq!(seen, Seen::Roster);
 }
@@ -639,27 +654,6 @@ fn a_board_read_counts_only_for_an_unfinished_match_in_the_window() {
     // The result is in: the match is over.
     game.record_outcome_at(detect::MatchOutcome::Victory, now);
     assert_eq!(match_board_read(Some(&game), now), None);
-}
-
-#[test]
-fn entering_pregame_is_replaced_by_entering_game_before_the_start() {
-    // A game shows two loading screens: ENTERING PREGAME before the vote
-    // (frame 1 here) and ENTERING GAME before the roster (frame 3). The
-    // first is saved at the vote; the second replaces it at the start, so
-    // the folder's loading.png is the later frame, with a hero ban or a
-    // hero select as the start.
-    for start in [BAN, SELECT] {
-        let mut run = Run::new();
-        run.tick(0, Seen::Loading, 1);
-        run.tick(3_000, VOTE, 2);
-        run.tick(15_000, Seen::Other, 0);
-        run.tick(16_500, Seen::Loading, 3);
-        run.tick(18_000, start, 4);
-        let loading = run.written_in("game1", LOADING_NAME);
-        assert_eq!(loading, [1, 3], "{start:?}");
-        assert_eq!(loading.last(), Some(&3), "the later frame is on disk");
-        assert!(!run.tracker.holds_loading());
-    }
 }
 
 /// An ENTERING PREGAME-like band, synthetic: on the navy loading band, two

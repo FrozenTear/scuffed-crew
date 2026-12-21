@@ -1,8 +1,7 @@
 //! Pre-game saver tests for frames kept until they are known to be saved:
 //! a lone ban-results frame and what is left on disk after each way the
-//! ban results end (staged on disk), the loading screen held in memory and
-//! saved only when the game starts (synthetic `ENTERING GAME` and
-//! `APPLYING UPDATE` frames made in code), and leftovers of a stopped run.
+//! ban results end (staged on disk), leftovers of a stopped run, and
+//! verifying `loading.png` is never written to disk.
 
 use super::pregame_dump::*;
 use super::tests_loading_stand_ins::*;
@@ -138,7 +137,7 @@ async fn stale_staged_frames_are_swept_and_never_count_as_games() {
     // A staged loading frame is only left by an older build.
     let stale = [
         staged_name(BAN_RESULTS_NAME),
-        staged_name(LOADING_NAME),
+        staged_name("loading.png"),
         format!(".{}.tmp", staged_name(BAN_RESULTS_NAME)),
     ];
     for name in &stale {
@@ -272,7 +271,7 @@ fn a_staged_file_never_makes_retention_delete_a_saved_game() {
         "20261001_000000",
         &["heroban_first.png", ".ban_results.png.staged"],
     );
-    let second = game_with(&root, "20261002_000000", &["loading.png"]);
+    let second = game_with(&root, "20261002_000000", &["mapvote_first.png"]);
     let stage = PregameOp::Stage(PregameShot {
         folder: "20261003_000000".to_string(),
         name: BAN_RESULTS_NAME,
@@ -280,581 +279,85 @@ fn a_staged_file_never_makes_retention_delete_a_saved_game() {
     });
     write_pregame_ops(&root, &[stage], 2, &mut Vec::new());
     assert_eq!(all_in(&first), ["heroban_first.png"]);
-    assert_eq!(all_in(&second), ["loading.png"]);
+    assert_eq!(all_in(&second), ["mapvote_first.png"]);
     assert_eq!(
         all_in(&root.join("20261003_000000")),
         [staged_name(BAN_RESULTS_NAME)]
     );
 }
 
-/// One step of a loading run.
-enum Step {
-    /// A frame through the loading check, and what it must classify as.
-    Frame(image::RgbImage, Seen),
-    Phase(PregamePhase),
-    Release,
-    /// Wait until this many game folders are on disk, so the next game's
-    /// folder name (the time now, made unique against the disk) cannot
-    /// take the last one's.
-    Folders(usize),
-}
-
-/// What a game folder holds after a loading run.
-#[derive(Debug)]
-struct Folder {
-    /// The saved loading screen, if any.
-    loading: Option<image::RgbImage>,
-    /// Every file in it, dot names too, sorted.
-    files: Vec<String>,
-}
-
 fn shown(rgb: &image::RgbImage) -> Arc<image::DynamicImage> {
     Arc::new(image::DynamicImage::ImageRgb8(rgb.clone()))
 }
 
-/// A map vote, then `steps` at their times (ms), through the real
-/// `classify_with`, `PregameDump` and writer, then shutdown. Returns each
-/// game folder, oldest first.
-async fn loading_run(steps: Vec<(u64, Step)>) -> Vec<Folder> {
+#[tokio::test]
+async fn loading_frames_never_write_loading_png_or_rejected_loading_png_to_disk() {
+    // End-to-end through the real classifier and writer: ENTERING GAME
+    // frames and fade-in slabs before, during and between games write no
+    // loading.png, no .loading.png.staged, and no rejected_loading.png,
+    // and hold no loading frame in memory.
     let dir = tempfile::tempdir().unwrap();
     let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
     let vote = image::RgbImage::from_pixel(64, 36, image::Rgb([20, 30, 60]));
-    dump.observe(
-        at(0),
-        Seen::Phase(PregamePhase::MapVote),
-        Some(shown(&vote)),
-    );
+    let slab = entering_game_slab(1280, 720);
+    let fade = navy_band(1280, 720);
     let no_title = |_: &image::RgbImage| false;
-    for (ms, step) in steps {
-        match step {
-            Step::Frame(rgb, want_seen) => {
-                let want = dump.want(at(ms));
-                let unknown = detect::GamePhase::Unknown;
-                let seen = classify_with(want, &unknown, &rgb, no_title, no_title);
-                assert_eq!(seen, want_seen, "at {ms} ms");
-                let frame = keeps_frame(want, seen).then(|| shown(&rgb));
-                dump.observe(at(ms), seen, frame);
-            }
-            Step::Phase(p) => dump.observe(at(ms), Seen::Phase(p), Some(shown(&vote))),
-            Step::Release => dump.release(at(ms)),
-            Step::Folders(n) => {
-                let root = pregame_dir(dir.path());
-                let made = || {
-                    std::fs::read_dir(&root)
-                        .map(|it| it.flatten().filter(|e| e.path().is_dir()).count())
-                        .unwrap_or(0)
-                };
-                for _ in 0..500 {
-                    if made() >= n {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                assert_eq!(made(), n, "at {ms} ms");
-            }
-        }
-    }
-    assert!(dump.finish(Duration::from_secs(30)).await);
-    let root = pregame_dir(dir.path());
-    let mut games: Vec<_> = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
-        .collect();
-    games.sort();
-    games
-        .iter()
-        .map(|game| Folder {
-            loading: image::open(game.join(LOADING_NAME))
-                .ok()
-                .map(|i| i.to_rgb8()),
-            files: all_in(game),
-        })
-        .collect()
-}
-
-/// A centred `APPLYING UPDATE` band with no bar whose text does not split
-/// into two words: it passes the loading check (only the game start rule
-/// tells it from `ENTERING GAME`).
-fn update_band() -> (image::RgbImage, Seen) {
-    (applying_update_band(1280, 720, true, false), Seen::Loading)
-}
-
-fn entering(w: u32, h: u32) -> (image::RgbImage, Seen) {
-    (entering_game_slab(w, h), Seen::Loading)
-}
-
-/// The menu, a lobby or any other screen: no phase, fails the check.
-fn plain() -> (image::RgbImage, Seen) {
-    (
-        image::RgbImage::from_pixel(1280, 720, image::Rgb([90, 110, 80])),
-        Seen::Other,
-    )
-}
-
-fn frame_step(ms: u64, (rgb, seen): (image::RgbImage, Seen)) -> (u64, Step) {
-    (ms, Step::Frame(rgb, seen))
-}
-
-fn phase_step(ms: u64, phase: PregamePhase) -> (u64, Step) {
-    (ms, Step::Phase(phase))
-}
-
-/// The one game folder holds no loading screen and no staged file.
-fn nothing_kept(folders: &[Folder]) {
-    assert_eq!(folders.len(), 1, "{folders:?}");
-    assert!(folders[0].loading.is_none(), "{:?}", folders[0].files);
-    assert!(
-        folders[0].files.iter().all(|f| !f.starts_with('.')),
-        "{:?}",
-        folders[0].files
-    );
-}
-
-/// The one game folder holds `want` as its loading screen and no staged
-/// file.
-fn kept(folders: &[Folder], want: &image::RgbImage) {
-    assert_eq!(folders.len(), 1, "{folders:?}");
-    assert!(folders[0].loading.as_ref() == Some(want));
-    assert!(
-        folders[0].files.iter().all(|f| !f.starts_with('.')),
-        "{:?}",
-        folders[0].files
-    );
-}
-
-#[tokio::test]
-async fn an_update_band_then_the_menu_then_a_release_saves_no_loading() {
-    // The band is held, then the menu for 21 s, then the game closes: the
-    // game never started, so the band is dropped at the release.
-    let mut steps = vec![frame_step(2_000, update_band())];
-    for ms in (3_500..=23_000).step_by(1_500) {
-        steps.push(frame_step(ms, plain()));
-    }
-    steps.push((24_500, Step::Release));
-    nothing_kept(&loading_run(steps).await);
-    // The pending slot: a start read more than 20 s after the last pass,
-    // with no tick between, still saves it.
-    let steps = vec![
-        frame_step(2_000, update_band()),
-        phase_step(22_500, PregamePhase::HeroBan),
-    ];
-    kept(&loading_run(steps).await, &update_band().0);
-}
-
-#[tokio::test]
-async fn an_update_band_then_the_game_closing_saves_no_loading() {
-    // Released more than 20 s after the band with no tick between, and
-    // within 20 s, with or without a frame that fails the check first.
-    // Also a clean shutdown with the band held and no release first.
-    let mut runs = vec![
-        vec![frame_step(2_000, update_band()), (24_000, Step::Release)],
-        vec![frame_step(2_000, update_band())],
-    ];
-    for gap in [false, true] {
-        let mut steps = vec![
-            frame_step(2_000, update_band()),
-            frame_step(3_500, update_band()),
-        ];
-        if gap {
-            steps.push(frame_step(5_000, plain()));
-        }
-        steps.push((6_000, Step::Release));
-        runs.push(steps);
-    }
-    for steps in runs {
-        nothing_kept(&loading_run(steps).await);
-    }
-}
-
-#[tokio::test]
-async fn a_requeue_vote_after_an_update_band_takes_it() {
-    // The band 11 s after the vote, then the vote again 2 s later: a
-    // requeue (back after more than 12 s), the next game. The pending slot
-    // keeps the band through the vote and saves it in the next game's
-    // folder, and that game's own ENTERING GAME is saved over it at the
-    // ban.
-    let steps = vec![
-        frame_step(11_000, update_band()),
-        (12_000, Step::Folders(1)),
-        phase_step(13_000, PregamePhase::MapVote),
-        frame_step(16_000, entering(1280, 720)),
-        phase_step(17_500, PregamePhase::HeroBan),
-    ];
-    let folders = loading_run(steps).await;
-    assert_eq!(folders.len(), 2, "{folders:?}");
-    assert!(folders[0].loading.is_none());
-    assert!(folders[0].files.iter().all(|f| !f.starts_with('.')));
-    assert!(folders[1].loading.as_ref() == Some(&entering_game_slab(1280, 720)));
-    assert!(folders[1].files.iter().all(|f| !f.starts_with('.')));
-    // The tracker saves the band at the vote, in the new game's folder.
-    let mut run = Run::new();
-    run.tick(0, Seen::Phase(PregamePhase::MapVote), 1);
-    run.tick(11_000, Seen::Loading, 2);
-    assert!(run.tracker.holds_loading());
-    run.tick(13_000, Seen::Phase(PregamePhase::MapVote), 3);
-    assert_eq!(run.games, 2);
-    assert!(!run.tracker.holds_loading());
-    assert!(run.staged.is_empty(), "{:?}", run.staged);
-    let loading: Vec<_> = run.shots.iter().filter(|s| s.1 == LOADING_NAME).collect();
-    assert_eq!(loading, [&("game2".to_string(), LOADING_NAME, 2)]);
-}
-
-#[tokio::test]
-async fn an_update_band_then_entering_game_then_the_select_saves_entering_game() {
-    // Straight after it, and with a frame between that fails the check.
-    for gap in [false, true] {
-        let mut steps = vec![frame_step(2_000, update_band())];
-        if gap {
-            steps.push(frame_step(3_500, plain()));
-        }
-        steps.push(frame_step(5_000, entering(1280, 720)));
-        steps.push(phase_step(6_500, PregamePhase::HeroSelect));
-        kept(&loading_run(steps).await, &entering_game_slab(1280, 720));
-    }
-}
-
-// Known limit: an update band that passes the check (not rejected by the
-// word-ratio rule) and is never replaced by an ENTERING GAME frame is saved
-// as loading.png when a ban or select read follows. Pinned so a
-// change is deliberate.
-#[tokio::test]
-async fn known_limit_an_update_band_with_no_entering_game_frame_is_saved_when_the_game_starts() {
-    // Straight into the ban or the select, and with a frame between that
-    // fails the check.
-    for start in [PregamePhase::HeroBan, PregamePhase::HeroSelect] {
-        for gap in [false, true] {
-            let mut steps = vec![frame_step(2_000, update_band())];
-            if gap {
-                steps.push(frame_step(3_500, plain()));
-            }
-            steps.push(phase_step(6_500, start));
-            kept(&loading_run(steps).await, &update_band().0);
-        }
-    }
-}
-
-#[tokio::test]
-async fn fade_frames_with_no_text_never_replace_entering_game() {
-    // The fade-in (the navy strip with no text yet) before ENTERING GAME,
-    // and the fade-out after it: neither passes the check, so ENTERING
-    // GAME is the frame saved at the start.
-    let fade = || (navy_band(1280, 720), Seen::Other);
-    for fade_first in [true, false] {
-        let steps = if fade_first {
-            vec![
-                frame_step(2_000, fade()),
-                frame_step(3_500, real_entering()),
-            ]
-        } else {
-            vec![
-                frame_step(2_000, real_entering()),
-                frame_step(3_500, fade()),
-            ]
-        };
-        let mut steps = steps;
-        steps.push(phase_step(5_000, PregamePhase::HeroBan));
-        kept(&loading_run(steps).await, &real_entering().0);
-    }
-}
-
-#[tokio::test]
-async fn words_as_on_real_frames_save_the_last_pass_at_the_start() {
-    // Real widths and word ratios: the two APPLYING UPDATE words (0.74)
-    // fail the check, ENTERING GAME (0.61) passes. The band then ENTERING
-    // GAME then a ban read saves ENTERING GAME; the band alone then a ban
-    // read saves nothing (the word ratio rejects it).
-    let words = || (two_word_band(1280, 720, UPDATE_WORDS, None), Seen::Other);
-    let steps = vec![
-        frame_step(2_000, words()),
-        frame_step(3_500, real_entering()),
-        phase_step(5_000, PregamePhase::HeroBan),
-    ];
-    kept(&loading_run(steps).await, &real_entering().0);
-    let steps = vec![
-        frame_step(2_000, words()),
-        phase_step(3_500, PregamePhase::HeroBan),
-    ];
-    nothing_kept(&loading_run(steps).await);
-    // Accepted limit: an update band that does not split into two words
-    // (here strokes 0.186 wide) passes, and alone before a ban read it is
-    // saved, since only the game start rule judges it.
-    let band = || (centred_text_band(1280, 720, 0.186), Seen::Loading);
-    let steps = vec![
-        frame_step(2_000, band()),
-        phase_step(3_500, PregamePhase::HeroBan),
-    ];
-    kept(&loading_run(steps).await, &band().0);
-}
-
-#[tokio::test]
-async fn a_start_read_up_to_twenty_seconds_after_loading_saves_it() {
-    // The start read 16 s after the last pass (about the worst seen at 4 s
-    // polls), with menu-like frames between: saved.
-    let mut steps = vec![frame_step(2_000, real_entering())];
-    for ms in (6_000..=14_000).step_by(4_000) {
-        steps.push(frame_step(ms, plain()));
-    }
-    steps.push(phase_step(18_000, PregamePhase::HeroSelect));
-    kept(&loading_run(steps).await, &real_entering().0);
-}
-
-/// The `ENTERING GAME` words as wide as on real frames.
-fn real_entering() -> (image::RgbImage, Seen) {
-    (
-        two_word_band(1280, 720, ENTERING_WORDS, None),
-        Seen::Loading,
-    )
-}
-
-#[tokio::test]
-async fn entering_game_saves_its_last_pass_when_the_game_starts() {
-    // The hero select or the hero ban read after it (the ban when loading
-    // comes after the vote).
-    for start in [PregamePhase::HeroSelect, PregamePhase::HeroBan] {
-        let steps = vec![
-            frame_step(2_000, entering(1280, 720)),
-            frame_step(3_500, entering(1920, 1080)),
-            frame_step(5_000, plain()),
-            phase_step(6_500, start),
-        ];
-        kept(&loading_run(steps).await, &entering_game_slab(1920, 1080));
-    }
-    // Not yet started when the game closes: nothing is saved.
-    let steps = vec![
-        frame_step(2_000, entering(1280, 720)),
-        frame_step(3_500, plain()),
-        (8_000, Step::Release),
-    ];
-    nothing_kept(&loading_run(steps).await);
-}
-
-#[tokio::test]
-async fn entering_game_after_a_long_held_update_band_is_still_saved() {
-    // The band is still held at 23 s (no start in 20 s); the loading
-    // screen is still looked for, so ENTERING GAME after it replaces it
-    // and is saved.
-    let mut steps = vec![frame_step(2_000, update_band())];
-    for ms in (3_500..=23_000).step_by(1_500) {
-        steps.push(frame_step(ms, plain()));
-    }
-    steps.push(frame_step(24_500, entering(1280, 720)));
-    steps.push(phase_step(26_000, PregamePhase::HeroBan));
-    kept(&loading_run(steps).await, &entering_game_slab(1280, 720));
-}
-
-#[tokio::test]
-async fn only_the_latest_loading_frame_is_held() {
-    // Each pass replaces the one before in memory: after every tick the
-    // saver (tracker, game, queue) holds exactly one loading frame, the
-    // newest. Also with a ban-results frame held just before.
-    let dir = tempfile::tempdir().unwrap();
-    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    let vote = image::RgbImage::from_pixel(64, 36, image::Rgb([20, 30, 60]));
-    dump.observe(
-        at(0),
-        Seen::Phase(PregamePhase::MapVote),
-        Some(shown(&vote)),
-    );
-    dump.observe(at(1_500), BAN, Some(shown(&vote)));
-    dump.observe(at(3_000), RESULTS, Some(shown(&vote)));
-    let mut handed: Vec<Arc<image::DynamicImage>> = Vec::new();
-    for k in 0..6u32 {
-        let frame = shown(&entering_game_slab(320 + 32 * k, 180));
-        handed.push(Arc::clone(&frame));
-        dump.observe(at(4_500 + 1_500 * u64::from(k)), Seen::Loading, Some(frame));
-        let held: Vec<usize> = (0..handed.len())
-            .filter(|&i| Arc::strong_count(&handed[i]) > 1)
-            .collect();
-        assert_eq!(held, [k as usize], "pass {k}: the newest, and only it");
-    }
-    dump.observe(at(13_500), SELECT, Some(shown(&vote)));
-    assert!(dump.finish(Duration::from_secs(30)).await);
-    assert!(handed.iter().all(|f| Arc::strong_count(f) == 1));
-}
-
-/// A writer that queues batches nobody writes, with the queue empty, and
-/// the saver on it.
-fn counted_dump(dir: &std::path::Path) -> (PregameDump, std::sync::mpsc::Receiver<WriterJob>) {
-    let (writer, queue) = PregameWriter::stalled();
-    (
-        PregameDump::with_writer(pregame_dir(dir), POLL, writer),
-        queue,
-    )
-}
-
-/// The kind of every op naming the loading screen.
-fn loading_ops(ops: &[PregameOp<Arc<image::DynamicImage>>]) -> Vec<&'static str> {
-    ops.iter()
-        .filter_map(|op| match op {
-            PregameOp::Save(s) if s.name == LOADING_NAME => Some("Save"),
-            PregameOp::Stage(s) if s.name == LOADING_NAME => Some("Stage"),
-            PregameOp::Promote { name, .. } if *name == LOADING_NAME => Some("Promote"),
-            PregameOp::Discard { name, .. } if *name == LOADING_NAME => Some("Discard"),
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn loading_passes_write_nothing_until_one_save_at_the_game_start() {
-    // A map vote, then seven loading passes (an update band, then ENTERING
-    // GAME): the writer gets no batch at all for them. The hero select
-    // read then queues one batch with exactly one op for the loading
-    // screen: a save of the last pass.
-    let dir = tempfile::tempdir().unwrap();
-    let (mut dump, queue) = counted_dump(dir.path());
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    dump.observe(at(0), Seen::Phase(PregamePhase::MapVote), Some(frame(8)));
-    assert_eq!(queue.try_iter().count(), 1, "the vote's first frame");
-    for k in 0..7u32 {
-        dump.observe(
-            at(1_500 + 1_500 * u64::from(k)),
-            Seen::Loading,
-            Some(frame(20 + k)),
-        );
-    }
-    let during: Vec<ShotBatch> = queue.try_iter().map(|job| job.shots).collect();
-    assert!(during.is_empty(), "{during:?}");
-    dump.observe(at(12_000), SELECT, Some(frame(9)));
-    let at_start: Vec<_> = queue.try_iter().flat_map(|job| job.shots).collect();
-    assert_eq!(loading_ops(&at_start), ["Save"], "{at_start:?}");
-    let saved = at_start.iter().find_map(|op| match op {
-        PregameOp::Save(s) if s.name == LOADING_NAME => Some(s.frame.width()),
-        _ => None,
-    });
-    assert_eq!(saved, Some(26), "the last pass");
-    // Saved: nothing more is held or looked for in this game, even a
-    // pass handed over anyway, and a later start saves nothing again.
-    assert!(!dump_holds_loading(&dump));
-    dump.observe(at(13_500), Seen::Loading, Some(frame(40)));
-    assert!(!dump_holds_loading(&dump));
-    dump.observe(at(15_000), BAN, Some(frame(41)));
-    let after: Vec<_> = queue.try_iter().flat_map(|job| job.shots).collect();
-    assert!(loading_ops(&after).is_empty(), "{after:?}");
-}
-
-fn dump_holds_loading(dump: &PregameDump) -> bool {
-    dump.tracker().holds_loading()
-}
-
-#[tokio::test]
-async fn a_dropped_loading_frame_writes_nothing() {
-    // Each way a held loading frame ends without a game start queues no op
-    // for it at all, and the saver holds no loading frame after it. A
-    // requeue's vote or a late start no longer drop it (the pending slot).
-    enum End {
-        Timeout,
-        Release,
-        Shutdown,
-    }
-    for end in [End::Timeout, End::Release, End::Shutdown] {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut dump, queue) = counted_dump(dir.path());
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        dump.observe(at(0), Seen::Phase(PregamePhase::MapVote), Some(frame(8)));
-        dump.observe(at(1_500), Seen::Loading, Some(frame(9)));
-        dump.observe(at(3_000), Seen::Loading, Some(frame(10)));
-        assert!(dump_holds_loading(&dump));
-        match end {
-            End::Timeout => {
-                let late = 4_500 + PENDING_WINDOW.as_millis() as u64;
-                for ms in [4_500, late] {
-                    dump.observe(at(ms), Seen::Other, None);
-                }
-            }
-            End::Release => dump.release(at(4_500)),
-            End::Shutdown => {
-                // Nothing to look at after it: what it queued is all.
-                assert!(dump.finish(Duration::from_secs(1)).await);
-                let ops: Vec<_> = queue.try_iter().flat_map(|job| job.shots).collect();
-                assert!(loading_ops(&ops).is_empty(), "{ops:?}");
-                continue;
-            }
-        }
-        assert!(!dump_holds_loading(&dump));
-        let ops: Vec<_> = queue.try_iter().flat_map(|job| job.shots).collect();
-        assert!(loading_ops(&ops).is_empty(), "{ops:?}");
-    }
-}
-
-#[tokio::test]
-async fn loading_png_is_never_on_disk_before_the_game_starts() {
-    // Through the real writer: the folder is watched after every pass,
-    // once the writer is done with every pass before the newest, and no
-    // loading file (saved, staged or temporary) is ever in it. The game
-    // start then saves the last pass, and nothing else is left.
-    let dir = tempfile::tempdir().unwrap();
-    let mut dump = PregameDump::new(true, dir.path(), POLL).unwrap();
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    let vote = image::RgbImage::from_pixel(64, 36, image::Rgb([20, 30, 60]));
-    dump.observe(
-        at(0),
-        Seen::Phase(PregamePhase::MapVote),
-        Some(shown(&vote)),
-    );
-    dump.observe(
-        at(1_500),
-        Seen::Phase(PregamePhase::MapVote),
-        Some(shown(&vote)),
-    );
-    let root = pregame_dir(dir.path());
-    let listed = || -> Vec<String> {
-        std::fs::read_dir(&root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .flat_map(|e| all_in(&e.path()))
-            .collect()
+    let no_ban = |_: &image::RgbImage| super::pregame_ban_title::BanCheck::default();
+    let unknown = detect::GamePhase::Unknown;
+    let feed_rgb = |dump: &mut PregameDump, ms: u64, rgb: &image::RgbImage| {
+        let want = dump.want(at(ms));
+        let checked = classify_checked_with(want, &unknown, rgb, no_title, no_ban);
+        let kept = keeps_checked(want, &checked).then(|| shown(rgb));
+        dump.observe(at(ms), checked, kept);
     };
-    let mut handed: Vec<Arc<image::DynamicImage>> = Vec::new();
-    for k in 0..6u32 {
-        let frame = shown(&entering_game_slab(320 + 32 * k, 180));
-        handed.push(Arc::clone(&frame));
-        dump.observe(at(3_000 + 1_500 * u64::from(k)), Seen::Loading, Some(frame));
-        for _ in 0..500 {
-            let busy = handed[..handed.len() - 1]
-                .iter()
-                .any(|f| Arc::strong_count(f) > 1);
-            if !busy && listed().iter().any(|n| n == "mapvote_last.png") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let files = listed();
-        assert!(files.iter().any(|n| n == "mapvote_last.png"), "{files:?}");
-        assert!(
-            files.iter().all(|n| !n.contains("loading")),
-            "pass {k}: {files:?}"
-        );
-    }
-    dump.observe(at(12_000), SELECT, Some(shown(&vote)));
-    assert!(dump.finish(Duration::from_secs(30)).await);
-    let files = listed();
-    assert_eq!(
-        files
-            .iter()
-            .filter(|n| n.contains("loading"))
-            .collect::<Vec<_>>(),
-        [LOADING_NAME]
+
+    // Before game 1: loading frames never hold or save.
+    feed_rgb(&mut dump, 0, &slab);
+    feed_rgb(&mut dump, 1_500, &fade);
+    assert!(!dump.tracker().holds_frame());
+
+    // Game 1: map vote, loading frames, ban, loading frame, hero select.
+    dump.observe(
+        at(3_000),
+        Seen::Phase(PregamePhase::MapVote),
+        Some(shown(&vote)),
     );
-    assert!(files.iter().all(|f| !f.starts_with('.')), "{files:?}");
-    let game = std::fs::read_dir(&root)
+    feed_rgb(&mut dump, 4_500, &slab);
+    feed_rgb(&mut dump, 6_000, &fade);
+    dump.observe(at(7_500), BAN, Some(shown(&vote)));
+    feed_rgb(&mut dump, 9_000, &slab);
+    feed_rgb(&mut dump, 10_500, &fade);
+    dump.observe(at(12_000), SELECT, Some(shown(&vote)));
+
+    // After game 1 (past PREGAME_GAME_GAP): loading frames before game 2.
+    let g2 = 12_000 + PREGAME_GAME_GAP.as_millis() as u64 + 10_000;
+    feed_rgb(&mut dump, g2, &slab);
+    assert!(!dump.tracker().holds_frame());
+    dump.observe(
+        at(g2 + 1_500),
+        Seen::Phase(PregamePhase::MapVote),
+        Some(shown(&vote)),
+    );
+    assert!(dump.finish(Duration::from_secs(30)).await);
+
+    let root = pregame_dir(dir.path());
+    let games: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.is_dir())
-        .unwrap();
-    let saved = image::open(game.join(LOADING_NAME)).unwrap();
-    assert_eq!(saved.width(), 320 + 32 * 5, "the last pass");
+        .filter(|p| p.is_dir())
+        .collect();
+    assert!(!games.is_empty());
+    for game in games {
+        let files = all_in(&game);
+        assert!(
+            files.iter().all(|f| !f.contains("loading")),
+            "{}: {files:?}",
+            game.display()
+        );
+    }
 }
 
 #[test]
