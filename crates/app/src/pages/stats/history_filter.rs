@@ -1,8 +1,8 @@
 //! History tab helpers: row filters, the mode label, and the per-map table.
 //!
-//! Everything here works on the rows already loaded for the current page.
-//! The match list has no queue field (competitive or quick play), so there
-//! is no queue filter yet.
+//! Outcome, Role and Mode work on the rows already loaded for the current
+//! page. Queue is not one of them: it is a season filter on the request
+//! (`?queue=`), and its chips come from the season breakdown.
 
 use dioxus::prelude::*;
 
@@ -229,6 +229,15 @@ pub(super) fn map_table(rows: &[MapRow]) -> Element {
 /// `data-density` and the theme apply. The selectors carry one more class than
 /// the base rules, so they win whatever order the two sheets load in.
 pub(super) const HISTORY_CSS: &str = r#"
+.history-maps-slot .ui-skel-list {
+  gap: 0;
+  padding: 0;
+}
+.history-maps-slot .ui-skel-row {
+  height: var(--table-row-height);
+  border-radius: 0;
+}
+.history-maps-note-slot { min-height: calc(var(--text-sm) * var(--leading-body)); }
 .match-list ul.match-cards {
   margin: 0;
   padding: 0;
@@ -316,6 +325,18 @@ pub(super) const HISTORY_CSS: &str = r#"
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-3);
+}
+.match-list .match-card.history-skel-card,
+.match-list .match-card.history-skel-card:hover {
+  height: var(--density-row);
+  background: color-mix(in srgb, var(--text) 12%, var(--surface-sunken));
+  box-shadow: none;
+}
+/* Phone history rows are two lines. This fixed box keeps the pager put. */
+@media (max-width: 720px) {
+  .match-list .match-card.history-skel-card {
+    height: calc(var(--density-row) + var(--space-10) + 0.96px);
+  }
 }
 "#;
 

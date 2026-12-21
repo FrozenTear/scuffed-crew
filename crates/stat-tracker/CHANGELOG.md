@@ -15,6 +15,37 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.1-alpha.1
+
+0.7.1-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-21. In the default top tabs layout, the Heroes page can show teammate hero pills on each card, and a Competitive game can keep a rank from one sure late read when the rank screen never gave two matching reads. Stats no longer drop below a higher value already stored in the same game.
+
+### Highlights
+
+- On Heroes cards, Top teammates shows up to three teammate hero pills, All (N) opens the full table, and a card with no stored teammate heroes says No teammate data yet. List view has a Teammates toggle. Pairings name heroes only, never player names.
+- New opt-in setting Read my hero from the HUD (Settings, Capture and reading, Readers), off by default. When on, the tracker learns the bottom-left portrait from heroes the scoreboard already confirmed and follows hero switches. For now it only writes the hero to the tracker log.
+- Uploads, report kits and shadow logs now name the digit reader cv-v9. A correct 3 in a bright cell whose closest look-alike is an 8 can stop being marked unsure. Values read are the same as cv-v8.
+- The tracker now treats SELECT A PREFERRED HERO as its own pre-game screen, keeps roster capture on after that screen, and no longer saves blank loading.png frames when Save screens around each game is on.
+
+A 0.7.0 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- In the default top tabs layout, Heroes cards can show teammate hero pills. Stored games can carry optional teammate_heroes slots: heroes only, never player names, BattleTags, or member ids. Older game lists load with no teammate slots. Cards view shows Top teammates, the top 3 pills, All (N) / Hide, and No teammate data yet when there is no data. List view shows a compact Teammates / Hide after Last played, with no 3-pill preview. One extended panel is open at a time, with Source, Queue size, Map (seeded from the page Map, then independent), a coverage line, a table, an Other teammates fold, and a footer note. Draws stay out of pairing records and rates. A pairing win rate needs 10 decided games. Halves round up. Rated pairings come first. The page Sort does not reorder pills. Each teammate hero counts at most once per game. The Teammates panel closes when leaving Played, when Season or Role hide the open hero, or when those filters leave no Played games. Changing page Map does not close or reset the panel. Heroes under their own 10-game floor and Other heroes never show a pairing percent or coloured pill. Escape closes the panel only when no dialog is open and the status pill does not own the keys. Until a later reader stores teammate_heroes, cards show the empty state. Crew pairing on the site stays unavailable (#1298, spec #1284).
+- Monotonic stats (elims, assists, deaths, damage, healing, mitigation) no longer drop unflagged below the highest board-supported value stored earlier in the same game, and an unsure read that matches an older lower confirmed value no longer confirms once a higher read has been seen (#1287, #1269).
+- When the rank update screen gives no two reads in a row that agree, the rank can now still be kept from a read taken at least 12 seconds after the tracker first read that screen, when the reader was sure of it and no other read of the screen disagrees. Time the computer spends asleep, or a jump of its clock, does not count toward the 12 seconds. When the tracker pauses because another window is focused (the focus gate, where it can tell which window is in front), the first read after the pause starts the 12 seconds again, and reads from before the pause no longer count toward them. An alt-tab the focus gate does not see (on GNOME Wayland, where it cannot tell another window is in front, or with **Only capture while Overwatch is in front** off) is not a pause, and the time away still counts. A screen the tracker read only once, or only once since a pause, still gets no rank from a lone read (#749).
+- Uploads, report kits and shadow logs now name the digit reader cv-v9 (cv-v9-noocr with OCR off). A correct 3 in a bright cell whose closest look-alike is an 8 can now stop being marked unsure; values read are the same as cv-v8 (#774).
+- New opt-in setting **Read my hero from the HUD** (Settings, Capture and reading, Readers), off by default. When on, the tracker learns the hero portrait in the bottom-left corner of your screen from heroes your scoreboard already confirmed, then follows hero switches during a game. For now it only writes the hero to the tracker log; nothing new is uploaded and the site is unchanged. Its pictures stay on your PC under `private/hud-own-hero` and are removed on uninstall, with or without purge. If its pictures cannot be loaded or saved, it stops or skips with one warning in Tracker health and games still record. `STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER` overrides the setting. The portrait crop now follows the 16:9 game area on ultrawide and 16:10 screens, and a linked `private` folder is refused. Dark live portraits that failed the old brightness gate can now be read (#1278, #1280, #1282, #1290).
+- The tracker now treats SELECT A PREFERRED HERO, shown between map vote and hero ban in Competitive, as its own pre-game screen. After that screen, roster capture stays on, so the later roster can still be read. With Save screens around each game on, the tracker no longer saves blank loading.png frames, and held loading frames are dropped (#1288, #1286, #1289).
+- This branch also carries website work that is not part of the tracker install: personal stats can be broken down by queue and role, History can filter by queue, and the privacy rule for teammate hero data is documented (#1264, #1268, #781). Design and vision notes for the teammate pills, the pre-game benchmark, and a board hero reader example are in the repo (#1284, #1285). Catching this branch up with 0.7.0 is #1262; those 0.7.0 notes stay in the 0.7.0 section.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.0
 
 0.7.0 is the stable release of the tracker and desktop app for Overwatch. It lets Settings capture the Overwatch window instead of a whole monitor, and shows which queue each Competitive game was played in when Read my rank after Comp games is on. The companion now has pages you step through with keys, and the tracker knows Hudson, the new Damage hero for Overwatch Season 6.

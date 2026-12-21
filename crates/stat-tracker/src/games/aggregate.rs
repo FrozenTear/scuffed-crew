@@ -534,6 +534,7 @@ mod tests {
             rank_slot: None,
             team_size: None,
             match_times: None,
+            teammate_heroes: None,
         }
     }
 

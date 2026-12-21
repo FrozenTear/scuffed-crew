@@ -8,16 +8,30 @@ use super::pregame_ban_title::BanCheck;
 use super::*;
 use detect::roster_screen::RosterScores;
 
+/// A loading check that passed the dark slab, then failed the text rule
+/// ([`detect::loading_screen::TextBox`]: A the glyph samples, B the text
+/// width, C the word ratio, and the spinner) or the hero-ban gate. Logged
+/// at debug only; never written as a PNG.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LoadingReject {
+    /// `None`: fewer glyph samples than rule A needs (no text yet, or a
+    /// fade-in too dim for the glyph level).
+    pub(crate) text: Option<detect::loading_screen::TextBox>,
+    /// The text passed, but the frame passes the hero-ban gate.
+    pub(crate) ban_gate: bool,
+}
+
 /// The numbers of each check one tick ran, whatever its verdict; `None`
 /// for a check that did not run. Copy only, so the classifier fills it
 /// with no allocation; the debug line formats it only when debug is on.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct TickScores {
     pub(crate) roster: Option<RosterScores>,
-    /// The loading slab check; the text rule's numbers, when the slab
-    /// passed and the text or the hero-ban gate turned it down, are in
-    /// [`Rejects::loading`].
+    /// The loading slab check.
     pub(crate) loading_slab: Option<bool>,
+    /// Why a frame that passed the loading slab was not taken as the
+    /// loading screen.
+    pub(crate) loading_reject: Option<LoadingReject>,
     /// Whether the hero select's title showed.
     pub(crate) select_title: Option<bool>,
     pub(crate) ban: Option<BanCheck>,
@@ -25,26 +39,23 @@ pub(crate) struct TickScores {
 
 impl TickScores {
     /// Why each check that ran turned the frame down, in check order.
-    pub(crate) fn reasons<'a>(&'a self, rejects: &'a Rejects) -> TurnedDownReasons<'a> {
-        TurnedDownReasons {
-            scores: self,
-            rejects,
-        }
+    pub(crate) fn reasons(&self) -> TurnedDownReasons<'_> {
+        TurnedDownReasons { scores: self }
     }
 
     /// One debug line for a frame no check took ([`Seen::Other`]), with
     /// each check's numbers and reason; nothing when no check ran.
-    pub(crate) fn log_turned_down(&self, rejects: &Rejects) {
+    pub(crate) fn log_turned_down(&self) {
         if *self == Self::default() {
             return;
         }
         tracing::debug!(
             target: "scuffed_stat_tracker",
-            reason = %self.reasons(rejects),
+            reason = %self.reasons(),
             roster_header = self.roster.map(|r| r.header),
             roster_strips = self.roster.map(|r| r.strips()),
             loading_slab = self.loading_slab,
-            loading_text = ?rejects.loading.and_then(|l| l.text),
+            loading_text = ?self.loading_reject.and_then(|l| l.text),
             select_title = self.select_title,
             ban_score = self.ban.and_then(|b| b.score),
             ban_bright = self.ban.and_then(|b| b.shape).map(|m| m.bright),
@@ -57,7 +68,6 @@ impl TickScores {
 /// ([`TickScores::reasons`]). Formatted only when the line is logged.
 pub(crate) struct TurnedDownReasons<'a> {
     scores: &'a TickScores,
-    rejects: &'a Rejects,
 }
 
 impl std::fmt::Display for TurnedDownReasons<'_> {
@@ -66,7 +76,7 @@ impl std::fmt::Display for TurnedDownReasons<'_> {
         let parts = [
             s.roster.map(|r| ("roster", roster_reason(&r))),
             s.loading_slab
-                .map(|slab| ("loading", loading_reason(slab, self.rejects.loading))),
+                .map(|slab| ("loading", loading_reason(slab, s.loading_reject))),
             s.select_title
                 .map(|shows| ("select title", if shows { "shows" } else { "none" })),
             s.ban.map(|b| ("ban results", ban_reason(&b))),

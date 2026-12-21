@@ -5,8 +5,8 @@
 
 use super::focus::*;
 use super::pregame_dump::{
-    Classified, LoadingReject, PregamePhase, PregameWant, RejectLabel, Rejects, Seen,
-    keeps_checked, keeps_unfocused_pregame,
+    Classified, PregamePhase, PregameWant, RejectLabel, Rejects, Seen, keeps_checked,
+    keeps_unfocused_pregame,
 };
 use super::tests_focus_gate::{FakeSource, window};
 use super::tests_pregame_dump::Run;
@@ -416,15 +416,15 @@ async fn a_non_overwatch_frame_during_the_pregame_is_never_kept() {
     // A near miss is a turned-down check, not an Overwatch pre-game screen,
     // so an unfocused pre-game read does not keep it either.
     let want = PregameWant {
-        rejected: RejectLabel::Loading.bit(),
+        rejected: RejectLabel::Roster.bit(),
         ..PregameWant::default()
     };
     let near_miss = Classified {
         seen: Seen::Other,
         rejects: Rejects {
-            loading: Some(LoadingReject {
-                text: None,
-                ban_gate: false,
+            roster: Some(detect::roster_screen::RosterScores {
+                header: 0.6,
+                ..Default::default()
             }),
             ..Rejects::default()
         },
@@ -436,9 +436,9 @@ async fn a_non_overwatch_frame_during_the_pregame_is_never_kept() {
         "a focused tick may still keep a near miss for the debug file"
     );
     // A frame classed as Other is dropped, near miss included. A kept
-    // ban-results frame can still be written as rejected_roster.png or
-    // rejected_loading.png when the debug switch is on: that file is the
-    // same Overwatch pre-game frame.
+    // ban-results frame can still be written as rejected_roster.png when
+    // the debug switch is on: that file is the same Overwatch pre-game
+    // frame.
     assert!(!keeps_unfocused_pregame(want, &near_miss));
     assert!(keeps_unfocused_pregame(
         PregameWant::default(),

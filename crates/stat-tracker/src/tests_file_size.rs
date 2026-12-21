@@ -24,7 +24,7 @@ const DIRS: &[&str] = &["src", "tests", "examples"];
 /// last shrank, by path under `crates/`, sorted. Lower a cap when its file
 /// shrinks; never raise one.
 const CAPS: &[(&str, usize)] = &[
-    ("stat-tracker-ui/src/app.rs", 2819),
+    ("stat-tracker-ui/src/app.rs", 2813),
     ("stat-tracker-ui/src/instance.rs", 1690),
     ("stat-tracker-ui/src/notes.rs", 1589),
     ("stat-tracker-ui/src/report.rs", 2317),
@@ -46,7 +46,7 @@ const CAPS: &[(&str, usize)] = &[
     ("stat-tracker/src/report/scrub.rs", 2292),
     ("stat-tracker/src/report/tests.rs", 1619),
     ("stat-tracker/src/shadow/banner.rs", 2680),
-    ("stat-tracker/src/shadow/digits.rs", 2826),
+    ("stat-tracker/src/shadow/digits.rs", 2806),
     ("stat-tracker/src/shadow/heroes.rs", 2538),
     ("stat-tracker/src/shadow/reader.rs", 2576),
     ("stat-tracker/src/shadow/result.rs", 4141),

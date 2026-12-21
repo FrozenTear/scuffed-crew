@@ -68,6 +68,11 @@ struct DaemonCtx {
     /// Letter-template names. On unless config says `name_reader = false`.
     /// Independent of [`Self::use_new_reader`].
     names: names::NameSwitch,
+    /// The opt-in HUD hero portrait reader ([`daemon::hud_own_hero`]):
+    /// `None` unless config `hud_own_hero_reader` or its env override turns
+    /// it on. `None` reads no frame and never opens or creates
+    /// `<data_dir>/private/hud-own-hero`.
+    hud_own_hero: Option<std::sync::Mutex<daemon::hud_own_hero::HudOwnHeroFeed>>,
 }
 
 /// Per-capture parameters decided by the session state machine at Tab time.

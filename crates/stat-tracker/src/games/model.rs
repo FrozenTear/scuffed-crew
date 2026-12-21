@@ -259,6 +259,11 @@ pub struct Game {
     /// on a game recorded before the tracker stored them.
     #[serde(default)]
     pub match_times: Option<GameTimes>,
+    /// Teammate hero slots from this game's scoreboard
+    /// ([`PersonalMatch::teammate_heroes`]). Heroes only, never player
+    /// names. `None` when the reader is off or the slots were not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teammate_heroes: Option<Vec<Option<String>>>,
 }
 
 /// [`crate::model::MatchTimes`] for display. Either edge is `None` when the
@@ -330,6 +335,7 @@ impl Game {
             rank_slot: crate::sync::rank_slot(m),
             team_size: m.team_size.filter(|n| matches!(n, 5 | 6)),
             match_times: m.match_times.as_ref().map(GameTimes::from_stored),
+            teammate_heroes: m.teammate_heroes.clone(),
         }
     }
 
@@ -690,6 +696,7 @@ mod tests {
             rank_slot: None,
             team_size: None,
             match_times: None,
+            teammate_heroes: None,
         };
         assert!(game.field_unsure("dmg"));
         assert!(game.field_unsure("hero"));
@@ -730,6 +737,7 @@ mod tests {
             rank_slot: None,
             team_size: None,
             match_times: None,
+            teammate_heroes: None,
         };
         for field in [
             "hero", "result", "map", "mode", "e", "a", "d", "dmg", "h", "mit",
@@ -773,6 +781,7 @@ mod review_tests {
             rank_slot: None,
             team_size: None,
             match_times: None,
+            teammate_heroes: None,
         }
     }
 

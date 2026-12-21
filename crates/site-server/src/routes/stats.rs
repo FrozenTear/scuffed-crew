@@ -4,6 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 
 use scuffed_auth::server::session::ErrorResponse;
 use scuffed_db::{
@@ -11,10 +12,11 @@ use scuffed_db::{
     PersonalStats, RoleStats,
 };
 use scuffed_types::api::{
-    CreateDaemonTokenRequest, CreateDaemonTokenResponse, CursorResponse, DaemonConfigResponse,
-    MemberSettingsResponse, NAME_RECOGNIZER_ID_ERROR, PaginationParams, RECOGNIZER_ID_ERROR,
-    SUSPECT_FIELDS_ERROR, SeasonQuery, StatsHiddenError, StatsUploadBody, StatsUploadResponse,
-    StatsVisibility, TokenCheckResponse, UPLOAD_HERO_UNKNOWN, is_upload_hero_unknown,
+    BreakdownGroupBy, BreakdownQueue, BreakdownStats, CreateDaemonTokenRequest,
+    CreateDaemonTokenResponse, CursorResponse, DaemonConfigResponse, MemberSettingsResponse,
+    NAME_RECOGNIZER_ID_ERROR, PaginationParams, RECOGNIZER_ID_ERROR, SUSPECT_FIELDS_ERROR,
+    SeasonQuery, StatsHiddenError, StatsUploadBody, StatsUploadResponse, StatsVisibility,
+    TokenCheckResponse, UPLOAD_HERO_UNKNOWN, is_upload_hero_unknown, parse_filled_role_query,
     resolve_bans_picks, resolve_name_recognizer, resolve_rank, resolve_recognizer,
     resolve_suspect_fields, validate_deleted_session, validate_upload_entry,
 };
@@ -366,23 +368,66 @@ pub async fn my_stats(
         })
 }
 
+/// Optional `queue` and `role` on `GET /api/stats/me/matches`.
+#[derive(Debug, Default, Deserialize)]
+pub struct MatchListQuery {
+    /// Queue bucket. Omitted means every queue.
+    pub queue: Option<String>,
+    /// Filled role label (`Tank`, `Damage`, or `Support`). Omitted means every role.
+    pub role: Option<String>,
+}
+
+/// `group_by` on `GET /api/stats/me/breakdown`.
+#[derive(Debug, Default, Deserialize)]
+pub struct BreakdownQuery {
+    /// `queue,role`, `queue`, or `role`. Omitted means `queue,role`.
+    pub group_by: Option<String>,
+}
+
+fn invalid_query(error: &str) -> (StatusCode, Json<ErrorResponse>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorResponse {
+            error: error.to_string(),
+        }),
+    )
+}
+
 /// GET /api/stats/me/matches — personal match history (session auth, paginated)
 ///
 /// Each item's `role` is filled at read time with
 /// [`scuffed_types::filled_role_label`]: a recognized stored role is kept, an
 /// empty or unrecognized one takes the hero's current role, and a hero not on
 /// the list keeps `""`. The stored row is not changed.
+///
+/// Optional `queue` and `role` filter the list in SQL before paging. Omitting
+/// both is the unfiltered list. A value that is not a queue bucket or a filled
+/// role label is 400.
 pub async fn my_matches(
     State(state): State<AppState>,
     member: OrgMember,
     Query(pagination): Query<PaginationParams>,
     Query(sq): Query<SeasonQuery>,
+    Query(filters): Query<MatchListQuery>,
 ) -> Result<Json<CursorResponse<PersonalMatch>>, (StatusCode, Json<ErrorResponse>)> {
     let (limit, offset) = pagination.resolve();
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let queue = match filters.queue.as_deref() {
+        None => None,
+        Some(raw) => Some(BreakdownQueue::parse(raw).ok_or_else(|| {
+            invalid_query("queue must be role_5v5, open_5v5, role_6v6, open_6v6, unknown, or none")
+        })?),
+    };
+    let role = match filters.role.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            parse_filled_role_query(raw)
+                .ok_or_else(|| invalid_query("role must be Tank, Damage, or Support"))?,
+        ),
+    };
     let mut items = state
         .db
-        .list_personal_matches_in(&member.member.id, limit, offset, season)
+        .list_personal_matches_scoped(&member.member.id, limit, offset, season, queue, role)
         .await
         .map_err(|_e| {
             (
@@ -483,6 +528,43 @@ pub async fn my_role_stats(
     state
         .db
         .get_filled_role_stats_in(&member.member.id, season)
+        .await
+        .map(Json)
+        .map_err(|_e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "Internal error".into(),
+                }),
+            )
+        })
+}
+
+/// GET /api/stats/me/breakdown: stats grouped by queue and filled role (session auth).
+///
+/// Query: `?season=<id>`, the same window as [`my_role_stats`], and
+/// `?group_by=queue,role` (the default when omitted), `queue`, or `role`.
+/// Any other `group_by` is 400.
+///
+/// Response: a JSON array of [`BreakdownStats`]. `queue` is present when the
+/// group includes queue, and `role` when it includes role. The role is the
+/// filled role from [`my_role_stats`], including `""` for an unknown hero.
+/// Queue buckets are the [`BreakdownQueue`] wire strings. Counts and averages
+/// follow [`RoleStats`]. Ordering is matches descending, then queue, then role.
+///
+/// Auth matches [`my_role_stats`].
+pub async fn my_breakdown(
+    State(state): State<AppState>,
+    member: OrgMember,
+    Query(sq): Query<SeasonQuery>,
+    Query(gq): Query<BreakdownQuery>,
+) -> Result<Json<Vec<BreakdownStats>>, (StatusCode, Json<ErrorResponse>)> {
+    let group_by = BreakdownGroupBy::from_query(gq.group_by.as_deref())
+        .map_err(|_| invalid_query("group_by must be queue,role, queue, or role"))?;
+    let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    state
+        .db
+        .get_stats_breakdown_in(&member.member.id, season, group_by)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -4175,5 +4257,312 @@ mod tests {
         assert_eq!(tracker.member_id, member_id);
         assert!(tracker.created_at <= Utc::now());
         assert!(tracker.last_used_at.is_none());
+    }
+
+    fn ranked_game(
+        member_id: &str,
+        sid: &str,
+        hero: &str,
+        role: &str,
+        hour: u32,
+        queue: Option<scuffed_types::RankQueue>,
+    ) -> scuffed_db::PersonalMatch {
+        scuffed_db::PersonalMatch {
+            id: String::new(),
+            member_id: member_id.into(),
+            session_id: sid.into(),
+            hero: hero.into(),
+            map_name: "Oasis".into(),
+            game_mode: "control".into(),
+            role: role.into(),
+            outcome: "victory".into(),
+            elims: 4,
+            deaths: 2,
+            assists: 1,
+            damage: 1000,
+            healing: 500,
+            mitigation: 0,
+            played_at: Utc.with_ymd_and_hms(2026, 7, 2, hour, 0, 0).unwrap(),
+            uploaded_at: Utc::now(),
+            edited: false,
+            recognizer: scuffed_types::RECOGNIZER_OCR_V1.into(),
+            name_recognizer: None,
+            suspect_fields: Vec::new(),
+            bans_picks: None,
+            rank: queue.map(|queue| scuffed_types::MatchRank {
+                queue: scuffed_types::RankField {
+                    value: Some(queue),
+                    confidence: Some(1.0),
+                },
+                ..scuffed_types::MatchRank::default()
+            }),
+        }
+    }
+
+    /// Bad `group_by`, `queue`, and `role` are 400. A good breakdown row has
+    /// the role-stats fields plus the grouped dimensions.
+    #[tokio::test]
+    async fn breakdown_rejects_bad_group_by_and_returns_row_shape() {
+        let (state, member_id, _daemon, session_token) = member_reader().await;
+        state
+            .db
+            .upsert_personal_matches(
+                &member_id,
+                &[
+                    ranked_game(
+                        &member_id,
+                        "shape-6",
+                        "Reaper",
+                        "",
+                        20,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "shape-5",
+                        "Ana",
+                        "Support",
+                        19,
+                        Some(scuffed_types::RankQueue::Role5v5),
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        let app = create_router(state);
+
+        for group_by in ["nope", "role,queue", "queue,%20role", ""] {
+            let (status, body) = json_call(
+                app.clone(),
+                "GET",
+                &format!("/api/stats/me/breakdown?group_by={group_by}"),
+                Some(&session_token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{group_by}: {body}");
+            assert_eq!(
+                body["error"], "group_by must be queue,role, queue, or role",
+                "{body}"
+            );
+        }
+        for (uri, error) in [
+            (
+                "/api/stats/me/matches?queue=stadium",
+                "queue must be role_5v5, open_5v5, role_6v6, open_6v6, unknown, or none",
+            ),
+            (
+                "/api/stats/me/matches?role=Open",
+                "role must be Tank, Damage, or Support",
+            ),
+            (
+                "/api/stats/me/matches?role=tank",
+                "role must be Tank, Damage, or Support",
+            ),
+            (
+                "/api/stats/me/matches?queue=role_6v6&role=Flex",
+                "role must be Tank, Damage, or Support",
+            ),
+        ] {
+            let (status, body) =
+                json_call(app.clone(), "GET", uri, Some(&session_token), None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert_eq!(body["error"], error, "{body}");
+        }
+
+        let (status, rows) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/breakdown",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let rows = rows.as_array().expect("breakdown is an array");
+        assert!(rows.len() >= 2, "{rows:?}");
+        let damage = rows
+            .iter()
+            .find(|row| row["queue"] == "role_6v6" && row["role"] == "Damage")
+            .expect("filled Reaper is Damage in role_6v6");
+        for field in [
+            "matches",
+            "wins",
+            "losses",
+            "draws",
+            "avg_elims",
+            "avg_deaths",
+            "avg_damage",
+            "avg_healing",
+        ] {
+            assert!(damage[field].is_number(), "{field} in {damage}");
+        }
+        assert_eq!(damage["matches"], 1);
+
+        let (status, by_queue) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/breakdown?group_by=queue",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{by_queue}");
+        let by_queue = by_queue.as_array().unwrap();
+        assert!(by_queue.iter().all(|row| row.get("role").is_none()));
+        assert!(by_queue.iter().any(|row| row["queue"] == "role_5v5"));
+        assert!(by_queue.iter().any(|row| row["queue"] == "role_6v6"));
+
+        let (status, by_role) = json_call(
+            app,
+            "GET",
+            "/api/stats/me/breakdown?group_by=role",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{by_role}");
+        let by_role = by_role.as_array().unwrap();
+        assert!(by_role.iter().all(|row| row.get("queue").is_none()));
+        assert!(by_role.iter().any(|row| row["role"] == "Damage"));
+        assert!(by_role.iter().any(|row| row["role"] == "Support"));
+    }
+
+    /// `queue` and `role` filter `/me/matches` in SQL, including a game whose
+    /// role is filled from the hero, and the cursor walks that filtered set.
+    #[tokio::test]
+    async fn me_matches_queue_and_role_filters_page_the_filtered_set() {
+        let (state, member_id, _daemon, session_token) = member_reader().await;
+        let mut no_rank = ranked_game(&member_id, "no-rank", "Ana", "Damage", 12, None);
+        no_rank.rank = None;
+        state
+            .db
+            .upsert_personal_matches(
+                &member_id,
+                &[
+                    ranked_game(
+                        &member_id,
+                        "filled",
+                        "Reaper",
+                        "",
+                        20,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "kept",
+                        "Ana",
+                        "Damage",
+                        19,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "older",
+                        "Cassidy",
+                        "Damage",
+                        16,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "stored-support",
+                        "Reaper",
+                        "Support",
+                        17,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "other-queue",
+                        "Reaper",
+                        "Damage",
+                        21,
+                        Some(scuffed_types::RankQueue::Role5v5),
+                    ),
+                    no_rank,
+                ],
+            )
+            .await
+            .unwrap();
+        let app = create_router(state.clone());
+
+        let (status, unfiltered) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/matches?limit=20",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{unfiltered}");
+        assert_eq!(unfiltered["data"].as_array().unwrap().len(), 6);
+        assert_eq!(unfiltered["data"][0]["session_id"], "other-queue");
+
+        let (status, page) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/matches?limit=2&queue=role_6v6&role=Damage",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let ids: Vec<&str> = page["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["filled", "kept"]);
+        assert_eq!(
+            page["data"][0]["role"], "Damage",
+            "empty role filled from Reaper"
+        );
+        let cursor = page["next_cursor"]
+            .as_str()
+            .expect("filtered set has another page");
+
+        let (status, next) = json_call(
+            app.clone(),
+            "GET",
+            &format!("/api/stats/me/matches?limit=2&queue=role_6v6&role=Damage&cursor={cursor}"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{next}");
+        let ids: Vec<&str> = next["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["older"]);
+        assert!(next.get("next_cursor").is_none());
+
+        let (status, support) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/matches?queue=role_6v6&role=Support",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{support}");
+        assert_eq!(support["data"].as_array().unwrap().len(), 1);
+        assert_eq!(support["data"][0]["session_id"], "stored-support");
+
+        let (status, none) = json_call(
+            app,
+            "GET",
+            "/api/stats/me/matches?queue=none",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{none}");
+        assert_eq!(none["data"].as_array().unwrap().len(), 1);
+        assert_eq!(none["data"][0]["session_id"], "no-rank");
     }
 }

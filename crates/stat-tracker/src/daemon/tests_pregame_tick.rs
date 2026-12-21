@@ -31,7 +31,7 @@ fn each_tick_sets_the_match_skip_from_the_session_before_its_want() {
     assert_eq!(want, PregameWant::default());
     // With no game in the session the same tick looks again.
     let (want, _) = pregame_tick_want(Some(&mut dump), None, start, false).expect("on");
-    assert!(want.loading && want.roster, "{want:?}");
+    assert!(!want.loading && want.roster, "{want:?}");
     // Back to the match: off again, set from the session on this tick.
     let t1 = start + Duration::from_secs(1);
     let (want, _) = pregame_tick_want(Some(&mut dump), Some(&game), t1, false).expect("on");
@@ -39,7 +39,7 @@ fn each_tick_sets_the_match_skip_from_the_session_before_its_want() {
     // The window after the last scoreboard read passed: on, on that tick.
     let late = start + MATCH_SKIP_IDLE + Duration::from_secs(1);
     let (want, _) = pregame_tick_want(Some(&mut dump), Some(&game), late, false).expect("on");
-    assert!(want.loading && want.roster, "{want:?}");
+    assert!(!want.loading && want.roster, "{want:?}");
     // A Tab-busy tick hands nothing over.
     assert!(pregame_tick_want(Some(&mut dump), Some(&game), t1, true).is_none());
     // The switch off: nothing.

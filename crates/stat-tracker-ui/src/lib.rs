@@ -64,7 +64,10 @@ pub mod heroes;
 mod heroes_banned;
 mod heroes_banned_view;
 mod heroes_page;
+mod heroes_teammates;
+mod heroes_teammates_view;
 pub mod hotkey;
+mod hud_own_hero_setting;
 pub mod icons;
 #[cfg(test)]
 mod include_tracked;

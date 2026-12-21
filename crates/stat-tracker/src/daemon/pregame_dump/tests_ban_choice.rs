@@ -223,6 +223,7 @@ fn a_loading_pass_after_the_results_saves_the_complete_frame() {
     disk.tick(4_500, results(ALL), 4);
     disk.tick(6_000, Seen::Loading, 5);
     assert_eq!(disk.written(BAN_RESULTS_NAME), [4]);
+    assert!(disk.written("loading.png").is_empty());
     assert!(disk.staged.is_empty());
     assert!(disk.written(REJECTED).is_empty());
 }

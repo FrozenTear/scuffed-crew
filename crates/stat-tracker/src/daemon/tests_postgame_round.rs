@@ -539,20 +539,20 @@ async fn a_loading_screen_after_the_rank_screen_ends_the_window_at_its_first_fra
         end: Some(end),
         ..PostTick::default()
     };
-    // No window and no pre-game: the loading check runs only for the
-    // pending slot ([`PENDING_WINDOW`]), which keeps no reject.
+    // No window and no pre-game: the loading check is off until the
+    // post-game window opens.
     let confirm = PostTick {
         confirmed: true,
         ..read(EndSeen::Title)
     };
     let want = loop_tick(&mut dump, at(0), picture(20, Some((0.4, 0.6))), confirm);
-    assert!(want.loading && want.rejected == 0);
+    assert!(!want.loading && want.rejected == 0);
     assert!(dump.post_window_open());
-    // The accolades, then the rank screen: the window looks for loading.
+    // The accolades, then the rank screen: the window looks for loading
+    // without keeping its frame.
     let accolades = picture(70, Some((0.1, 0.3)));
     let want = loop_tick(&mut dump, at(1_000), accolades, read(EndSeen::Accolades));
-    // The pending slot keeps a loading frame with no game open.
-    assert!(want.loading && want.other_frame);
+    assert!(want.loading && !want.other_frame);
     let rank = picture(110, Some((0.6, 0.8)));
     loop_tick(&mut dump, at(2_000), rank, read(EndSeen::Rank));
     assert!(dump.post_window_open());
@@ -561,18 +561,18 @@ async fn a_loading_screen_after_the_rank_screen_ends_the_window_at_its_first_fra
     let want = loop_tick(&mut dump, at(3_000), slab.clone(), PostTick::default());
     assert!(want.loading);
     assert!(!dump.post_window_open());
-    // Later loading frames: no window; the pending slot holds the latest
-    // for a next game folder, and the shutdown drops it, writing nothing.
+    // Later loading frames: window closed, loading check off, nothing held.
     for ms in [4_000, 5_000] {
         let want = loop_tick(&mut dump, at(ms), slab.clone(), PostTick::default());
-        assert!(want.loading, "{ms}");
+        assert!(!want.loading, "{ms}");
     }
-    assert!(dump.tracker().holds_loading());
+    assert!(!dump.tracker().holds_frame());
     assert!(dump.finish(Duration::from_secs(30)).await);
 
     let root = pregame_dir(dir.path());
     let folders = names_in(&root);
     assert_eq!(folders.len(), 1, "{folders:?}");
+    assert!(!root.join(&folders[0]).join("loading.png").exists());
     let doc: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join(&folders[0]).join(POSTGAME_SIDECAR)).unwrap(),
     )

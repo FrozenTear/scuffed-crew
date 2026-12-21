@@ -197,6 +197,17 @@ pub struct GateState {
     /// [`Self::has_unsure_base`] is set. Missing on an older save means 0.
     #[serde(default)]
     pub unsure_base_secs: [u32; GATE_COLS],
+    /// Highest board-supported value any stored row of this game has shown in
+    /// each column, whether gate-accepted or a plausibility-checked unsure
+    /// read (`reader = "new"`, set by the capture path after the gate, never
+    /// by the gate). Monotonic within a game except when an unconfirmed latch
+    /// is un-latched down: a later row that stores a lower value stays flagged
+    /// in `suspect_fields` even after an intermediate row already dropped
+    /// below it, so a repeated misread below an earlier stored value can never
+    /// store unflagged (issue #1269). Gate-held spikes that are never stored
+    /// never raise this floor. Missing on an older save means 0.
+    #[serde(default)]
+    pub high_shown: [u32; GATE_COLS],
     /// Raw counters from a read the gate discarded (every cell suspect).
     ///
     /// Not a monotonic value: `accepted` stays where it was. The boundary

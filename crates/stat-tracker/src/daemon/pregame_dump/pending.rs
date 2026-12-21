@@ -1,33 +1,19 @@
-//! The pending slot of the pre-game saves: the latest loading frame and the
-//! latest roster frame seen before the game folder they belong to opens,
-//! attached to the next game folder that opens instead of dropped.
+//! The pending slot of the pre-game saves: the latest roster frame seen
+//! before the game folder it belongs to opens, attached to the next game
+//! folder that opens instead of dropped.
 //!
-//! The loading screen and the roster can both show before the map vote or
-//! the ban that opens a game folder, and the game start (a hero ban or
-//! hero select read) can come long after the loading screen. So:
+//! The roster can show before the map vote or the ban that opens a game
+//! folder. So the latest roster frame seen with no open game is staged on
+//! disk under [`PENDING_DIR`] (nothing held in memory), each later one
+//! replacing it, and moved into the next game folder as [`ROSTER_NAME`]
+//! when that folder opens ([`PregameOp::Adopt`]). A roster read later in
+//! that game is saved over it.
 //!
-//! * the latest loading frame is held in memory (the one frame the saver
-//!   already held for it, replaced by each later pass), with or without an
-//!   open game, and saved as [`LOADING_NAME`] at the next pre-game phase
-//!   read in an open game that has none yet: a map vote after it (one that
-//!   opens a game folder too), the ban, or the select, but not a phase back
-//!   long after it ended (the hero select between rounds). Saved at a map
-//!   vote, it is still looked for until the game start, and a later pass
-//!   is saved over it then, so a pass before the vote (an update band, the
-//!   last match's screens) never shuts out the game's own ENTERING GAME. A
-//!   map vote coming after it and a slow game start no longer drop it;
-//! * the latest roster frame seen with no open game is staged on disk
-//!   under [`PENDING_DIR`] (nothing held in memory), each later one
-//!   replacing it, and moved into the next game folder as [`ROSTER_NAME`]
-//!   when that folder opens ([`PregameOp::Adopt`]). A roster read later in
-//!   that game is saved over it.
-//!
-//! The two are separate: neither replaces nor stands in for the other.
-//! Both are dropped (the staged roster deleted) when no game folder opens
+//! It is dropped (the staged roster deleted) when no game folder opens
 //! within [`PENDING_WINDOW`] of the frame, and at a release (the game
 //! closed, capture stopped, a clean shutdown). The startup sweep deletes a
-//! staged roster a run left behind. Once attached they are ordinary files
-//! of that game folder, so they count in the folder cap
+//! staged roster a run left behind. Once attached it is an ordinary file
+//! of that game folder, so it counts in the folder cap
 //! ([`PREGAME_KEEP_GAMES`]) like any other screen. A batch dropped by a
 //! full queue that staged the roster empties the slot, so a stale staged
 //! file is never attached.
@@ -45,21 +31,21 @@
 //! normal ones still needs two. Gaps not measured yet (after start or a
 //! release) count as the configured interval.
 //!
-//! Neither the loading nor the roster check runs with no game folder open
-//! while a match is in progress ([`PregameTracker::set_match_read`]):
-//! those screens never show mid-match, and the checks would only cost time
-//! and risk a false pass on gameplay. The skip is short and ends early, so
-//! a missed result never costs the next game's screens: it is on only
-//! within [`MATCH_SKIP_IDLE`] of the open game's last scoreboard read, and
-//! it ends at once, until the next scoreboard read, on an end-of-match
-//! signal ([`PregameTracker::note_match_end`]: an outcome read, a sure end
-//! title, the end-reel hint) and on any pre-game phase read.
+//! The roster check does not run with no game folder open while a match is
+//! in progress ([`PregameTracker::set_match_read`]): the roster never
+//! shows mid-match, and the check would only cost time and risk a false
+//! pass on gameplay. The skip is short and ends early, so a missed result
+//! never costs the next game's screens: it is on only within
+//! [`MATCH_SKIP_IDLE`] of the open game's last scoreboard read, and it
+//! ends at once, until the next scoreboard read, on an end-of-match signal
+//! ([`PregameTracker::note_match_end`]: an outcome read, a sure end title,
+//! the end-reel hint) and on any pre-game phase read.
 
 use super::*;
 
-/// A loading or roster frame held this long with no game folder to attach
-/// it to is dropped. The loading screen and the roster come within seconds
-/// of the map vote; this also covers a slow vote read.
+/// A roster frame held this long with no game folder to attach it to is
+/// dropped. The roster comes within seconds of the map vote; this also
+/// covers a slow vote read.
 pub(crate) const PENDING_WINDOW: Duration = Duration::from_secs(3 * 60);
 
 /// Where a roster frame seen before any game folder is staged, under the
@@ -128,14 +114,6 @@ impl TickGaps {
     }
 }
 
-/// The latest loading-check pass, held until a game folder takes it or it
-/// is dropped. Replaced by each later pass.
-pub(super) struct HeldLoading<F> {
-    pub(super) frame: F,
-    /// When `frame` was taken.
-    pub(super) at: Instant,
-}
-
 impl<F: Clone> PregameTracker<F> {
     /// Count this tick's roster sample; true when the roster is accepted
     /// ([`roster_samples`] in a row, this one included, at the median of
@@ -166,20 +144,8 @@ impl<F: Clone> PregameTracker<F> {
     /// Drop what the pending slot held longer than [`PENDING_WINDOW`].
     pub(super) fn expire_pending(&mut self, now: Instant, shots: &mut Vec<PregameOp<F>>) {
         let old = |at: Instant| now.saturating_duration_since(at) > PENDING_WINDOW;
-        if self.loading.as_ref().is_some_and(|l| old(l.at)) {
-            self.drop_loading(now, "no game folder within the pending window", shots);
-        }
         if self.pending_roster.is_some_and(old) {
             self.drop_pending_roster("no game folder within the pending window", shots);
-        }
-    }
-
-    /// Hold an accepted loading frame: with no open game, or in an open
-    /// game with no loading frame saved yet.
-    pub(super) fn hold_loading(&mut self, now: Instant, frame: F) {
-        let saved = self.game_open(now).is_some_and(|g| g.loading_saved);
-        if !saved {
-            self.loading = Some(HeldLoading { frame, at: now });
         }
     }
 
@@ -199,55 +165,18 @@ impl<F: Clone> PregameTracker<F> {
         self.pending_roster = Some(now);
     }
 
-    /// A pre-game `phase` read in the open game: give it what the slot
-    /// holds. The loading frame is saved when the game has none yet; at a
-    /// map vote the loading screen is still looked for after it, and a
-    /// later pass is saved over it at the game start (a hero ban or hero
-    /// select), so the frame that game keeps is the latest pass before its
-    /// start. The staged roster is moved in.
-    pub(super) fn attach_pending(&mut self, phase: PregamePhase, shots: &mut Vec<PregameOp<F>>) {
+    /// A pre-game phase read in the open game: move any staged pending
+    /// roster frame into its folder.
+    pub(super) fn attach_pending(&mut self, shots: &mut Vec<PregameOp<F>>) {
         let Some(game) = self.game.as_mut() else {
             return;
         };
-        if !game.loading_saved
-            && let Some(held) = self.loading.take()
-        {
-            game.loading_saved = phase != PregamePhase::MapVote;
-            shots.push(PregameOp::Save(PregameShot {
-                folder: game.folder.clone(),
-                name: LOADING_NAME,
-                frame: held.frame,
-            }));
-        }
         if self.pending_roster.take().is_some() {
             shots.push(PregameOp::Adopt {
                 folder: game.folder.clone(),
                 name: ROSTER_NAME,
             });
         }
-    }
-
-    /// Drop the held loading frame, if any; nothing is on disk for it but
-    /// its turned-down copy ([`Self::turned_down`], in an open game only).
-    /// The loading screen is still looked for, so a later pass is held
-    /// again.
-    pub(super) fn drop_loading(&mut self, now: Instant, why: &str, shots: &mut Vec<PregameOp<F>>) {
-        let Some(held) = self.loading.take() else {
-            return;
-        };
-        let detail = format!(
-            "held frame dropped: {why}; held {:.1} s, a game folder must open within {} s",
-            now.saturating_duration_since(held.at).as_secs_f32(),
-            PENDING_WINDOW.as_secs()
-        );
-        self.turned_down(
-            now,
-            RejectLabel::Loading,
-            &detail,
-            Some(held.frame),
-            true,
-            shots,
-        );
     }
 
     /// Delete the staged pending roster, if any.
@@ -268,9 +197,8 @@ impl<F: Clone> PregameTracker<F> {
 
     /// The open game's last scoreboard read while its match may be in
     /// progress ([`match_board_read`]), `None` with none. With no game
-    /// folder open the loading and roster checks are off from that read
-    /// until an end signal or a pre-game phase read after it
-    /// ([`Self::match_running`]).
+    /// folder open the roster check is off from that read until an end
+    /// signal or a pre-game phase read after it ([`Self::match_running`]).
     pub(crate) fn set_match_read(&mut self, read: Option<Instant>) {
         self.match_read_at = read;
     }

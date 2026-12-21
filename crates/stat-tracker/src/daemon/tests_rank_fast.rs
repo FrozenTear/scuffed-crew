@@ -11,6 +11,7 @@ use chrono::Utc;
 use stat_tracker::detect::match_end::OutcomeSource;
 use stat_tracker::model::{RankNumber, RankTags, RankText, RankUpdate};
 use std::sync::Arc;
+use std::time::Instant;
 
 const REGULAR: Duration = Duration::from_millis(1500);
 /// What a tick takes: the grab and the read.
@@ -95,12 +96,13 @@ fn a_screen_that_settled_nothing_keeps_the_window_open() {
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
     assert!(!fast.step(t0, true, feed.stored_count()));
     let (a, b) = (Some(Some(update(1))), Some(Some(update(2))));
-    let now = Utc::now();
+    let (now, mono0) = (Utc::now(), Instant::now());
     for (i, seen) in [a, b, None, None, None].into_iter().enumerate() {
         feed.observe(
             seen,
             Some("game"),
             now + chrono::Duration::seconds(3 * i as i64),
+            mono0 + Duration::from_secs(3 * i as u64),
         );
         assert!(
             fast.step(t0 + ms(2000 + 500 * i as u64), false, feed.stored_count()),
@@ -142,12 +144,14 @@ async fn a_rank_the_store_took_closes_the_window_through_the_loop_step() {
         };
         assert_eq!(step(&mut fast, &feed, accolade), None, "{took}");
         assert!(step(&mut fast, &feed, none).is_some(), "{took}: open");
-        let now = Utc::now();
-        feed.observe(Some(Some(update(1))), Some("game"), now);
+        let (now, mono0) = (Utc::now(), Instant::now());
+        feed.observe(Some(Some(update(1))), Some("game"), now, mono0);
+        let later = now + chrono::Duration::seconds(1);
         feed.observe(
             Some(Some(update(1))),
             Some("game"),
-            now + chrono::Duration::seconds(1),
+            later,
+            mono0 + Duration::from_secs(1),
         );
         let stored = crate::daemon::rank::close(&mut feed, &Takes(took), None).await;
         assert_eq!(stored, took);
@@ -429,7 +433,7 @@ fn poll_dark(
     read: impl Fn(usize, Duration) -> RankUpdate,
 ) -> Run {
     let t0 = test_now();
-    let clock = Utc::now();
+    let (clock, mono0) = (Utc::now(), Instant::now());
     let mut fast = RankFastPoll::default();
     let mut feed = RankFeed::with_read(Arc::new(|_| None));
     let mut at = Duration::ZERO;
@@ -448,7 +452,7 @@ fn poll_dark(
         });
         (acc_before, rank_before) = (accolade_on, rank_on);
         let now = clock + chrono::Duration::from_std(at).unwrap();
-        if let Some(done) = feed.observe(seen, Some("game"), now) {
+        if let Some(done) = feed.observe(seen, Some("game"), now, mono0 + at) {
             all.push((at, done));
         }
         let open = fast.step(t0 + at, accolade, feed.stored_count());

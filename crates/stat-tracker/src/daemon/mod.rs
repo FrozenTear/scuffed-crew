@@ -11,6 +11,7 @@ mod debug_dumps;
 mod event_loop;
 pub(crate) mod focus;
 pub(crate) mod gui_presence;
+pub(crate) mod hud_own_hero;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;
@@ -30,6 +31,7 @@ mod shutdown;
 pub(crate) mod snapshot_policy;
 mod sync_sched;
 mod tab;
+mod tab_keys;
 #[cfg(test)]
 mod tests_companion_stage;
 #[cfg(test)]
@@ -45,12 +47,15 @@ mod tests_frame_copies;
 #[cfg(test)]
 mod tests_gui_presence;
 #[cfg(test)]
+mod tests_hud_own_hero;
+#[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
 pub(crate) mod vision_size;
 // The loading stand-ins shared with `detect/loading_screen.rs`'s tests;
 // the lib's test-only module is not built for the bin's tests.
 #[cfg(test)]
+#[allow(dead_code)]
 #[path = "../detect/tests_loading_stand_ins.rs"]
 mod tests_loading_stand_ins;
 #[cfg(test)]
@@ -71,6 +76,8 @@ mod tests_pregame_focus;
 mod tests_pregame_one_tick;
 #[cfg(test)]
 mod tests_pregame_pending;
+#[cfg(test)]
+mod tests_pregame_preferred_hero;
 #[cfg(test)]
 mod tests_pregame_reveal;
 #[cfg(test)]
@@ -108,5 +115,6 @@ pub(crate) use session::*;
 pub(crate) use shutdown::*;
 pub(crate) use sync_sched::*;
 pub(crate) use tab::*;
+pub(crate) use tab_keys::*;
 pub(crate) use training_crops::*;
 pub(crate) use training_sched::*;

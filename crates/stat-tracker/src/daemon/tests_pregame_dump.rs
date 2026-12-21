@@ -569,25 +569,20 @@ fn a_new_game_gets_a_new_folder() {
 fn outside_a_pre_game_only_the_pending_slot_looks() {
     let mut run = Run::new();
     let want = run.tracker.want(run.start);
-    assert!(want.loading && want.roster && !want.ban_title, "{want:?}");
+    assert!(!want.loading && want.roster && !want.ban_title, "{want:?}");
     run.tick(0, Seen::Loading, 1);
     run.tick(1_000, Seen::Other, 2);
-    assert!(run.shots.is_empty(), "held, no folder yet");
+    assert!(run.shots.is_empty(), "loading is never held or saved");
     run.tick(2_000, VOTE, 3);
     run.tick(3_000, Seen::Loading, 4);
     run.tick(4_500, SELECT, 5);
     assert_eq!(run.tracker.want(run.at(17_000)), PregameWant::default());
     let later = (PREGAME_GAME_GAP + Duration::from_secs(10)).as_millis() as u64;
     run.tick(later, Seen::Loading, 6);
-    assert!(run.tracker.holds_loading());
+    assert!(!run.tracker.holds_frame());
     assert_eq!(
         run.names(),
-        [
-            ("loading.png", 1),
-            ("mapvote_first.png", 3),
-            ("loading.png", 4),
-            ("heroselect_first.png", 5)
-        ]
+        [("mapvote_first.png", 3), ("heroselect_first.png", 5)]
     );
 }
 
@@ -617,7 +612,7 @@ fn a_ban_back_after_a_flicker_is_not_taken_as_the_results() {
 }
 
 #[test]
-fn ban_results_are_taken_when_loading_was_saved_first() {
+fn ban_results_are_taken_when_a_loading_tick_came_before_the_ban() {
     let mut run = Run::new();
     run.tick(0, VOTE, 1);
     run.tick(1_000, Seen::Loading, 2);
@@ -632,7 +627,6 @@ fn ban_results_are_taken_when_loading_was_saved_first() {
         run.names(),
         [
             ("mapvote_first.png", 1),
-            ("loading.png", 2),
             ("heroban_first.png", 3),
             ("heroban_last.png", 4),
             ("ban_results.png", 5),
@@ -669,7 +663,7 @@ fn the_hero_select_between_rounds_writes_nothing() {
     run.tick(0, VOTE, 1);
     run.tick(5_000, SELECT, 2);
     run.tick(6_000, SELECT, 3);
-    // Held; a select back late (between rounds) takes nothing.
+    // A select back late (between rounds) writes nothing.
     run.tick(8_000, Seen::Loading, 4);
     run.tick(10_000, Seen::Other, 5);
     // A short first round, then the select again, inside the game window.
@@ -1380,7 +1374,6 @@ fn results_then_the_roster_then_loading_inside_the_window_are_saved() {
             ("heroban_first.png", 2),
             ("heroban_last.png", 2),
             ("ban_results.png", 3),
-            ("loading.png", 6),
             ("heroselect_first.png", 7),
         ]
     );
@@ -1430,7 +1423,6 @@ fn the_window_adds_one_poll_to_fifteen_seconds() {
             ("heroban_first.png", 1),
             ("heroban_last.png", 2),
             ("ban_results.png", 3),
-            ("loading.png", 7),
             ("heroselect_first.png", 8),
         ]
     );

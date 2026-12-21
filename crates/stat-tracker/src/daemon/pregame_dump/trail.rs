@@ -127,7 +127,7 @@ impl PregameTrail {
     pub(crate) fn screen(&mut self, seen: Seen) {
         if matches!(
             seen,
-            Seen::Phase(PregamePhase::HeroSelect) | Seen::SelectTitle
+            Seen::Phase(PregamePhase::PreferredHero | PregamePhase::HeroSelect) | Seen::SelectTitle
         ) {
             self.select_seen = true;
         }
@@ -138,9 +138,11 @@ impl PregameTrail {
         self.select_skip = Some(why);
     }
 
-    /// A batch the saver sends: a hero-select save is a kept frame.
+    /// A batch the saver sends: a preferred-hero or hero-select save is a kept frame.
     pub(crate) fn shots<F>(&mut self, ops: &[PregameOp<F>]) {
         let select = [
+            PregamePhase::PreferredHero.first_name(),
+            PregamePhase::PreferredHero.last_name(),
             PregamePhase::HeroSelect.first_name(),
             PregamePhase::HeroSelect.last_name(),
         ];

@@ -12,7 +12,6 @@ pub(crate) use restart_skeletons::{
 };
 pub(crate) use source_text::{daemon_source, fn_source};
 pub(crate) use std::time::Duration;
-
 pub(crate) struct ScriptedWaiter {
     pub(crate) events: Vec<KeyboardWait>,
 }
@@ -293,6 +292,7 @@ pub(crate) fn test_match(session_id: &str, outcome: &str) -> storage::PersonalMa
         match_times: None,
         team_size: None,
         outcome_source: None,
+        teammate_heroes: None,
     }
 }
 
@@ -400,7 +400,6 @@ pub(crate) fn tab_pass_read(entry: &str) -> Option<stat_tracker::ocr_switch::Rea
 }
 
 // ---- O8: hero authority (OCR site T5) under each reader.
-
 pub(crate) fn o8_rows() -> Vec<ocr::RowOcrResult> {
     let values = ["10", "4", "2", "3000", "800", "400"];
     (0..10)
@@ -517,6 +516,7 @@ pub(crate) async fn o8_ctx(dir: &std::path::Path, use_new_reader: bool) -> Daemo
         shadow: None,
         own_name: None,
         names: names::NameSwitch::off(),
+        hud_own_hero: None,
         use_new_reader,
     }
 }

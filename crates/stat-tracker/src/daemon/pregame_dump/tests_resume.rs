@@ -50,12 +50,8 @@ fn saved_game(
     on_screen: Option<PregamePhase>,
     at: chrono::DateTime<Utc>,
 ) -> SavedGame {
-    let mut last_seen = [None; 3];
-    for phase in [
-        PregamePhase::MapVote,
-        PregamePhase::HeroBan,
-        PregamePhase::HeroSelect,
-    ] {
+    let mut last_seen = [None; PregamePhase::COUNT];
+    for phase in PregamePhase::ALL {
         if firsts & phase.bit() != 0 {
             last_seen[phase.index()] = Some(at);
         }
@@ -65,9 +61,9 @@ fn saved_game(
             session_id: "s1".to_string(),
             folder: folder.to_string(),
             firsts,
-            loading_saved: false,
             ban_results_saved: false,
             roster_done: false,
+            roster_closed: false,
             on_screen,
             vote: None,
         },
@@ -272,7 +268,7 @@ fn a_failed_open_game_write_is_tried_again() {
     let open = || OpenGame {
         key: saved_game(FOLDER, 1, None, Utc::now()).game,
         last_event: t,
-        last_seen: [Some(t), None, None],
+        last_seen: [Some(t), None, None, None],
     };
 
     // The data dir is missing: the temporary file cannot be written.
@@ -355,7 +351,6 @@ fn saved_once_flags_survive_the_restart() {
     for name in [
         PregamePhase::MapVote.first_name(),
         PregamePhase::HeroBan.first_name(),
-        LOADING_NAME,
         BAN_RESULTS_NAME,
     ] {
         std::fs::write(root.join(FOLDER).join(name), b"png").unwrap();
@@ -364,7 +359,6 @@ fn saved_once_flags_survive_the_restart() {
     let now_w = Utc::now();
     let firsts = PregamePhase::MapVote.bit() | PregamePhase::HeroBan.bit();
     let mut saved = saved_game(FOLDER, firsts, None, now_w - chrono::Duration::seconds(5));
-    saved.game.loading_saved = true;
     saved.game.ban_results_saved = true;
     saved.game.roster_done = true;
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
@@ -395,7 +389,7 @@ async fn the_file_follows_the_open_game() {
     let open = |firsts: u8, at: Instant| OpenGame {
         key: saved_game(FOLDER, firsts, None, Utc::now()).game,
         last_event: at,
-        last_seen: [Some(at), None, None],
+        last_seen: [Some(at), None, None, None],
     };
     r.note(Some(open(1, t)), t, false);
     assert!(path.exists());
@@ -651,22 +645,25 @@ fn a_saved_once_flag_without_its_file_is_cleared_on_restore() {
     let ban = PregamePhase::HeroBan;
     let firsts = vote.bit() | ban.bit();
     let mut saved = saved_game(FOLDER, firsts, None, now_w - chrono::Duration::seconds(5));
-    saved.game.loading_saved = true;
     saved.game.ban_results_saved = true;
     // Only the map vote first frame reached disk.
     std::fs::write(root.join(FOLDER).join(vote.first_name()), b"png").unwrap();
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
     assert_eq!(restored.game.firsts, vote.bit());
-    assert!(!restored.game.loading_saved);
     assert!(!restored.game.ban_results_saved);
 
     std::fs::write(root.join(FOLDER).join(ban.first_name()), b"png").unwrap();
-    std::fs::write(root.join(FOLDER).join(LOADING_NAME), b"png").unwrap();
     std::fs::write(root.join(FOLDER).join(BAN_RESULTS_NAME), b"png").unwrap();
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
     assert_eq!(restored.game.firsts, firsts);
-    assert!(restored.game.loading_saved);
     assert!(restored.game.ban_results_saved);
+
+    // An older pregame_open_game.json that still carries `loading_saved`
+    // deserializes cleanly across upgrades.
+    let mut legacy = serde_json::to_value(&saved).unwrap();
+    legacy["game"]["loading_saved"] = serde_json::Value::Bool(true);
+    let parsed: SavedGame = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.game, saved.game);
 }
 
 /// After a failed write, a changed key is written at once: the wait is
@@ -680,10 +677,49 @@ fn a_failed_open_game_write_does_not_hold_back_a_changed_key() {
     let open = |firsts: u8| OpenGame {
         key: saved_game(FOLDER, firsts, None, Utc::now()).game,
         last_event: t,
-        last_seen: [Some(t), None, None],
+        last_seen: [Some(t), None, None, None],
     };
     r.note(Some(open(1)), t, false);
     std::fs::create_dir(&data).unwrap();
     r.note(Some(open(3)), t + Duration::from_secs(1), false);
     assert_eq!(saved_file(&data).game.firsts, 3);
+}
+
+#[test]
+fn roster_closed_survives_restart_and_ban_after_preferred_hero_keeps_roster_wanted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_with_folder(dir.path());
+    let now_i = Instant::now();
+    let now_w = Utc::now();
+    let vote = PregamePhase::MapVote;
+    let select = PregamePhase::HeroSelect;
+    let ban = PregamePhase::HeroBan;
+    for phase in [vote, select, ban] {
+        std::fs::write(root.join(FOLDER).join(phase.first_name()), b"png").unwrap();
+    }
+
+    // Stopped during HeroBan after pre-ban preferred hero: roster_closed is
+    // false, so the restored tracker still wants the post-ban roster.
+    let mut saved = saved_game(
+        FOLDER,
+        vote.bit() | select.bit() | ban.bit(),
+        Some(ban),
+        now_w - chrono::Duration::seconds(5),
+    );
+    saved.game.roster_closed = false;
+    let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
+    let mut t = PregameTracker::<Arc<u32>>::new(POLL);
+    t.set_session(Some("s1"));
+    t.resume_game(restored);
+    assert!(t.want(now_i + POLL).roster);
+
+    // Stopped after post-ban HeroSelect with no roster: roster_closed stays
+    // true after restart.
+    saved.game.on_screen = None;
+    saved.game.roster_closed = true;
+    let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
+    let mut t = PregameTracker::<Arc<u32>>::new(POLL);
+    t.set_session(Some("s1"));
+    t.resume_game(restored);
+    assert!(!t.want(now_i + POLL).roster);
 }

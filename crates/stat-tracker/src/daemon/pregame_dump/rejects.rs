@@ -21,17 +21,15 @@ pub(crate) const REJECTED_FRAME_EVERY: Duration = Duration::from_secs(10);
 /// game's folder, replaced by newer ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RejectLabel {
-    Loading,
     BanResults,
     Roster,
 }
 
 impl RejectLabel {
-    pub(crate) const ALL: [Self; 3] = [Self::Loading, Self::BanResults, Self::Roster];
+    pub(crate) const ALL: [Self; 2] = [Self::BanResults, Self::Roster];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Loading => "loading",
             Self::BanResults => "ban_results",
             Self::Roster => "roster",
         }
@@ -39,7 +37,6 @@ impl RejectLabel {
 
     pub(crate) fn file_name(self) -> &'static str {
         match self {
-            Self::Loading => "rejected_loading.png",
             Self::BanResults => "rejected_ban_results.png",
             Self::Roster => "rejected_roster.png",
         }
@@ -47,9 +44,8 @@ impl RejectLabel {
 
     fn index(self) -> usize {
         match self {
-            Self::Loading => 0,
-            Self::BanResults => 1,
-            Self::Roster => 2,
+            Self::BanResults => 0,
+            Self::Roster => 1,
         }
     }
 
@@ -58,25 +54,11 @@ impl RejectLabel {
     }
 }
 
-/// A loading candidate turned down: the frame passed the loading slab
-/// check, then the text rule ([`detect::loading_screen::TextBox`]: A the
-/// glyph samples, B the text width, C the word ratio, and the spinner) or
-/// the hero-ban gate turned it away.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct LoadingReject {
-    /// `None`: fewer glyph samples than rule A needs (no text yet, or a
-    /// fade-in too dim for the glyph level).
-    pub(crate) text: Option<detect::loading_screen::TextBox>,
-    /// The text passed, but the frame passes the hero-ban gate.
-    pub(crate) ban_gate: bool,
-}
-
 /// The checks a tick ran and turned down, with their numbers, by label.
 /// Only near misses count for the roster (at least one part passed), so a
 /// game frame is no roster candidate.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Rejects {
-    pub(crate) loading: Option<LoadingReject>,
     pub(crate) ban_results: Option<super::pregame_ban_title::BanCheck>,
     pub(crate) roster: Option<detect::roster_screen::RosterScores>,
 }
@@ -86,27 +68,6 @@ impl Rejects {
     /// (rounded, so a small drift is the same line).
     pub(crate) fn details(&self) -> Vec<(RejectLabel, String)> {
         let mut out = Vec::new();
-        if let Some(l) = &self.loading {
-            let text = match &l.text {
-                None => "A samples under 24 (no text at the glyph level: fade-in)".to_string(),
-                Some(t) => format!(
-                    "A samples {}, B width {:.2}, C word ratio {}, words {}, spinner {}, centre x {:.2}, centre y {:.2}, height {:.2}",
-                    t.samples,
-                    t.width,
-                    t.word_ratio
-                        .map_or("none".to_string(), |r| format!("{r:.2}")),
-                    t.words,
-                    t.spinner,
-                    t.centre_x,
-                    t.centre_y,
-                    t.height,
-                ),
-            };
-            out.push((
-                RejectLabel::Loading,
-                format!("{text}; hero-ban gate {}", l.ban_gate),
-            ));
-        }
         if let Some(b) = &self.ban_results {
             let numbers = match (&b.shape, b.score) {
                 (_, Some(score)) => format!(
@@ -134,7 +95,6 @@ impl Rejects {
 
     pub(super) fn labels(&self) -> impl Iterator<Item = RejectLabel> + '_ {
         RejectLabel::ALL.into_iter().filter(|l| match l {
-            RejectLabel::Loading => self.loading.is_some(),
             RejectLabel::BanResults => self.ban_results.is_some(),
             RejectLabel::Roster => self.roster.is_some(),
         })
@@ -170,8 +130,8 @@ impl From<Seen> for Classified {
 /// [`REJECTED_FRAME_EVERY`].
 #[derive(Debug, Default)]
 pub(crate) struct RejectLimiter {
-    logged: [Option<(Instant, String)>; 3],
-    written: [Option<Instant>; 3],
+    logged: [Option<(Instant, String)>; 2],
+    written: [Option<Instant>; 2],
 }
 
 impl RejectLimiter {
@@ -229,9 +189,9 @@ impl<F: Clone> PregameTracker<F> {
     /// One turned-down `label` candidate with its numbers `detail`: one
     /// debug line, and `frame` written over `rejected_<label>.png` in the
     /// open game's folder, each when the limiter lets it. A `held` frame
-    /// (a held loading or ban-results frame dropped or not saved, at most
-    /// once per candidate) is logged and written whatever the limiter says,
-    /// so a tick's plain reject just before cannot crowd it out.
+    /// (a held ban-results frame dropped or not saved, at most once per
+    /// candidate) is logged and written whatever the limiter says, so a
+    /// tick's plain reject just before cannot crowd it out.
     pub(super) fn turned_down(
         &mut self,
         now: Instant,

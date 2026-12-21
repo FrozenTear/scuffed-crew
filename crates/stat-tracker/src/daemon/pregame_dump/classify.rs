@@ -81,7 +81,7 @@ pub(crate) fn classify_checked_with(
 ) -> Classified {
     let (classified, scores) = classify_scored_with(want, phase, rgb, select_title, ban_title);
     if classified.seen == Seen::Other {
-        scores.log_turned_down(&classified.rejects);
+        scores.log_turned_down();
     }
     classified
 }
@@ -119,7 +119,7 @@ pub(crate) fn classify_scored_with(
         }
     }
     // [`detect::loading_screen::is_entering_game`], with its numbers kept
-    // for a frame that passes the slab and fails the text.
+    // in `scores` for debug logs when the slab passes and the text fails.
     if want.loading {
         let slab = detect::loading_screen::is_loading_screen(rgb);
         scores.loading_slab = Some(slab);
@@ -130,7 +130,7 @@ pub(crate) fn classify_scored_with(
             if entering && !ban_gate {
                 return (Seen::Loading.into(), scores);
             }
-            rejects.loading = Some(LoadingReject { text, ban_gate });
+            scores.loading_reject = Some(LoadingReject { text, ban_gate });
         }
     }
     if want.select_title {
@@ -189,9 +189,9 @@ pub(crate) fn shows_select_title(
 pub(crate) fn keeps_frame(want: PregameWant, seen: Seen) -> bool {
     match seen {
         Seen::Phase(_) => true,
-        Seen::Loading | Seen::BanResults => want.other_frame,
+        Seen::BanResults => want.other_frame,
         Seen::Roster => want.roster,
-        Seen::Other | Seen::SelectTitle => false,
+        Seen::Loading | Seen::Other | Seen::SelectTitle => false,
     }
 }
 

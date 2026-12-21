@@ -48,6 +48,7 @@ pub(super) fn snap(session_id: &str, elims: u32) -> PersonalMatch {
         match_times: None,
         team_size: None,
         outcome_source: None,
+        teammate_heroes: None,
     }
 }
 

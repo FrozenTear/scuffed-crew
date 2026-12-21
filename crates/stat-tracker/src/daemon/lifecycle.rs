@@ -726,6 +726,13 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         // Made before the pack keeper, which reloads it on a names-v1
         // install.
         names: name_switch,
+        // The HUD hero reader: `None` (nothing read, no file or folder)
+        // unless config `hud_own_hero_reader` or its env override is on.
+        hud_own_hero: daemon::hud_own_hero::HudOwnHeroFeed::for_config(
+            config.hud_own_hero_reader,
+            &config.data_dir,
+        )
+        .map(std::sync::Mutex::new),
     });
     // Watches the reader packs while OCR is asked off: a pack that goes away
     // holds its reads and is named in the status file. It never turns OCR on.

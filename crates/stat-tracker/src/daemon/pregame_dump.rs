@@ -1,6 +1,6 @@
 //! Opt-in pre-game screen saves (`debug_save_pregame_screens`): full-size
-//! PNGs of the map vote, hero ban, ban results, roster, hero select and
-//! loading screens under `{data_dir}/debug/pregame/<YYYYMMDD_HHMMSS>/` (UTC), one
+//! PNGs of the map vote, hero ban, ban results, roster and hero select
+//! screens under `{data_dir}/debug/pregame/<YYYYMMDD_HHMMSS>/` (UTC), one
 //! folder per game, newest [`PREGAME_KEEP_GAMES`] kept. Training data for
 //! later ban and hero reading; local only, nothing reads, uploads or syncs
 //! them.
@@ -10,33 +10,25 @@
 //! Writes happen only when a phase starts or ends, on one writer thread
 //! ([`PregameWriter`]) fed by a bounded queue. The tracker holds at most
 //! one frame: the latest of the phase on screen (to write as that phase's
-//! last frame when the phase changes), the latest ban-results frame until
-//! the next screen shows, or the latest loading frame until the game
-//! starts. A ban-results frame that may still be saved later is staged on
-//! disk instead ([`PregameOp::Stage`]: a hidden `.<name>.staged` file in
-//! the game's folder, replaced by each later stage), then renamed to its
-//! name or deleted. With the switch off no tracker exists.
+//! last frame when the phase changes) or the latest ban-results frame until
+//! the next screen shows. A ban-results frame that may still be saved later
+//! is staged on disk instead ([`PregameOp::Stage`]: a hidden `.<name>.staged`
+//! file in the game's folder, replaced by each later stage), then renamed to
+//! its name or deleted. With the switch off no tracker exists.
 //!
-//! The loading screen: the latest frame that passes the loading check is
-//! held in memory, replacing the one before (nothing is written for it
-//! yet), and saved once, as an ordinary save, at the next phase read in an
-//! open game with no loading frame yet ([`pending`]): so an `APPLYING
-//! UPDATE` band that passes the check is replaced by the `ENTERING GAME`
-//! screen after it, even with a frame between that fails the check. It is
-//! held with no game open too, and survives a map vote after it and a slow
-//! game start. With no game folder within [`PENDING_WINDOW`], or at a
-//! release (the game closed, capture stopped, a clean shutdown), it is
-//! dropped and nothing is written. A tracker killed before the next phase
-//! read loses it; the game's other screens are not affected.
+//! The loading screen (`ENTERING GAME`) is never held or saved to disk:
+//! [`Seen::Loading`] is checked only to settle a pending ban-results wait
+//! or to end a post-game save window ([`post`]).
 //!
 //! The roster screen ([`roster`]) is saved apart from the others: its first
 //! frame as [`ROSTER_NAME`], its last as [`ROSTER_LAST_NAME`] (staged on
-//! disk, nothing held), so the loading and ban-results frames never stand
-//! in for it, nor it for them. It is accepted after [`roster_samples`]
-//! roster samples in a row, and one seen before any game folder is staged
-//! in the pending slot ([`pending`]) until the next folder opens. Each check's turned-down candidates are
-//! logged and the last one kept as `rejected_<label>.png` ([`rejects`]).
-//! Every frame no check took is logged at debug with each check's numbers ([`tick_scores`]).
+//! disk, nothing held), so ban-results frames never stand in for it, nor it
+//! for them. It is accepted after [`roster_samples`] roster samples in a
+//! row, and one seen before any game folder is staged in the pending slot
+//! ([`pending`]) until the next folder opens. Each check's turned-down
+//! candidates are logged and the last one kept as `rejected_<label>.png`
+//! ([`rejects`]). Every frame no check took is logged at debug with each
+//! check's numbers ([`tick_scores`]).
 //!
 //! The map vote's end is in [`vote_end`]: a frame showing its result is kept
 //! as `mapvote_last.png` over a counting frame, and a vote whose result was
@@ -154,10 +146,9 @@ pub(crate) const PHASE_FLICKER: Duration = Duration::from_secs(12);
 
 /// Batches of shots waiting for the writer. A full queue drops the whole
 /// batch (logged), so frames pinned by pending writes stay bounded. A
-/// dropped save is a screen lost, and still counts as saved (the loading
-/// screen too: it is not looked for again in that game). A dropped stage
-/// (ban results only) leaves the file staged before it, if any, so the
-/// saver goes back to what that file is ([`PregameTracker::stage_lost`]).
+/// dropped save is a screen lost, and still counts as saved. A dropped
+/// stage (ban results only) leaves the file staged before it, if any, so
+/// the saver goes back to what that file is ([`PregameTracker::stage_lost`]).
 /// A dropped promote or discard leaves its staged file in place, unsaved,
 /// until a later stage of the same name replaces it or the sweep at the
 /// next start or the next game folder deletes it.
@@ -194,12 +185,22 @@ pub(crate) enum PregamePhase {
     MapVote,
     HeroBan,
     HeroSelect,
+    PreferredHero,
 }
 
 impl PregamePhase {
+    pub(crate) const COUNT: usize = 4;
+    pub(crate) const ALL: [Self; Self::COUNT] = [
+        Self::MapVote,
+        Self::HeroBan,
+        Self::HeroSelect,
+        Self::PreferredHero,
+    ];
+
     fn of(phase: &detect::GamePhase) -> Option<Self> {
         match phase {
             detect::GamePhase::MapVote { .. } => Some(Self::MapVote),
+            detect::GamePhase::PreferredHero => Some(Self::PreferredHero),
             detect::GamePhase::HeroBan => Some(Self::HeroBan),
             detect::GamePhase::HeroSelect => Some(Self::HeroSelect),
             _ => None,
@@ -209,6 +210,7 @@ impl PregamePhase {
     pub(crate) fn first_name(self) -> &'static str {
         match self {
             Self::MapVote => "mapvote_first.png",
+            Self::PreferredHero => "preferredhero_first.png",
             Self::HeroBan => "heroban_first.png",
             Self::HeroSelect => "heroselect_first.png",
         }
@@ -217,6 +219,7 @@ impl PregamePhase {
     pub(crate) fn last_name(self) -> &'static str {
         match self {
             Self::MapVote => "mapvote_last.png",
+            Self::PreferredHero => "preferredhero_last.png",
             Self::HeroBan => "heroban_last.png",
             Self::HeroSelect => "heroselect_last.png",
         }
@@ -227,6 +230,7 @@ impl PregamePhase {
             Self::MapVote => 0,
             Self::HeroBan => 1,
             Self::HeroSelect => 2,
+            Self::PreferredHero => 3,
         }
     }
 
@@ -236,9 +240,6 @@ impl PregamePhase {
 }
 
 pub(crate) const BAN_RESULTS_NAME: &str = "ban_results.png";
-/// Saved once, when the game starts; until then the frame is held in
-/// memory only (never staged on disk).
-pub(crate) const LOADING_NAME: &str = "loading.png";
 /// The roster screen's first frame, saved when it shows.
 pub(crate) const ROSTER_NAME: &str = "roster.png";
 /// The roster screen's latest frame: staged on disk while the screen stays
@@ -254,9 +255,11 @@ pub(crate) const ROSTER_GONE: Duration = Duration::from_secs(4);
 /// no use for runs no loading check and keeps no frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PregameWant {
-    /// Run the loading-screen check on a frame that is no pre-game phase.
+    /// Run the loading-screen check on a frame that is no pre-game phase
+    /// (to settle a ban-results wait or end a post-game save window; no
+    /// loading frame is kept or saved).
     pub(crate) loading: bool,
-    /// Hand over a loading-screen or ban-results frame.
+    /// Hand over a ban-results frame.
     pub(crate) other_frame: bool,
     /// Look for the hero select's title on a frame that is no phase (the
     /// ban-results wait is on).
@@ -287,8 +290,7 @@ pub(crate) enum PregameOp<F> {
     Save(PregameShot<F>),
     /// Write the frame as the staged copy of its name ([`staged_name`]),
     /// replacing an earlier one: not saved yet, so the tracker need not
-    /// hold it. Ban results only: the loading frame is held in memory and
-    /// saved with [`PregameOp::Save`].
+    /// hold it.
     Stage(PregameShot<F>),
     /// Rename the staged copy of `name` to `name`.
     Promote { folder: String, name: &'static str },
@@ -318,11 +320,14 @@ struct PregameGame {
     /// [`PregamePhase::bit`]s whose first frame is written.
     firsts: u8,
     /// When each phase was last on screen, by [`PregamePhase::index`].
-    last_seen: [Option<Instant>; 3],
-    loading_saved: bool,
+    last_seen: [Option<Instant>; PregamePhase::COUNT],
     ban_results_saved: bool,
     /// The roster screen showed and ended: not looked for again.
     roster_done: bool,
+    /// A hero select ended the roster wait, with no hero ban or ban
+    /// results after it. Re-opened on a hero ban or ban results, since
+    /// the pre-ban preferred-hero screen reads as `HeroSelect`.
+    roster_closed: bool,
 }
 
 impl PregameGame {
@@ -380,16 +385,12 @@ struct BanResults<F> {
 }
 
 /// Decides which pre-game frames to write. Generic over the frame so tests
-/// use plain values. It holds the latest frame of the phase on screen, the
-/// ban-results candidate, or the loading frame (never two: no phase is on
-/// screen while a candidate waits, a loading pass ends the results wait
-/// and the phase on screen, and the next phase read saves or drops the
-/// loading frame before it is held).
+/// use plain values. It holds the latest frame of the phase on screen or
+/// the ban-results candidate (never two: no phase is on screen while a
+/// candidate waits).
 pub(crate) struct PregameTracker<F> {
     game: Option<PregameGame>,
     on_screen: Option<OnScreen<F>>,
-    /// The loading frame waiting for a game folder ([`pending`]).
-    loading: Option<HeldLoading<F>>,
     /// When the roster frame staged in [`PENDING_DIR`] was taken.
     pending_roster: Option<Instant>,
     /// Roster samples in a row ([`roster_samples`]), and when the last
@@ -443,7 +444,6 @@ impl<F> PregameTracker<F> {
         Self {
             game: None,
             on_screen: None,
-            loading: None,
             pending_roster: None,
             roster_streak: 0,
             roster_sample_at: None,
@@ -476,14 +476,7 @@ impl<F: Clone> PregameTracker<F> {
     /// Whether the tracker holds a frame (for tests of the frame bound).
     #[cfg(test)]
     pub(crate) fn holds_frame(&self) -> bool {
-        self.on_screen.is_some() || self.ban_results.is_some() || self.loading.is_some()
-    }
-
-    /// Whether a loading frame is held, waiting for the game to start
-    /// (tests).
-    #[cfg(test)]
-    pub(crate) fn holds_loading(&self) -> bool {
-        self.loading.is_some()
+        self.on_screen.is_some() || self.ban_results.is_some()
     }
 
     /// The newest game's folder and when its last pre-game screen showed,
@@ -503,43 +496,36 @@ impl<F: Clone> PregameTracker<F> {
     /// What the tick at `now` should hand over.
     pub(crate) fn want(&self, now: Instant) -> PregameWant {
         let Some(game) = self.game_open(now) else {
-            // No game folder: the loading screen and the roster may come
-            // before the one that opens, for the pending slot; not while a
-            // match is in progress.
+            // No game folder: the roster may come before the one that
+            // opens, for the pending slot; not while a match is in
+            // progress.
             if self.match_running() {
                 return PregameWant::default();
             }
             return PregameWant {
-                loading: true,
-                other_frame: true,
                 roster: true,
                 ..PregameWant::default()
             };
         };
-        let loading = !game.loading_saved;
         // From the last ban tick on: the tick after it may be the results.
         let ban_on_screen = self
             .on_screen
             .as_ref()
             .is_some_and(|s| s.phase == PregamePhase::HeroBan);
         let waiting = !game.ban_results_saved && (ban_on_screen || self.ban_ended_at.is_some());
-        // The roster comes before the hero select: once the select is read
-        // in this game it is not looked for.
-        let roster =
-            !game.roster_done && game.last_seen[PregamePhase::HeroSelect.index()].is_none();
+        // The roster comes before the post-ban hero select (or the only
+        // hero select in a game with no bans). Pre-ban preferred-hero
+        // reads as HeroSelect too, so HeroBan or BanResults re-opens it.
+        let roster = !game.roster_done && !game.roster_closed && !self.match_running();
         PregameWant {
-            loading,
-            other_frame: loading || waiting,
+            loading: waiting,
+            other_frame: waiting,
             select_title: waiting,
             ban_title: waiting,
             roster,
             // Only for the checks that run on the tick.
             rejected: self.rejects.due_bits(now)
-                & (if loading {
-                    RejectLabel::Loading.bit()
-                } else {
-                    0
-                } | if waiting {
+                & (if waiting {
                     RejectLabel::BanResults.bit()
                 } else {
                     0
@@ -659,16 +645,13 @@ impl<F: Clone> PregameTracker<F> {
     /// write the phase's last frame and the kept ban-results frame (an
     /// unconfirmed one is kept only steady with all four bans: it may be
     /// the select sliding in, so the staged one is saved, if any), and hold
-    /// nothing. A held
-    /// loading frame is dropped, nothing written: the game did not start
-    /// after it.
+    /// nothing.
     pub(crate) fn release(&mut self, now: Instant) -> Vec<PregameOp<F>> {
         let mut shots = Vec::new();
         self.end_phase(now, &mut shots);
         self.settle_ban_results(now, &mut shots);
         self.end_roster(&mut shots);
         let why = "no frames (game closed, capture stopped or shutdown)";
-        self.drop_loading(now, why, &mut shots);
         self.drop_pending_roster(why, &mut shots);
         self.roster_streak = 0;
         self.roster_sample_at = None;
@@ -739,10 +722,10 @@ impl<F: Clone> PregameTracker<F> {
                 folder: new_folder(),
                 last_event: now,
                 firsts: 0,
-                last_seen: [None; 3],
-                loading_saved: false,
+                last_seen: [None; PregamePhase::COUNT],
                 ban_results_saved: false,
                 roster_done: false,
+                roster_closed: false,
             });
         }
         let Some(game) = self.game.as_ref().filter(|_| self.game_open(now).is_some()) else {
@@ -753,14 +736,21 @@ impl<F: Clone> PregameTracker<F> {
             return;
         };
         // A phase back long after it ended (the hero select between
-        // rounds, a late ban screen) belongs to no pre-game.
+        // rounds, a late ban screen) belongs to no pre-game. A post-ban
+        // hero select still closes the roster wait even when preferred
+        // hero ran earlier in the same game.
         if !continues && !back && game.came_back_late(phase, now) {
+            if phase == PregamePhase::HeroSelect
+                && let Some(game) = self.game.as_mut()
+            {
+                game.roster_closed = true;
+            }
             self.skip_phase(phase, "back long after it ended (between rounds)");
             return;
         }
-        // A pre-game read: a loading or roster frame seen before it
-        // belongs to this game ([`pending`]).
-        self.attach_pending(phase, shots);
+        // A pre-game read: a roster frame seen before it belongs to this
+        // game ([`pending`]).
+        self.attach_pending(shots);
         // A counting frame after the vote's result is not kept ([`vote_end`]).
         let after_result = self.vote_frame(phase, frame.is_some(), shots);
         let Some(game) = self.game.as_mut() else {
@@ -768,6 +758,11 @@ impl<F: Clone> PregameTracker<F> {
         };
         game.last_event = now;
         game.last_seen[phase.index()] = Some(now);
+        match phase {
+            PregamePhase::HeroSelect => game.roster_closed = true,
+            PregamePhase::HeroBan => game.roster_closed = false,
+            PregamePhase::MapVote | PregamePhase::PreferredHero => {}
+        }
         let Some(frame) = frame else {
             self.skip_phase(phase, "the tick handed over no frame");
             return;
@@ -820,6 +815,12 @@ impl<F: Clone> PregameTracker<F> {
         shots: &mut Vec<PregameOp<F>>,
     ) {
         self.end_phase(now, shots);
+        if seen == Seen::BanResults
+            && self.game_open(now).is_some()
+            && let Some(game) = self.game.as_mut()
+        {
+            game.roster_closed = false;
+        }
         // This frame is no phase, so a first candidate was not the next
         // phase's first frame. A replacement may be the select sliding in
         // under the results title, and this frame the select's own first
@@ -850,18 +851,10 @@ impl<F: Clone> PregameTracker<F> {
                     ban_results::log_ban_frame_turned_down(since, "after the results window");
                 }
             } else if seen == Seen::BanResults
-                && let Some(frame) = frame.clone()
+                && let Some(frame) = frame
             {
                 self.take_ban_frame(now, since, frame, slots, shots);
             }
-        }
-        // Held in memory, replacing an earlier pass (an update band before
-        // the ENTERING GAME screen can pass the check too); nothing is
-        // written until a phase read in an open game ([`pending`]).
-        if seen == Seen::Loading
-            && let Some(frame) = frame
-        {
-            self.hold_loading(now, frame);
         }
     }
 
@@ -981,7 +974,10 @@ impl<F: Clone> PregameTracker<F> {
     /// reason at info, and each later one at debug, and noted for the
     /// summary when it is the hero select.
     fn skip_phase(&mut self, phase: PregamePhase, why: &'static str) {
-        if phase == PregamePhase::HeroSelect {
+        if matches!(
+            phase,
+            PregamePhase::PreferredHero | PregamePhase::HeroSelect
+        ) {
             self.select_skip = Some(why);
         }
         if self.skip_logged == Some((phase, why)) {
@@ -1279,11 +1275,6 @@ impl PregameDump {
     ) {
         let mut checked: Classified = seen.into();
         self.saw_loading = checked.seen == Seen::Loading;
-        if !self.tracker.want(now).loading {
-            // The post-game window's own loading check: no pre-game
-            // candidate.
-            checked.rejects.loading = None;
-        }
         checked.seen = self.pre_seen(now, checked.seen);
         let seen = checked.seen;
         let root = &self.root;
