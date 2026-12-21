@@ -40,10 +40,12 @@
 //!    one hero learned there is no runner-up and the score alone decides.
 //!    Otherwise the frame is rejected, never a guess.
 //! 6. [`StableHeroTracker`] confirms a new hero only after
-//!    [`STABLE_FRAMES`] matched frames in a row name it. Rejected frames
-//!    neither advance nor reset that count. [`UNKNOWN_FRAMES`] live
-//!    portraits in a row that score under [`MIN_SCORE`] (a hero not
-//!    learned yet) drop the confirmed hero.
+//!    [`STABLE_FRAMES`] matched frames in a row name it. Short gate
+//!    rejects and close calls neither advance nor reset that count.
+//!    [`UNKNOWN_FRAMES`] live portraits in a row that score under
+//!    [`MIN_SCORE`] (a hero not learned yet), or [`GATED_UNKNOWN_FRAMES`]
+//!    dim or flat portraits in a row ([`RejectReason::TooDim`] or
+//!    [`RejectReason::LowContrast`]), drop the confirmed hero.
 //!
 //! A hero may hold up to [`MAX_VARIANTS_PER_HERO`] variants (skins). A new
 //! frame that scores at least [`SAME_VARIANT_SCORE`] against a variant the
@@ -80,39 +82,46 @@
 //! (3440x1440) is pillarboxed, so the crop moves right by the side bar,
 //! and a 16:10 frame (2560x1600) is letterboxed, so it moves up by the
 //! bottom bar. Only 16:9 frames were measured on real captures (1440p, and
-//! a synthetic 1080p). The other shapes follow the game rect the sibling
-//! readers use; a crop that misses the portrait there is turned away by the
-//! gate and the score bar, which is not measured on real frames yet.
+//! a synthetic 1080p). The other shapes follow `game_rect_16_9` like the
+//! sibling readers, which is unmeasured on real non-16:9 frames: if
+//! Overwatch anchors the HUD corner to the screen edge instead of the 16:9
+//! game rect on ultrawide or 16:10 monitors, the crop would read off the
+//! portrait (gameplay or chat) and could learn it into the local cache.
+//! Measure real non-16:9 captures (or refuse non-16:9 frames) before any
+//! consumer relies on the confirmed hero.
 //!
 //! # The cache file
 //!
 //! Templates are masked portrait pixels only. The player name strip below
-//! the crop is never read. [`HudPortraitCache::save_to_path`] writes them as
-//! JSON, and [`cache_path`] names the place the daemon uses:
-//! `<data_dir>/private/hud-own-hero/cache.json`. The
+//! the crop is never read. [`HudPortraitCache::save_to_data_dir`] writes
+//! them as JSON under `<data_dir>/private/hud-own-hero/cache.json`
+//! ([`cache_path`]). The
 //! file is written atomically: a 0600 temp file, synced, then renamed. The
 //! file never leaves the machine. No report bundle, upload or log line
-//! reads it. [`HudPortraitCache::load_from_path`] refuses a link, a file
-//! that is not a plain file, a file over [`MAX_CACHE_FILE`] bytes, another
-//! [`CACHE_FILE_VERSION`], another template geometry, more than
+//! reads it. [`HudPortraitCache::load_from_data_dir`] refuses a link, a
+//! file that is not a plain file, a file over [`MAX_CACHE_FILE`] bytes,
+//! another [`CACHE_FILE_VERSION`], another template geometry, more than
 //! [`MAX_HEROES`] heroes, a label over [`MAX_LABEL_BYTES`] bytes, a hero
 //! with no variant or more than [`MAX_VARIANTS_PER_HERO`] variants, and any
 //! template that is not [`mask_pixel_count`] x 3 values in
-//! 0.0..=[`MAX_TEMPLATE_VALUE`]. [`HudPortraitCache::save_to_path`] refuses
-//! to write such a cache, so a save never leaves a file the next load
-//! refuses. Each save writes its own temp file, so two saves never mix,
-//! but the last one wins: the daemon's feed is the one owner that saves.
-//! Load refuses a linked or non-folder cache folder or parent folder
-//! before it reads or sweeps anything, as `own_row::SeedStore::open` does.
-//! Both uninstallers remove the folder. `Debug` of the cache and of a
+//! 0.0..=[`MAX_TEMPLATE_VALUE`]. [`HudPortraitCache::save_to_data_dir`]
+//! refuses to write such a cache, so a save never leaves a file the next
+//! load refuses. Each save writes its own temp file, so two saves never
+//! mix, and the daemon's feed serializes saves through one background
+//! worker. Load refuses a linked or non-folder `private` or cache folder
+//! before it reads or sweeps anything, as `own_row::SeedStore::open` does
+//! (a symlinked saved-games `data_dir` itself is allowed). Both uninstallers
+//! remove the folder. `Debug` of the cache and of a
 //! [`Portrait`] shows labels, counts and gate signals, never pixel values.
 //!
 //! Hero labels are hero keys (`scuffed_types::hero_key`, such as `dva` or
 //! `soldier-76`): [`HudPortraitCache::learn`] and
 //! [`HudPortraitCache::variant_count`] fold any spelling (`D.Va`, `dva`)
 //! to the one key, and `learn` refuses a label that names no known hero.
-//! Save and load refuse a label that is not a hero key, so one hero never
-//! splits in two.
+//! Save refuses any label that is not a hero key. Load drops heroes this
+//! build does not know (logging once, so a rollback after a new hero does
+//! not stop the reader), while still refusing a non-canonical spelling of a
+//! known hero so one hero never splits in two.
 
 mod cache;
 mod smoother;
@@ -121,7 +130,7 @@ pub use cache::{
     CACHE_FILE_VERSION, HudPortraitCache, LearnResult, MAX_CACHE_FILE, MAX_HEROES, MAX_LABEL_BYTES,
     MAX_TEMPLATE_VALUE, cache_dir, cache_path, hero_label,
 };
-pub use smoother::{STABLE_FRAMES, StableHeroTracker, UNKNOWN_FRAMES};
+pub use smoother::{GATED_UNKNOWN_FRAMES, STABLE_FRAMES, StableHeroTracker, UNKNOWN_FRAMES};
 
 use std::sync::Arc;
 
@@ -189,13 +198,16 @@ impl HudOwnHeroSetting {
     }
 }
 
-/// Reference frame height the geometry was measured at.
+/// Reference frame height the geometry was measured at. Bump
+/// [`CACHE_FILE_VERSION`] if this changes.
 pub const REF_HEIGHT: f32 = 1440.0;
-/// Portrait crop at the reference: (x0, y0, x1, y1).
+/// Portrait crop at the reference: (x0, y0, x1, y1). Bump
+/// [`CACHE_FILE_VERSION`] if this changes.
 pub const REF_CROP: (f32, f32, f32, f32) = (70.0, 1200.0, 210.0, 1362.0);
 /// Regular pointy-top hexagon centered at (139.5, 1284.0) with apothem
 /// r = 55.5 px at the reference: a 4 px inset from the measured inner
-/// border r = 59.5 px. Its circumradius is 2r / sqrt(3) = 64.086.
+/// border r = 59.5 px. Its circumradius is 2r / sqrt(3) = 64.086. Bump
+/// [`CACHE_FILE_VERSION`] if this changes.
 pub const REF_HEX: [(f32, f32); 6] = [
     (139.5, 1219.914),
     (195.0, 1251.957),
@@ -237,7 +249,8 @@ pub struct CropBox {
 /// The portrait crop for a `w` x `h` frame: [`REF_CROP`] scaled by the
 /// 16:9 game rect's height / 1440 and anchored at that rect's bottom-left
 /// corner (`frame::geometry::game_rect_16_9`). A 16:9 frame's rect is the
-/// whole frame.
+/// whole frame. Non-16:9 placement is unmeasured on real captures; see the
+/// module Geometry note.
 pub fn crop_box(w: u32, h: u32) -> CropBox {
     let (gx, gy, _, gh) = crate::frame::geometry::game_rect_16_9(w, h);
     let s = gh as f32 / REF_HEIGHT;
@@ -405,8 +418,8 @@ fn extract_box(img: &RgbImage, mask: &[bool], b: &CropBox) -> Portrait {
     }
 }
 
-/// Reads the portrait of a frame off the poll loop's thread. The mask is
-/// made once and shared, so a clone is cheap.
+/// Reads the portrait corner of a frame on the poll loop's thread. The mask
+/// is made once and shared, so a clone is cheap.
 #[derive(Clone, Debug)]
 pub struct HudReader {
     mask: Arc<[bool]>,
@@ -555,26 +568,30 @@ impl Default for MatchConfig {
     }
 }
 
-/// Zero-mean, unit-norm copy, so NCC is a dot product. A constant vector
-/// becomes all zeros.
+/// Zero-mean, unit-norm copy, so NCC is a dot product. Accumulated in `f64`
+/// so a constant vector always becomes all zeros (even for non-integer
+/// constants like `42.3`).
 pub fn normalize(v: &[f32]) -> Vec<f32> {
-    let n = v.len().max(1) as f32;
-    let mean = v.iter().sum::<f32>() / n;
-    let mut z: Vec<f32> = v.iter().map(|x| x - mean).collect();
-    let norm = z.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 1e-6 {
-        for x in &mut z {
-            *x /= norm;
-        }
-    } else {
-        z.iter_mut().for_each(|x| *x = 0.0);
+    if v.is_empty() {
+        return Vec::new();
     }
-    z
+    let n = v.len() as f64;
+    let mean = v.iter().map(|&x| f64::from(x)).sum::<f64>() / n;
+    let centered: Vec<f64> = v.iter().map(|&x| f64::from(x) - mean).collect();
+    let norm = centered.iter().map(|&x| x * x).sum::<f64>().sqrt();
+    if norm > 1e-6 {
+        centered.into_iter().map(|x| (x / norm) as f32).collect()
+    } else {
+        vec![0.0; v.len()]
+    }
 }
 
 /// Dot product of two [`normalize`]d vectors.
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| f64::from(x) * f64::from(y))
+        .sum::<f64>() as f32
 }
 
 /// Normalised cross correlation of two vectors of the same length: 1 for

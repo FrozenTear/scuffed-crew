@@ -691,10 +691,10 @@ impl Status {
         }
     }
 
-    /// The keyboard line ([`Self::input_notice`]) first, then the part of
-    /// [`Self::notice`] that is wrong while the tracker runs with OCR off (a
-    /// pack on hold, a read that was stopped), then the bans and picks line
-    /// ([`Self::bans_picks_notice`]), whatever OCR is set to. The keyboard
+    /// The keyboard line ([`Self::input_notice`]) first, then the OCR-off part
+    /// of [`Self::notice`] (a pack on hold, a stopped read), then the bans and
+    /// picks line ([`Self::bans_picks_notice`]) and the HUD hero reader line
+    /// ([`Self::hud_own_hero_notice`]), whatever OCR is set to. The keyboard
     /// line ends with a shell command, so a line break, not a space, comes
     /// after it. A refused `off` is not a health problem: the tracker runs
     /// classic OCR and reads everything, so health stays as it is and the

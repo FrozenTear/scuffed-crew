@@ -32,16 +32,20 @@
 //! Nothing here returns an error to the loop: a game records and closes
 //! exactly as it would with the reader off.
 //!
+//! Cache file load and save (JSON and fsync) run on a small, lazy-started
+//! background worker thread so disk I/O never stalls the async poll loop
+//! or delays Tab key handling.
+//!
 //! Its learned pictures stay in `<data_dir>/private/hud-own-hero` on this
 //! computer. No report, upload or log line carries them.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use stat_tracker::detect::hud_own_hero::{
     HudMatch, HudOwnHeroSetting, HudPortraitCache, HudReader, LearnResult, Portrait, ReadError,
-    SAME_VARIANT_SCORE, StableHeroTracker, cache_path, gate_reason, hero_label, ncc,
+    SAME_VARIANT_SCORE, StableHeroTracker, gate_reason, hero_label, ncc,
 };
 
 /// How far apart the trusted Tab read and each of the live portraits
@@ -54,10 +58,73 @@ const NOTICE_HEAD: &str = "Hero portrait reader";
 /// The end of every Tracker health line of this reader.
 const NOTICE_TAIL: &str = "Games still record.";
 
+enum IoReq {
+    Load,
+    Save(HudPortraitCache),
+}
+
+enum IoRes {
+    Loaded(std::io::Result<HudPortraitCache>),
+    Saved(std::io::Result<()>),
+}
+
+/// Single-owner background worker for cache disk I/O (load and serialized
+/// saves), started lazily on the first read of an open game.
+struct CacheWorker {
+    tx: Option<mpsc::Sender<IoReq>>,
+    rx: mpsc::Receiver<IoRes>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CacheWorker {
+    fn start(data_dir: PathBuf) -> std::io::Result<Self> {
+        let (req_tx, req_rx) = mpsc::channel::<IoReq>();
+        let (res_tx, res_rx) = mpsc::channel::<IoRes>();
+        let handle = std::thread::Builder::new()
+            .name("hud-own-hero-io".into())
+            .spawn(move || {
+                while let Ok(req) = req_rx.recv() {
+                    let res = match req {
+                        IoReq::Load => {
+                            IoRes::Loaded(HudPortraitCache::load_from_data_dir(&data_dir))
+                        }
+                        IoReq::Save(cache) => IoRes::Saved(cache.save_to_data_dir(&data_dir)),
+                    };
+                    if res_tx.send(res).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            tx: Some(req_tx),
+            rx: res_rx,
+            handle: Some(handle),
+        })
+    }
+
+    fn send(&self, req: IoReq) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(req).is_ok())
+    }
+}
+
+impl Drop for CacheWorker {
+    fn drop(&mut self) {
+        // Close the request channel first so the worker exits after its
+        // current I/O finishes, then join so an in-flight save completes
+        // cleanly instead of leaving a temp file behind.
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 enum CacheState {
     /// Loaded on the first portrait of a game, so a reader that is on but
-    /// never sees a game touches no file.
+    /// never sees a game touches no file and spawns no worker.
     NotLoaded,
+    /// Load is running on the background worker.
+    Loading,
     Ready(HudPortraitCache),
     /// The cache did not load: no more reads this run.
     Stopped,
@@ -71,11 +138,14 @@ struct PendingLabel {
 }
 
 /// The reader's state for this run: one owner that loads and saves the
-/// cache.
+/// cache on a background worker thread.
 pub(crate) struct HudOwnHeroFeed {
     data_dir: PathBuf,
     reader: HudReader,
     cache: CacheState,
+    worker: Option<CacheWorker>,
+    save_in_flight: bool,
+    save_dirty: bool,
     tracker: StableHeroTracker,
     /// The open game the tracker's state belongs to.
     session: Option<String>,
@@ -86,25 +156,41 @@ pub(crate) struct HudOwnHeroFeed {
     warned: bool,
 }
 
+impl Drop for HudOwnHeroFeed {
+    fn drop(&mut self) {
+        if self.save_dirty
+            && let (CacheState::Ready(cache), Some(worker)) = (&self.cache, self.worker.as_ref())
+        {
+            self.save_dirty = false;
+            let _ = worker.send(IoReq::Save(cache.clone()));
+        }
+    }
+}
+
 impl HudOwnHeroFeed {
     /// The feed when config `hud_own_hero_reader` or the env override turns
-    /// the reader on, else `None` (one info line, nothing else).
+    /// the reader on, else `None` (one info line either way).
     pub(crate) fn for_config(hud_own_hero_reader: bool, data_dir: &Path) -> Option<Self> {
         let env = HudOwnHeroSetting::env_override();
         let setting = HudOwnHeroSetting::for_config(hud_own_hero_reader, env);
-        if !setting.is_on() {
+        if setting.is_on() {
+            tracing::info!(target: "scuffed_stat_tracker", config = hud_own_hero_reader, env = ?env, "HUD hero reader: on");
+        } else {
             tracing::info!(target: "scuffed_stat_tracker", config = hud_own_hero_reader, env = ?env, "HUD hero reader: off");
         }
         Self::with_setting(setting, data_dir)
     }
 
     /// [`Self::for_config`] with the setting already resolved. Makes no
-    /// file or folder either way.
+    /// file, folder or worker thread either way.
     pub(crate) fn with_setting(setting: HudOwnHeroSetting, data_dir: &Path) -> Option<Self> {
         setting.is_on().then(|| Self {
             data_dir: data_dir.to_path_buf(),
             reader: HudReader::default(),
             cache: CacheState::NotLoaded,
+            worker: None,
+            save_in_flight: false,
+            save_dirty: false,
             tracker: StableHeroTracker::default(),
             session: None,
             last_live: None,
@@ -132,10 +218,119 @@ impl HudOwnHeroFeed {
         self.warned
     }
 
+    /// Wait for any in-flight background load or save to finish (tests
+    /// only, so unit tests never race the worker or sleep).
+    #[cfg(test)]
+    pub(crate) fn wait_io(&mut self) {
+        self.poll_io();
+        while matches!(self.cache, CacheState::Loading) || self.save_in_flight {
+            let Some(worker) = self.worker.as_ref() else {
+                break;
+            };
+            match worker.rx.recv() {
+                Ok(res) => self.apply_io(res),
+                Err(_) => {
+                    self.worker_lost();
+                    break;
+                }
+            }
+        }
+    }
+
+    fn worker_lost(&mut self) {
+        self.worker = None;
+        self.save_in_flight = false;
+        self.save_dirty = false;
+        if matches!(self.cache, CacheState::Loading) {
+            self.warn_once("stopped: its cache worker exited while loading");
+            self.cache = CacheState::Stopped;
+        }
+    }
+
+    fn apply_io(&mut self, res: IoRes) {
+        match res {
+            IoRes::Loaded(Ok(cache)) => {
+                self.cache = CacheState::Ready(cache);
+            }
+            IoRes::Loaded(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.cache = CacheState::Ready(HudPortraitCache::default());
+            }
+            IoRes::Loaded(Err(e)) => {
+                self.warn_once(&format!(
+                    "stopped: its saved pictures could not be loaded ({e})"
+                ));
+                self.cache = CacheState::Stopped;
+            }
+            IoRes::Saved(Ok(())) => {
+                self.save_in_flight = false;
+                self.kick_save();
+            }
+            IoRes::Saved(Err(e)) => {
+                self.save_in_flight = false;
+                self.warn_once(&format!(
+                    "could not save what it learned ({e}), so it is kept until the tracker stops"
+                ));
+                self.kick_save();
+            }
+        }
+    }
+
+    /// Drain completed background I/O without blocking.
+    fn poll_io(&mut self) {
+        loop {
+            let next = match self.worker.as_ref() {
+                Some(worker) => worker.rx.try_recv(),
+                None => return,
+            };
+            match next {
+                Ok(res) => self.apply_io(res),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.worker_lost();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Send a queued save to the background worker if none is in flight.
+    fn kick_save(&mut self) {
+        if self.save_in_flight || !self.save_dirty {
+            return;
+        }
+        let CacheState::Ready(cache) = &self.cache else {
+            return;
+        };
+        if self.worker.is_none() {
+            match CacheWorker::start(self.data_dir.clone()) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(e) => {
+                    self.save_dirty = false;
+                    self.warn_once(&format!(
+                        "could not save what it learned ({e}), so it is kept until the tracker stops"
+                    ));
+                    return;
+                }
+            }
+        }
+        if let Some(worker) = self.worker.as_ref() {
+            if worker.send(IoReq::Save(cache.clone())) {
+                self.save_in_flight = true;
+                self.save_dirty = false;
+            } else {
+                self.worker_lost();
+                self.warn_once(
+                    "could not save what it learned (cache worker stopped), so it is kept until the tracker stops",
+                );
+            }
+        }
+    }
+
     /// Follow the open game: a game that ends (closes or has its result)
     /// or a new one that opens resets the tracker and drops the held
     /// portraits, so one game's hero never carries into the next.
     pub(crate) fn follow_game(&mut self, open: Option<&str>) {
+        self.poll_io();
         if self.session.as_deref() == open {
             return;
         }
@@ -148,22 +343,28 @@ impl HudOwnHeroFeed {
         self.session = open.map(str::to_string);
     }
 
-    /// The cache, loaded on first use. `None` once it failed to load.
+    /// The cache if already loaded. On first use, starts loading it on the
+    /// background worker and returns `None` without blocking the poll loop.
     fn cache(&mut self) -> Option<&mut HudPortraitCache> {
+        self.poll_io();
         if matches!(self.cache, CacheState::NotLoaded) {
-            let path = cache_path(&self.data_dir);
-            self.cache = match HudPortraitCache::load_from_path(&path) {
-                Ok(cache) => CacheState::Ready(cache),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    CacheState::Ready(HudPortraitCache::default())
+            match CacheWorker::start(self.data_dir.clone()) {
+                Ok(worker) if worker.send(IoReq::Load) => {
+                    self.worker = Some(worker);
+                    self.cache = CacheState::Loading;
+                }
+                Ok(_) => {
+                    self.warn_once("stopped: its cache worker stopped before loading");
+                    self.cache = CacheState::Stopped;
                 }
                 Err(e) => {
                     self.warn_once(&format!(
                         "stopped: its saved pictures could not be loaded ({e})"
                     ));
-                    CacheState::Stopped
+                    self.cache = CacheState::Stopped;
                 }
-            };
+            }
+            return None;
         }
         match &mut self.cache {
             CacheState::Ready(cache) => Some(cache),
@@ -202,6 +403,7 @@ impl HudOwnHeroFeed {
     /// from a trusted source. Arms learning: the live portrait read before
     /// it, if recent, is kept to compare with the first one after it.
     pub(crate) fn trusted_hero(&mut self, session: &str, hero: &str, now: Instant) {
+        self.poll_io();
         if self.stopped() || self.session.as_deref() != Some(session) {
             return;
         }
@@ -223,7 +425,7 @@ impl HudOwnHeroFeed {
 
     /// Learn `after` under the armed hero when it is the same picture as
     /// the portrait before the Tab and the cache names no other hero for
-    /// it. Saves what was added.
+    /// it. Queues a background save when a variant is added.
     fn learn_pending(&mut self, after: &Portrait, verdict: &HudMatch, now: Instant) {
         let Some(label) = self.label.take() else {
             return;
@@ -239,7 +441,6 @@ impl HudOwnHeroFeed {
             tracing::debug!(target: "scuffed_stat_tracker", hero = label.hero, named = ?verdict.hero(), "HUD hero reader: the portrait names another hero, nothing learned");
             return;
         }
-        let path = cache_path(&self.data_dir);
         let Some(cache) = self.cache() else {
             return;
         };
@@ -251,11 +452,8 @@ impl HudOwnHeroFeed {
             return;
         }
         tracing::info!(target: "scuffed_stat_tracker", hero = label.hero, result = ?learned, "HUD hero reader: learned a portrait");
-        if let Err(e) = cache.save_to_path(&path) {
-            self.warn_once(&format!(
-                "could not save what it learned ({e}), so it is kept until the tracker stops"
-            ));
-        }
+        self.save_dirty = true;
+        self.kick_save();
     }
 
     /// One warning a run: a log line and a line in Tracker health.
@@ -283,9 +481,18 @@ fn open_session(game: Option<&crate::ActiveGame>) -> Option<&str> {
 /// One poll tick's frame: follow the open game, then read and match its
 /// HUD portrait. Nothing at all with the reader off (`feed` is `None`).
 /// No portrait is read with the reader stopped, with no open unfinished
-/// game, or on a cheap (outcome-only or tabbed-out pre-game) tick. Only
-/// the pixels under the portrait crop are read ([`HudReader::read_frame`]),
-/// well under a millisecond, so this runs on the loop beside the tick.
+/// game, or on a cheap (outcome-only or tabbed-out pre-game) tick.
+///
+/// Only the pixels under the portrait crop are read ([`HudReader::read_frame`])
+/// and matched in memory against learned variants on the poll loop (matching
+/// scales with the number of learned variants); cache load and save (JSON
+/// and fsync) run on the feed's background worker thread so disk I/O cannot
+/// stall Tab key handling.
+///
+/// Note: every non-cheap tick of an open game is read, including killcam,
+/// death-spectate, and alt-tabbed frames when the focus gate is unreadable
+/// or off. That only reaches the log today; add a screen/focus check before
+/// any consumer uses the confirmed hero.
 pub(crate) fn tick(
     feed: Option<&Mutex<HudOwnHeroFeed>>,
     game: Option<&crate::ActiveGame>,
