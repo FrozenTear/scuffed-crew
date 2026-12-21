@@ -245,6 +245,21 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
         }),
         _ => [None; capture_gate::GATE_COLS],
     };
+    // Highest board-supported value stored so far in this game, per column.
+    // On a new game only a carried board has stored a row; on a later capture
+    // ignore a prior state that has not stored a row yet (`unread_cols` not
+    // empty). Missing on an older save means 0 and falls back to `before`.
+    let prior_high: [u32; capture_gate::GATE_COLS] = if opens_game {
+        carried
+            .map(|(board, _)| gate_cols(board))
+            .unwrap_or([0; capture_gate::GATE_COLS])
+    } else {
+        prior
+            .map(|(state, _)| state)
+            .filter(|state| state.unread_cols().is_empty())
+            .map(|state| state.high_shown)
+            .unwrap_or([0; capture_gate::GATE_COLS])
+    };
     let span = prior.map(|(_, span)| span).unwrap_or_default();
     let span_secs = u32::try_from(span.as_secs()).unwrap_or(u32::MAX);
     let mut held =
@@ -267,8 +282,15 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
         held.state.unsure_base[col] = 0;
         held.state.unsure_base_secs[col] = 0;
         let refused = refused_read(&held.holds, held_cells, guesses, trusted, col);
+        // Do not let an unvouched held read equal to the older accepted value
+        // clobber a higher board-supported `unsure_shown` value back down to
+        // `accepted` (e.g. game 15ebc43e: accepted 31, shown 39, held 31).
+        let fresh_col = fresh[col].filter(|&value| {
+            !held.state.unread[col]
+                && prior_shown[col].is_none_or(|shown| value > stored[col] || value >= shown)
+        });
         // A column the game has never read stores no row at all (F266-1).
-        if let Some(value) = fresh[col].filter(|_| !held.state.unread[col]) {
+        if let Some(value) = fresh_col {
             if value != stored[col] {
                 tracing::info!(
                     target: "scuffed_stat_tracker",
@@ -306,7 +328,11 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
                 }
                 (None, None) => return false,
             };
-            if held.state.unread[col] || value < stored[col] {
+            if held.state.unread[col]
+                || value < stored[col]
+                || (held_cells[col]
+                    && prior_shown[col].is_some_and(|shown| value == stored[col] && value < shown))
+            {
                 return false;
             }
             capture_gate::plausible_from_shown(col, from, value, elapsed, true)
@@ -341,7 +367,7 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
                 .holds
                 .iter()
                 .any(|hold| hold.col == col && hold.raw >= shown);
-            fresh[col].is_none() && (held_cells[col] || gate_held) && shown >= stored[col]
+            fresh_col.is_none() && (held_cells[col] || gate_held) && shown >= stored[col]
         }) {
             if shown != stored[col] {
                 tracing::info!(
@@ -390,7 +416,23 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
             held.state.unsure_base_secs[col] = age.saturating_add(span_secs);
         }
     }
-    let stored = counters_from_cols(stored);
+    let stored_arr = stored;
+    let stored = counters_from_cols(stored_arr);
+    if held.state.unread_cols().is_empty() {
+        let prev_shown = before
+            .map(gate_cols)
+            .unwrap_or([0; capture_gate::GATE_COLS]);
+        for col in 0..capture_gate::GATE_COLS {
+            // An un-latch replaces an unconfirmed fallback or row-shift high:
+            // do not keep the un-latched garbage value as the monotonic floor.
+            let unlatched = held.unlatches.iter().any(|u| u.col == col);
+            held.state.high_shown[col] = if unlatched {
+                stored_arr[col]
+            } else {
+                prior_high[col].max(prev_shown[col]).max(stored_arr[col])
+            };
+        }
+    }
     parsed.elims = stored.elims;
     parsed.assists = stored.assists;
     parsed.deaths = stored.deaths;
@@ -398,13 +440,21 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
     parsed.healing = stored.healing;
     parsed.mitigation = stored.mitigation;
     // Flagged: every cell the gate kept at another value than the read,
-    // every cell an un-latch revised down, and any stat lower than on the
-    // row before, whatever let it down (R3-1: a stat never goes down
-    // unflagged in a stored row). A held cell is a gate hold, so a stored
-    // unsure read is flagged too.
+    // every cell an un-latch revised down, and any stat lower than the
+    // highest board-supported value stored so far in this game (R3-1 / #1269:
+    // a stat never goes down unflagged in a stored row, including across
+    // repeated reads below an earlier stored value). A held cell is a gate
+    // hold, so a stored unsure read is flagged too.
     let mut unsure = capture_gate::held_fields(&held.holds);
-    let lowered = before
-        .map(|before| capture_gate::lowered_fields(before, stored))
+    let floor = before.map(|before| {
+        let mut cols = gate_cols(before);
+        for col in 0..capture_gate::GATE_COLS {
+            cols[col] = cols[col].max(prior_high[col]);
+        }
+        counters_from_cols(cols)
+    });
+    let lowered = floor
+        .map(|floor| capture_gate::lowered_fields(floor, stored))
         .unwrap_or_default();
     for name in capture_gate::revised_fields(&held.unlatches)
         .into_iter()

@@ -185,9 +185,16 @@ fn a_stat_that_stays_the_same_stays_confirmed() {
 
 #[test]
 fn an_agreeing_unsure_read_clears_an_unsettled_run() {
-    // M2: the agree arm resets the run.
-    let reads = [sure(10), unsure(12), unsure(10)];
+    // M2: the agree arm resets a non-higher unsettled run (for example a
+    // dropped or empty read) when the confirmed value is read again.
+    let reads = [sure(10), unsure(8), unsure(10)];
     let r = confirm_stat(&reads, false);
+    assert_eq!(
+        (r.verdict, r.value, r.reason, r.unsettled_reads),
+        (Verdict::Confirmed, Some(10), Reason::AgreesWithSure, 0)
+    );
+    let reads = [sure(10), StatRead::unsure(None, 0.0), unsure(10)];
+    let r = confirm_stat(&reads, true);
     assert_eq!(
         (r.verdict, r.value, r.reason, r.unsettled_reads),
         (Verdict::Confirmed, Some(10), Reason::AgreesWithSure, 0)
@@ -318,16 +325,105 @@ fn an_agreeing_read_ends_the_run_for_confidence() {
 
 #[test]
 fn reads_before_an_agreeing_read_do_not_count_for_confidence() {
-    // The 0.7 read of 12 is before the agreeing 10.
+    // The 0.7 read of 8 is before the agreeing 10.
     let reads = [
         sure(10),
-        StatRead::unsure(Some(12), 0.7),
+        StatRead::unsure(Some(8), 0.7),
         StatRead::unsure(Some(10), 0.5),
-        unsure(12),
+        unsure(8),
     ];
     let r = confirm_stat(&reads, false);
-    assert_eq!((r.verdict, r.value), (Verdict::Unsettled, Some(12)));
+    assert_eq!((r.verdict, r.value), (Verdict::Unsettled, Some(8)));
     assert_conf(r.confidence, 0.2);
+}
+
+#[test]
+fn an_agreeing_unsure_read_after_a_higher_read_does_not_confirm() {
+    // Issue #1269 (game 15ebc43e): mid-game sure 31, later board reads 39
+    // unsure, then final read drops back to 31 unsure. An unsure 31 must not
+    // clear the unsettled run via AgreesWithSure once a higher read was seen.
+    let reads = [sure(31), unsure(39), unsure(31)];
+    let live = confirm_stat(&reads, false);
+    assert_eq!(
+        (live.verdict, live.value, live.reason, live.unsettled_reads),
+        (Verdict::Unsettled, Some(31), Reason::Pending, 2)
+    );
+    let end = confirm_stat(&reads, true);
+    assert_eq!(
+        (end.verdict, end.value, end.reason, end.unsettled_reads),
+        (Verdict::Unsure, Some(31), Reason::UnsureAtEnd, 2)
+    );
+    // A third unsettled read crosses UNSURE_AFTER_READS live too.
+    let three = [sure(31), unsure(39), unsure(31), unsure(31)];
+    let live_three = confirm_stat(&three, false);
+    assert_eq!(
+        (
+            live_three.verdict,
+            live_three.value,
+            live_three.reason,
+            live_three.unsettled_reads
+        ),
+        (Verdict::Unsure, Some(31), Reason::StillUnsure, 3)
+    );
+}
+
+#[test]
+fn game_087e7b49_drop_below_earlier_read_stays_unsure() {
+    // Issue #1269 (game 087e7b49): 38 misread as 28 after an earlier sure 33
+    // cannot confirm 28 (even if the misread itself was marked sure).
+    let below_sure = [sure(22), sure(28), sure(33), sure(28)];
+    let end = confirm_stat(&below_sure, true);
+    assert_eq!(
+        (end.verdict, end.value, end.reason, end.unsettled_reads),
+        (Verdict::Unsure, Some(28), Reason::UnsureAtEnd, 1)
+    );
+    // Same when 33 and 38 were unsure reads and the gate flagged the drop to
+    // 28 as unsure: must not confirm 28 via AgreesWithSure.
+    let below_unsure = [sure(22), sure(28), unsure(33), unsure(38), unsure(28)];
+    let live = confirm_stat(&below_unsure, false);
+    assert_eq!(
+        (live.verdict, live.value, live.reason, live.unsettled_reads),
+        (Verdict::Unsure, Some(28), Reason::StillUnsure, 3)
+    );
+    let end = confirm_stat(&below_unsure, true);
+    assert_eq!(
+        (end.verdict, end.value, end.reason, end.unsettled_reads),
+        (Verdict::Unsure, Some(28), Reason::UnsureAtEnd, 3)
+    );
+}
+
+#[test]
+fn a_sure_read_still_recovers_after_a_higher_unsure_spike() {
+    // A single gate-held ghost spike (e.g. 13 -> unsure 91) followed by a
+    // clean sure read still confirms via SureRead and clears the higher guard
+    // for later agreeing unsure reads.
+    let ghost = [sure(13), unsure(91), sure(13)];
+    assert_eq!(
+        verdict(&ghost, true),
+        (Verdict::Confirmed, Some(13), Reason::SureRead)
+    );
+    let after_recovery = [sure(13), unsure(91), sure(13), unsure(13)];
+    assert_eq!(
+        verdict(&after_recovery, true),
+        (Verdict::Confirmed, Some(13), Reason::AgreesWithSure)
+    );
+    // Reaching the true higher value cleanly also confirms and clears.
+    let caught_up = [sure(31), unsure(39), unsure(31), sure(39)];
+    assert_eq!(
+        verdict(&caught_up, true),
+        (Verdict::Confirmed, Some(39), Reason::SureRead)
+    );
+}
+
+#[test]
+fn a_reset_clears_the_higher_read_guard() {
+    let mut new_game = sure(10);
+    new_game.reset = true;
+    let reads = [sure(31), unsure(39), new_game, unsure(10)];
+    assert_eq!(
+        verdict(&reads, true),
+        (Verdict::Confirmed, Some(10), Reason::AgreesWithSure)
+    );
 }
 
 #[test]
