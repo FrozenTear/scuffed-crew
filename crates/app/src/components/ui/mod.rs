@@ -308,28 +308,98 @@ pub(crate) mod test_support {
         assert!(seen > 0, "no font-size in this stylesheet");
     }
 
-    /// Type from tokens, no rem, and px only for hairlines (1px) or a zero
-    /// length fallback (`0px`) on a custom property.
+    /// Type from tokens, no rem, and px only for hairlines (1px). A `0px`
+    /// length is allowed only as a `var(--token, 0px)` fallback, or as the
+    /// value of a custom property (`--token: 0px`).
     pub fn assert_sizes_from_tokens(css: &str) {
         assert_type_from_tokens(css);
         for (selector, body) in rules(css) {
             for decl in body.split(';') {
-                let Some((_, value)) = decl.split_once(':') else {
+                let Some((prop, value)) = decl.split_once(':') else {
                     continue;
                 };
+                let prop = prop.trim();
+                let value = value.trim();
+                // `--group-subnav-height: 0px` is a token default, not a size.
+                if prop.starts_with("--") && value == "0px" {
+                    continue;
+                }
+                let checked = without_var_zero_fallbacks(value);
                 for word in
-                    value.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+                    checked.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
                 {
                     assert!(!word.ends_with("rem"), "{selector}: {decl}");
                     if word.ends_with("px") {
                         assert!(
-                            word == "1px" || word == "-1px" || word == "0px",
+                            word == "1px" || word == "-1px",
                             "{selector}: {} is not a token",
                             decl.trim()
                         );
                     }
                 }
             }
+        }
+    }
+
+    /// Replace `var(--token, 0px)` with `var(--token)` so a leftover `0px`
+    /// is a real length on a regular property.
+    fn without_var_zero_fallbacks(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut rest = value;
+        while let Some(start) = rest.find("var(") {
+            out.push_str(&rest[..start]);
+            let after_open = &rest[start + 4..];
+            let Some(end) = after_open.find(')') else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            let inner = &after_open[..end];
+            match inner.split_once(',') {
+                Some((name, fallback))
+                    if name.trim().starts_with("--") && fallback.trim() == "0px" =>
+                {
+                    out.push_str("var(");
+                    out.push_str(name.trim());
+                    out.push(')');
+                }
+                _ => {
+                    out.push_str("var(");
+                    out.push_str(inner);
+                    out.push(')');
+                }
+            }
+            rest = &after_open[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+#[cfg(test)]
+mod size_guard_tests {
+    use super::test_support::assert_sizes_from_tokens;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn type_rule(extra: &str) -> String {
+        format!(".probe {{ font-size: var(--text-sm); {extra} }}")
+    }
+
+    #[test]
+    fn zero_px_is_allowed_only_as_a_var_fallback() {
+        assert_sizes_from_tokens(&type_rule("top: var(--group-subnav-height, 0px);"));
+        assert_sizes_from_tokens(&type_rule(
+            "top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px));",
+        ));
+        // Custom-property defaults are checked as declaration values too.
+        assert_sizes_from_tokens(&type_rule("--group-subnav-height: 0px;"));
+    }
+
+    #[test]
+    fn zero_px_on_a_regular_property_fails_the_size_guard() {
+        for decl in ["padding: 0px;", "height: 0px;", "margin: 0px;"] {
+            let css = type_rule(decl);
+            let failed = catch_unwind(AssertUnwindSafe(|| assert_sizes_from_tokens(&css))).is_err();
+            assert!(failed, "{decl} must fail the size guard");
         }
     }
 }
