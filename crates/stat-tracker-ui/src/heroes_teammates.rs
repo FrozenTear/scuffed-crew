@@ -183,8 +183,12 @@ pub enum Msg {
 }
 
 /// Wins over decided pairing games as a whole percent, halves rounded up.
+/// Integer arithmetic so an exact half such as 23/40 = 57.5 becomes 58.
 pub fn pairing_rate(wins: usize, decided: usize) -> Option<u32> {
-    (decided >= RATE_MIN).then(|| ((wins as f64 / decided as f64) * 100.0).round() as u32)
+    (decided >= RATE_MIN).then(|| {
+        let decided = decided as u64;
+        ((2 * wins as u64 * 100 + decided) / (2 * decided)) as u32
+    })
 }
 
 /// Colour band for a rated pairing percent.
@@ -215,10 +219,14 @@ pub fn pairings(games: &[&Game], own: &str) -> Vec<PairingRow> {
         let Some(slots) = g.teammate_heroes.as_ref() else {
             continue;
         };
+        let mut seen = std::collections::HashSet::new();
         for slot in slots {
             let Some(name) = slot.as_deref().and_then(slot_hero) else {
                 continue;
             };
+            if !seen.insert(hero_key(&name)) {
+                continue;
+            }
             let row = by.entry(name.clone()).or_insert(PairingRow {
                 hero: name,
                 games: 0,
@@ -510,6 +518,51 @@ fn open_fold_if_needed(app: &mut TrackerApp) {
         && let Some(panel) = app.heroes_page.teammates.panel.as_mut()
     {
         panel.show_others = true;
+    }
+}
+
+/// Close the open panel when Played is left, when Season or Role hide the
+/// open hero, or when those filters leave no Played games. Page Map stays
+/// independent and does not close the panel.
+pub fn reconcile_panel(app: &mut TrackerApp) {
+    let Some(hero) = app
+        .heroes_page
+        .teammates
+        .panel
+        .as_ref()
+        .map(|p| p.hero.clone())
+    else {
+        return;
+    };
+    if app.heroes_page.mode != crate::heroes_banned::Mode::Played {
+        app.heroes_page.teammates.panel = None;
+        return;
+    }
+    if !crate::overview_page::shows_filters(app) {
+        app.heroes_page.teammates.panel = None;
+        return;
+    }
+    let mut filter = crate::heroes_page::stats_filter(app);
+    filter.map = None;
+    let filtered = filter_games(&app.games, &filter);
+    let shown = crate::overview_page::settled(app, &filtered);
+    if shown.is_empty() {
+        app.heroes_page.teammates.panel = None;
+        return;
+    }
+    let stats = crate::aggregate::aggregate_games(&shown);
+    let last = crate::heroes_page::last_played(&shown);
+    let tiers = crate::heroes_page::tiers(&stats.heroes, app.heroes_page.sort, &last);
+    let key = hero_key(&hero);
+    let in_main = tiers
+        .rated
+        .iter()
+        .chain(tiers.record.iter())
+        .any(|h| hero_key(&h.hero) == key);
+    let in_others =
+        app.heroes_page.show_others && tiers.others.iter().any(|h| hero_key(&h.hero) == key);
+    if !in_main && !in_others {
+        app.heroes_page.teammates.panel = None;
     }
 }
 

@@ -855,10 +855,12 @@ impl TrackerApp {
             Message::SelectSeason(sel) => {
                 self.season = sel;
                 seasons::persist_selection(&self.data_dir, &self.season);
+                crate::heroes_teammates::reconcile_panel(self);
                 Task::none()
             }
             Message::ToggleRole(role) => {
                 self.roles = self.roles.toggle(role);
+                crate::heroes_teammates::reconcile_panel(self);
                 Task::none()
             }
             Message::SeasonsFetched(result) => {
@@ -2791,8 +2793,7 @@ fn notes_dialog_for(
 }
 
 /// Mark this version seen for the rest of the process, then try the file.
-/// A write error is logged once, and the in-memory flag still suppresses
-/// the dialog if launch notes are decided again this session.
+/// A write error is logged once; the in-memory flag still suppresses the dialog.
 fn remember_installed(seen: &mut NotesSeen, data_dir: &std::path::Path, version: &str) {
     seen.version = Some(version.to_string());
     if let Err(error) = seasons::save_last_seen_version(data_dir, version) {
@@ -2807,7 +2808,6 @@ fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
     tracing::warn!(error = %error, "failed to remember installed version");
     seen.write_error_logged = true;
 }
-
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;

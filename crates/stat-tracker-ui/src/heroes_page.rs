@@ -93,6 +93,7 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
                 Msg::Banned(m) => crate::heroes_banned::update(&mut page.banned, m),
                 Msg::Teammates(_) => unreachable!(),
             }
+            crate::heroes_teammates::reconcile_panel(app);
             Task::none()
         }
     }

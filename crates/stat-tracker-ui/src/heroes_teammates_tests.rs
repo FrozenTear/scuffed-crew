@@ -116,6 +116,10 @@ fn pairing_rate_rounds_halves_up_and_needs_ten_decided() {
     assert_eq!(pairing_rate(16, 30), Some(53));
     // halves: 11/20 = 55 exactly. 21/40 = 52.5 -> 53
     assert_eq!(pairing_rate(21, 40), Some(53));
+    // 23/40 = 57.5 exactly; f64 can land just under and round down.
+    assert_eq!(pairing_rate(23, 40), Some(58));
+    // 11/24 = 45.833..., rounds half-up to 46.
+    assert_eq!(pairing_rate(11, 24), Some(46));
 }
 
 #[test]
@@ -134,6 +138,29 @@ fn draws_stay_out_of_records_and_rates() {
     assert_eq!(rows[0].record_label(), "1-1");
     assert!(!rows[0].record_label().contains("1-1-2"));
     assert_eq!(rows[0].rate(), None);
+}
+
+#[test]
+fn duplicate_teammate_slots_in_one_game_count_once() {
+    let games = vec![game(
+        "Lucio",
+        Outcome::Win,
+        1,
+        Some(vec![
+            Some("Reinhardt"),
+            Some("reinhardt"),
+            Some("Ana"),
+            Some("Reinhardt"),
+        ]),
+    )];
+    let rows = pairings(&refs(&games), "Lucio");
+    let rein = rows.iter().find(|r| r.hero == "Reinhardt").unwrap();
+    assert_eq!(rein.games, 1);
+    assert_eq!(rein.wins, 1);
+    assert_eq!(rein.losses, 0);
+    assert_eq!(rein.record_label(), "1-0");
+    let ana = rows.iter().find(|r| r.hero == "Ana").unwrap();
+    assert_eq!(ana.games, 1);
 }
 
 #[test]
@@ -432,6 +459,92 @@ fn escape_closes_only_without_dialog_and_without_pill_focus() {
     assert!(!escape_closes(true, false, true));
     assert!(!escape_closes(false, true, true));
     assert!(!escape_closes(false, false, false));
+}
+
+fn load_sample_seasons(app: &mut TrackerApp) {
+    app.seasons.seasons =
+        serde_json::from_str(crate::fixtures::sample_seasons_json()).expect("seasons");
+}
+
+#[test]
+fn panel_closes_when_leaving_played_mode() {
+    let games = rated_lucio(6, 4, "Reinhardt");
+    let (_dir, mut app) = app_with(games);
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    assert!(app.heroes_page.teammates.panel.is_some());
+    let _ = app.update(Message::HeroesPage(PageMsg::Mode(
+        crate::heroes_banned::Mode::WhenBanned,
+    )));
+    assert!(app.heroes_page.teammates.panel.is_none());
+}
+
+#[test]
+fn panel_closes_when_role_hides_the_open_hero() {
+    let mut games = rated_lucio(6, 4, "Reinhardt");
+    let mut tank = game("Reinhardt", Outcome::Win, 20, Some(vec![Some("Ana")]));
+    tank.role = Role::Tank;
+    games.push(tank);
+    let (_dir, mut app) = app_with(games);
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    assert!(app.heroes_page.teammates.panel.is_some());
+    let _ = app.update(Message::ToggleRole(Role::Tank));
+    assert!(
+        app.heroes_page.teammates.panel.is_none(),
+        "Support Lucio leaves the visible tiers"
+    );
+}
+
+#[test]
+fn panel_closes_when_season_leaves_played_empty() {
+    let games = rated_lucio(6, 4, "Reinhardt");
+    let (_dir, mut app) = app_with(games);
+    load_sample_seasons(&mut app);
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    assert!(app.heroes_page.teammates.panel.is_some());
+    let _ = app.update(Message::SelectSeason(crate::model::SeasonSel::Season(
+        "season-16".into(),
+    )));
+    assert!(
+        app.heroes_page.teammates.panel.is_none(),
+        "October games are outside Season 16"
+    );
+}
+
+#[test]
+fn page_map_change_does_not_close_or_reset_the_panel() {
+    let mut games = rated_lucio(6, 4, "Reinhardt");
+    for g in &mut games {
+        g.map_name = "Ilios".into();
+    }
+    let (_dir, mut app) = app_with(games);
+    app.filter_map = Some("Ilios".into());
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    let seeded = app
+        .heroes_page
+        .teammates
+        .panel
+        .as_ref()
+        .unwrap()
+        .map
+        .clone();
+    let _ = app.update(Message::FilterMap(Some("Busan".into())));
+    let panel = app
+        .heroes_page
+        .teammates
+        .panel
+        .as_ref()
+        .expect("panel stays");
+    assert_eq!(panel.hero, "Lucio");
+    assert_eq!(panel.map, seeded);
+    assert_eq!(app.filter_map.as_deref(), Some("Busan"));
 }
 
 #[test]
