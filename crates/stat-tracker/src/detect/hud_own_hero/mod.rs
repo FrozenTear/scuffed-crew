@@ -108,9 +108,10 @@
 //! refuses to write such a cache, so a save never leaves a file the next
 //! load refuses. Each save writes its own temp file, so two saves never
 //! mix, and the daemon's feed serializes saves through one background
-//! worker. Load refuses a linked or non-folder data, private, or cache
-//! folder before it reads or sweeps anything, as `own_row::SeedStore::open`
-//! does. Both uninstallers remove the folder. `Debug` of the cache and of a
+//! worker. Load refuses a linked or non-folder `private` or cache folder
+//! before it reads or sweeps anything, as `own_row::SeedStore::open` does
+//! (a symlinked saved-games `data_dir` itself is allowed). Both uninstallers
+//! remove the folder. `Debug` of the cache and of a
 //! [`Portrait`] shows labels, counts and gate signals, never pixel values.
 //!
 //! Hero labels are hero keys (`scuffed_types::hero_key`, such as `dva` or

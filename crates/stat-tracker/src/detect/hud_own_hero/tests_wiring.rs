@@ -67,9 +67,11 @@ fn a_hero_in_a_pillarboxed_or_letterboxed_frame_reads_the_same() {
     }
 }
 
-/// Nit b: a linked `data`, `private` or `hud-own-hero` folder is refused on
-/// load, as `own_row::SeedStore::open` refuses one: a good cache behind the
-/// link is not read, and a stale temp file behind it is not swept.
+/// Nit b: a linked `private` or `hud-own-hero` folder is refused on load,
+/// as `own_row::SeedStore::open` refuses one: a good cache behind the link
+/// is not read, and a stale temp file behind it is not swept. A symlinked
+/// saved-games `data_dir` itself is allowed when `private` and
+/// `hud-own-hero` inside it are plain folders.
 #[cfg(unix)]
 #[test]
 fn load_refuses_a_linked_folder_and_sweeps_nothing_behind_it() {
@@ -85,7 +87,7 @@ fn load_refuses_a_linked_folder_and_sweeps_nothing_behind_it() {
             .unwrap();
         stale
     };
-    for linked in ["data", "private", "private/hud-own-hero"] {
+    for linked in ["private", "private/hud-own-hero"] {
         let dir = tempfile::tempdir().unwrap();
         // A good cache and a stale temp in a real folder elsewhere.
         let src = dir.path().join("src");
@@ -95,9 +97,6 @@ fn load_refuses_a_linked_folder_and_sweeps_nothing_behind_it() {
         let stale = stale_in(real_path.parent().unwrap());
         let data = dir.path().join("data");
         match linked {
-            "data" => {
-                std::os::unix::fs::symlink(&src, &data).unwrap();
-            }
             "private" => {
                 std::fs::create_dir(&data).unwrap();
                 std::os::unix::fs::symlink(src.join("private"), data.join("private")).unwrap();
@@ -116,6 +115,28 @@ fn load_refuses_a_linked_folder_and_sweeps_nothing_behind_it() {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{linked}");
         assert!(stale.exists(), "{linked}: swept through the link");
         assert!(real_path.is_file(), "{linked}");
+    }
+
+    // A symlinked saved-games data_dir itself works for both load and save
+    // without changing the target directory's permissions.
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = dir.path().join("data");
+        std::os::unix::fs::symlink(&src, &data).unwrap();
+
+        file_cache().save_to_data_dir(&data).unwrap();
+        assert_eq!(
+            std::fs::metadata(&src).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "save must not chmod the target of a linked data_dir"
+        );
+        let loaded = HudPortraitCache::load_from_data_dir(&data).unwrap();
+        assert_eq!(loaded.variant_count(hk(1)), 1);
     }
 }
 

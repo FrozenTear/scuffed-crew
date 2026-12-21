@@ -206,9 +206,10 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
-/// `data_dir`, `<data_dir>/private`, and `<data_dir>/private/hud-own-hero`:
-/// each must be a real folder or not there at all, the rule of
-/// `own_row::SeedStore::open`. A link or a file there is refused before
+/// `<data_dir>/private` and `<data_dir>/private/hud-own-hero`: each must
+/// be a real folder or not there at all, the rule of
+/// `own_row::SeedStore::open` (`data_dir` itself may be a symlinked
+/// saved-games folder). A link or a file under `private` is refused before
 /// anything is read or swept.
 fn cache_folders_are_plain_in(data_dir: &Path) -> std::io::Result<()> {
     if data_dir.as_os_str().is_empty() {
@@ -216,7 +217,7 @@ fn cache_folders_are_plain_in(data_dir: &Path) -> std::io::Result<()> {
     }
     let private = data_dir.join(PRIVATE_DIR);
     let cache = cache_dir(data_dir);
-    for dir in [data_dir, private.as_path(), cache.as_path()] {
+    for dir in [private.as_path(), cache.as_path()] {
         if std::fs::symlink_metadata(dir).is_ok() && !is_real_dir(dir) {
             return Err(bad_input("cache folder is not a plain folder"));
         }
@@ -522,11 +523,12 @@ impl HudPortraitCache {
     /// (`.<name>.<pid>.<n>.tmp`), synced, then renamed over `cache.json`.
     /// The config is not written.
     ///
-    /// `data_dir` itself must already exist as a plain folder and its mode
-    /// is never changed. `<data_dir>/private` and
-    /// `<data_dir>/private/hud-own-hero` are each created (one level, mode
-    /// 0700) when missing, tightened to 0700 when already present, and
-    /// refused with `InvalidInput` when either is a link or not a folder.
+    /// `data_dir` must already exist as a folder (a symlinked saved-games
+    /// folder is allowed) and its mode is never changed.
+    /// `<data_dir>/private` and `<data_dir>/private/hud-own-hero` are each
+    /// created (one level, mode 0700) when missing, tightened to 0700 when
+    /// already present, and refused with `InvalidInput` when either is a
+    /// link or not a folder.
     ///
     /// Also refused with `InvalidInput`, before anything is written: a
     /// cache that [`Self::load_from_data_dir`] would refuse (too many
@@ -539,8 +541,8 @@ impl HudPortraitCache {
     /// saves through one background worker so an older save cannot overwrite
     /// a newer one.
     pub fn save_to_data_dir(&self, data_dir: &Path) -> std::io::Result<()> {
-        if data_dir.as_os_str().is_empty() || !is_real_dir(data_dir) {
-            return Err(bad_input("data folder is not a plain folder"));
+        if data_dir.as_os_str().is_empty() || !data_dir.is_dir() {
+            return Err(bad_input("data folder is not a folder"));
         }
         let private = data_dir.join(PRIVATE_DIR);
         let parent = cache_dir(data_dir);
@@ -634,9 +636,10 @@ impl HudPortraitCache {
     /// minutes are removed first (best effort).
     ///
     /// Refused with `InvalidInput` before anything is read or swept:
-    /// `data_dir`, `private`, or `private/hud-own-hero` being a link or not
-    /// a folder (the rule of `own_row::SeedStore::open`), so nothing behind
-    /// a link is read or deleted.
+    /// `private` or `private/hud-own-hero` being a link or not a folder
+    /// (the rule of `own_row::SeedStore::open`; `data_dir` itself may be a
+    /// symlinked saved-games folder), so nothing behind a link under
+    /// `private` is read or deleted.
     ///
     /// Refused with `InvalidData`: a link or anything but a plain file
     /// (also when swapped in after the check: on unix the open does not
