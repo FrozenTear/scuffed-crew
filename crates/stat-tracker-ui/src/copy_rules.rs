@@ -35,6 +35,11 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("heroes_banned_view.rs"),
     ),
     ("heroes_page.rs", include_str!("heroes_page.rs")),
+    ("heroes_teammates.rs", include_str!("heroes_teammates.rs")),
+    (
+        "heroes_teammates_view.rs",
+        include_str!("heroes_teammates_view.rs"),
+    ),
     ("icons.rs", include_str!("icons.rs")),
     ("maps_tab.rs", include_str!("maps_tab.rs")),
     ("nav.rs", include_str!("nav.rs")),

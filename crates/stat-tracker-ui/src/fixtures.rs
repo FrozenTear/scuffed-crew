@@ -146,6 +146,7 @@ pub(crate) fn pm(
         match_times: None,
         team_size: None,
         outcome_source: None,
+        teammate_heroes: None,
     }
 }
 

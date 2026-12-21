@@ -12,7 +12,6 @@ pub(crate) use restart_skeletons::{
 };
 pub(crate) use source_text::{daemon_source, fn_source};
 pub(crate) use std::time::Duration;
-
 pub(crate) struct ScriptedWaiter {
     pub(crate) events: Vec<KeyboardWait>,
 }
@@ -293,6 +292,7 @@ pub(crate) fn test_match(session_id: &str, outcome: &str) -> storage::PersonalMa
         match_times: None,
         team_size: None,
         outcome_source: None,
+        teammate_heroes: None,
     }
 }
 

@@ -338,6 +338,15 @@ pub struct PersonalMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
     pub outcome_source: Option<String>,
+    /// Teammate hero slots from this game's scoreboard. Heroes only, never
+    /// player names, BattleTags or member ids. `None` when the reader is
+    /// off, the slots were not stored, or the game was recorded before this
+    /// field existed. Each slot is `Some(hero)` when that teammate hero was
+    /// read and `None` when the slot was not read. Local only: omitted from
+    /// JSON when absent, so an older row reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[surreal(default)]
+    pub teammate_heroes: Option<Vec<Option<String>>>,
 }
 
 /// A game's real start and end ([`PersonalMatch::match_times`]). Either is
@@ -1003,8 +1012,55 @@ mod outcome_source_tests {
         }"#;
         let row: PersonalMatch = serde_json::from_str(raw).unwrap();
         assert!(row.outcome_source.is_none());
+        assert!(row.teammate_heroes.is_none());
         assert_eq!(row.outcome, "victory");
         assert_eq!(row.display_outcome(), "victory");
+    }
+
+    #[test]
+    fn teammate_hero_slots_round_trip_and_stay_heroes_only() {
+        let raw = r#"{
+            "hero": "Lucio",
+            "map_name": "Ilios",
+            "game_mode": "Control",
+            "role": "Support",
+            "outcome": "victory",
+            "elims": 10,
+            "deaths": 2,
+            "assists": 8,
+            "damage": 1000,
+            "healing": 4000,
+            "mitigation": 0,
+            "played_at": "2026-11-01T12:00:00Z",
+            "teammate_heroes": ["Reinhardt", null, "Ana", "Kiriko"]
+        }"#;
+        let row: PersonalMatch = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            row.teammate_heroes.as_deref(),
+            Some(
+                &[
+                    Some("Reinhardt".into()),
+                    None,
+                    Some("Ana".into()),
+                    Some("Kiriko".into())
+                ][..]
+            )
+        );
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json.get("teammate_heroes").is_some());
+        let omitted: PersonalMatch = serde_json::from_str(
+            r#"{
+                "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                "role": "Support", "outcome": "victory",
+                "elims": 1, "deaths": 1, "assists": 1,
+                "damage": 1, "healing": 1, "mitigation": 1,
+                "played_at": "2026-11-01T12:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        assert!(omitted.teammate_heroes.is_none());
+        let omitted_json = serde_json::to_value(&omitted).unwrap();
+        assert!(omitted_json.get("teammate_heroes").is_none());
     }
 
     #[test]
