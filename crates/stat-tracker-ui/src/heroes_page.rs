@@ -462,7 +462,6 @@ fn card(app: &TrackerApp, h: &HeroAgg, roomy: bool) -> Element<'static, Message>
     )
     .padding(pad)
     .width(Fill)
-    .height(Fill)
     .style(move |t: &Theme| {
         let mut s = theme::surface_panel(t);
         s.border.color = border;
@@ -941,6 +940,128 @@ mod tests {
                 let _ = view(&app, 1300.0);
                 let _ = view(&app, 900.0);
             }
+        }
+    }
+
+    /// Cards sit in a Shrink-height Row inside the page scrollable, whose
+    /// vertical Limits are unbounded. A Fill-height card collapses to 0 px
+    /// there, so Cards view draws as blank space. List is unaffected.
+    #[test]
+    fn cards_keep_nonzero_height_under_unbounded_scroll_limits() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.games = crate::snapshot::games_from_snapshot(&crate::fixtures::snapshot(
+            crate::cli::FixtureKind::Full,
+        ));
+        app.heroes_page.view = HeroView::Cards;
+        let shown = shown_games(&app);
+        let stats = aggregate_games(&shown);
+        let last = last_played(&shown);
+        let t = tiers(&stats.heroes, app.heroes_page.sort, &last);
+        let heroes: Vec<&HeroAgg> = t.rated.iter().chain(t.record.iter()).copied().collect();
+        assert!(
+            !heroes.is_empty(),
+            "full fixture includes heroes with 3 or more games"
+        );
+
+        let renderer = crate::games_bans_view::tests::headless();
+        for width in [1300.0_f32, 900.0] {
+            let across = if crate::overview_page::window_for(width) < TWO_ACROSS_BELOW {
+                2
+            } else {
+                5
+            };
+            let roomy = crate::overview_page::window_for(width) >= ROOMY_FROM;
+            let mut element = grid(&app, &heroes, across, roomy);
+            let mut tree = iced::advanced::widget::Tree::new(&element);
+            let node = element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &scroll_limits(width));
+            assert!(
+                !node.children().is_empty(),
+                "{width}px: Cards grid laid out no rows"
+            );
+            let mut drawn = 0usize;
+            for (row_i, row) in node.children().iter().enumerate() {
+                let cards_in_row = heroes.len().saturating_sub(row_i * across).min(across);
+                assert!(
+                    row.children().len() >= cards_in_row,
+                    "{width}px: row {row_i} has {} children, expected {cards_in_row} cards",
+                    row.children().len()
+                );
+                for (card_i, card) in row.children().iter().take(cards_in_row).enumerate() {
+                    let h = card.bounds().height;
+                    assert!(
+                        h.is_finite() && h > 40.0,
+                        "{width}px: card {card_i} in row {row_i} height {h} collapsed under unbounded vertical limits"
+                    );
+                    drawn += 1;
+                }
+            }
+            assert_eq!(
+                drawn,
+                heroes.len(),
+                "{width}px: every carded hero is laid out"
+            );
+
+            // The full Played page, same unbounded Limits the scrollable uses.
+            let mut page = view(&app, width);
+            let mut tree = iced::advanced::widget::Tree::new(&page);
+            let page_node =
+                page.as_widget_mut()
+                    .layout(&mut tree, &renderer, &scroll_limits(width));
+            let mut page_cards = Vec::new();
+            collect_laid_out_card_heights(&page_node, across, &mut page_cards);
+            assert!(
+                !page_cards.is_empty(),
+                "{width}px: Played Cards page laid out no card rows"
+            );
+            for (i, h) in page_cards.iter().enumerate() {
+                assert!(
+                    h.is_finite() && *h > 40.0,
+                    "{width}px: page card {i} height {h} collapsed under unbounded vertical limits"
+                );
+            }
+        }
+    }
+
+    /// Vertical scrollable Limits: unbounded max height, compress fluid
+    /// lengths on the scroll axis (iced `scrollable` layout).
+    fn scroll_limits(width: f32) -> iced::advanced::layout::Limits {
+        iced::advanced::layout::Limits::with_compression(
+            iced::Size::ZERO,
+            iced::Size::new(width, f32::INFINITY),
+            iced::Size::new(false, true),
+        )
+    }
+
+    /// Card rows are Rows of `across` equal-width children. Spacer
+    /// `space()` slots are leaves; cards wrap a column of content.
+    fn collect_laid_out_card_heights(
+        node: &iced::advanced::layout::Node,
+        across: usize,
+        out: &mut Vec<f32>,
+    ) {
+        let kids = node.children();
+        if kids.len() == across {
+            let widths: Vec<f32> = kids.iter().map(|c| c.bounds().width).collect();
+            let first = widths[0];
+            let equal = first > 80.0 && widths.iter().all(|w| (w - first).abs() < 2.0);
+            if equal {
+                // Cards wrap a column of content; spacer `space()` slots
+                // are leaves. Collapsed cards still have children, at 0 px.
+                let cards: Vec<f32> = kids
+                    .iter()
+                    .filter(|c| !c.children().is_empty())
+                    .map(|c| c.bounds().height)
+                    .collect();
+                if !cards.is_empty() {
+                    out.extend(cards);
+                    return;
+                }
+            }
+        }
+        for child in kids {
+            collect_laid_out_card_heights(child, across, out);
         }
     }
 
