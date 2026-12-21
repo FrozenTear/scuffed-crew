@@ -265,18 +265,18 @@ fn season_role_map_and_queue_filters_apply() {
     // Role filter: pick Support if the header uses roles. Toggle via app.roles.
     let _ = crate::heroes_page::stats_filter(&app);
 
-    let (_dir, mut app) = app_with(vec![
-        {
-            let mut g = game("Lucio", Outcome::Win, 1, Some(vec![Some("Reinhardt")]));
-            g.team_size = Some(5);
-            g
-        },
-        {
-            let mut g = game("Lucio", Outcome::Loss, 2, Some(vec![Some("Ana")]));
-            g.team_size = Some(6);
-            g
-        },
-    ]);
+    let mut queue_games = Vec::new();
+    for d in 1..=3 {
+        let mut g = game("Lucio", Outcome::Win, d, Some(vec![Some("Reinhardt")]));
+        g.team_size = Some(5);
+        queue_games.push(g);
+    }
+    for d in 4..=6 {
+        let mut g = game("Lucio", Outcome::Loss, d, Some(vec![Some("Ana")]));
+        g.team_size = Some(6);
+        queue_games.push(g);
+    }
+    let (_dir, mut app) = app_with(queue_games);
     let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
         "Lucio".into(),
     ))));
@@ -513,6 +513,67 @@ fn panel_closes_when_season_leaves_played_empty() {
     assert!(
         app.heroes_page.teammates.panel.is_none(),
         "October games are outside Season 16"
+    );
+}
+
+#[test]
+fn clear_ready_closes_the_panel_when_played_is_empty() {
+    let games = rated_lucio(6, 4, "Reinhardt");
+    let (_dir, mut app) = app_with(games);
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    assert!(app.heroes_page.teammates.panel.is_some());
+    let _ = app.update(Message::ClearReady(Ok("cleared".into())));
+    assert!(app.games.is_empty());
+    assert!(app.heroes_page.teammates.panel.is_none());
+}
+
+#[test]
+fn reload_games_closes_the_panel_when_the_open_hero_leaves() {
+    let games = rated_lucio(6, 4, "Reinhardt");
+    let (_dir, mut app) = app_with(games);
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    assert!(app.heroes_page.teammates.panel.is_some());
+    let snap = stat_tracker::storage::Snapshot::default();
+    std::fs::write(
+        app.data_dir.join("live_snapshot.json"),
+        serde_json::to_vec(&snap).unwrap(),
+    )
+    .unwrap();
+    app.fixture = None;
+    app.snapshot_mtime = None;
+    let _ = app.update(Message::Tick);
+    assert!(app.games.is_empty());
+    assert!(app.heroes_page.teammates.panel.is_none());
+}
+
+#[test]
+fn seasons_fetched_closes_the_panel_when_the_season_window_moves() {
+    let games = rated_lucio(6, 4, "Reinhardt");
+    let (_dir, mut app) = app_with(games);
+    app.fixture = None;
+    load_sample_seasons(&mut app);
+    let _ = app.update(Message::SelectSeason(crate::model::SeasonSel::Season(
+        "season-17".into(),
+    )));
+    let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
+        "Lucio".into(),
+    ))));
+    assert!(app.heroes_page.teammates.panel.is_some());
+    let moved = scuffed_types::Season {
+        id: "season-17".into(),
+        name: "Season 17".into(),
+        starts_at: Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap(),
+        ends_at: Utc.with_ymd_and_hms(2026, 12, 10, 0, 0, 0).unwrap(),
+        is_current: true,
+    };
+    let _ = app.update(Message::SeasonsFetched(Ok(vec![moved])));
+    assert!(
+        app.heroes_page.teammates.panel.is_none(),
+        "October Lucio games fall outside the moved Season 17 window"
     );
 }
 

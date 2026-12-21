@@ -1,14 +1,3 @@
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
-use chrono::{DateTime, Utc};
-use iced::widget::image::Handle;
-use iced::{Element, Subscription, Task, window};
-use stat_tracker::capture::CaptureBackend;
-use stat_tracker::config::Config;
-use stat_tracker::report::LogOnlyCategory;
-
 use crate::aggregate::GameFilter;
 use crate::capture::{self, PreviewShot};
 use crate::cli::{Cli, FixtureKind};
@@ -23,11 +12,19 @@ use crate::settings::{self, SettingsField, SettingsForm, SettingsToggle};
 use crate::snapshot::{self, games_from_snapshot};
 use crate::tray::{self, TrayAction, TrayHandle};
 use crate::update::{self, UpdateInfo, UpdatePlan, UpdateProgress};
+use chrono::{DateTime, Utc};
+use iced::widget::image::Handle;
+use iced::{Element, Subscription, Task, window};
+use stat_tracker::capture::CaptureBackend;
+use stat_tracker::config::Config;
+use stat_tracker::report::LogOnlyCategory;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Save must not replace a config.toml that did not parse.
 pub(crate) const SETTINGS_SAVE_REFUSED: &str =
     "Could not read config.toml, so settings were not saved. Fix that file, then try again.";
-
 /// How long the unreadable-config toast stays up before it clears itself.
 const REFUSED_TOAST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -312,8 +309,7 @@ fn live_game_session_now(
 pub struct TrackerApp {
     pub data_dir: PathBuf,
     pub fixture: Option<FixtureKind>,
-    /// Outside values in place of the host's CLI and environment, for the
-    /// Settings pages (tests). `None` reads this process's.
+    /// Test override for host CLI and environment. `None` reads this process.
     pub(crate) outside_env: Option<crate::settings_env::OutsideEnv>,
     pub games: Vec<Game>,
     pub seasons: SeasonCache,
@@ -832,6 +828,12 @@ impl TrackerApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_body(message);
+        crate::heroes_teammates::reconcile_panel(self);
+        task
+    }
+
+    fn update_body(&mut self, message: Message) -> Task<Message> {
         crate::games_table::before_message(self, &message);
         if let Some(task) = crate::settings_bar::intercept(self, &message) {
             return task;
@@ -2348,7 +2350,7 @@ impl TrackerApp {
 
     /// Re-read the game list. A parse error is logged once until a later
     /// read succeeds.
-    fn reload_games(&mut self) {
+    pub(crate) fn reload_games(&mut self) {
         let loaded = snapshot::load_with_status(&self.data_dir);
         snapshot::log_unreadable_once(&mut self.snapshot_warn_logged, loaded.unreadable.as_deref());
         self.snapshot_error = loaded.unreadable;
@@ -2793,14 +2795,12 @@ fn notes_dialog_for(
 }
 
 /// Mark this version seen for the rest of the process, then try the file.
-/// A write error is logged once; the in-memory flag still suppresses the dialog.
 fn remember_installed(seen: &mut NotesSeen, data_dir: &std::path::Path, version: &str) {
     seen.version = Some(version.to_string());
     if let Err(error) = seasons::save_last_seen_version(data_dir, version) {
         log_seen_write_error(seen, &error);
     }
 }
-
 fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
     if seen.write_error_logged {
         return;
