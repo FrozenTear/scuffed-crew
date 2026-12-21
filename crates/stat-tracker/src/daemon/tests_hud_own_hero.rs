@@ -77,13 +77,26 @@ fn on(dir: &Path) -> Mutex<HudOwnHeroFeed> {
     Mutex::new(HudOwnHeroFeed::with_setting(HudOwnHeroSetting::On, dir).expect("on"))
 }
 
-/// Teach `hero` frame `k` the way the loop does: a live portrait, a
-/// trusted Tab read, then the next live portrait.
+fn flush(feed: &Mutex<HudOwnHeroFeed>) {
+    feed.lock().unwrap().wait_io();
+}
+
+/// Start the background cache load on an open game and wait for it so the
+/// next tick sees the loaded cache deterministically.
+fn prime(feed: &Mutex<HudOwnHeroFeed>, g: &crate::ActiveGame, frame: &DynamicImage) {
+    tick(Some(feed), Some(g), false, frame);
+    flush(feed);
+}
+
+/// Teach `hero` frame `k` the way the loop does: load cache, a live
+/// portrait, a trusted Tab read, then the next live portrait and save.
 fn teach(feed: &Mutex<HudOwnHeroFeed>, g: &crate::ActiveGame, k: usize, hero: &str) {
     let frame = hero_frame(k);
+    prime(feed, g, &frame);
     tick(Some(feed), Some(g), false, &frame);
     after_capture(Some(feed), &Ok(trusted_report(&g.session_id, hero)));
     tick(Some(feed), Some(g), false, &frame);
+    flush(feed);
 }
 
 /// Toggle off: no feed, and every entry point returns at once. Nothing is
@@ -137,26 +150,46 @@ fn a_trusted_hero_is_learned_and_then_confirmed() {
     }
     assert_eq!(feed.lock().unwrap().confirmed(), Some("dva"));
     assert!(!feed.lock().unwrap().warned());
-    // A new feed (the next run) loads what was saved.
+    // A new feed (the next run) loads what was saved on its worker thread.
     let next = on(dir.path());
+    prime(&next, &g, &hero_frame(0));
     for _ in 0..STABLE_FRAMES {
         tick(Some(&next), Some(&g), false, &hero_frame(0));
     }
     assert_eq!(next.lock().unwrap().confirmed(), Some("dva"));
 }
 
-/// Nothing is learned without a trusted source, when the portrait changed
-/// around the Tab (a swap), or when the trusted read came too late.
+/// Nothing is learned without a trusted source, when the board was not
+/// taken, on an `Err` or split report, when the portrait changed around
+/// the Tab (a swap), or when the trusted read came too late.
 #[test]
 fn nothing_is_learned_from_an_untrusted_or_changed_portrait() {
     let dir = tempfile::tempdir().unwrap();
     let feed = on(dir.path());
     let g = game("s1");
+    prime(&feed, &g, &hero_frame(0));
     // Not trusted: the hero did not come from the career panel or pack.
     let mut untrusted = trusted_report("s1", "Ana");
     untrusted.career_panel = false;
     tick(Some(&feed), Some(&g), false, &hero_frame(0));
     after_capture(Some(&feed), &Ok(untrusted));
+    tick(Some(&feed), Some(&g), false, &hero_frame(0));
+    // Career panel true, but the board was not taken.
+    let mut not_taken = trusted_report("s1", "Ana");
+    not_taken.recorded = false;
+    not_taken.armed_reset = false;
+    not_taken.gate_state = None;
+    assert!(!not_taken.board_taken());
+    after_capture(Some(&feed), &Ok(not_taken));
+    tick(Some(&feed), Some(&g), false, &hero_frame(0));
+    // Capture failed (`Err` report).
+    after_capture(Some(&feed), &Err("capture failed".to_string()));
+    tick(Some(&feed), Some(&g), false, &hero_frame(0));
+    // A split report opened a new session ("s2") while the feed still holds
+    // the pre-Tab portrait of "s1".
+    let mut split = trusted_report("s2", "Ana");
+    split.split = true;
+    after_capture(Some(&feed), &Ok(split));
     tick(Some(&feed), Some(&g), false, &hero_frame(0));
     // Trusted, but another game's board.
     after_capture(Some(&feed), &Ok(trusted_report("other", "Ana")));
@@ -167,6 +200,7 @@ fn nothing_is_learned_from_an_untrusted_or_changed_portrait() {
     // A name that is no hero.
     after_capture(Some(&feed), &Ok(trusted_report("s1", "Unknown")));
     tick(Some(&feed), Some(&g), false, &hero_frame(4));
+    flush(&feed);
     assert!(!cache_path(dir.path()).exists(), "{:?}", tree(dir.path()));
     // A trusted read long after the last live portrait arms nothing.
     let mut f = feed.lock().unwrap();
@@ -180,6 +214,7 @@ fn nothing_is_learned_from_an_untrusted_or_changed_portrait() {
         long_ago + LEARN_WINDOW + Duration::from_secs(1),
     );
     f.observe(Ok(p), long_ago + LEARN_WINDOW + Duration::from_secs(2));
+    f.wait_io();
     drop(f);
     assert!(!cache_path(dir.path()).exists());
 }
@@ -226,10 +261,12 @@ fn a_corrupt_cache_stops_the_reader_with_one_warning_and_the_game_goes_on() {
     std::fs::write(&path, b"not a cache at all").unwrap();
     let feed = on(dir.path());
     let g = game("s1");
+    prime(&feed, &g, &hero_frame(0));
     for k in 0..5 {
         tick(Some(&feed), Some(&g), false, &hero_frame(k));
         after_capture(Some(&feed), &Ok(trusted_report("s1", "Ana")));
     }
+    flush(&feed);
     {
         let f = feed.lock().unwrap();
         assert!(f.stopped() && f.warned());
@@ -276,8 +313,8 @@ fn a_failed_save_warns_once_and_the_reader_goes_on() {
     let dir = tempfile::tempdir().unwrap();
     let feed = on(dir.path());
     let g = game("s1");
-    // The first frame loads the (missing, so empty) cache.
-    tick(Some(&feed), Some(&g), false, &hero_frame(1));
+    // The first frame loads the (missing, so empty) cache on the worker.
+    prime(&feed, &g, &hero_frame(1));
     // Then a file lands where the private folder should be: no folder
     // can be made, so every save fails.
     std::fs::write(dir.path().join("private"), b"in the way").unwrap();

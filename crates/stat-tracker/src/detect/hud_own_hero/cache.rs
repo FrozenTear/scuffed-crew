@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use image::RgbImage;
 use serde::{Deserialize, Serialize};
@@ -15,10 +16,16 @@ use super::{
 };
 
 /// File format version. Any other version is refused on load.
+///
+/// The geometry check on load compares `tpl_w`, `tpl_h` and `mask_pixels`
+/// only, not `REF_HEIGHT`, `REF_CROP` or `REF_HEX`. Bump this version
+/// whenever `REF_HEIGHT`, `REF_CROP` or `REF_HEX` changes so old caches
+/// with shifted crops or masks are not loaded silently.
 pub const CACHE_FILE_VERSION: u32 = 1;
 
-/// Most heroes one cache holds. Overwatch has fewer than 50 heroes today;
-/// labels are opaque, so this is a bound, not a roster.
+/// Most heroes one cache holds. `scuffed_types::HEROES` lists 55 Overwatch
+/// heroes today, so 64 leaves 9 slots to spare for future roster additions.
+/// Stored labels are canonical hero keys (`scuffed_types::hero_key`).
 pub const MAX_HEROES: usize = 64;
 
 /// Longest hero label in bytes.
@@ -33,8 +40,8 @@ pub const MAX_TEMPLATE_VALUE: f32 = 256.0;
 /// A variant holds 5,054 masked pixels x 3 = 15,162 values, each in
 /// 0.0..=256.0. serde_json writes an f32 with ryu in its shortest form. For
 /// such values the longest form is a small fraction such as
-/// `0.0000012345678` with 9 digits: 16 characters, 17 with its comma (an
-/// integer part is at most 3 digits, and an exponent form such as
+/// `0.00000123456789` with 9 significant digits: 16 characters, 17 with its
+/// comma (an integer part is at most 3 digits, and an exponent form such as
 /// `1.2345678e-7` is shorter). So a variant takes at most
 /// 15,162 x 17 = 257,754 bytes plus 16 for its brackets and key. A full
 /// cache is [`MAX_HEROES`] x [`MAX_VARIANTS_PER_HERO`]
@@ -46,7 +53,7 @@ pub const MAX_TEMPLATE_VALUE: f32 = 256.0;
 pub const MAX_CACHE_FILE: u64 = 128 << 20;
 
 /// A leftover temp file older than this is removed by
-/// [`HudPortraitCache::load_from_path`]. A save takes well under a second.
+/// [`HudPortraitCache::load_from_data_dir`]. A save takes well under a second.
 const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(600);
 
 const PRIVATE_DIR: &str = "private";
@@ -98,30 +105,47 @@ pub fn hero_label(label: &str) -> Option<&'static str> {
 
 #[derive(Clone)]
 struct Variant {
-    masked: Vec<f32>,
+    masked: Arc<[f32]>,
     /// [`normalize`] of `masked`, recomputed on load.
-    norm: Vec<f32>,
+    norm: Arc<[f32]>,
 }
 
 impl Variant {
     fn new(masked: Vec<f32>) -> Self {
-        let norm = normalize(&masked);
-        Self { masked, norm }
+        let norm = normalize(&masked).into();
+        Self {
+            masked: masked.into(),
+            norm,
+        }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct FileVariant {
     masked: Vec<f32>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct CacheFile {
     version: u32,
     tpl_w: usize,
     tpl_h: usize,
     mask_pixels: usize,
     heroes: BTreeMap<String, Vec<FileVariant>>,
+}
+
+#[derive(Serialize)]
+struct FileVariantRef<'a> {
+    masked: &'a [f32],
+}
+
+#[derive(Serialize)]
+struct CacheFileRef<'a> {
+    version: u32,
+    tpl_w: usize,
+    tpl_h: usize,
+    mask_pixels: usize,
+    heroes: BTreeMap<&'a str, Vec<FileVariantRef<'a>>>,
 }
 
 fn invalid(why: &'static str) -> std::io::Error {
@@ -135,9 +159,17 @@ fn bad_input(why: &'static str) -> std::io::Error {
 /// The checks a cache file must pass, shared by save and load so the
 /// writer never writes what the reader refuses. `mp` is the mask pixel
 /// count.
+///
+/// With `strict_known_heroes` true (save), every label must be a canonical
+/// hero key this build knows. With it false (load), a non-canonical
+/// spelling of a known hero (such as `D.Va` instead of `dva`) is still
+/// refused so one hero cannot split in two, while a hero key this build
+/// does not know at all is allowed here and dropped by the loader (so a
+/// rollback does not stop the reader).
 fn check_heroes<'a>(
     mut heroes: impl ExactSizeIterator<Item = (&'a str, Vec<&'a [f32]>)>,
     mp: usize,
+    strict_known_heroes: bool,
 ) -> Result<(), &'static str> {
     if heroes.len() > MAX_HEROES {
         return Err("too many heroes");
@@ -146,8 +178,11 @@ fn check_heroes<'a>(
         if hero.len() > MAX_LABEL_BYTES {
             return Err("hero label too long");
         }
-        if hero_label(hero) != Some(hero) {
-            return Err("hero label is not a hero key");
+        match hero_label(hero) {
+            Some(key) if key == hero => {}
+            Some(_) => return Err("hero label is not a hero key"),
+            None if strict_known_heroes => return Err("hero label is not a hero key"),
+            None => {}
         }
         if variants.is_empty() || variants.len() > MAX_VARIANTS_PER_HERO {
             return Err("variant count out of range");
@@ -171,15 +206,17 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
-/// The folder of `path` and its parent (`hud-own-hero` and `private` for
-/// [`cache_path`]): each must be a real folder or not there at all, the
-/// rule of `own_row::SeedStore::open`. A link or a file there is refused
-/// before anything is read or swept.
-fn cache_folders_are_plain(path: &Path) -> std::io::Result<()> {
-    let nonempty = |p: &&Path| !p.as_os_str().is_empty();
-    let parent = path.parent().filter(nonempty);
-    let grand = parent.and_then(Path::parent).filter(nonempty);
-    for dir in [parent, grand].into_iter().flatten() {
+/// `data_dir`, `<data_dir>/private`, and `<data_dir>/private/hud-own-hero`:
+/// each must be a real folder or not there at all, the rule of
+/// `own_row::SeedStore::open`. A link or a file there is refused before
+/// anything is read or swept.
+fn cache_folders_are_plain_in(data_dir: &Path) -> std::io::Result<()> {
+    if data_dir.as_os_str().is_empty() {
+        return Err(bad_input("data folder is empty"));
+    }
+    let private = data_dir.join(PRIVATE_DIR);
+    let cache = cache_dir(data_dir);
+    for dir in [data_dir, private.as_path(), cache.as_path()] {
         if std::fs::symlink_metadata(dir).is_ok() && !is_real_dir(dir) {
             return Err(bad_input("cache folder is not a plain folder"));
         }
@@ -187,8 +224,9 @@ fn cache_folders_are_plain(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Create `dir` (one level, mode 0700) when it is missing, then require a
-/// real folder, not a link or a file.
+/// Create `dir` (one level, mode 0700) when it is missing, require a real
+/// folder (not a link or a file), and tighten an existing loose folder to
+/// mode 0700 (matching `own_row::private_dir`).
 fn private_folder(dir: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(dir).is_err() {
         let mut builder = std::fs::DirBuilder::new();
@@ -206,6 +244,7 @@ fn private_folder(dir: &Path) -> std::io::Result<()> {
     if !is_real_dir(dir) {
         return Err(bad_input("cache folder is not a plain folder"));
     }
+    crate::fs_mode::tighten_private_dir(dir);
     Ok(())
 }
 
@@ -361,16 +400,20 @@ impl HudPortraitCache {
         if hero_id.len() > MAX_LABEL_BYTES {
             return LearnResult::LabelTooLong;
         }
+        let cap = self.config.max_variants_per_hero.min(MAX_VARIANTS_PER_HERO);
         let hero_count = self.heroes.len();
         let z = normalize(&p.masked);
         let variants = match self.heroes.entry(hero_id.to_string()) {
+            Entry::Vacant(_) if cap == 0 => {
+                return LearnResult::VariantCapReached;
+            }
             Entry::Vacant(_) if hero_count >= MAX_HEROES => {
                 return LearnResult::HeroCapReached;
             }
             Entry::Vacant(v) => {
                 v.insert(vec![Variant {
-                    masked: p.masked.clone(),
-                    norm: z,
+                    masked: p.masked.as_slice().into(),
+                    norm: z.into(),
                 }]);
                 return LearnResult::AddedFirstVariant;
             }
@@ -383,13 +426,12 @@ impl HudPortraitCache {
         if best >= self.config.same_variant_score {
             return LearnResult::KeptExistingVariant;
         }
-        let cap = self.config.max_variants_per_hero.min(MAX_VARIANTS_PER_HERO);
         if variants.len() >= cap {
             return LearnResult::VariantCapReached;
         }
         variants.push(Variant {
-            masked: p.masked.clone(),
-            norm: z,
+            masked: p.masked.as_slice().into(),
+            norm: z.into(),
         });
         LearnResult::AddedNewVariant {
             variants: variants.len(),
@@ -416,7 +458,7 @@ impl HudPortraitCache {
                 (h.clone(), best)
             })
             .collect();
-        r.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        r.sort_by(|a, b| b.1.total_cmp(&a.1));
         r
     }
 
@@ -475,39 +517,45 @@ impl HudPortraitCache {
         }
     }
 
-    /// Write the templates to `path` as JSON: a 0600 temp file next to it
-    /// with a name of its own (`.<name>.<pid>.<n>.tmp`), synced, then
-    /// renamed over `path`. The config is not written.
+    /// Write the templates to [`cache_path`] inside `data_dir` as JSON: a
+    /// 0600 temp file next to it with a name of its own
+    /// (`.<name>.<pid>.<n>.tmp`), synced, then renamed over `cache.json`.
+    /// The config is not written.
     ///
-    /// Give `path` a folder of its own, like [`cache_path`]: the parent
-    /// folder is made private (mode 0700). The parent and its parent are
-    /// each created (one level, mode 0700) when missing, and refused with
-    /// `InvalidInput` when either is a link or not a folder. A bare file
-    /// name with no folder is refused too.
+    /// `data_dir` itself must already exist as a plain folder and its mode
+    /// is never changed. `<data_dir>/private` and
+    /// `<data_dir>/private/hud-own-hero` are each created (one level, mode
+    /// 0700) when missing, tightened to 0700 when already present, and
+    /// refused with `InvalidInput` when either is a link or not a folder.
     ///
     /// Also refused with `InvalidInput`, before anything is written: a
-    /// cache that [`Self::load_from_path`] would refuse (too many heroes,
-    /// a label too long, a hero with too many variants, a bad template) or
-    /// whose JSON is over [`MAX_CACHE_FILE`] bytes. The old file then stays.
+    /// cache that [`Self::load_from_data_dir`] would refuse (too many
+    /// heroes, a label too long or not a canonical hero key, a hero with
+    /// too many variants, a bad template) or whose JSON is over
+    /// [`MAX_CACHE_FILE`] bytes. The old file then stays.
     ///
-    /// Concurrent saves to one path do not corrupt the file (each writes
-    /// its own temp file), but the last rename wins: a future caller
-    /// should keep one owner that saves.
-    pub fn save_to_path(&self, path: &Path) -> std::io::Result<()> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| bad_input("no parent folder"))?;
+    /// Concurrent saves do not corrupt the file (each writes its own temp
+    /// file), and the daemon's feed (`daemon::hud_own_hero`) serializes
+    /// saves through one background worker so an older save cannot overwrite
+    /// a newer one.
+    pub fn save_to_data_dir(&self, data_dir: &Path) -> std::io::Result<()> {
+        if data_dir.as_os_str().is_empty() || !is_real_dir(data_dir) {
+            return Err(bad_input("data folder is not a plain folder"));
+        }
+        let private = data_dir.join(PRIVATE_DIR);
+        let parent = cache_dir(data_dir);
+        let path = cache_path(data_dir);
         let name = path.file_name().ok_or_else(|| bad_input("no file name"))?;
         let mp = self.mask.iter().filter(|&&b| b).count();
         check_heroes(
             self.heroes
                 .iter()
-                .map(|(h, vs)| (h.as_str(), vs.iter().map(|v| v.masked.as_slice()).collect())),
+                .map(|(h, vs)| (h.as_str(), vs.iter().map(|v| v.masked.as_ref()).collect())),
             mp,
+            true,
         )
         .map_err(bad_input)?;
-        let file = CacheFile {
+        let file = CacheFileRef {
             version: CACHE_FILE_VERSION,
             tpl_w: TPL_W,
             tpl_h: TPL_H,
@@ -518,11 +566,11 @@ impl HudPortraitCache {
                 .map(|(h, vs)| {
                     let vs = vs
                         .iter()
-                        .map(|v| FileVariant {
-                            masked: v.masked.clone(),
+                        .map(|v| FileVariantRef {
+                            masked: v.masked.as_ref(),
                         })
                         .collect();
-                    (h.clone(), vs)
+                    (h.as_str(), vs)
                 })
                 .collect(),
         };
@@ -530,11 +578,8 @@ impl HudPortraitCache {
         if body.len() as u64 > MAX_CACHE_FILE {
             return Err(bad_input("cache too large to save"));
         }
-        if let Some(grand) = parent.parent().filter(|p| !p.as_os_str().is_empty()) {
-            private_folder(grand)?;
-        }
-        private_folder(parent)?;
-        crate::fs_mode::tighten_private_dir(parent);
+        private_folder(&private)?;
+        private_folder(&parent)?;
 
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -571,42 +616,45 @@ impl HudPortraitCache {
             return Err(error);
         }
         crate::fs_mode::tighten_private_file(&tmp);
-        std::fs::rename(&tmp, path).inspect_err(|_| {
+        std::fs::rename(&tmp, &path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;
         // Best effort: make the rename itself durable.
         #[cfg(unix)]
         {
-            if let Ok(dir) = std::fs::File::open(parent) {
+            if let Ok(dir) = std::fs::File::open(&parent) {
                 let _ = dir.sync_all();
             }
         }
         Ok(())
     }
 
-    /// Read a cache written by [`Self::save_to_path`], with
-    /// [`MatchConfig::default`]. Leftover temp files of `path` older than
-    /// ten minutes are removed first (best effort).
+    /// Read a cache written by [`Self::save_to_data_dir`] inside `data_dir`,
+    /// with [`MatchConfig::default`]. Leftover temp files older than ten
+    /// minutes are removed first (best effort).
     ///
-    /// Refused with `InvalidInput` before anything is read or swept: a
-    /// folder of `path` or its parent folder that is a link or not a folder
-    /// (the rule of `own_row::SeedStore::open`), so nothing behind a link is
-    /// read or deleted.
+    /// Refused with `InvalidInput` before anything is read or swept:
+    /// `data_dir`, `private`, or `private/hud-own-hero` being a link or not
+    /// a folder (the rule of `own_row::SeedStore::open`), so nothing behind
+    /// a link is read or deleted.
     ///
     /// Refused with `InvalidData`: a link or anything but a plain file
     /// (also when swapped in after the check: on unix the open does not
     /// follow a link and the opened handle is checked again), a file over
     /// [`MAX_CACHE_FILE`] bytes, text that does not parse, another
     /// [`CACHE_FILE_VERSION`], another template geometry, more than
-    /// [`MAX_HEROES`] heroes, a label over [`MAX_LABEL_BYTES`] bytes, a hero
-    /// with no variant or more than
-    /// [`MAX_VARIANTS_PER_HERO`] variants, and a template that is not
-    /// mask pixels x 3 values in 0.0..=[`MAX_TEMPLATE_VALUE`]. A missing
-    /// file is `NotFound`.
-    pub fn load_from_path(path: &Path) -> std::io::Result<Self> {
-        cache_folders_are_plain(path)?;
-        remove_stale_temps(path);
-        let meta = std::fs::symlink_metadata(path)?;
+    /// [`MAX_HEROES`] heroes, a label over [`MAX_LABEL_BYTES`] bytes, a
+    /// non-canonical spelling of a known hero, a hero with no variant or
+    /// more than [`MAX_VARIANTS_PER_HERO`] variants, and a template that is
+    /// not mask pixels x 3 values in 0.0..=[`MAX_TEMPLATE_VALUE`]. Heroes
+    /// this build does not know are dropped with one log line (so rolling
+    /// back after a newer hero does not stop the reader). A missing file is
+    /// `NotFound`.
+    pub fn load_from_data_dir(data_dir: &Path) -> std::io::Result<Self> {
+        cache_folders_are_plain_in(data_dir)?;
+        let path = cache_path(data_dir);
+        remove_stale_temps(&path);
+        let meta = std::fs::symlink_metadata(&path)?;
         if !meta.is_file() {
             return Err(invalid("not a plain file"));
         }
@@ -621,7 +669,7 @@ impl HudPortraitCache {
             // No link, and no wait on a FIFO swapped in after the check.
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let file = options.open(path).map_err(|e| {
+        let file = options.open(&path).map_err(|e| {
             // ELOOP: the path became a link after the check.
             #[cfg(unix)]
             {
@@ -651,6 +699,8 @@ impl HudPortraitCache {
         }
         let mask = hex_mask();
         let mp = mask.iter().filter(|&&b| b).count();
+        // `REF_HEIGHT`, `REF_CROP` and `REF_HEX` changes must bump
+        // `CACHE_FILE_VERSION` rather than relying on these counts alone.
         if file.tpl_w != TPL_W || file.tpl_h != TPL_H || file.mask_pixels != mp {
             return Err(invalid("another template geometry"));
         }
@@ -659,18 +709,31 @@ impl HudPortraitCache {
                 .iter()
                 .map(|(h, vs)| (h.as_str(), vs.iter().map(|v| v.masked.as_slice()).collect())),
             mp,
+            false,
         )
         .map_err(invalid)?;
+        let mut dropped = 0usize;
         let heroes = file
             .heroes
             .into_iter()
-            .map(|(hero, vs)| {
-                (
+            .filter_map(|(hero, vs)| {
+                if hero_label(&hero).is_none() {
+                    dropped += 1;
+                    return None;
+                }
+                Some((
                     hero,
                     vs.into_iter().map(|v| Variant::new(v.masked)).collect(),
-                )
+                ))
             })
             .collect();
+        if dropped > 0 {
+            tracing::warn!(
+                target: "scuffed_stat_tracker",
+                dropped,
+                "HUD hero cache: dropped heroes this build does not know"
+            );
+        }
         Ok(Self {
             config: MatchConfig::default(),
             mask,

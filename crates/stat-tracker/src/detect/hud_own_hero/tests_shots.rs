@@ -318,8 +318,8 @@ fn test4_multi_skin_learning_and_json() {
     let c2 = learn_all(&all);
     let dir = tempfile::tempdir().unwrap();
     let path = cache_path(dir.path());
-    c2.save_to_path(&path).unwrap();
-    let c3 = HudPortraitCache::load_from_path(&path).unwrap();
+    c2.save_to_data_dir(dir.path()).unwrap();
+    let c3 = HudPortraitCache::load_from_data_dir(dir.path()).unwrap();
     assert_eq!(c3.template_count(), c2.template_count());
     assert_eq!(c3.heroes(), c2.heroes());
     for (_, _, fr) in &all {
