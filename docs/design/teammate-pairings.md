@@ -44,7 +44,7 @@ The 3-column sketch widths FrozenTear checked are about 277 px inner card width 
 
 The live Heroes grid is 5 cards across from 1100 px upward and 2 cards across below 1100 px (`TWO_ACROSS_BELOW` in `heroes_page.rs`), with 12 px gaps (`GAP`) and 12 by 16 px padding below 1440 px (16 px from 1440 px, `card_metrics`). That gives roughly 169 px inner card width at 1100 px and 205 px inner width at 1280 px (5-across), and roughly 438 px inner width at 1000 px (2-across).
 
-On the live 5-across grid (169 to 205 px inner), 3 full-name pills wrap to 2 or 3 rows. Longer names like `Junker Queen 3-4` take a full row on their own. On the 2-across grid below 1100 px (about 438 px inner), all 3 pills fit on 1 row. Card heights stay uniform across a row (section 3), so a 3-row card grows that whole five-card row. That wrap is why the cap stays at 3 pills, not 4 or 5. Pills wrap. They do not truncate.
+On the live 5-across grid (169 to 205 px inner), 3 full-name pills wrap to 2 or 3 rows. Longer names like `Junker Queen 3-4` take a full row on their own. Below 1100 px, all 3 pills fit on 1 row from about 940 px, while narrower windows (720 to 940 px) can wrap to 2 rows. The 720 px minimum window is `WINDOW_MIN_W` in `layout.rs` (about 298 px inner). At 1000 px the 2-across inner width is about 438 px. Card heights stay uniform across a row (section 3), so a 3-row card grows that whole five-card row. That wrap is why the cap stays at 3 pills, not 4 or 5. Pills wrap. They do not truncate.
 
 ### Pill content and colouring
 
@@ -184,7 +184,7 @@ iced 0.14 has no accessibility API (`docs/design/companion-spec.md` section 6). 
 ### On iced 0.14 (now)
 
 - Mouse and pointer activation for pills, `All (N)` / `Hide`, List `Teammates`, and panel controls.
-- Escape closes the extended Teammates panel. If a transient menu or dropdown is open (such as the top-bar status pill menu or the panel's Map dropdown), Escape closes that overlay first. Otherwise Escape closes the extended Teammates panel.
+- Escape closes the extended Teammates panel only when no dialog is open (`app.rs:766-772`) and the status pill does not own keyboard focus (`app.rs:774-779`). A dialog takes Escape itself, and page key listeners stay off while one is open. While the status pill owns keys, Escape drops pill focus or acts as Keep tracking in the confirm. Stock `iced_widget` 0.14.2 `pick_list` ignores Escape, so this spec does not require Escape to close the panel Map dropdown.
 - Focus return to the triggering control is a no-op until buttons are focusable.
 - Visible words carry the meaning: percent on rated pills, record on under-floor pills, `Too few games` in the table, and `Hide` on the open toggle. The open card's accent border repeats that the panel is open.
 - Build and keep the accessible names below for the later layer, and put the same words in tooltips where the toolkit allows.
@@ -196,7 +196,7 @@ Scope Tab traversal, Enter or Space activation, visible focus rings on buttons a
 - The Cards toggle and the List `Teammates` button have `aria-expanded`, `aria-controls` pointing at the extended panel, and accessible name `"Teammates with <hero>"`. When expanded, the visible label is `Hide`; the accessible name stays `"Teammates with <hero>"`.
 - Each pill is a real button. Accessible name includes the teammate hero, the win rate or the record, the games count (or the under-10 note), and the action. Examples: `"Reinhardt, 63 percent, 24 games with Lucio. Open teammates with Lucio."` and `"Junker Queen, record 3-4, 7 games with Lucio, too few games. Open teammates with Lucio."`
 - Colour is never the only cue: rated pills keep the percent; under-floor pills keep the record and stay muted.
-- Future Tab order matches visual and document order across the full page: top bar (including the status pill), page filters, `Played | When banned` (where present), Sort, `Cards | List`, then each card's `All (N)` / `Hide` toggle followed by its pills, or each List row's `Teammates` button, then the open panel's Close, Source, Queue size, Map, table, fold, and Retry if shown.
+- Future Tab order matches visual and document order across the full page: top bar (including the status pill), `Played | When banned` (where present, in the page heading above the filters), page filters, Sort, `Cards | List`, then each card's `All (N)` / `Hide` toggle followed by its pills, or each List row's `Teammates` button, then the `Other heroes` `Show` / `Hide` button, then the open panel's Close, Source, Queue size, Map, table, fold, and Retry if shown.
 - Escape still closes the panel. Focus then returns to the triggering control (the `All (N)` / `Hide` toggle, the List `Teammates` button, or the pill that opened it).
 - Enter or Space activates the focused pill or toggle.
 - Focus stays visible on pills, toggles, and panel controls.
