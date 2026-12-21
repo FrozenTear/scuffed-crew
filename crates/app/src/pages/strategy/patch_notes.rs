@@ -625,18 +625,19 @@ impl Verdict {
 // --- CSS ---
 
 const PAGE_CSS: &str = r#"
-    /* Height of the two sticky layers (site top bar, then these controls). A
-       control that takes focus or is scrolled to lands below both. */
+    /* Height of the sticky layers (site top bar, phone group strip, then
+       these controls). A control that takes focus or is scrolled to lands
+       below all of them. */
     .patch-page {
         --pn-sticky-offset: calc(
-            var(--nav-height-used) + var(--hit-target-min) * 2 + var(--space-stack) + var(--space-8)
+            var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--hit-target-min) * 2 + var(--space-stack) + var(--space-8)
         );
     }
-    /* Sticks under the site top bar, which is sticky on every page. Opaque,
-       so rows do not show through. */
+    /* Sticks under the site top bar, and under the phone group strip when
+       that strip is shown. Opaque, so rows do not show through. */
     .pn-controls {
         position: sticky;
-        top: var(--nav-height-used);
+        top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px));
         z-index: 8;
         display: flex;
         flex-direction: column;
@@ -2646,7 +2647,9 @@ mod tests {
         let offset = css_rule(PAGE_CSS, ".patch-page {");
         assert!(
             offset.contains("--pn-sticky-offset: calc(")
-                && offset.contains("var(--nav-height-used) + var(--hit-target-min) * 2"),
+                && offset.contains(
+                    "var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--hit-target-min) * 2"
+                ),
             "{offset}"
         );
         for marker in [

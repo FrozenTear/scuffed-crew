@@ -13,9 +13,9 @@
 //! and calls [`reveal_focus_between`]. When the focused box reaches past the
 //! band, `scrollIntoView({block: "nearest"})` moves it the least distance,
 //! and the scroller's own `scroll-padding` puts it just inside the band.
-//! The shell runs this for every focus move in the page (top bar and phone
-//! tab bar); a page with its own bar (the settings Save bar) can call the
-//! same helper with that bar's edge.
+//! The shell runs this for every focus move in the page (top bar, phone
+//! group strip, and phone tab bar); a page with its own bar (the settings
+//! Save bar) can call the same helper with that bar's edge.
 
 /// Sub-pixel layout can leave a box a fraction of a pixel past an edge it
 /// was scrolled to. That is not a cover, and must not scroll again.
@@ -108,14 +108,15 @@ pub(crate) fn reveal_focus_between(
 
 /// The shell's guard, run on every document `focusin`: a keyboard focus
 /// stop in the page (`main` or the footer) is kept between the bottom of the
-/// sticky top bar and the top of the phone tab bar (or the bottom of the
-/// view, where the tab bar is not shown).
+/// sticky top bar (or the phone group strip under it, when that strip is
+/// shown) and the top of the phone tab bar (or the bottom of the view,
+/// where the tab bar is not shown).
 ///
 /// Only keyboard focus (`:focus-visible`, which also covers focus a script
 /// moves after a key press): a mouse press focuses on `mousedown`, and a
 /// scroll then would move the target out from under the pointer before the
-/// click lands. The bars, the drawer and the open panels are outside `main`
-/// and the footer, so they are never scrolled.
+/// click lands. The bars, the group strip, the drawer and the open panels
+/// are outside `main` and the footer, so they are never scrolled.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn keep_focus_clear_of_bars(evt: &web_sys::Event) {
     use wasm_bindgen::JsCast;
@@ -153,16 +154,36 @@ pub(crate) fn keep_focus_clear_of_bars(evt: &web_sys::Event) {
             // `display: none` (the tab bar off phone) has an empty box.
             .filter(|rect| rect.height() > 0.0)
     };
-    let clear_top = bar_rect(TOP_BAR_SELECTOR).map_or(0.0, |rect| rect.bottom().max(0.0));
+    let clear_top = clear_top_below_chrome(
+        bar_rect(TOP_BAR_SELECTOR).map(|rect| rect.bottom()),
+        bar_rect(GROUP_SUBNAV_SELECTOR).map(|rect| rect.bottom()),
+    );
     let clear_bottom =
         bar_rect(TAB_BAR_SELECTOR).map_or(view_bottom, |rect| rect.top().min(view_bottom));
     reveal_focus_between(&focused, clear_top, clear_bottom);
+}
+
+/// Upper edge of the clear band: the lower bottom of the sticky top bar and
+/// the phone group strip. A missing or hidden bar (`display: none`, empty
+/// box) is left out. Focus inside either bar is already ignored: both sit
+/// outside `main` and the footer.
+pub(crate) fn clear_top_below_chrome(
+    top_bar_bottom: Option<f64>,
+    group_subnav_bottom: Option<f64>,
+) -> f64 {
+    let mut clear_top = top_bar_bottom.map_or(0.0, |bottom| bottom.max(0.0));
+    if let Some(bottom) = group_subnav_bottom {
+        clear_top = clear_top.max(bottom.max(0.0));
+    }
+    clear_top
 }
 
 /// Where a focus stop is part of the scrolling page, not of the chrome.
 const PAGE_CONTENT_SELECTOR: &str = "main#main, footer.site-footer";
 /// The sticky top bar.
 pub(crate) const TOP_BAR_SELECTOR: &str = "header.d1-top";
+/// The phone group strip, sticky under the top bar when it is shown.
+const GROUP_SUBNAV_SELECTOR: &str = "#site-group-subnav";
 /// The fixed tab bar, shown on phone only.
 const TAB_BAR_SELECTOR: &str = "nav.site-tab-bar";
 
@@ -237,15 +258,39 @@ mod tests {
         let guard = prod
             .split("pub(crate) fn keep_focus_clear_of_bars(")
             .nth(1)
-            .expect("guard fn");
+            .expect("guard fn")
+            .split("pub(crate) fn clear_top_below_chrome(")
+            .next()
+            .expect("guard body");
         assert!(guard.contains("matches(\":focus-visible\")"));
         assert!(guard.contains(".closest(PAGE_CONTENT_SELECTOR)"));
+        assert!(guard.contains("bar_rect(GROUP_SUBNAV_SELECTOR)"));
+        assert!(guard.contains("clear_top_below_chrome("));
         assert!(guard.contains("reveal_focus_between(&focused, clear_top, clear_bottom)"));
+        assert!(shell.contains("id: GROUP_SUBNAV_ID,"));
+        assert!(shell.contains("const GROUP_SUBNAV_ID: &str = \"site-group-subnav\";"));
         let reveal = prod
             .split("pub(crate) fn reveal_focus_between(")
             .nth(1)
             .expect("reveal fn");
         assert!(reveal.contains("\"nearest\""));
         assert!(reveal.contains("focus_needs_reveal("));
+    }
+
+    /// Phone group pages add a second sticky bar under the top bar. The
+    /// clear band starts at the lower of those two bottoms. A hidden or
+    /// missing strip leaves the top bar as the upper edge. Focus inside the
+    /// strip itself stays out of the guard: the strip is outside `main` and
+    /// the footer, same as the top bar and the tab bar.
+    #[test]
+    fn clear_top_uses_the_group_strip_when_it_is_visible() {
+        assert_eq!(clear_top_below_chrome(Some(64.0), Some(109.0)), 109.0);
+        assert_eq!(clear_top_below_chrome(Some(64.0), None), 64.0);
+        assert_eq!(clear_top_below_chrome(None, Some(45.0)), 45.0);
+        assert_eq!(clear_top_below_chrome(None, None), 0.0);
+        // A strip above the top bar cannot raise the band past the header.
+        assert_eq!(clear_top_below_chrome(Some(64.0), Some(40.0)), 64.0);
+        assert_eq!(PAGE_CONTENT_SELECTOR, "main#main, footer.site-footer");
+        assert_eq!(GROUP_SUBNAV_SELECTOR, "#site-group-subnav");
     }
 }

@@ -15,6 +15,30 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.1-alpha.2
+
+0.7.1-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-21. In the default top tabs layout, Heroes > Played > Cards shows the hero cards again. In 0.7.1-alpha.1 those cards collapsed to blank space.
+
+### Highlights
+
+- On Heroes > Played > Cards, each hero card is visible again. In 0.7.1-alpha.1 the cards were laid out at zero height, so the view looked blank between the header, the TOO FEW GAMES divider, and Other heroes. List view was not affected.
+- Cards in a row size to their own content, matching 0.7.0 and Overview hero cards. Uneven teammate footers can make neighbouring cards different heights.
+
+A 0.7.1-alpha.1 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Heroes > Played > Cards keeps a real card height again. PR #1298 set each card to fill the row height. Cards sit in a Shrink-height row inside the page scrollable, where that fill collapsed them to 0 px under unbounded vertical limits. This build drops that fill so cards size to their content, matching `stat-tracker-v0.7.0` and Overview hero cards. A headless layout test lays out the Cards grid and the Played page at 1300 px and 900 px and asserts each card height is finite and above 40 px (#1306).
+- This branch also carries website work that is not part of the tracker install: phone group pages show a sub-nav strip of the active group's pages (#1304, spec #1302).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.2/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.2 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.1-alpha.1
 
 0.7.1-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-21. In the default top tabs layout, the Heroes page can show teammate hero pills on each card, and a Competitive game can keep a rank from one sure late read when the rank screen never gave two matching reads. Stats no longer drop below a higher value already stored in the same game.

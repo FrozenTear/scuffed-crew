@@ -114,11 +114,11 @@ pub(crate) fn nav_groups(ctx: NavContext) -> Vec<NavGroup> {
     }
 
     let compete = vec![
-        entry("tournaments", "Tournaments", Route::Tournaments {}),
-        entry("events", "Events", Route::Events {}),
-        entry("scrims", "Scrims", Route::Scrims {}),
         entry("leaderboards", "Leaderboards", Route::Leaderboards {}),
         entry("stats", "Stats", Route::Stats {}),
+        entry("events", "Events", Route::Events {}),
+        entry("scrims", "Scrims", Route::Scrims {}),
+        entry("tournaments", "Tournaments", Route::Tournaments {}),
     ];
 
     let mut strategy = Vec::new();
@@ -490,7 +490,7 @@ mod tests {
         );
         assert_eq!(
             group(GUEST, NavGroupId::Compete),
-            ["tournaments", "events", "scrims", "leaderboards", "stats"]
+            ["leaderboards", "stats", "events", "scrims", "tournaments"]
         );
         assert_eq!(
             group(GUEST, NavGroupId::Strategy),
@@ -523,6 +523,10 @@ mod tests {
                 "strategy_new",
                 "patch_notes"
             ]
+        );
+        assert_eq!(
+            group(MEMBER, NavGroupId::Compete),
+            ["leaderboards", "stats", "events", "scrims", "tournaments"]
         );
     }
 
@@ -644,7 +648,7 @@ mod tests {
             landings,
             [
                 Some(Route::Members {}),
-                Some(Route::Tournaments {}),
+                Some(Route::Leaderboards {}),
                 Some(Route::StrategyBrowse {})
             ]
         );

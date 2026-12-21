@@ -3195,15 +3195,20 @@ mod shell_tests {
         );
         // The cap is the band the shell keeps focus in: the same gap the
         // page's scroll-padding leaves at each bar.
-        let shell = include_str!("../../layouts/shell.rs");
+        let shell = include_str!("../../layouts/shell.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("shell production source");
         assert!(
-            shell.contains("scroll-padding-top: calc(var(--nav-height-used) + var(--space-2))")
+            shell.contains(
+                "scroll-padding-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-2))"
+            )
         );
         assert!(
             shell.contains("scroll-padding-bottom: calc(var(--tab-bar-height) + var(--space-2))")
         );
         assert!(shell.contains(
-            "--shell-chrome-height: calc(var(--nav-height-used) + var(--tab-bar-height))"
+            "--shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--tab-bar-height))"
         ));
         // It is still a Tab stop, so keyboard users can scroll it (the
         // markup is pinned in `member_gets_your_stats_with_one_h1_tabs_and_one_panel`).
