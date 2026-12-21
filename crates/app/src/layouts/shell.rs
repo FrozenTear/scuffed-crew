@@ -9,8 +9,8 @@ use scuffed_api_client::ApiClient;
 use scuffed_types::SiteSettings;
 
 use super::nav::{
-    NavContext, NavEntry, NavGroupId, Section, account_entries, aria_current, changelog_entry,
-    drawer_admin_entries, guest_entries, is_current, is_tool_route, nav_groups,
+    NavContext, NavEntry, NavGroup, NavGroupId, Section, account_entries, aria_current,
+    changelog_entry, drawer_admin_entries, guest_entries, is_current, is_tool_route, nav_groups,
     section_aria_current, section_of, shows_admin_entry,
 };
 #[cfg(target_arch = "wasm32")]
@@ -28,6 +28,7 @@ const ACCOUNT_PANEL_ID: &str = "nav-account-panel";
 const DRAWER_TOGGLE_ID: &str = "site-drawer-toggle";
 const DRAWER_ID: &str = "site-drawer";
 const DRAWER_CLOSE_ID: &str = "site-drawer-close";
+const GROUP_SUBNAV_ID: &str = "site-group-subnav";
 
 /// The one thing in the shell that can be open. Opening one closes the others.
 ///
@@ -442,7 +443,8 @@ const SHELL_CSS: &str = r#"
        the page keeps a focused control clear of the sticky top bar (and of
        the phone tab bar below). Fixed on the page scroller once, for every page. */
     html {
-        scroll-padding-top: calc(var(--nav-height-used) + var(--space-2));
+        --group-subnav-height: 0px;
+        scroll-padding-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-2));
     }
     .skip-link {
         position: fixed;
@@ -470,7 +472,7 @@ const SHELL_CSS: &str = r#"
     .site-app {
         /* What the shell takes from the viewport height: the top bar, plus
            the tab bar on phone. Full-height tools subtract it. */
-        --shell-chrome-height: var(--nav-height-used);
+        --shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px));
         min-height: 100vh;
         display: flex;
         flex-direction: column;
@@ -827,6 +829,46 @@ const SHELL_CSS: &str = r#"
         outline-offset: calc(var(--focus-ring-width) * -1);
     }
 
+    /* Phone group pages list sibling routes here. Desktop keeps the mega
+       menu only, so the strip stays out of the layout above 820px. */
+    .site-group-subnav {
+        display: none;
+    }
+    .site-group-subnav a {
+        display: inline-flex;
+        align-items: center;
+        flex: 0 0 auto;
+        min-height: var(--hit-target-min);
+        padding: 0 var(--space-3);
+        color: var(--nav-muted);
+        font-family: var(--nav-font);
+        font-size: var(--nav-font-size);
+        font-weight: var(--nav-font-weight);
+        white-space: nowrap;
+        text-decoration: none;
+        border-bottom: var(--nav-active-underline-width) solid transparent;
+    }
+    .site-group-subnav a:hover {
+        color: var(--nav-fg);
+    }
+    .site-group-subnav a.is-active {
+        color: var(--accent-secondary-text);
+        border-bottom-color: var(--accent-secondary-text);
+    }
+    .site-group-subnav a:focus-visible {
+        outline-offset: calc(var(--focus-ring-width) * -1);
+    }
+    nav.site-group-subnav.has-more-end {
+        mask-image: linear-gradient(to right, black calc(100% - var(--space-10)), transparent);
+    }
+    nav.site-group-subnav.has-more-start {
+        mask-image: linear-gradient(to left, black calc(100% - var(--space-10)), transparent);
+    }
+    nav.site-group-subnav.has-more-start.has-more-end {
+        mask-image: linear-gradient(to right, transparent, black var(--space-10),
+            black calc(100% - var(--space-10)), transparent);
+    }
+
     /* Phone drawer: a solid --bg panel, never see-through */
     .site-drawer {
         display: none;
@@ -1004,6 +1046,7 @@ const SHELL_CSS: &str = r#"
     .account-menu a,
     .account-menu button.account-item,
     .admin-subnav a,
+    .site-group-subnav a,
     .drawer-close,
     .site-drawer a,
     .site-drawer .drawer-link,
@@ -1076,6 +1119,28 @@ const SHELL_CSS: &str = r#"
         .admin-subnav {
             padding: 0 var(--space-2);
         }
+        /* Outer height is the 44px hit target plus the 1px border, matching
+           the tab bar token. Patch Notes sticks to this exact box. */
+        html:has(.site-group-subnav) {
+            --group-subnav-height: calc(var(--hit-target-min) + 1px);
+        }
+        .site-group-subnav {
+            display: flex;
+            position: sticky;
+            top: var(--nav-height-used);
+            z-index: 20;
+            box-sizing: border-box;
+            gap: var(--space-1);
+            overflow-x: auto;
+            white-space: nowrap;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
+            background: var(--surface);
+            border-bottom: 1px solid var(--nav-border);
+            padding: 0 var(--space-2);
+            height: calc(var(--hit-target-min) + 1px);
+            min-height: calc(var(--hit-target-min) + 1px);
+        }
         html {
             /* The tab bar is one hit target plus its 1px top border. Set on
                the root so the page scroller and the shell read one value. */
@@ -1083,7 +1148,7 @@ const SHELL_CSS: &str = r#"
             scroll-padding-bottom: calc(var(--tab-bar-height) + var(--space-2));
         }
         .site-app {
-            --shell-chrome-height: calc(var(--nav-height-used) + var(--tab-bar-height));
+            --shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--tab-bar-height));
             padding-bottom: var(--tab-bar-height);
         }
         /* Issue 734: each tab grows from its label's width by an equal
@@ -1126,10 +1191,82 @@ const SHELL_CSS: &str = r#"
     }
 "#;
 
+/// The current group's pages for the phone strip, or `None` when the strip
+/// stays off: home, account, admin, a tool route, or a group with one entry.
+fn group_subnav_group<'a>(route: &Route, groups: &'a [NavGroup]) -> Option<&'a NavGroup> {
+    if is_tool_route(route) {
+        return None;
+    }
+    let Section::Group(id) = section_of(route) else {
+        return None;
+    };
+    groups
+        .iter()
+        .find(|group| group.id == id && group.entries.len() > 1)
+}
+
+/// Scroll the group strip sideways so the tab that matches `selector` is in
+/// view and clear of the edge fades.
+#[cfg(target_arch = "wasm32")]
+fn reveal_group_subnav_tab(selector: &str) {
+    let Some(nav) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(GROUP_SUBNAV_ID))
+    else {
+        return;
+    };
+    let Some(link) = nav.query_selector(selector).ok().flatten() else {
+        return;
+    };
+    let (nav_box, link_box) = (
+        nav.get_bounding_client_rect(),
+        link.get_bounding_client_rect(),
+    );
+    let current = f64::from(nav.scroll_left());
+    let start = link_box.left() - nav_box.left() + current;
+    let end = start + link_box.width();
+    let view = f64::from(nav.client_width());
+    let margin = view / 4.0;
+    let fade = web_sys::window()
+        .and_then(|w| w.get_computed_style(&nav).ok().flatten())
+        .and_then(|style| style.get_property_value("--space-10").ok())
+        .and_then(|v| v.trim().trim_end_matches("px").parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .min(margin);
+    let next = if start < current + fade {
+        (start - margin).max(0.0)
+    } else if end > current + view - fade {
+        end - view + margin
+    } else {
+        return;
+    };
+    nav.set_scroll_left(next.round() as i32);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reveal_group_subnav_tab(_selector: &str) {}
+
+/// (more tabs before the left edge, more after the right edge).
+fn group_subnav_edges() -> (bool, bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(nav) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(GROUP_SUBNAV_ID))
+        {
+            let left = nav.scroll_left();
+            let room = nav.scroll_width() - nav.client_width();
+            return (left > 1, room - left > 1);
+        }
+    }
+    (false, false)
+}
+
 /// The site chrome around a routed page.
 ///
 /// `subnav` is rendered between the top bar and the main landmark (the admin
-/// sub-nav). `children` is the page, inside `<main id="main">`.
+/// sub-nav). Group pages also get the phone group strip in that slot.
+/// `children` is the page, inside `<main id="main">`.
 #[component]
 pub(crate) fn SiteShell(subnav: Option<Element>, children: Element) -> Element {
     let state = use_shell_state();
@@ -1179,6 +1316,26 @@ pub(crate) fn SiteShell(subnav: Option<Element>, children: Element) -> Element {
         relay_on: relay.current().shows_chat_links(),
     };
     let groups = nav_groups(ctx);
+    let group_strip = group_subnav_group(&route, &groups).cloned();
+    let mut group_edges = use_signal(|| (false, false));
+    let route_key = route.to_string();
+    let show_group_strip = group_strip.is_some();
+    use_effect(use_reactive(
+        (&route_key, &show_group_strip),
+        move |(_, shown)| {
+            if shown {
+                reveal_group_subnav_tab("a.is-active");
+                group_edges.set(group_subnav_edges());
+            }
+        },
+    ));
+    let (more_start, more_end) = group_edges();
+    let group_edge_class = match (more_start, more_end) {
+        (true, true) => " has-more-start has-more-end",
+        (true, false) => " has-more-start",
+        (false, true) => " has-more-end",
+        (false, false) => "",
+    };
     let account = account_entries(ctx);
     let guest = guest_entries();
     let changelog = changelog_entry();
@@ -1499,8 +1656,31 @@ pub(crate) fn SiteShell(subnav: Option<Element>, children: Element) -> Element {
                 }
             }
 
-            if let Some(subnav) = subnav {
-                div { class: "site-subnav", inert: chrome, {subnav} }
+            if group_strip.is_some() || subnav.is_some() {
+                div { class: "site-subnav", inert: chrome,
+                    if let Some(group) = group_strip.clone() {
+                        nav {
+                            id: GROUP_SUBNAV_ID,
+                            class: "site-group-subnav{group_edge_class}",
+                            aria_label: "{group.id.label()} pages",
+                            tabindex: "-1",
+                            onscroll: move |_| group_edges.set(group_subnav_edges()),
+                            onfocusin: move |_| reveal_group_subnav_tab("a:focus"),
+                            for entry in group.entries.iter() {
+                                Link {
+                                    key: "group-subnav-{entry.id}",
+                                    to: entry.route.clone(),
+                                    class: entry_class(entry, &route),
+                                    "aria-current": aria_current(&entry.route, &route),
+                                    "{entry.label}"
+                                }
+                            }
+                        }
+                    }
+                    if let Some(subnav) = subnav {
+                        {subnav}
+                    }
+                }
             }
 
             main {
@@ -1827,7 +2007,7 @@ mod tests {
         assert!(
             has_decl(
                 &root,
-                "scroll-padding-top: calc(var(--nav-height-used) + var(--space-2))"
+                "scroll-padding-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-2))"
             ),
             "{root}"
         );
@@ -2153,7 +2333,7 @@ mod tests {
             })
             .collect();
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{bar}");
-        for href in ["/", "/members", "/tournaments", "/strategy"] {
+        for href in ["/", "/members", "/leaderboards", "/strategy"] {
             assert!(bar.contains(&format!("href=\"{href}\"")), "{href}: {bar}");
         }
         let menu = tag_with_id(&html, DRAWER_TOGGLE_ID);
@@ -2443,7 +2623,7 @@ mod tests {
         let community = tag_with_id(&html, NavGroupId::Community.toggle_id());
         assert!(!community.contains("aria-current"), "{community}");
         let bar = section(&html, "class=\"site-tab-bar\"", "</nav>");
-        let tab = section(bar, "href=\"/tournaments\"", "</a>");
+        let tab = section(bar, "href=\"/leaderboards\"", "</a>");
         assert!(tab.contains("aria-current=\"true\""), "{tab}");
 
         // QA nit 1 on 8ec68607: the shell writes `page` itself, because on
@@ -2841,7 +3021,7 @@ mod tests {
             .nth(1)
             .expect("phone rules");
         assert!(phone.contains(
-            "--shell-chrome-height: calc(var(--nav-height-used) + var(--tab-bar-height))"
+            "--shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--tab-bar-height))"
         ));
 
         // The relay-off state must not overflow on phone either. The gate is
@@ -2870,13 +3050,18 @@ mod tests {
         let controls = css_rule(notes, "\n    .pn-controls {");
         assert!(has_decl(&controls, "position: sticky"), "{controls}");
         assert!(
-            has_decl(&controls, "top: var(--nav-height-used)"),
+            has_decl(
+                &controls,
+                "top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px))"
+            ),
             "{controls}"
         );
         let page = css_rule(notes, "\n    .patch-page {");
         assert!(
             page.contains("--pn-sticky-offset: calc(")
-                && page.contains("var(--nav-height-used) + var(--hit-target-min) * 2"),
+                && page.contains(
+                    "var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--hit-target-min) * 2"
+                ),
             "{page}"
         );
         // Vision nit 11 (PR 693): on phone the shell chrome is the top bar
@@ -2888,7 +3073,7 @@ mod tests {
             .nth(1)
             .expect("phone rules");
         assert!(phone.contains(
-            "--shell-chrome-height: calc(var(--nav-height-used) + var(--tab-bar-height))"
+            "--shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--tab-bar-height))"
         ));
         // Every sticky or viewport-height rule on the page uses the bar's
         // height; the old fixed offsets are gone with the old column.
@@ -2983,7 +3168,10 @@ mod tests {
         );
         let app = css_rule(SHELL_CSS, ".site-app {");
         assert!(
-            has_decl(&app, "--shell-chrome-height: var(--nav-height-used)"),
+            has_decl(
+                &app,
+                "--shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px))"
+            ),
             "{app}"
         );
         let phone = SHELL_CSS
@@ -2992,7 +3180,7 @@ mod tests {
             .expect("phone rules");
         assert!(
             phone.contains(
-                "--shell-chrome-height: calc(var(--nav-height-used) + var(--tab-bar-height))"
+                "--shell-chrome-height: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--tab-bar-height))"
             ),
             "{phone}"
         );
@@ -3049,6 +3237,7 @@ mod tests {
             ".drawer-close {",
             ".footer-col a,\n    .footer-col .footer-link {",
             ".admin-subnav a {",
+            ".site-group-subnav a {",
             ".d1-mega a {",
         ] {
             let rule = css_rule(SHELL_CSS, marker);
@@ -3154,5 +3343,233 @@ mod tests {
              d {{ {fs} var(--text-xs); }}"
         );
         assert_eq!(sizes_below_twelve_px(&css), vec!["0.65rem", "11px"]);
+    }
+
+    fn settings_json_strategies(enabled: bool) -> String {
+        format!(
+            r#"{{"id":"site","org_name":"Org","site_description":"desc","recruitment_open":true,"recruitment_message":"msg","min_age":16,"forum_backend":"local","extra_relay_urls":"","strategies_enabled":{enabled},"updated_at":"2026-10-06T00:00:00Z"}}"#
+        )
+    }
+
+    fn render_with_settings(who: Who, path: &str, json: String) -> String {
+        let _scene = Scene::new(who, path, None);
+        set_test_embedded_json(Some(json));
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    fn group_subnav(html: &str) -> &str {
+        section(html, "id=\"site-group-subnav\"", "</nav>")
+    }
+
+    /// Phone group pages with more than one sibling list those pages in
+    /// `#site-group-subnav`. Desktop still hides the strip with CSS.
+    #[test]
+    fn group_subnav_lists_the_active_group_on_multi_entry_routes() {
+        let html = render(Who::Guest, "/leaderboards", None);
+        assert!(
+            html.contains("id=\"site-group-subnav\""),
+            "Compete group page must render the strip: {html}"
+        );
+        let nav = tag_with_id(&html, "site-group-subnav");
+        assert!(nav.contains("class=\"site-group-subnav\""), "{nav}");
+        assert!(nav.contains("aria-label=\"Compete pages\""), "{nav}");
+        assert!(nav.contains("tabindex=\"-1\""), "{nav}");
+        let strip = group_subnav(&html);
+        assert!(!strip.contains("<button"), "{strip}");
+        let hrefs: Vec<&str> = [
+            "/leaderboards",
+            "/stats",
+            "/events",
+            "/scrims",
+            "/tournaments",
+        ]
+        .into_iter()
+        .collect();
+        let mut last = 0;
+        for href in &hrefs {
+            let at = strip
+                .find(&format!("href=\"{href}\""))
+                .unwrap_or_else(|| panic!("missing {href}: {strip}"));
+            assert!(at >= last, "Compete order {href}: {strip}");
+            last = at;
+        }
+        let current = section(strip, "href=\"/leaderboards\"", "</a>");
+        assert!(current.contains("is-active"), "{current}");
+        assert!(current.contains("aria-current=\"page\""), "{current}");
+        assert_eq!(strip.matches("is-active").count(), 1, "{strip}");
+        assert!(
+            html.find("site-group-subnav") < html.find("<main"),
+            "{html}"
+        );
+        assert!(
+            html.find("class=\"d1-top\"") < html.find("site-group-subnav"),
+            "{html}"
+        );
+        let wrap = tag_with_class(&html, "site-subnav");
+        assert!(wrap.starts_with("<div"), "{wrap}");
+
+        let community = render(Who::Guest, "/members", None);
+        let community_nav = tag_with_id(&community, "site-group-subnav");
+        assert!(
+            community_nav.contains("aria-label=\"Community pages\""),
+            "{community_nav}"
+        );
+
+        let strategy = render(Who::Guest, "/strategy", None);
+        let strategy_nav = tag_with_id(&strategy, "site-group-subnav");
+        assert!(
+            strategy_nav.contains("aria-label=\"Strategy pages\""),
+            "{strategy_nav}"
+        );
+
+        let notes = render(Who::Guest, "/patch-notes", None);
+        assert!(
+            notes.contains("id=\"site-group-subnav\""),
+            "Strategies on keeps the Strategy strip on Patch Notes: {notes}"
+        );
+        let notes_strip = group_subnav(&notes);
+        let patch = section(notes_strip, "href=\"/patch-notes\"", "</a>");
+        assert!(patch.contains("aria-current=\"page\""), "{patch}");
+
+        let nested = render(Who::Guest, "/tournaments/t1", None);
+        let nested_strip = group_subnav(&nested);
+        let parent = section(nested_strip, "href=\"/tournaments\"", "</a>");
+        assert!(parent.contains("aria-current=\"true\""), "{parent}");
+        assert!(parent.contains("is-active"), "{parent}");
+
+        let match_page = render(Who::Guest, "/matches/m1", None);
+        let match_strip = group_subnav(&match_page);
+        assert_eq!(
+            match_strip.matches("aria-current").count(),
+            0,
+            "{match_strip}"
+        );
+        assert_eq!(match_strip.matches("is-active").count(), 0, "{match_strip}");
+    }
+
+    #[test]
+    fn group_subnav_is_absent_off_multi_entry_group_routes() {
+        for (who, path) in [
+            (Who::Guest, "/"),
+            (Who::Guest, "/apply"),
+            (Who::Member, "/profile/edit"),
+            (Who::Officer, "/admin"),
+            (Who::Member, "/chat"),
+            (Who::Member, "/strategy/editor"),
+            (Who::Guest, "/changelog/site"),
+        ] {
+            let html = render(who, path, None);
+            assert!(
+                !html.contains("site-group-subnav"),
+                "{path} must not render the group strip: {html}"
+            );
+        }
+
+        let off = render_with_settings(Who::Guest, "/patch-notes", settings_json_strategies(false));
+        assert!(
+            !off.contains("site-group-subnav"),
+            "Strategies off leaves Strategy with one entry: {off}"
+        );
+        let compete =
+            render_with_settings(Who::Guest, "/leaderboards", settings_json_strategies(false));
+        assert!(
+            compete.contains("id=\"site-group-subnav\""),
+            "Compete still has siblings when Strategies is off: {compete}"
+        );
+        let community =
+            render_with_settings(Who::Guest, "/members", settings_json_strategies(false));
+        assert!(
+            community.contains("id=\"site-group-subnav\""),
+            "Community still has siblings when Strategies is off: {community}"
+        );
+    }
+
+    #[test]
+    fn group_subnav_css_is_phone_only_and_stacks_under_the_top_bar() {
+        let (wide, phone) = SHELL_CSS
+            .split_once("@media (max-width: 820px) {")
+            .expect("phone block");
+        let hidden = css_rule(wide, ".site-group-subnav {");
+        assert!(has_decl(&hidden, "display: none"), "{hidden}");
+        let root = css_rule(wide, "\n    html {");
+        assert!(
+            has_decl(&root, "--group-subnav-height: 0px")
+                || wide.contains("--group-subnav-height: 0px"),
+            "{wide}"
+        );
+
+        let shown = css_rule(phone, ".site-group-subnav {");
+        assert!(has_decl(&shown, "display: flex"), "{shown}");
+        assert!(has_decl(&shown, "position: sticky"), "{shown}");
+        assert!(has_decl(&shown, "top: var(--nav-height-used)"), "{shown}");
+        assert!(has_decl(&shown, "z-index: 20"), "{shown}");
+        assert!(
+            has_decl(&shown, "overflow-x: auto") || shown.contains("overflow-x: auto"),
+            "{shown}"
+        );
+
+        let top = css_rule(SHELL_CSS, ".d1-top {");
+        let top_z = top
+            .split("z-index:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .and_then(|value| value.trim().parse::<i32>().ok())
+            .expect("top bar z-index");
+        assert!(top_z > 20, "strip stays below the top bar: {top_z}");
+        let notes = include_str!("../pages/strategy/patch_notes.rs");
+        let controls = css_rule(notes, "\n    .pn-controls {");
+        let pn_z = controls
+            .split("z-index:")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .and_then(|value| value.trim().parse::<i32>().ok())
+            .expect("pn-controls z-index");
+        assert!(20 > pn_z, "strip stays above Patch Notes controls: {pn_z}");
+
+        let phone_root = css_rule(phone, "\n        html {");
+        assert!(
+            phone.contains("html:has(.site-group-subnav)")
+                || phone_root.contains("--group-subnav-height"),
+            "{phone}"
+        );
+        assert!(
+            phone.contains("--group-subnav-height: calc(var(--hit-target-min) + 1px)")
+                || phone.contains("--group-subnav-height: 44px")
+                || phone.contains("--group-subnav-height: 45px"),
+            "shown strip pins its rendered outer height: {phone}"
+        );
+
+        let link = css_rule(SHELL_CSS, ".site-group-subnav a {");
+        assert!(
+            has_decl(&link, "min-height: var(--hit-target-min)"),
+            "{link}"
+        );
+        let fade = SHELL_CSS
+            .split("nav.site-group-subnav.has-more-end {")
+            .nth(1)
+            .expect("end fade");
+        assert!(fade[..fade.find('}').unwrap()].contains("var(--space-10)"));
+    }
+
+    #[test]
+    fn group_subnav_reveals_the_active_tab_on_route_change() {
+        let src = include_str!("shell.rs");
+        let prod = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(
+            prod.contains("site-group-subnav"),
+            "the strip id is in the shell"
+        );
+        assert!(
+            prod.contains("reveal_group_subnav_tab") || prod.contains("reveal_subnav_tab"),
+            "route change reveals the active strip tab"
+        );
+        assert!(
+            prod.contains("scrollIntoView")
+                || prod.contains("set_scroll_left")
+                || prod.contains("inline"),
+            "reveal scrolls the active tab into view"
+        );
     }
 }

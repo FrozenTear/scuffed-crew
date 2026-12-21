@@ -308,7 +308,8 @@ pub(crate) mod test_support {
         assert!(seen > 0, "no font-size in this stylesheet");
     }
 
-    /// Type from tokens, no rem, and px only for hairlines (1px).
+    /// Type from tokens, no rem, and px only for hairlines (1px) or a zero
+    /// length fallback (`0px`) on a custom property.
     pub fn assert_sizes_from_tokens(css: &str) {
         assert_type_from_tokens(css);
         for (selector, body) in rules(css) {
@@ -322,7 +323,7 @@ pub(crate) mod test_support {
                     assert!(!word.ends_with("rem"), "{selector}: {decl}");
                     if word.ends_with("px") {
                         assert!(
-                            word == "1px" || word == "-1px",
+                            word == "1px" || word == "-1px" || word == "0px",
                             "{selector}: {} is not a token",
                             decl.trim()
                         );
