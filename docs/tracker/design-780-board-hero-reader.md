@@ -1,6 +1,6 @@
 # Design: Tab board hero reader (issue #780)
 
-Status: draft design by Scuffed Vision, 16 Dec 2026. Not approved. Docs and example only, opened as a draft HOLD-MERGE PR with FrozenTear's go (16 Dec). Nothing is merged; merging needs FrozenTear's own go.
+Status: draft design by Scuffed Vision, 16 Dec 2026 (design doc and example merged in #1271; design itself not yet approved for implementation, and product code still needs FrozenTear's own go).
 
 Code read at FrozenTear/scuffed-crew wip/0.7 62b3ab3b. Privacy rule from docs/api/stats-privacy.md at 189776e6.
 
@@ -72,7 +72,7 @@ Ownership: Vision owns steps 1 to 7 behind the one interface. Scuffed Tracker ow
 
     BoardHeroes {
         reader: String,              // e.g. "board-v1"
-        slots: Vec<BoardHeroSlot>,   // board row order, own row excluded: 4 in 5v5, 5 in 6v6
+        slots: Vec<BoardHeroSlot>,   // board row order, own row excluded; Some always has 4 slots (5v5) or 5 slots (6v6), never empty
     }
 
     BoardHeroSlot {
@@ -83,9 +83,9 @@ Ownership: Vision owns steps 1 to 7 behind the one interface. Scuffed Tracker ow
     }
 
 - The reader owns acceptance: the confidence threshold plus the frame rule in section 13. It writes `hero: None` for any slot that fails. Site and Tracker show a slot only if `hero` is Some. `reads` and `frames` are for transparency and audit, not a display cutoff.
-- Tracker floated `reads >= 2` and a 0.65 gate as placeholders. Section 13 sets the values from measurements: slot gate 0.65 / 0.10 (unchanged), board gate 0.75, and no minimum on agreeing frames.
+- Tracker floated `reads >= 2` and a 0.65 gate as placeholders. Section 13 proposes values from measurements: slot gate 0.65 / 0.10 (unchanged), board gate 0.75, and `reads >= 1` (no minimum above one agreeing frame). Keeping `reads >= 1` vs `reads >= 2` is a proposal awaiting FrozenTear's decision, because no false-accept rate for single reads has been measured yet.
 
-- None at the top level means the reader was off or failed. The game is still recorded, with a warning.
+- `None` at the top level means the reader was off or failed, including when frames were captured but none passed the board gate or when the own row cannot be found. `Some` always has 4 slots (5v5) or 5 slots (6v6), never an empty `slots` list. The game is still recorded, with a warning.
 - Each slot holds one hero, the last seen. The final scoreboard wins.
 - Upload: hero keys, `reads`, `frames`, confidence rounded to 2 decimals, and the reader tag. Never names.
 - In 0.8, enemy_heroes reuses the same type. Enemy slots are 5 in 5v5 and 6 in 6v6, in board row order.
@@ -94,10 +94,10 @@ Ownership: Vision owns steps 1 to 7 behind the one interface. Scuffed Tracker ow
 Open points for Tracker:
 1. How is the own row found without names? own_row.rs finds it by name-seed correlation, highlight and career hero. That module says it compares pixels and does not know what a name says, but it does look at the name area. Proposal: prefer highlight and career hero (a team has one player per hero, so the own team row whose icon matches the career hero is the member's), and leave the name seed out of this path. Needs Tracker's view.
 2. Which frame counts as the final scoreboard, and how is it told apart from an in-game Tab board?
-3. Does reads count every board read of the game, or only reads where the slot had a hero?
+3. Answered: `reads` counts frames that agreed on the last-seen hero (matching the definition above and `src/bin/board_heroes.rs`), while `frames` counts every board frame read for the slot.
 4. A slot that is unknown, skull or empty on the last board: keep the last hero seen earlier, or store hero None? Section 13 proposes keeping the last hero that passed earlier in the game, and None only if none passed. The example does this.
 5. Where the warning for None lives (log, per-game status field, or both).
-6. Whether slots keep their board row index when a row is empty.
+6. Closed: always keep one entry per teammate slot in board row order, with failed slots written as `hero: None`, so the slot count (4 in 5v5, 5 in 6v6) stays usable as a size fallback.
 
 Open points for API: whether teammate_heroes is uploaded at all in 0.7.1, and the privacy gate before any upload (section 7).
 
@@ -117,12 +117,12 @@ Rules from docs/api/stats-privacy.md at 189776e6, "Teammate hero data (planned, 
 
 How the board reader meets them:
 - Heroes only. The only pixels cut are portrait boxes. The name and BattleTag columns are never cut, decoded, stored or printed.
-- The stored and uploaded field holds hero keys, confidence and reader tag. No names, no crops.
+- The stored and uploaded field holds hero keys, `reads`, `frames`, confidence and reader tag. No names, no crops.
 - Crops stay on members' machines unless they opt in.
 - The reader itself does not tie a slot to a person. Crew matching and opt-in are server side (API), using uploads of the same game. The reader must not add anything that would let a slot be tied to a person.
 - Recognized crew members without opt-in: their slot is dropped server side. Private always wins.
 
-Check before upload (proposal): the upload payload for this field is validated to contain only hero keys from the known hero list, a confidence in 0 to 1 with 2 decimals, and the reader tag. Any other key or string fails the check.
+Check before upload (proposal): the upload payload for this field is validated to contain only hero keys from the known hero list, a confidence in 0 to 1 with 2 decimals, non-negative integer `reads` and `frames`, and the reader tag. Any other key or string fails the check.
 
 ## 8. Working example (box only)
 
@@ -181,7 +181,7 @@ Nothing reads names now. This section only says how names could be added later w
 1. **Benchmark set.** Build a held-out labelled set of Tab and scoreboard boards (see section 11), with per-row labels for team, row, hero or special state. Record sources and consent. Freeze it before tuning.
 2. **Recognizer.** The board reader behind the one interface: board region, rows, team size without the name strip, portrait cut, match with the 10 Dec packs, gate, team and row labels. Benchmark report per stat slot group: per hero, per team, per resolution.
 3. **Per-game field.** teammate_heroes as in section 6, owned with Scuffed Tracker, additive with serde default.
-4. **Privacy gate.** Check that the field and any upload carry hero keys, confidence and reader tag only, and that no name area is cut or stored. Test with a payload validator.
+4. **Privacy gate.** Check that the field and any upload carry hero keys, `reads`, `frames`, confidence and reader tag only, and that no name area is cut or stored. Test with a payload validator.
 5. **Switch.** The reader runs behind a switch, off until it meets the bar in section 11, tagged in uploads with its reader tag (proposed "board-v1").
 
 ## 11. Accuracy bar for 0.7.1 (proposal)
@@ -223,7 +223,7 @@ The thresholds above are proposals, not measurements and not agreed with FrozenT
 1. **Board gate.** A frame counts as a board only if the mean best-class score over its rows (board fit) is at least **0.75**. Otherwise the frame is `not_board` and none of its slots is used.
 2. **Slot gate.** A slot on a board frame passes when the best class is a hero, score is at least **0.65** and lead is at least **0.10**. This is the tracker's own gate (MIN_SCORE, MIN_LEAD), kept unchanged.
 3. **Below the slot gate: drop on that frame, retry on another frame.** The frame gives no hero for that slot. The slot takes the last hero that passed on an earlier board frame of the same game. If no board frame of the game passed for that slot, the slot is dropped and the reader writes `hero: None`.
-4. **Frame agreement does not gate acceptance.** One passing frame is enough. `reads` and `frames` are stored for audit only.
+4. **Frame agreement (`reads >= 1`, proposal awaiting FrozenTear's decision).** One passing frame is proposed as enough, with `reads` and `frames` stored for audit only. Whether to keep `reads >= 1` or require `reads >= 2` is awaiting FrozenTear's decision (section 13.5).
 
 ### 13.2 Board gate, measured
 
@@ -284,16 +284,16 @@ Daily 1440p, 66 games with board reads, 771 slot sequences over board frames (ea
 - 8 slot sequences show a different hero on the same row later in the game. Checked by eye on two games (20261101_213049, 20261101_221844): the own-team rows were re-sorted between boards while the enemy block stayed the same. A slot is a row, not a person.
 - 7 slots with 2 or more frames have their last-seen hero on only one frame.
 
-A rule of `reads >= 2` would drop about half the slots, and would drop rows whose hero changed by re-sort even when the last read is clear. So one passing frame is enough, and `reads` and `frames` are kept for audit. This is in-sample and 1440p only.
+A rule of `reads >= 2` would drop about half the slots, and would drop rows whose hero changed by re-sort even when the last read is clear. Proposal (awaiting FrozenTear's decision): accept on one passing frame (`reads >= 1`) and keep `reads` and `frames` for audit. No false-accept rate for single reads has been measured yet, and this data is in-sample and 1440p only, so whether to keep `reads >= 1` or `reads >= 2` needs FrozenTear's decision.
 
 ## 14. Working example: acceptance table
 
-The example (board_heroes) now applies section 13 and writes, per frame and slot, `frame_slot` (passed, below_gate, not_board), and per game and slot the hero, confidence, reads, frames and `decision` (passed, retried, dropped). `--panel` adds the career panel cross-check (section 15). Usage: `board_heroes <packroot> <outdir> [--crops] [--panel] <image.png>...`
+The example (board_heroes) now applies section 13 and writes, per frame and slot, `frame_slot` (passed, below_gate, not_board), and per game and slot the side, hero, confidence, reads, frames and `decision` (passed, retried, dropped). `--panel` adds the career panel cross-check (section 15). Usage: `board_heroes <packroot> <outdir> [--crops] [--panel] <image.png>...`
 
 Outputs: local, not committed
 - reads_all.jsonl: 5799 frames (5775 daily 1440p, 9 Hudson 1080p, 15 new1080)
 - board_slots.csv: one row per frame and slot, with frame_slot and the game decision
-- game_slots.csv: one row per game and slot, with decision
+- game_slots.csv: one row per game and slot, with side and decision
 - portrait crops and career panel portrait crops only
 
 Game grouping for the tables: daily frames by session folder; Hudson 1080p by the session prefix of the file name; new1080 by map name (a, b, c frames of one map).
@@ -331,7 +331,7 @@ Checked by eye on 9 full 1440p in-game Tab frames on the box: the 8 daily frames
 
 The 1080p region is a guess: no 1080p in-game Tab frame was found on the box in this pass. The whole HUD region lies left of x 0.175, so it is outside the scoreboard crop (crop_scoreboard_rect starts at x 0.175) and outside every row band. It is never counted as a slot.
 
-**Use: cross-check on FrozenTear's own row only.** The HUD portrait is FrozenTear's own hero. On in-game Tab frames it can confirm which own-team row is his, and which hero he plays, alongside the career panel, which is the cross-check on postgame frames (section 15.2). It never adds a slot and never changes a teammate or enemy slot. This region must never be uploaded or shown unmasked, because chat lines with names cross it.
+**Use: cross-check on FrozenTear's own row only.** The HUD portrait is FrozenTear's own hero. On in-game Tab frames it can confirm which own-team row is his, and which hero he plays, alongside the career panel, which is the cross-check on postgame frames (section 15.2). It never adds a slot and never changes a teammate or enemy slot. This region must never be uploaded or shown unmasked: chat lines with names cross the portrait area, and the masked name strip below the HUD portrait covers the player's Battle.net name, not the hero name.
 
 **Measured on the 9 frames (1440p, 6v6):**
 

@@ -1,4 +1,4 @@
-# Audit: Overwatch 2 stat reader (Scuffed Vision), 2026-12-16
+# Audit: Overwatch stat reader (Scuffed Vision), 2026-12-16
 
 Research and design only. No code, branch, PR, label or stored row was changed. Nothing was run on Soot or on any server.
 

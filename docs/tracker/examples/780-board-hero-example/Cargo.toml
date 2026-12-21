@@ -6,6 +6,12 @@ publish = false
 
 [workspace]
 
+# The library re-exports crates/stat-tracker's geometry.rs and heroes.rs via
+# #[path]; their internal #[cfg(test)] suites depend on stat-tracker's own
+# test fixtures and run under `cargo test -p scuffed-stat-tracker`.
+[lib]
+test = false
+
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,5 +1,5 @@
 use enemy_hero_example::shadow::heroes::*;
-use image::{DynamicImage, GenericImageView};
+use image::DynamicImage;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

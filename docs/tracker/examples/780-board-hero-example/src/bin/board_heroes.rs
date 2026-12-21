@@ -101,14 +101,64 @@ struct Attempt {
     last_enemy_role: Option<f64>,
 }
 
+const USAGE: &str = "usage: board_heroes <packroot> <outdir> [--crops] [--panel] <image.png>...";
+
+struct CliArgs {
+    root: PathBuf,
+    outdir: PathBuf,
+    save_crops: bool,
+    do_panel: bool,
+    frames: Vec<String>,
+}
+
+enum ParseError {
+    Help,
+    Usage(String),
+}
+
+fn parse_args(args: &[String]) -> Result<CliArgs, ParseError> {
+    let mut save_crops = false;
+    let mut do_panel = false;
+    let mut positional: Vec<String> = Vec::new();
+    for arg in args.iter().skip(1) {
+        match arg.as_str() {
+            "-h" | "--help" => return Err(ParseError::Help),
+            "--crops" => save_crops = true,
+            "--panel" => do_panel = true,
+            s if s.starts_with("--") => {
+                return Err(ParseError::Usage(format!("unknown option: {s}\n{USAGE}")));
+            }
+            _ => positional.push(arg.clone()),
+        }
+    }
+    if positional.len() < 3 {
+        return Err(ParseError::Usage(USAGE.to_string()));
+    }
+    let root = PathBuf::from(&positional[0]);
+    let outdir = PathBuf::from(&positional[1]);
+    let frames = positional[2..].to_vec();
+    Ok(CliArgs { root, outdir, save_crops, do_panel, frames })
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let root = Path::new(&a[1]);
-    let outdir = PathBuf::from(&a[2]);
-    let save_crops = a.iter().any(|x| x == "--crops");
-    let do_panel = a.iter().any(|x| x == "--panel");
+    let cli = match parse_args(&a) {
+        Ok(cli) => cli,
+        Err(ParseError::Help) => {
+            println!("{USAGE}");
+            std::process::exit(0);
+        }
+        Err(ParseError::Usage(msg)) => {
+            eprintln!("{msg}");
+            std::process::exit(2);
+        }
+    };
+    let root = cli.root.as_path();
+    let outdir = cli.outdir;
+    let save_crops = cli.save_crops;
+    let do_panel = cli.do_panel;
     let mut results: Vec<FrameOut> = Vec::new();
-    let frames: Vec<&String> = a[3..].iter().filter(|x| !x.starts_with("--")).collect();
+    let frames = &cli.frames;
     std::fs::create_dir_all(&outdir).unwrap();
     let set = HeroSet::load_dirs(
         Some(&root.join("heroes-v1")),
@@ -363,14 +413,41 @@ fn panel_check(
     }
 }
 
-/// Per-game acceptance and output: reads.jsonl plus board_slots.csv.
+/// Side label for `game_slots.csv`. When `--panel` uniquely identifies the
+/// member's own row on a game's board frames, `own_player` marks that row and
+/// `teammate` marks the remaining own-team rows (matching `teammate_heroes`:
+/// 4 in 5v5, 5 in 6v6). Without `--panel` (or when it abstains/disagrees),
+/// own-team rows are labelled `own_team`.
+fn slot_side(team: &str, row: usize, own_row: Option<usize>) -> &'static str {
+    if team == "enemy" {
+        "enemy"
+    } else if own_row == Some(row) {
+        "own_player"
+    } else if own_row.is_some() {
+        "teammate"
+    } else {
+        "own_team"
+    }
+}
+
+/// Per-game acceptance and output: reads.jsonl, board_slots.csv and game_slots.csv.
 fn finish(results: &mut [FrameOut], outdir: &Path) {
     use std::collections::BTreeMap;
     // (game, team, row) -> list of (order, accepted hero)
     let mut seq: BTreeMap<(String, String, usize), Vec<(usize, Option<String>, f32)>> = BTreeMap::new();
+    let mut own_row_by_game: BTreeMap<String, usize> = BTreeMap::new();
     for r in results.iter() {
         if !r.board {
             continue;
+        }
+        if r.out["panel"]["check"].as_str() == Some("agree") {
+            if let Some(own_rows) = r.out["panel"]["own_rows"].as_array() {
+                if own_rows.len() == 1 {
+                    if let Some(row) = own_rows[0].as_u64() {
+                        own_row_by_game.insert(r.game.clone(), row as usize);
+                    }
+                }
+            }
         }
         for (t, row, hero, score) in &r.slots {
             seq.entry((r.game.clone(), t.clone(), *row))
@@ -434,7 +511,7 @@ fn finish(results: &mut [FrameOut], outdir: &Path) {
                 let (gh, gc, gr, gf, gd) = match g {
                     Some(g) => (
                         g["hero"].as_str().unwrap_or("").to_string(),
-                        format!("{:.3}", g["confidence"].as_f64().unwrap_or(0.0)),
+                        format!("{:.2}", g["confidence"].as_f64().unwrap_or(0.0)),
                         g["reads"].to_string(),
                         g["frames"].to_string(),
                         g["decision"].as_str().unwrap_or("").to_string(),
@@ -442,7 +519,7 @@ fn finish(results: &mut [FrameOut], outdir: &Path) {
                     None => (String::new(), String::new(), String::new(), String::new(), "not_board".to_string()),
                 };
                 csv.push_str(&format!(
-                    "{},{},{},{},{:.3},{},{},{},{:.3},{:.3},{},{},{},{},{},{},{}\n",
+                    "{},{},{},{},{:.2},{},{},{},{:.2},{:.2},{},{},{},{},{},{},{}\n",
                     frame,
                     r.game,
                     res,
@@ -467,12 +544,17 @@ fn finish(results: &mut [FrameOut], outdir: &Path) {
         jsonl.push('\n');
         println!("{}", r.out);
     }
-    // Per-game slot table (what the field would hold), one row per game slot.
-    let mut gcsv = String::from("game,team,row,hero,confidence,reads,frames,decision\n");
+    // Per-game slot table across all board rows. Each row carries its side
+    // ("teammate" / "own_player" when --panel locates the own row, "own_team"
+    // otherwise, and "enemy" for the lower block) so teammate_heroes slots
+    // (own team minus the own row) are distinct from own-player and enemy rows.
+    let mut gcsv = String::from("game,side,team,row,hero,confidence,reads,frames,decision\n");
     for ((g, t, row), v) in &summary {
+        let side = slot_side(t, *row, own_row_by_game.get(g).copied());
         gcsv.push_str(&format!(
-            "{},{},{},{},{:.3},{},{},{}\n",
+            "{},{},{},{},{},{:.2},{},{},{}\n",
             g,
+            side,
             t,
             row,
             v["hero"].as_str().unwrap_or(""),
@@ -485,4 +567,102 @@ fn finish(results: &mut [FrameOut], outdir: &Path) {
     std::fs::write(outdir.join("board_slots.csv"), csv).unwrap();
     std::fs::write(outdir.join("game_slots.csv"), gcsv).unwrap();
     std::fs::write(outdir.join("reads.jsonl"), jsonl).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_args_rejects_missing_args_without_panicking() {
+        assert!(matches!(parse_args(&s(&["board_heroes"])), Err(ParseError::Usage(_))));
+        assert!(matches!(
+            parse_args(&s(&["board_heroes", "/packs", "/out"])),
+            Err(ParseError::Usage(_))
+        ));
+        assert!(matches!(
+            parse_args(&s(&["board_heroes", "--help"])),
+            Err(ParseError::Help)
+        ));
+    }
+
+    #[test]
+    fn parse_args_accepts_flags_and_frames() {
+        let cli = parse_args(&s(&[
+            "board_heroes",
+            "/packs",
+            "/out",
+            "--crops",
+            "--panel",
+            "f1.png",
+            "f2.png",
+        ]))
+        .ok()
+        .expect("valid args");
+        assert_eq!(cli.root, PathBuf::from("/packs"));
+        assert_eq!(cli.outdir, PathBuf::from("/out"));
+        assert!(cli.save_crops);
+        assert!(cli.do_panel);
+        assert_eq!(cli.frames, vec!["f1.png", "f2.png"]);
+    }
+
+    #[test]
+    fn slot_side_distinguishes_teammates_own_player_and_enemy() {
+        assert_eq!(slot_side("enemy", 1, Some(1)), "enemy");
+        assert_eq!(slot_side("own", 1, Some(1)), "own_player");
+        assert_eq!(slot_side("own", 2, Some(1)), "teammate");
+        assert_eq!(slot_side("own", 2, None), "own_team");
+    }
+
+    #[test]
+    fn finish_labels_side_and_rounds_confidence_to_two_decimals() {
+        let dir = std::env::temp_dir().join(format!(
+            "board_heroes_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut results = vec![FrameOut {
+            game: "g1".to_string(),
+            order: 0,
+            out: serde_json::json!({
+                "frame": "g1_f1",
+                "w": 2560,
+                "h": 1440,
+                "team_size": 5,
+                "board_fit": 0.946,
+                "panel": {"check": "agree", "own_rows": [1]},
+                "slots": [
+                    {"team": "own", "row": 1, "hero": "wrecking-ball", "score": 0.956, "lead": 0.417},
+                    {"team": "own", "row": 2, "hero": "ana", "score": 0.874, "lead": 0.312},
+                    {"team": "enemy", "row": 1, "hero": "mercy", "score": 0.918, "lead": 0.504}
+                ]
+            }),
+            slots: vec![
+                ("own".to_string(), 1, Some("wrecking-ball".to_string()), 0.956),
+                ("own".to_string(), 2, Some("ana".to_string()), 0.874),
+                ("enemy".to_string(), 1, Some("mercy".to_string()), 0.918),
+            ],
+            board: true,
+        }];
+
+        finish(&mut results, &dir);
+
+        let gcsv = std::fs::read_to_string(dir.join("game_slots.csv")).unwrap();
+        let glines: Vec<&str> = gcsv.lines().collect();
+        assert_eq!(glines[0], "game,side,team,row,hero,confidence,reads,frames,decision");
+        assert!(glines.contains(&"g1,enemy,enemy,1,mercy,0.92,1,1,passed"));
+        assert!(glines.contains(&"g1,own_player,own,1,wrecking-ball,0.96,1,1,passed"));
+        assert!(glines.contains(&"g1,teammate,own,2,ana,0.87,1,1,passed"));
+
+        let bcsv = std::fs::read_to_string(dir.join("board_slots.csv")).unwrap();
+        assert!(bcsv.contains("g1_f1,g1,2560x1440,5,0.95,own,2,ana,0.87,0.31,passed,ana,0.87,1,1,passed,own_team"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
