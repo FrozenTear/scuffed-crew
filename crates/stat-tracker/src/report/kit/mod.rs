@@ -960,6 +960,7 @@ mod tests {
             match_times: None,
             team_size: None,
             outcome_source: None,
+            teammate_heroes: None,
         }
     }
 

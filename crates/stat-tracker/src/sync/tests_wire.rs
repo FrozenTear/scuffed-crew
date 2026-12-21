@@ -53,6 +53,7 @@ pub(super) fn row(hero: &str, map: &str, mode: &str) -> PersonalMatch {
         match_times: None,
         team_size: None,
         outcome_source: None,
+        teammate_heroes: None,
     }
 }
 

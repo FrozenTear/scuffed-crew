@@ -293,6 +293,7 @@ pub(crate) fn test_match(session_id: &str, outcome: &str) -> storage::PersonalMa
         match_times: None,
         team_size: None,
         outcome_source: None,
+        teammate_heroes: None,
     }
 }
 

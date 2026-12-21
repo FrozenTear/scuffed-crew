@@ -764,19 +764,13 @@ impl TrackerApp {
             window::close_requests().map(Message::WindowCloseRequested),
         ];
         subs.extend(crate::companion_keys::hotkey_subscriptions(self));
-        // The dialog layers take Esc themselves ([`crate::dialog_focus`]),
-        // but for the guide's keys; no page key listener while one is open.
+        // Dialogs take Esc themselves; no page key listener while one is open.
         let top = crate::chrome::top_dialog(self);
         let page = top.is_none();
         if top == Some(crate::chrome::TopDialog::Guide) {
             subs.push(iced::event::listen_with(setup_guide_keys));
         } else if page {
-            let pill_owns = crate::status_pill::listen(self, &mut subs);
-            if !pill_owns && self.page_state.chip_draft().is_some() {
-                subs.push(iced::event::listen_with(
-                    crate::settings_update::chip_escape,
-                ));
-            }
+            crate::heroes_teammates::listen_page_keys(self, &mut subs);
         }
         crate::nav::with_clear_on_pointer(self, subs)
     }

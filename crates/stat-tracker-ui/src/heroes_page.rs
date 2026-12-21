@@ -65,28 +65,37 @@ pub enum Msg {
     /// Played | When banned, and the When banned table's sort.
     Mode(crate::heroes_banned::Mode),
     Banned(crate::heroes_banned::Msg),
+    /// Teammate pills, All (N) / Hide, and the extended panel.
+    Teammates(crate::heroes_teammates::Msg),
 }
 
 /// What the Heroes page keeps between frames.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct HeroesPage {
     pub sort: HeroSort,
     pub view: HeroView,
     pub show_others: bool,
     pub mode: crate::heroes_banned::Mode,
     pub banned: crate::heroes_banned::BanUi,
+    pub teammates: crate::heroes_teammates::TeammatesUi,
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
-    let page = &mut app.heroes_page;
     match msg {
-        Msg::Sort(sort) => page.sort = sort,
-        Msg::View(view) => page.view = view,
-        Msg::ToggleOthers => page.show_others = !page.show_others,
-        Msg::Mode(mode) => page.mode = mode,
-        Msg::Banned(m) => crate::heroes_banned::update(&mut page.banned, m),
+        Msg::Teammates(m) => crate::heroes_teammates::update(app, m),
+        other => {
+            let page = &mut app.heroes_page;
+            match other {
+                Msg::Sort(sort) => page.sort = sort,
+                Msg::View(view) => page.view = view,
+                Msg::ToggleOthers => page.show_others = !page.show_others,
+                Msg::Mode(mode) => page.mode = mode,
+                Msg::Banned(m) => crate::heroes_banned::update(&mut page.banned, m),
+                Msg::Teammates(_) => unreachable!(),
+            }
+            Task::none()
+        }
     }
-    Task::none()
 }
 
 /// A known hero: not blank, not "Unknown".
@@ -252,7 +261,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let shown = shown_games(app);
     let stats = aggregate_games(&shown);
     let last = last_played(&shown);
-    let page = app.heroes_page;
+    let page = app.heroes_page.clone();
     let t = tiers(&stats.heroes, page.sort, &last);
     // All time and every role, like the top bar's Needs a look count.
     let unknown = app.games.iter().filter(|g| !known(&g.hero)).count();
@@ -301,24 +310,27 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             false,
         )));
     } else if page.view == HeroView::List {
-        col = col.push(list(&list_groups(&t), &last, now));
+        col = col.push(list(app, &list_groups(&t), &last, now));
     } else {
         if !t.rated.is_empty() {
-            col = col.push(grid(&t.rated, across, roomy));
+            col = col.push(grid(app, &t.rated, across, roomy));
         }
         if !t.record.is_empty() {
             col = col.push(divider(TOO_FEW));
-            col = col.push(grid(&t.record, across, roomy));
+            col = col.push(grid(app, &t.record, across, roomy));
         }
     }
     if !t.others.is_empty() || unknown > 0 {
         col = col.push(others_row(&t.others, unknown, page.show_others));
         if page.show_others && !t.others.is_empty() {
             col = col.push(match page.view {
-                HeroView::List => list(&[(String::new(), t.others.clone())], &last, now),
-                HeroView::Cards => grid(&t.others, across, roomy),
+                HeroView::List => list(app, &[(String::new(), t.others.clone())], &last, now),
+                HeroView::Cards => grid(app, &t.others, across, roomy),
             });
         }
+    }
+    if let Some(panel) = crate::heroes_teammates_view::panel(app) {
+        col = col.push(panel);
     }
     col.into()
 }
@@ -368,12 +380,17 @@ fn divider(label: &str) -> Element<'static, Message> {
     .into()
 }
 
-fn grid(heroes: &[&HeroAgg], across: usize, roomy: bool) -> Element<'static, Message> {
+fn grid(
+    app: &TrackerApp,
+    heroes: &[&HeroAgg],
+    across: usize,
+    roomy: bool,
+) -> Element<'static, Message> {
     let mut col = Column::new().spacing(GAP).width(Fill);
     for chunk in heroes.chunks(across) {
         let mut r = Row::new().spacing(GAP).width(Fill);
         for h in chunk {
-            r = r.push(card(h, roomy));
+            r = r.push(card(app, h, roomy));
         }
         for _ in chunk.len()..across {
             r = r.push(space().width(Fill));
@@ -417,7 +434,7 @@ fn head(h: &HeroAgg, size: f32) -> Element<'static, Message> {
 
 /// A hero card: its rate on the shared bar from 10 decided games, else
 /// its record with one dash per decided game out of ten.
-fn card(h: &HeroAgg, roomy: bool) -> Element<'static, Message> {
+fn card(app: &TrackerApp, h: &HeroAgg, roomy: bool) -> Element<'static, Message> {
     let (portrait_px, pad) = card_metrics(roomy);
     let (value, meter, sub) = match rate(&h.record) {
         Some(p) => (
@@ -431,18 +448,25 @@ fn card(h: &HeroAgg, roomy: bool) -> Element<'static, Message> {
             record_sub(h),
         ),
     };
+    let border = crate::heroes_teammates_view::card_border(app, &h.hero);
     container(
         column![
             head(h, portrait_px),
             text(value).size(24).font(FONT_EXTRABOLD).color(ink(h).0),
             meter,
             text(sub).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_3),
+            crate::heroes_teammates_view::card_footer(app, &h.hero),
         ]
         .spacing(10),
     )
     .padding(pad)
     .width(Fill)
-    .style(theme::surface_panel)
+    .height(Fill)
+    .style(move |t: &Theme| {
+        let mut s = theme::surface_panel(t);
+        s.border.color = border;
+        s
+    })
     .into()
 }
 
@@ -515,6 +539,7 @@ pub fn list_groups<'a>(t: &Tiers<'a>) -> Vec<(String, Vec<&'a HeroAgg>)> {
 /// (the shared bar, or "Too few games" under 10 decided) and when it was last
 /// played, under a group row per tier (`label` empty for none).
 fn list(
+    app: &TrackerApp,
     groups: &[(String, Vec<&HeroAgg>)],
     last: &HashMap<String, DateTime<Utc>>,
     now: DateTime<Utc>,
@@ -529,6 +554,7 @@ fn list(
                 container(label("Record")).width(90),
                 container(label("Win rate")).width(iced::Length::FillPortion(2)),
                 container(label("Last played")).width(110),
+                container(label("Teammates")).width(100),
             ]
             .spacing(12),
         )
@@ -541,7 +567,7 @@ fn list(
                 .push(container(label(group)).padding(Padding::from([8, 16])));
         }
         for h in heroes {
-            col = col.push(hairline()).push(list_row(h, last, now));
+            col = col.push(hairline()).push(list_row(app, h, last, now));
         }
     }
     container(col)
@@ -552,6 +578,7 @@ fn list(
 }
 
 fn list_row(
+    app: &TrackerApp,
     h: &HeroAgg,
     last: &HashMap<String, DateTime<Utc>>,
     now: DateTime<Utc>,
@@ -598,6 +625,7 @@ fn list_row(
             .width(90),
             container(rate_cell).width(iced::Length::FillPortion(2)),
             container(text(when).size(SIZE_META).font(FONT_MEDIUM).color(soft)).width(110),
+            container(crate::heroes_teammates_view::list_toggle(app, &h.hero)).width(100),
         ]
         .spacing(12)
         .align_y(Alignment::Center),

@@ -40,6 +40,7 @@ fn game(map: &str, hero: &str, outcome: Outcome) -> Game {
         rank_slot: None,
         team_size: None,
         match_times: None,
+        teammate_heroes: None,
     }
 }
 

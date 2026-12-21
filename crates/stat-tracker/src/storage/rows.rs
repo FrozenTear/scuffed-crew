@@ -388,6 +388,7 @@ fn lacks_game_fields(m: &PersonalMatch) -> bool {
         || m.rank_update.is_none()
         || m.match_times.is_none()
         || m.team_size.is_none()
+        || m.teammate_heroes.is_none()
 }
 
 /// Fill the fields that belong to the whole game, and that a later snapshot
@@ -399,7 +400,8 @@ fn lacks_game_fields(m: &PersonalMatch) -> bool {
 /// * the queue title;
 /// * the rank update;
 /// * the game's real start and end;
-/// * the board's team size.
+/// * the board's team size;
+/// * the teammate hero slots (heroes only, never player names).
 fn carry_game_fields(m: &mut PersonalMatch, snaps: &[PersonalMatch]) {
     let newest = || snaps.iter().rev();
     if name_recognizer_absent(&m.name_recognizer)
@@ -429,6 +431,9 @@ fn carry_game_fields(m: &mut PersonalMatch, snaps: &[PersonalMatch]) {
     }
     if m.team_size.is_none() {
         m.team_size = newest().find_map(|row| row.team_size);
+    }
+    if m.teammate_heroes.is_none() {
+        m.teammate_heroes = newest().find_map(|row| row.teammate_heroes.clone());
     }
 }
 
