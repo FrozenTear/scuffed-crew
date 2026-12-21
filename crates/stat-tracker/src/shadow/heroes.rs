@@ -13,8 +13,10 @@
 //!   colour and compared with each template by zero-mean normalised
 //!   correlation over the template's foreground mask (team-colour background
 //!   removed when the template was cut), with small shifts and scales 1.0
-//!   and 0.9. A coarse pass at the centre picks the closest classes, then
-//!   only those get the full shift search.
+//!   and 0.9. A box that runs past the bottom of the crop keeps that square's
+//!   scale: the missing rows stay out of the mask instead of stretching the
+//!   visible strip. A coarse pass at the centre picks the closest classes,
+//!   then only those get the full shift search.
 //! * Classes: one per hero, plus `?placeholder`, `skull` and `empty`, which
 //!   are never a hero.
 //! * Gate: a read is accepted when its score is at least [`MIN_SCORE`] and it
@@ -46,8 +48,10 @@ use serde::Serialize;
 /// Identifies this recognizer's output in the log. Bump on any change that
 /// can move a read, score or suspect flag. `hero-v1.1`: [`MIN_SCORE`] 0.65.
 /// `hero-v1.2`: a clipped 5v5 board read without the wider re-crop is
-/// flagged ([`clipped_5v5`]).
-pub const HERO_RECOGNIZER_ID: &str = "hero-v1.2";
+/// flagged ([`clipped_5v5`]). `hero-v1.3`: a portrait cut off by the bottom
+/// of the crop keeps the full square's scale. The missing rows stay out of
+/// the correlation instead of being stretched up to 40 px.
+pub const HERO_RECOGNIZER_ID: &str = "hero-v1.3";
 /// Minimum correlation for an accepted read. 0.65 since alpha.7: half-portrait
 /// patches from a clipped 5v5 board scored 0.60 to 0.64 with a 0.14 to 0.17
 /// lead and passed the old 0.55 gate as the wrong hero.
@@ -345,289 +349,17 @@ pub fn portrait_box(
 }
 
 // ---------------------------------------------------------------- pixels
+//
+// The kernels live in `heroes_match` so this file stays under its size cap.
+// A portrait box past the bottom of the crop keeps the full square's scale
+// there: the missing rows drop out of the correlation instead of stretching
+// the visible strip up to 40 px.
 
-/// Planar colour patch with a foreground mask.
-#[derive(Debug, Clone)]
-struct Patch {
-    n: usize,
-    /// `[channel][y * n + x]`
-    c: [Vec<f32>; 3],
-    mask: Vec<f32>,
-}
-
-/// Area-average resize weights (OpenCV INTER_AREA for shrinking).
-fn area_weights(src: usize, dst: usize) -> Vec<Vec<(usize, f32)>> {
-    let scale = src as f64 / dst as f64;
-    (0..dst)
-        .map(|o| {
-            let (s0, s1) = (o as f64 * scale, (o + 1) as f64 * scale);
-            let mut v = Vec::new();
-            let mut i = s0.floor() as usize;
-            while (i as f64) < s1 && i < src {
-                let lo = s0.max(i as f64);
-                let hi = s1.min((i + 1) as f64);
-                if hi > lo {
-                    v.push((i, ((hi - lo) / scale) as f32));
-                }
-                i += 1;
-            }
-            v
-        })
-        .collect()
-}
-
-/// Resize a `sw x sh` plane to `n x n` with area weights.
-fn resize_plane(src: &[f32], sw: usize, sh: usize, n: usize) -> Vec<f32> {
-    let wx = area_weights(sw, n);
-    let wy = area_weights(sh, n);
-    let mut tmp = vec![0f32; n * sh];
-    for y in 0..sh {
-        let row = &src[y * sw..(y + 1) * sw];
-        for (ox, ws) in wx.iter().enumerate() {
-            tmp[y * n + ox] = ws.iter().map(|&(i, w)| row[i] * w).sum();
-        }
-    }
-    let mut out = vec![0f32; n * n];
-    for (oy, ws) in wy.iter().enumerate() {
-        for ox in 0..n {
-            out[oy * n + ox] = ws.iter().map(|&(i, w)| tmp[i * n + ox] * w).sum();
-        }
-    }
-    out
-}
-
-/// Cut `(x0, y0, x1, y1)`, drop the margin, resize to 40x40. `px(x, y)`
-/// returns `[r, g, b, alpha]` with alpha in 0..=1. Channel order is B, G, R
-/// like the prototype (the score does not care).
-fn prep_with(
-    (iw, ih): (usize, usize),
-    bx: (usize, usize, usize, usize),
-    px: impl Fn(usize, usize) -> [f32; 4],
-) -> Option<Patch> {
-    let (x0, y0, x1, y1) = bx;
-    // The last row can run past a scoreboard crop's bottom edge: read the
-    // visible part (as the prototype did) when at most 20% is cut off.
-    let full_h = y1.checked_sub(y0)?;
-    let y1 = y1.min(ih);
-    let (w, h) = (x1.checked_sub(x0)?, y1.checked_sub(y0)?);
-    if w < 8 || h < 8 || x1 > iw || h * 5 < full_h * 4 {
-        return None;
-    }
-    let m = (w.min(h) as f64 * MARGIN).round() as usize;
-    let (cw, ch) = (w - 2 * m, h - 2 * m);
-    let mut planes: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::with_capacity(cw * ch));
-    for y in y0 + m..y0 + m + ch {
-        for x in x0 + m..x0 + m + cw {
-            let p = px(x, y);
-            planes[0].push(p[2]);
-            planes[1].push(p[1]);
-            planes[2].push(p[0]);
-            planes[3].push(p[3]);
-        }
-    }
-    let c = std::array::from_fn(|k| resize_plane(&planes[k], cw, ch, N));
-    let mask = resize_plane(&planes[3], cw, ch, N);
-    Some(Patch { n: N, c, mask })
-}
-
-/// Template image (alpha is the foreground mask when present).
-fn prep_rgba(img: &RgbaImage, use_alpha: bool) -> Option<Patch> {
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    prep_with((w, h), (0, 0, w, h), |x, y| {
-        let p = img.get_pixel(x as u32, y as u32).0;
-        let a = if use_alpha { p[3] as f32 / 255.0 } else { 1.0 };
-        [p[0] as f32, p[1] as f32, p[2] as f32, a]
-    })
-}
-
-/// Query crop from the board.
-fn prep_view(img: View<'_>, bx: (usize, usize, usize, usize)) -> Option<Patch> {
-    prep_with((img.w, img.h), bx, |x, y| {
-        let [r, g, b] = img.px(x, y);
-        [r as f32, g as f32, b as f32, 1.0]
-    })
-}
-
-fn rescale(p: &Patch, k: usize) -> Patch {
-    if k == p.n {
-        return p.clone();
-    }
-    Patch {
-        n: k,
-        c: std::array::from_fn(|i| resize_plane(&p.c[i], p.n, p.n, k)),
-        mask: resize_plane(&p.mask, p.n, p.n, k),
-    }
-}
-
-/// A kernel at full size (40 px, shift search) and half size (20 px, the
-/// centre-only ranking pass, a quarter of the work).
-#[derive(Debug, Clone)]
-struct KernelPair {
-    full: Kernel,
-    small: Kernel,
-}
-
-impl KernelPair {
-    fn new(p: &Patch, small: &Patch, scale: f64) -> Self {
-        Self {
-            full: Kernel::new(p, scale),
-            small: Kernel::new(small, scale),
-        }
-    }
-}
-
-/// One template at one scale, ready for correlation. Dense `side x side`
-/// arrays with the mask as 0/1 weights, so the inner loops vectorise.
-#[derive(Debug, Clone)]
-struct Kernel {
-    side: usize,
-    /// Foreground pixel count.
-    n: f32,
-    /// 1.0 on the foreground, 0.0 elsewhere.
-    w: Vec<f32>,
-    /// Zero-mean template values per channel, 0.0 off the foreground.
-    dev: [Vec<f32>; 3],
-    norm: f32,
-}
-
-impl Kernel {
-    fn new(p: &Patch, scale: f64) -> Self {
-        let k = (p.n as f64 * scale).round() as usize;
-        let t = rescale(p, k);
-        let side = (k as f64 * 0.8) as usize;
-        let o = (k - side) / 2;
-        let at = |y: usize, x: usize| (y + o) * k + x + o;
-        let mut w: Vec<f32> = (0..side * side)
-            .map(|i| f32::from(t.mask[at(i / side, i % side)] > 0.5))
-            .collect();
-        if w.iter().sum::<f32>() < MIN_MASK_PX as f32 {
-            w.fill(1.0);
-        }
-        let n = w.iter().sum::<f32>();
-        let mut norm = 0f32;
-        let dev = std::array::from_fn(|ch| {
-            let vals: Vec<f32> = (0..side * side)
-                .map(|i| t.c[ch][at(i / side, i % side)])
-                .collect();
-            let mean = vals.iter().zip(&w).map(|(v, m)| v * m).sum::<f32>() / n;
-            let d: Vec<f32> = vals.iter().zip(&w).map(|(v, m)| (v - mean) * m).collect();
-            norm += d.iter().map(|a| a * a).sum::<f32>();
-            d
-        });
-        Self {
-            side,
-            n,
-            w,
-            dev,
-            norm,
-        }
-    }
-
-    /// Correlation at window offset `(dy, dx)` in the query. Sums run in
-    /// [`LANES`] independent lanes so the compiler can vectorise them.
-    fn at(&self, q: &Patch, dy: usize, dx: usize) -> f32 {
-        let side = self.side;
-        let (mut num, mut var) = (0f32, 0f32);
-        for ch in 0..3 {
-            let mut s = [0f32; LANES];
-            let mut s2 = [0f32; LANES];
-            let mut sp = [0f32; LANES];
-            let plane = &q.c[ch];
-            for y in 0..side {
-                let start = (y + dy) * q.n + dx;
-                let qrow = &plane[start..start + side];
-                let wrow = &self.w[y * side..(y + 1) * side];
-                let drow = &self.dev[ch][y * side..(y + 1) * side];
-                let (qc, qt) = qrow.as_chunks::<LANES>();
-                let (wc, wt) = wrow.as_chunks::<LANES>();
-                let (dc, dt) = drow.as_chunks::<LANES>();
-                let tail = (qt, wt, dt);
-                for ((qv, wv), dv) in qc.iter().zip(wc).zip(dc) {
-                    for l in 0..LANES {
-                        let vm = qv[l] * wv[l];
-                        s[l] += vm;
-                        s2[l] += vm * qv[l];
-                        sp[l] += qv[l] * dv[l];
-                    }
-                }
-                for ((&v, &m), &d) in tail.0.iter().zip(tail.1).zip(tail.2) {
-                    let vm = v * m;
-                    s[0] += vm;
-                    s2[0] += vm * v;
-                    sp[0] += v * d;
-                }
-            }
-            let (s, s2, sp): (f32, f32, f32) = (s.iter().sum(), s2.iter().sum(), sp.iter().sum());
-            num += sp;
-            var += s2 - s * s / self.n;
-        }
-        let den = (self.norm * var.max(0.0)).sqrt();
-        if den < 1e-3 { 0.0 } else { num / den }
-    }
-
-    fn centre(&self, q: &Patch) -> f32 {
-        let o = (q.n - self.side) / 2;
-        self.at(q, o, o)
-    }
-
-    /// Best correlation over offsets: hill climb from the centre, first in
-    /// steps of 2 px, then 1 px. Matches the exhaustive search on our data
-    /// (see the bench) at a fraction of the cost.
-    fn best(&self, q: &Patch) -> f32 {
-        let span = (q.n - self.side) as i32;
-        let c = span / 2;
-        let mut seen = vec![f32::NAN; ((span + 1) * (span + 1)) as usize];
-        let mut eval = |y: i32, x: i32| {
-            let i = (y * (span + 1) + x) as usize;
-            if seen[i].is_nan() {
-                seen[i] = self.at(q, y as usize, x as usize);
-            }
-            seen[i]
-        };
-        let (mut by, mut bx) = (c, c);
-        let mut best = eval(c, c);
-        for step in [2, 1] {
-            loop {
-                let mut moved = false;
-                for (dy, dx) in [
-                    (-1, -1),
-                    (-1, 0),
-                    (-1, 1),
-                    (0, -1),
-                    (0, 1),
-                    (1, -1),
-                    (1, 0),
-                    (1, 1),
-                ] {
-                    let (y, x) = (by + dy * step, bx + dx * step);
-                    if (0..=span).contains(&y) && (0..=span).contains(&x) {
-                        let v = eval(y, x);
-                        if v > best {
-                            (best, by, bx, moved) = (v, y, x, true);
-                        }
-                    }
-                }
-                if !moved {
-                    break;
-                }
-            }
-        }
-        best
-    }
-
-    /// Exhaustive search, for tests.
-    #[cfg(test)]
-    fn best_full(&self, q: &Patch) -> f32 {
-        let span = q.n - self.side;
-        let mut best = -1f32;
-        for dy in 0..=span {
-            for dx in 0..=span {
-                best = best.max(self.at(q, dy, dx));
-            }
-        }
-        best
-    }
-}
+#[path = "heroes_match.rs"]
+mod heroes_match;
+#[cfg(test)]
+use heroes_match::Kernel;
+use heroes_match::{KernelPair, Patch, prep_rgba, prep_view, rescale};
 
 // ---------------------------------------------------------------- templates
 
@@ -1817,7 +1549,7 @@ mod tests {
             }],
         };
         let v: serde_json::Value = serde_json::to_value(&rec).unwrap();
-        assert_eq!(v["recognizer"], "hero-v1.2");
+        assert_eq!(v["recognizer"], "hero-v1.3");
         assert_eq!(v["hero_pack"], "heroes-v2");
         assert_eq!(v["recropped"], true);
         assert_eq!(v["rows"][0]["hero"], "ana");

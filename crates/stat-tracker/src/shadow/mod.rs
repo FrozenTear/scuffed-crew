@@ -5,6 +5,9 @@
 //! (`shadow_recognizer` in config.toml, or `SCUFFED_SHADOW_RECOGNIZER=1`).
 //! Nothing in here changes stored stats, uploads or capture decisions.
 //!
+//! The board hero reader ([`board_heroes`], `board-v1`) reads every Tab slot
+//! from the portrait box only. It is not wired into capture, storage or upload.
+//!
 //! Saved stats use [`reader`] only when config `reader` is `new`. That switch
 //! lives in `reader_apply` and, for the top-bar map ([`read_top_bar`]), in the
 //! capture path, not in this worker. `reader = "new"` also forces the log on.
@@ -39,6 +42,7 @@
 
 pub mod banner;
 pub mod bans_picks;
+pub mod board_heroes;
 pub mod confirm;
 pub mod digits;
 pub mod heroes;

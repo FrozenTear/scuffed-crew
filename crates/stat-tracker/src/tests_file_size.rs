@@ -47,7 +47,7 @@ const CAPS: &[(&str, usize)] = &[
     ("stat-tracker/src/report/tests.rs", 1619),
     ("stat-tracker/src/shadow/banner.rs", 2680),
     ("stat-tracker/src/shadow/digits.rs", 2806),
-    ("stat-tracker/src/shadow/heroes.rs", 2538),
+    ("stat-tracker/src/shadow/heroes.rs", 2270),
     ("stat-tracker/src/shadow/reader.rs", 2576),
     ("stat-tracker/src/shadow/result.rs", 4141),
     ("stat-tracker/src/tests_layering.rs", 1916),
