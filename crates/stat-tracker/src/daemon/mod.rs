@@ -77,6 +77,8 @@ mod tests_pregame_one_tick;
 #[cfg(test)]
 mod tests_pregame_pending;
 #[cfg(test)]
+mod tests_pregame_preferred_hero;
+#[cfg(test)]
 mod tests_pregame_reveal;
 #[cfg(test)]
 mod tests_pregame_roster;

@@ -146,6 +146,11 @@ struct Frames {
     /// The hero select's first frame. Read only for the team ring, and
     /// only when there is no `select`.
     select_first: Option<Arc<DynamicImage>>,
+    /// A pre-ban PreferredHero frame was seen in this folder. Because
+    /// `read_hero_select` reads the pre-ban preferred-hero rows, a later
+    /// post-ban `heroselect_*` frame (ASSEMBLE screen under ocr-v1) must not
+    /// overwrite it.
+    preferred_seen: bool,
     results: Option<Arc<DynamicImage>>,
     /// Ban results the saver staged and has not promoted yet.
     staged: Option<Arc<DynamicImage>>,
@@ -284,6 +289,8 @@ impl BansPicksFeed {
                     let staged = matches!(op, PregameOp::Stage(_));
                     let rejected = shot.name == RejectLabel::BanResults.file_name();
                     let read = shot.name == PregamePhase::HeroBan.last_name()
+                        || shot.name == PregamePhase::PreferredHero.last_name()
+                        || shot.name == PregamePhase::PreferredHero.first_name()
                         || shot.name == PregamePhase::HeroSelect.last_name()
                         || shot.name == PregamePhase::HeroSelect.first_name()
                         || shot.name == BAN_RESULTS_NAME
@@ -300,10 +307,24 @@ impl BansPicksFeed {
                     let slot = if shot.name == PregamePhase::HeroBan.last_name() {
                         self.frames.vote = Some(frame);
                         "vote"
+                    } else if shot.name == PregamePhase::PreferredHero.last_name() {
+                        self.frames.select = Some(frame);
+                        self.frames.preferred_seen = true;
+                        "select"
+                    } else if shot.name == PregamePhase::PreferredHero.first_name() {
+                        self.frames.select_first = Some(frame);
+                        self.frames.preferred_seen = true;
+                        "select_first"
                     } else if shot.name == PregamePhase::HeroSelect.last_name() {
+                        if self.frames.preferred_seen {
+                            continue;
+                        }
                         self.frames.select = Some(frame);
                         "select"
                     } else if shot.name == PregamePhase::HeroSelect.first_name() {
+                        if self.frames.preferred_seen {
+                            continue;
+                        }
                         self.frames.select_first = Some(frame);
                         "select_first"
                     } else if shot.name == BAN_RESULTS_NAME && staged {

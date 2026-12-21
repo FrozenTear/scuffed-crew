@@ -781,3 +781,290 @@ async fn the_does_not_fit_notice_is_shown_once_per_game() {
     assert_eq!(rig.health().as_deref(), Some(NO_SCREENS));
     assert_eq!(rig.reads.load(Ordering::SeqCst), 0);
 }
+
+/// Engine wrapper that records the top-left RGB pixel of every frame passed to
+/// `select` so tests can verify which pregame screen supplied the picks/ring.
+struct RecordingSelectEngine {
+    inner: Fake,
+    seen_pixels: Arc<Mutex<Vec<[u8; 3]>>>,
+}
+
+impl Engine for RecordingSelectEngine {
+    fn vote(&self, img: &RgbImage) -> Option<BanVote> {
+        self.inner.vote(img)
+    }
+    fn select(&self, img: &RgbImage) -> Option<HeroSelect> {
+        self.seen_pixels.lock().unwrap().push(img.get_pixel(0, 0).0);
+        self.inner.select(img)
+    }
+    fn bans(&self, img: &RgbImage, rings: &[[u8; 3]]) -> Option<BanResults> {
+        self.inner.bans(img, rings)
+    }
+}
+
+fn tagged_frame(w: u32, h: u32, tag: [u8; 3]) -> Arc<DynamicImage> {
+    let mut rgb = RgbImage::new(w, h);
+    rgb.put_pixel(0, 0, image::Rgb(tag));
+    Arc::new(DynamicImage::ImageRgb8(rgb))
+}
+
+#[tokio::test]
+async fn preferred_hero_phase_flows_through_to_picks_and_ring_without_heroselect() {
+    let rig = Rig::new();
+    let seen_pixels: Arc<Mutex<Vec<[u8; 3]>>> = Arc::default();
+    let loader: Loader = {
+        let reads = Arc::clone(&rig.reads);
+        let rings = Arc::clone(&rig.rings);
+        let pixels = Arc::clone(&seen_pixels);
+        Arc::new(move || {
+            Ok(Arc::new(RecordingSelectEngine {
+                inner: Fake {
+                    mode: Mode::Fine,
+                    calls: Arc::clone(&reads),
+                    rings: Arc::clone(&rings),
+                },
+                seen_pixels: Arc::clone(&pixels),
+            }) as Arc<dyn Engine>)
+        })
+    };
+    let feed = BansPicksFeed::with_loader(rig.dir.path().to_path_buf(), true, loader);
+    let mut dump = rig.dump(false, feed);
+    let examples = crate::daemon::pregame_ban_title::BanTitleExamples::default();
+    let blank = RgbImage::new(16, 9);
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+
+    let vote = classify(
+        dump.want(at(0)),
+        &stat_tracker::detect::GamePhase::MapVote { maps: Vec::new() },
+        &blank,
+        &examples,
+    );
+    dump.observe(at(0), vote, Some(tagged_frame(64, 36, [1, 0, 0])));
+
+    let pref1 = classify(
+        dump.want(at(3_000)),
+        &stat_tracker::detect::GamePhase::PreferredHero,
+        &blank,
+        &examples,
+    );
+    assert_eq!(pref1, Seen::Phase(PregamePhase::PreferredHero));
+    dump.observe(at(3_000), pref1, Some(tagged_frame(2560, 1440, [11, 0, 0])));
+    dump.observe(at(4_500), pref1, Some(tagged_frame(2560, 1440, [22, 0, 0])));
+
+    let ban = classify(
+        dump.want(at(7_500)),
+        &stat_tracker::detect::GamePhase::HeroBan,
+        &blank,
+        &examples,
+    );
+    dump.observe(at(7_500), ban, Some(tagged_frame(2560, 1440, [33, 0, 0])));
+    dump.observe(at(9_000), ban, Some(tagged_frame(2560, 1440, [44, 0, 0])));
+    dump.observe(
+        at(10_500),
+        Seen::BanResults,
+        Some(tagged_frame(2560, 1440, [55, 0, 0])),
+    );
+    dump.observe(at(12_000), Seen::Other, None);
+    // Past the 16.5s ban-results window: promotes ban_results.png without any
+    // HeroSelect phase ever being emitted (default words-v1 competitive flow).
+    dump.observe(at(30_000), Seen::Other, None);
+
+    // Pure words-v1 competitive flow: MapVote -> PreferredHero -> HeroBan ->
+    // BanResults, with no HeroSelect phase ever emitted.
+    let store = storage::LocalStore::open(rig.dir.path())
+        .await
+        .expect("store");
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    dump.attach_bans_picks(&store, "g1").await;
+
+    let rows = store.get_all_matches().await.unwrap();
+    let stored = rows[0].bans_picks.as_deref().expect("stored bans_picks");
+    assert!(stored.contains("mercy"), "picks missing: {stored}");
+    assert!(
+        stored.contains("genji") && stored.contains("ana"),
+        "{stored}"
+    );
+    assert_eq!(status_of(&store).await, Some(BansPicksStatus::Ok));
+    assert_eq!(rig.health(), None, "no NO_SELECT_NOTICE");
+    assert_eq!(
+        *seen_pixels.lock().unwrap(),
+        vec![[22, 0, 0]],
+        "must read preferredhero_last.png"
+    );
+    assert_eq!(*rig.rings.lock().unwrap(), vec![Some([1, 2, 3])]);
+
+    let summary = std::fs::read_to_string(rig.dir.path().join(trail::SUMMARY_FILE))
+        .expect("pregame-summary.log");
+    assert!(
+        summary.contains(
+            "hero_select_seen=true hero_select_frame=true picks_stored=true focus_paused=false reason=none"
+        ),
+        "unexpected trail summary: {summary}"
+    );
+}
+
+#[tokio::test]
+async fn post_ban_hero_select_does_not_overwrite_preferred_hero_for_bans_picks() {
+    let rig = Rig::new();
+    let seen_pixels: Arc<Mutex<Vec<[u8; 3]>>> = Arc::default();
+    let loader: Loader = {
+        let reads = Arc::clone(&rig.reads);
+        let rings = Arc::clone(&rig.rings);
+        let pixels = Arc::clone(&seen_pixels);
+        Arc::new(move || {
+            Ok(Arc::new(RecordingSelectEngine {
+                inner: Fake {
+                    mode: Mode::Fine,
+                    calls: Arc::clone(&reads),
+                    rings: Arc::clone(&rings),
+                },
+                seen_pixels: Arc::clone(&pixels),
+            }) as Arc<dyn Engine>)
+        })
+    };
+    let feed = BansPicksFeed::with_loader(rig.dir.path().to_path_buf(), true, loader);
+    let mut dump = rig.dump(false, feed);
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+
+    dump.observe(
+        at(0),
+        Seen::Phase(PregamePhase::PreferredHero),
+        Some(tagged_frame(2560, 1440, [11, 0, 0])),
+    );
+    dump.observe(
+        at(1_500),
+        Seen::Phase(PregamePhase::PreferredHero),
+        Some(tagged_frame(2560, 1440, [22, 0, 0])),
+    );
+    dump.observe(
+        at(4_500),
+        Seen::Phase(PregamePhase::HeroBan),
+        Some(tagged_frame(2560, 1440, [33, 0, 0])),
+    );
+    dump.observe(
+        at(6_000),
+        Seen::Phase(PregamePhase::HeroBan),
+        Some(tagged_frame(2560, 1440, [44, 0, 0])),
+    );
+    dump.observe(
+        at(7_500),
+        Seen::BanResults,
+        Some(tagged_frame(2560, 1440, [55, 0, 0])),
+    );
+    dump.observe(at(9_000), Seen::Other, None);
+    // Later post-ban HeroSelect (ASSEMBLE under ocr-v1) must not overwrite
+    // preferredhero_last.png.
+    dump.observe(
+        at(22_000),
+        Seen::Phase(PregamePhase::HeroSelect),
+        Some(tagged_frame(2560, 1440, [98, 0, 0])),
+    );
+    dump.observe(
+        at(23_500),
+        Seen::Phase(PregamePhase::HeroSelect),
+        Some(tagged_frame(2560, 1440, [99, 0, 0])),
+    );
+    dump.observe(at(25_000), Seen::Other, None);
+
+    let store = storage::LocalStore::open(rig.dir.path())
+        .await
+        .expect("store");
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    dump.attach_bans_picks(&store, "g1").await;
+
+    assert_eq!(status_of(&store).await, Some(BansPicksStatus::Ok));
+    assert_eq!(
+        *seen_pixels.lock().unwrap(),
+        vec![[22, 0, 0]],
+        "must keep preferredhero_last.png, not post-ban heroselect_last.png"
+    );
+}
+
+#[tokio::test]
+async fn one_tick_preferred_hero_supplies_ring_and_is_not_clobbered_by_post_ban_select() {
+    let rig = Rig::new();
+    let seen_pixels: Arc<Mutex<Vec<[u8; 3]>>> = Arc::default();
+    let loader: Loader = {
+        let reads = Arc::clone(&rig.reads);
+        let rings = Arc::clone(&rig.rings);
+        let pixels = Arc::clone(&seen_pixels);
+        Arc::new(move || {
+            Ok(Arc::new(RecordingSelectEngine {
+                inner: Fake {
+                    mode: Mode::Fine,
+                    calls: Arc::clone(&reads),
+                    rings: Arc::clone(&rings),
+                },
+                seen_pixels: Arc::clone(&pixels),
+            }) as Arc<dyn Engine>)
+        })
+    };
+    let feed = BansPicksFeed::with_loader(rig.dir.path().to_path_buf(), true, loader);
+    let mut dump = rig.dump(false, feed);
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+
+    // 1-tick PreferredHero saves only preferredhero_first.png.
+    dump.observe(
+        at(0),
+        Seen::Phase(PregamePhase::PreferredHero),
+        Some(tagged_frame(2560, 1440, [11, 0, 0])),
+    );
+    dump.observe(
+        at(3_000),
+        Seen::Phase(PregamePhase::HeroBan),
+        Some(tagged_frame(2560, 1440, [33, 0, 0])),
+    );
+    dump.observe(
+        at(4_500),
+        Seen::Phase(PregamePhase::HeroBan),
+        Some(tagged_frame(2560, 1440, [44, 0, 0])),
+    );
+    dump.observe(
+        at(6_000),
+        Seen::BanResults,
+        Some(tagged_frame(2560, 1440, [55, 0, 0])),
+    );
+    dump.observe(at(7_500), Seen::Other, None);
+    // Later post-ban HeroSelect arrives, must not clobber PreferredHero.
+    dump.observe(
+        at(20_000),
+        Seen::Phase(PregamePhase::HeroSelect),
+        Some(tagged_frame(2560, 1440, [98, 0, 0])),
+    );
+    dump.observe(
+        at(21_500),
+        Seen::Phase(PregamePhase::HeroSelect),
+        Some(tagged_frame(2560, 1440, [99, 0, 0])),
+    );
+    dump.observe(at(23_000), Seen::Other, None);
+
+    let store = storage::LocalStore::open(rig.dir.path())
+        .await
+        .expect("store");
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    dump.attach_bans_picks(&store, "g1").await;
+
+    assert_eq!(
+        *seen_pixels.lock().unwrap(),
+        vec![[11, 0, 0]],
+        "ring fallback must read preferredhero_first.png, not post-ban heroselect_last.png"
+    );
+    assert_eq!(*rig.rings.lock().unwrap(), vec![Some([1, 2, 3])]);
+    assert_eq!(
+        rig.health(),
+        None,
+        "1-tick PreferredHero suppresses NO_SELECT_NOTICE"
+    );
+}

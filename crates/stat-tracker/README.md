@@ -214,15 +214,17 @@ file. A recorded path that leaves your home folder, or that contains
 files that are still there and asks first. Settings stay unless you also
 delete saved games.
 
-One thing in the saved-games folder goes on every uninstall, kept data or
+Two folders in the saved-games folder go on every uninstall, kept data or
 not: `private/own-name/`, the small crops of your own in-game name that
-`reader = "new"` keeps to find your row (see below). The uninstaller never
+`reader = "new"` keeps to find your row (see below), and
+`private/hud-own-hero/`, the hero portrait pictures that the opt-in HUD
+hero reader (`hud_own_hero_reader`) learns locally. The uninstaller never
 follows a link and never deletes outside your home folder or the install
-folder, so it leaves the crops when the saved-games folder is a link, lies
+folder, so it leaves them when the saved-games folder is a link, lies
 outside your home folder, or when a system package owns this copy.
 `scuffed-stat-tracker-uninstall` says so; the app's Uninstall does not list
-them in that case. You can delete `private/own-name/` by hand at any time:
-the tracker learns the crops again.
+them in that case. You can delete `private/own-name/` or
+`private/hud-own-hero/` by hand at any time: the tracker learns them again.
 
 If a system package owns this copy, nothing is removed. The app shows
 `sudo pacman -R <pkg>` or `sudo apt remove <pkg>` and can copy that command.
@@ -346,6 +348,7 @@ rate.
 | `player_names` | More in-game names that are all yours (alts, a renamed account). A `#1234` tag is dropped and names under 3 characters are ignored. Empty by default and not written while empty. Read when the tracker starts: the Tab reader tries `player_name` and every name here (case does not matter, so `öster` and `Öster` are one name), and bug reports drop them like `player_name` |
 | `live_upload` | Upload each game to the site after it closes. On by default and not written while on; `false` keeps games on this computer, queued, and edits and deletes made in the app wait too, until uploads are turned back on and the tracker restarts (read when the tracker starts) |
 | `rank_reader` | Read your rank after Comp games (Settings, Advanced, Capture and reading, Readers). Off by default and not written while off. Turns on both rank-v1 readers: the rank update screen after a game (pack in `templates/rank-v1/`) and the queue title before it (pack in `templates/queue-title-v1/`). Read when the tracker starts. Env `STAT_TRACKER_RANK_RECOGNIZER` and `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` override it for their reader for one run when set to any non-blank value, and are never stored: `on`, `1`, `true`, `yes` or `rank-v1` (any case) turns the reader on, and any other value, a typo too, turns it off. Unset or blank leaves the switch in charge. A reader that is on with no usable pack reads nothing, games still record, and Settings shows a warning under the switch |
+| `hud_own_hero_reader` | Experimental, off by default and not written while off. Set it in the file or with **Read my hero from the HUD** under Settings, Advanced, Capture and reading, Readers (tagged After restart). Learns the bottom-left HUD hero portrait from heroes the scoreboard already trusts and logs hero switches locally; nothing is stored with a game or uploaded, and its learned pictures stay in `{data_dir}/private/hud-own-hero/` on this computer. Read when the tracker starts. Env `STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER` overrides it for one run when set to any non-blank value, and is never stored: `on`, `1`, `true` or `yes` (any case) turns the reader on, and any other value turns it off. Unset or blank leaves the switch in charge |
 | `share_stat_pictures` | Upload the grayscale stat area after each game to help train the reader (no names, kept 30 days on the server). Off by default and not written while off. Not read by this build yet: nothing is uploaded |
 | `share_report_pictures` | Whether the stat-area pictures on a misread report start ticked. Off by default and not written while off. Not read by this build yet: reports send pictures as before |
 | `capture_only_on_screen` | The focus gate: on by default and not written while on. Set it in the file or with **Only capture while Overwatch is in front** (Auto or Off) under Settings, Advanced, Capture and reading in the desktop app (tagged After restart). While a game runs, the desktop app's top bar shows it: Watching Overwatch, Capturing in any window (off), Paused while Overwatch isn't in front, or an amber Can't tell which window is in front that opens the setting. Poll and Tab reads pause while another window is focused, and go on as soon as Overwatch is focused again; a short alt-tab pauses reads only and never ends or splits a game or session. On the screencast route, a poll during the pre-game (map vote, hero ban, hero select, loading, roster, ban results, and up to 3 minutes after the last of those while no scoreboard is stored) keeps reading and keeps only a frame classed as an Overwatch pre-game screen. A screenshot route, including Older screenshot, still pauses so it does not write another window to a file. A share of the Overwatch window follows the screencast rule, and a full-screen fallback in window mode is skipped like any other screenshot. The window counts as Overwatch when its app id or class is exactly `overwatch.exe` (Wine native Wayland) or `steam_app_2357570` (Proton under XWayland), ignoring case. Battle.net through Lutris may show `steam_app_0` or a umu id; those are unconfirmed and are not matched. When the tracker cannot tell which window is focused (no source for this desktop, an error, a timeout), capture goes on as before and the gate reports `unreadable` in the status file, a warning, logged once and then at most every 5 minutes. On KDE Plasma Wayland the active window is read through a small KWin script the tracker loads (and unloads at shutdown); if KWin refuses it, the gate is unreadable and capture goes on. `false` turns the gate off: the focused window is never read and reads go on whatever is focused. Restart the tracker after a change. See Platform requirements, Focus gate |

@@ -727,6 +727,13 @@ fn learn_never_goes_over_the_variant_cap_even_when_the_config_asks() {
         small.learn(&hero_1440(2), "Ana"),
         LearnResult::VariantCapReached
     );
+    let mut zero = HudPortraitCache::default();
+    zero.config.max_variants_per_hero = 0;
+    assert_eq!(
+        zero.learn(&hero_1440(0), "Ana"),
+        LearnResult::VariantCapReached
+    );
+    assert_eq!((zero.hero_count(), zero.template_count()), (0, 0));
 }
 
 #[test]
@@ -791,26 +798,36 @@ fn learn_and_lookup_fold_every_spelling_to_one_hero_key() {
         assert_eq!(cache.variant_count(unknown), 0, "{unknown:?}");
     }
     assert_eq!((cache.hero_count(), cache.template_count()), (1, 2));
-    // A file label that is a hero but not its key, or no hero at all, is
-    // refused on save and on load, so a hand-edited file cannot split one.
+    // A file label that is a known hero in a non-canonical spelling is
+    // refused on save and on load so one hero cannot split in two. A hero
+    // this build does not know (rollback from a newer build) is dropped on
+    // load and still refused on save.
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cache.json");
-    cache.save_to_path(&path).unwrap();
+    let path = cache_path(dir.path());
+    cache.save_to_data_dir(dir.path()).unwrap();
     let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for label in ["D.Va", "Twin"] {
-        let mut v = good.clone();
-        let one = v["heroes"]["dva"].clone();
-        v["heroes"][label] = one;
-        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-        assert_eq!(refused(&path), std::io::ErrorKind::InvalidData, "{label}");
-    }
-    let mut split = cache.clone();
+    let mut bad_spelling = good.clone();
+    bad_spelling["heroes"]["D.Va"] = good["heroes"]["dva"].clone();
+    std::fs::write(&path, serde_json::to_vec(&bad_spelling).unwrap()).unwrap();
+    assert_eq!(refused(dir.path()), std::io::ErrorKind::InvalidData, "D.Va");
+
+    let mut rollback = good.clone();
+    rollback["heroes"]["future-hero"] = good["heroes"]["dva"].clone();
+    std::fs::write(&path, serde_json::to_vec(&rollback).unwrap()).unwrap();
+    let loaded = HudPortraitCache::load_from_data_dir(dir.path()).unwrap();
+    assert_eq!(loaded.heroes(), vec!["dva".to_string()]);
+    assert_eq!(loaded.template_count(), 2);
+
     let p = cache.portrait(&hero_1440(3));
-    split.insert_template_unchecked("D.Va", p.masked);
-    assert_eq!(
-        split.save_to_path(&path).unwrap_err().kind(),
-        std::io::ErrorKind::InvalidInput
-    );
+    for label in ["D.Va", "future-hero"] {
+        let mut split = cache.clone();
+        split.insert_template_unchecked(label, p.masked.clone());
+        assert_eq!(
+            split.save_to_data_dir(dir.path()).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -995,8 +1012,8 @@ fn json_round_trip_matches_the_same_and_is_private() {
     let dir = tempfile::tempdir().unwrap();
     let path = cache_path(dir.path());
     let cache = file_cache();
-    cache.save_to_path(&path).unwrap();
-    let back = HudPortraitCache::load_from_path(&path).unwrap();
+    cache.save_to_data_dir(dir.path()).unwrap();
+    let back = HudPortraitCache::load_from_data_dir(dir.path()).unwrap();
     assert_eq!(back.config, MatchConfig::default());
     assert_eq!(back.heroes(), cache.heroes());
     assert_eq!(back.template_count(), cache.template_count());
@@ -1015,9 +1032,9 @@ fn json_round_trip_matches_the_same_and_is_private() {
         "no temp file left"
     );
     // Saving again replaces the file.
-    back.save_to_path(&path).unwrap();
+    back.save_to_data_dir(dir.path()).unwrap();
     assert_eq!(
-        HudPortraitCache::load_from_path(&path)
+        HudPortraitCache::load_from_data_dir(dir.path())
             .unwrap()
             .template_count(),
         5
@@ -1036,15 +1053,15 @@ fn json_round_trip_matches_the_same_and_is_private() {
     }
 }
 
-fn saved_json(dir: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
-    let path = dir.join("cache.json");
-    file_cache().save_to_path(&path).unwrap();
+fn saved_json(data_dir: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
+    let path = cache_path(data_dir);
+    file_cache().save_to_data_dir(data_dir).unwrap();
     let v = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     (path, v)
 }
 
-fn refused(path: &std::path::Path) -> std::io::ErrorKind {
-    HudPortraitCache::load_from_path(path)
+fn refused(data_dir: &std::path::Path) -> std::io::ErrorKind {
+    HudPortraitCache::load_from_data_dir(data_dir)
         .expect_err("load must refuse")
         .kind()
 }
@@ -1161,7 +1178,11 @@ fn load_refuses_a_bad_file() {
         let mut v = good.clone();
         edit(&mut v);
         std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-        assert_eq!(refused(&path), std::io::ErrorKind::InvalidData, "{name}");
+        assert_eq!(
+            refused(dir.path()),
+            std::io::ErrorKind::InvalidData,
+            "{name}"
+        );
     }
     // Six variants is still fine.
     let mut v = good.clone();
@@ -1169,48 +1190,69 @@ fn load_refuses_a_bad_file() {
     v["heroes"][hk(1)] = serde_json::Value::Array(vec![one; MAX_VARIANTS_PER_HERO]);
     std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
     assert_eq!(
-        HudPortraitCache::load_from_path(&path)
+        HudPortraitCache::load_from_data_dir(dir.path())
             .unwrap()
             .variant_count(hk(1)),
         6
     );
 
     std::fs::write(&path, b"not json at all").unwrap();
-    assert_eq!(refused(&path), std::io::ErrorKind::InvalidData, "garbage");
+    assert_eq!(
+        refused(dir.path()),
+        std::io::ErrorKind::InvalidData,
+        "garbage"
+    );
     std::fs::write(&path, b"").unwrap();
-    assert_eq!(refused(&path), std::io::ErrorKind::InvalidData, "empty");
+    assert_eq!(
+        refused(dir.path()),
+        std::io::ErrorKind::InvalidData,
+        "empty"
+    );
 
-    let big = dir.path().join("big.json");
-    let f = std::fs::File::create(&big).unwrap();
+    let f = std::fs::File::create(&path).unwrap();
     f.set_len(MAX_CACHE_FILE + 1).unwrap();
     drop(f);
-    assert_eq!(refused(&big), std::io::ErrorKind::InvalidData, "oversize");
-
-    let sub = dir.path().join("a-folder");
-    std::fs::create_dir(&sub).unwrap();
-    assert_eq!(refused(&sub), std::io::ErrorKind::InvalidData, "folder");
     assert_eq!(
-        refused(&dir.path().join("missing.json")),
-        std::io::ErrorKind::NotFound
+        refused(dir.path()),
+        std::io::ErrorKind::InvalidData,
+        "oversize"
     );
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        refused(dir.path()),
+        std::io::ErrorKind::InvalidData,
+        "folder"
+    );
+
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(refused(empty.path()), std::io::ErrorKind::NotFound);
 }
 
 #[cfg(unix)]
 #[test]
 fn links_are_refused_on_load_and_as_the_save_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let (path, _) = saved_json(dir.path());
-    let link = dir.path().join("link.json");
-    std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert_eq!(refused(&link), std::io::ErrorKind::InvalidData);
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    let (real_file, _) = saved_json(&src);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(cache_dir(&data)).unwrap();
+    std::os::unix::fs::symlink(&real_file, cache_path(&data)).unwrap();
+    assert_eq!(refused(&data), std::io::ErrorKind::InvalidData);
+
     let real = dir.path().join("real");
     std::fs::create_dir(&real).unwrap();
-    let linked_dir = dir.path().join("linked");
-    std::os::unix::fs::symlink(&real, &linked_dir).unwrap();
-    assert!(
+    let linked_cache = dir.path().join("linked-cache");
+    std::fs::create_dir_all(linked_cache.join("private")).unwrap();
+    std::os::unix::fs::symlink(&real, cache_dir(&linked_cache)).unwrap();
+    assert_eq!(
         file_cache()
-            .save_to_path(&linked_dir.join("c.json"))
-            .is_err()
+            .save_to_data_dir(&linked_cache)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
     );
     assert!(std::fs::read_dir(&real).unwrap().next().is_none());
 }
@@ -1224,7 +1266,7 @@ fn a_linked_private_folder_is_refused_and_nothing_is_written_through_it() {
     let data = dir.path().join("data");
     std::fs::create_dir(&data).unwrap();
     std::os::unix::fs::symlink(&elsewhere, data.join("private")).unwrap();
-    let err = file_cache().save_to_path(&cache_path(&data)).unwrap_err();
+    let err = file_cache().save_to_data_dir(&data).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
 }
@@ -1234,13 +1276,19 @@ fn a_linked_private_folder_is_refused_and_nothing_is_written_through_it() {
 fn an_existing_loose_cache_folder_is_tightened() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let path = cache_path(dir.path());
-    let folder = path.parent().unwrap();
-    std::fs::create_dir_all(folder).unwrap();
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-    file_cache().save_to_path(&path).unwrap();
-    let mode = std::fs::metadata(folder).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
+    let private = dir.path().join("private");
+    let folder = cache_dir(dir.path());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file_cache().save_to_data_dir(dir.path()).unwrap();
+    let data_mode = std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+    let priv_mode = std::fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+    let mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+    assert_eq!(data_mode, 0o755, "data_dir itself must not be chmodded");
+    assert_eq!(priv_mode, 0o700, "private folder must be tightened");
+    assert_eq!(mode, 0o700, "hud-own-hero folder must be tightened");
 }
 
 #[test]
@@ -1269,18 +1317,18 @@ fn save_refuses_what_load_would_refuse_and_keeps_the_old_file() {
         ("short", short),
         ("range", out_of_range),
     ] {
-        let err = cache.save_to_path(&path).unwrap_err();
+        let err = cache.save_to_data_dir(dir.path()).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
     }
     assert_eq!(
         file_cache()
-            .save_to_path(std::path::Path::new("bare.json"))
+            .save_to_data_dir(std::path::Path::new(""))
             .unwrap_err()
             .kind(),
         std::io::ErrorKind::InvalidInput
     );
-    let names: Vec<_> = std::fs::read_dir(dir.path())
+    let names: Vec<_> = std::fs::read_dir(cache_dir(dir.path()))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -1290,10 +1338,11 @@ fn save_refuses_what_load_would_refuse_and_keeps_the_old_file() {
 #[test]
 fn load_removes_only_stale_temp_files() {
     let dir = tempfile::tempdir().unwrap();
-    let (path, _) = saved_json(dir.path());
-    let stale = dir.path().join(".cache.json.1.0.tmp");
-    let fresh = dir.path().join(".cache.json.2.0.tmp");
-    let other = dir.path().join(".other.json.1.0.tmp");
+    let _ = saved_json(dir.path());
+    let folder = cache_dir(dir.path());
+    let stale = folder.join(".cache.json.1.0.tmp");
+    let fresh = folder.join(".cache.json.2.0.tmp");
+    let other = folder.join(".other.json.1.0.tmp");
     for p in [&stale, &fresh, &other] {
         std::fs::write(p, b"{}").unwrap();
     }
@@ -1306,7 +1355,7 @@ fn load_removes_only_stale_temp_files() {
             .set_modified(old)
             .unwrap();
     }
-    HudPortraitCache::load_from_path(&path).unwrap();
+    HudPortraitCache::load_from_data_dir(dir.path()).unwrap();
     assert!(!stale.exists());
     assert!(fresh.exists());
     assert!(other.exists());
@@ -1383,6 +1432,12 @@ fn ncc_is_one_for_itself_affine_invariant_and_zero_for_a_constant() {
     let constant = vec![42.0f32; 300];
     assert_eq!(ncc(&a, &constant), 0.0);
     assert!(normalize(&constant).iter().all(|&x| x == 0.0));
+    // Non-integer constants over a full masked vector stay all zeros when
+    // accumulated in f64 (f32 accumulation gave a nonzero norm for 42.3).
+    let frac_a = vec![42.3f32; 15_162];
+    let frac_b = vec![99.7f32; 15_162];
+    assert!(normalize(&frac_a).iter().all(|&x| x == 0.0));
+    assert_eq!(ncc(&frac_a, &frac_b), 0.0);
     let z = normalize(&a);
     let norm: f32 = z.iter().map(|x| x * x).sum();
     assert!((norm - 1.0).abs() < 1e-5);

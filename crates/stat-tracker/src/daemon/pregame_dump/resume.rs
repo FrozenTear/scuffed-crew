@@ -38,6 +38,8 @@ pub(super) struct GameKey {
     pub(super) firsts: u8,
     pub(super) ban_results_saved: bool,
     pub(super) roster_done: bool,
+    #[serde(default)]
+    pub(super) roster_closed: bool,
     /// The phase on screen, if any.
     pub(super) on_screen: Option<PregamePhase>,
     /// The game's vote end, if its vote was kept ([`vote_end`]).
@@ -48,7 +50,7 @@ pub(super) struct GameKey {
 pub(super) struct OpenGame {
     pub(super) key: GameKey,
     pub(super) last_event: Instant,
-    pub(super) last_seen: [Option<Instant>; 3],
+    pub(super) last_seen: [Option<Instant>; PregamePhase::COUNT],
 }
 
 /// A game [`restore_game`] gives back, with the tracker state it implies.
@@ -67,7 +69,7 @@ pub(super) struct Restored {
 pub(super) struct SavedGame {
     pub(super) game: GameKey,
     pub(super) last_event: chrono::DateTime<Utc>,
-    pub(super) last_seen: [Option<chrono::DateTime<Utc>>; 3],
+    pub(super) last_seen: [Option<chrono::DateTime<Utc>>; PregamePhase::COUNT],
 }
 
 /// Keeps [`OPEN_GAME_FILE`] in step with the open game, and holds what the
@@ -229,12 +231,8 @@ pub(super) fn restore_game(
     // the writer thread puts the file on disk. A flag whose file is not in
     // the folder is cleared, so the save is made again instead of never.
     let folder = root.join(&key.folder);
-    let mut firsts = key.firsts & 0b111;
-    for phase in [
-        PregamePhase::MapVote,
-        PregamePhase::HeroBan,
-        PregamePhase::HeroSelect,
-    ] {
+    let mut firsts = key.firsts & ((1u8 << PregamePhase::COUNT) - 1);
+    for phase in PregamePhase::ALL {
         if !folder.join(phase.first_name()).is_file() {
             firsts &= !phase.bit();
         }
@@ -251,6 +249,7 @@ pub(super) fn restore_game(
             last_seen,
             ban_results_saved,
             roster_done: key.roster_done,
+            roster_closed: key.roster_closed,
         },
         ban_ended_at,
         vote: key.vote,
@@ -270,6 +269,7 @@ impl<F: Clone> PregameTracker<F> {
                 firsts: g.firsts,
                 ban_results_saved: g.ban_results_saved,
                 roster_done: g.roster_done,
+                roster_closed: g.roster_closed,
                 on_screen: self.on_screen_phase(),
                 vote: self.vote_key(&g.folder),
             },

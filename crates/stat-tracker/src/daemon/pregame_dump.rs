@@ -185,12 +185,22 @@ pub(crate) enum PregamePhase {
     MapVote,
     HeroBan,
     HeroSelect,
+    PreferredHero,
 }
 
 impl PregamePhase {
+    pub(crate) const COUNT: usize = 4;
+    pub(crate) const ALL: [Self; Self::COUNT] = [
+        Self::MapVote,
+        Self::HeroBan,
+        Self::HeroSelect,
+        Self::PreferredHero,
+    ];
+
     fn of(phase: &detect::GamePhase) -> Option<Self> {
         match phase {
             detect::GamePhase::MapVote { .. } => Some(Self::MapVote),
+            detect::GamePhase::PreferredHero => Some(Self::PreferredHero),
             detect::GamePhase::HeroBan => Some(Self::HeroBan),
             detect::GamePhase::HeroSelect => Some(Self::HeroSelect),
             _ => None,
@@ -200,6 +210,7 @@ impl PregamePhase {
     pub(crate) fn first_name(self) -> &'static str {
         match self {
             Self::MapVote => "mapvote_first.png",
+            Self::PreferredHero => "preferredhero_first.png",
             Self::HeroBan => "heroban_first.png",
             Self::HeroSelect => "heroselect_first.png",
         }
@@ -208,6 +219,7 @@ impl PregamePhase {
     pub(crate) fn last_name(self) -> &'static str {
         match self {
             Self::MapVote => "mapvote_last.png",
+            Self::PreferredHero => "preferredhero_last.png",
             Self::HeroBan => "heroban_last.png",
             Self::HeroSelect => "heroselect_last.png",
         }
@@ -218,6 +230,7 @@ impl PregamePhase {
             Self::MapVote => 0,
             Self::HeroBan => 1,
             Self::HeroSelect => 2,
+            Self::PreferredHero => 3,
         }
     }
 
@@ -307,10 +320,14 @@ struct PregameGame {
     /// [`PregamePhase::bit`]s whose first frame is written.
     firsts: u8,
     /// When each phase was last on screen, by [`PregamePhase::index`].
-    last_seen: [Option<Instant>; 3],
+    last_seen: [Option<Instant>; PregamePhase::COUNT],
     ban_results_saved: bool,
     /// The roster screen showed and ended: not looked for again.
     roster_done: bool,
+    /// A hero select ended the roster wait, with no hero ban or ban
+    /// results after it. Re-opened on a hero ban or ban results, since
+    /// the pre-ban preferred-hero screen reads as `HeroSelect`.
+    roster_closed: bool,
 }
 
 impl PregameGame {
@@ -496,10 +513,10 @@ impl<F: Clone> PregameTracker<F> {
             .as_ref()
             .is_some_and(|s| s.phase == PregamePhase::HeroBan);
         let waiting = !game.ban_results_saved && (ban_on_screen || self.ban_ended_at.is_some());
-        // The roster comes before the hero select: once the select is read
-        // in this game it is not looked for.
-        let roster =
-            !game.roster_done && game.last_seen[PregamePhase::HeroSelect.index()].is_none();
+        // The roster comes before the post-ban hero select (or the only
+        // hero select in a game with no bans). Pre-ban preferred-hero
+        // reads as HeroSelect too, so HeroBan or BanResults re-opens it.
+        let roster = !game.roster_done && !game.roster_closed && !self.match_running();
         PregameWant {
             loading: waiting,
             other_frame: waiting,
@@ -705,9 +722,10 @@ impl<F: Clone> PregameTracker<F> {
                 folder: new_folder(),
                 last_event: now,
                 firsts: 0,
-                last_seen: [None; 3],
+                last_seen: [None; PregamePhase::COUNT],
                 ban_results_saved: false,
                 roster_done: false,
+                roster_closed: false,
             });
         }
         let Some(game) = self.game.as_ref().filter(|_| self.game_open(now).is_some()) else {
@@ -718,8 +736,15 @@ impl<F: Clone> PregameTracker<F> {
             return;
         };
         // A phase back long after it ended (the hero select between
-        // rounds, a late ban screen) belongs to no pre-game.
+        // rounds, a late ban screen) belongs to no pre-game. A post-ban
+        // hero select still closes the roster wait even when preferred
+        // hero ran earlier in the same game.
         if !continues && !back && game.came_back_late(phase, now) {
+            if phase == PregamePhase::HeroSelect
+                && let Some(game) = self.game.as_mut()
+            {
+                game.roster_closed = true;
+            }
             self.skip_phase(phase, "back long after it ended (between rounds)");
             return;
         }
@@ -733,6 +758,11 @@ impl<F: Clone> PregameTracker<F> {
         };
         game.last_event = now;
         game.last_seen[phase.index()] = Some(now);
+        match phase {
+            PregamePhase::HeroSelect => game.roster_closed = true,
+            PregamePhase::HeroBan => game.roster_closed = false,
+            PregamePhase::MapVote | PregamePhase::PreferredHero => {}
+        }
         let Some(frame) = frame else {
             self.skip_phase(phase, "the tick handed over no frame");
             return;
@@ -785,6 +815,12 @@ impl<F: Clone> PregameTracker<F> {
         shots: &mut Vec<PregameOp<F>>,
     ) {
         self.end_phase(now, shots);
+        if seen == Seen::BanResults
+            && self.game_open(now).is_some()
+            && let Some(game) = self.game.as_mut()
+        {
+            game.roster_closed = false;
+        }
         // This frame is no phase, so a first candidate was not the next
         // phase's first frame. A replacement may be the select sliding in
         // under the results title, and this frame the select's own first
@@ -938,7 +974,10 @@ impl<F: Clone> PregameTracker<F> {
     /// reason at info, and each later one at debug, and noted for the
     /// summary when it is the hero select.
     fn skip_phase(&mut self, phase: PregamePhase, why: &'static str) {
-        if phase == PregamePhase::HeroSelect {
+        if matches!(
+            phase,
+            PregamePhase::PreferredHero | PregamePhase::HeroSelect
+        ) {
             self.select_skip = Some(why);
         }
         if self.skip_logged == Some((phase, why)) {

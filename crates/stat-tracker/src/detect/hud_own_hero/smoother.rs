@@ -12,19 +12,30 @@ pub const STABLE_FRAMES: usize = 5;
 /// confirmed.
 pub const UNKNOWN_FRAMES: usize = STABLE_FRAMES;
 
+/// Dim or flat gate rejects in a row ([`RejectReason::TooDim`] or
+/// [`RejectReason::LowContrast`], with no matched frame in between) that
+/// drop the confirmed hero. Long enough to ride out a Tab overlay hold
+/// (about 30 s at the 1.5 s poll cadence), while keeping a swap to a hero
+/// whose portrait the gate keeps rejecting from leaving the old hero
+/// confirmed until game end.
+pub const GATED_UNKNOWN_FRAMES: usize = 20;
+
 /// Confirms a new hero only after `n` matched frames in a row name it.
-/// Gate rejects (dead, Tab, flat) and close calls between two learned heroes
-/// ([`RejectReason::LowMargin`]) are ignored: they neither advance nor
+/// Dead-portrait rejects ([`RejectReason::GreyscaleOrDead`]), close calls
+/// between two learned heroes ([`RejectReason::LowMargin`]), empty-cache
+/// rejects, and short runs of dim or flat rejects neither advance nor
 /// reset a pending switch. A frame naming the confirmed hero drops any
-/// pending switch. [`UNKNOWN_FRAMES`] low-confidence frames in a row (a
-/// matched frame resets that count) drop the confirmed hero and any
-/// pending switch.
+/// pending switch. [`UNKNOWN_FRAMES`] low-confidence frames in a row, or
+/// [`GATED_UNKNOWN_FRAMES`] dim or flat rejects in a row (any matched
+/// frame resets both counts), drop the confirmed hero and any pending
+/// switch.
 #[derive(Clone, Debug)]
 pub struct StableHeroTracker {
     n: usize,
     confirmed: Option<String>,
     pending: Option<(String, usize)>,
     unknown: usize,
+    gated_unknown: usize,
 }
 
 impl Default for StableHeroTracker {
@@ -41,6 +52,7 @@ impl StableHeroTracker {
             confirmed: None,
             pending: None,
             unknown: 0,
+            gated_unknown: 0,
         }
     }
 
@@ -51,6 +63,7 @@ impl StableHeroTracker {
         self.confirmed = None;
         self.pending = None;
         self.unknown = 0;
+        self.gated_unknown = 0;
     }
 
     /// The confirmed hero, if any.
@@ -68,6 +81,7 @@ impl StableHeroTracker {
         match outcome {
             HudMatch::Matched { hero_id, .. } => {
                 self.unknown = 0;
+                self.gated_unknown = 0;
                 if self.confirmed.as_deref() == Some(hero_id.as_str()) {
                     self.pending = None;
                 } else {
@@ -89,6 +103,16 @@ impl StableHeroTracker {
             } => {
                 self.unknown += 1;
                 if self.unknown >= UNKNOWN_FRAMES {
+                    self.confirmed = None;
+                    self.pending = None;
+                }
+            }
+            HudMatch::Rejected {
+                reason: RejectReason::TooDim | RejectReason::LowContrast,
+                ..
+            } => {
+                self.gated_unknown += 1;
+                if self.gated_unknown >= GATED_UNKNOWN_FRAMES {
                     self.confirmed = None;
                     self.pending = None;
                 }

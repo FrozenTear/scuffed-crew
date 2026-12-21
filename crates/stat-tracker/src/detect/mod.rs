@@ -7,6 +7,7 @@ pub mod names;
 pub mod outcome_read;
 pub mod own_row;
 pub mod phase_quiet;
+pub mod preferred_hero;
 pub mod roster_screen;
 #[cfg(test)]
 pub(crate) mod tests_loading_stand_ins;
@@ -30,6 +31,9 @@ pub enum GamePhase {
     MapVote {
         maps: Vec<String>,
     },
+    /// Pre-ban preferred-hero pick (`SELECT A PREFERRED HERO`), shown between
+    /// map vote and hero ban in competitive matches.
+    PreferredHero,
     /// Hero ban vote (`BAN HEROES` / `VOTE TO BAN`).
     ///
     /// Future product: OCR should register the voted bans (out of scope

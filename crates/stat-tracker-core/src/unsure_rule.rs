@@ -6,7 +6,8 @@
 //! one game, in order, and says whether the cell's value has settled:
 //!
 //! * [`Verdict::Confirmed`]: the latest read is sure and does not go below
-//!   the value already confirmed, or an unsure read agrees with that value.
+//!   the value already confirmed, or an unsure read agrees with that value
+//!   and no higher read has been seen since it was confirmed.
 //! * [`Verdict::Unsettled`]: the cell has had unsure, empty or contradicting
 //!   reads since its last confirmed value, but fewer than
 //!   [`UNSURE_AFTER_READS`] of them. A single bad Tab lands here, not on
@@ -36,10 +37,12 @@
 //!   read below it after that is unsettled, then unsure. The rule is safe
 //!   only when that gate hold reaches
 //!   [`StatRead::unsure`](field@StatRead::unsure).
-//! * A cell that flaps (10, 12, 10, 12, or an unsure value that keeps
-//!   coming back to the confirmed one) is re-confirmed each time the
-//!   confirmed value is read again, so "in a row" restarts and it never
-//!   flags live. At game end the last read decides.
+//! * A cell that flaps with sure reads (10, 12, 10, 12) or repeats an unsure
+//!   value equal to the confirmed one without ever reading higher is
+//!   re-confirmed each time the confirmed value is read again, so "in a row"
+//!   restarts and it never flags live. Once any read above the confirmed value
+//!   is seen, an unsure read of the lower confirmed value no longer agrees
+//!   (issue #1269, game 15ebc43e). At game end the last read decides.
 //!
 //! The rule is pure and cheap (linear, no allocation). It does not change
 //! any read, the readers, the capture gate or what is stored or uploaded:
@@ -117,7 +120,8 @@ pub enum Reason {
     NoReads,
     /// The latest read is sure and not below the confirmed value.
     SureRead,
-    /// The latest read is unsure but equals the confirmed value.
+    /// The latest read is unsure, equals the confirmed value, and no higher
+    /// read has been seen since that value was confirmed.
     AgreesWithSure,
     /// Fewer than [`UNSURE_AFTER_READS`] unsettled reads since the last
     /// confirmed value.
@@ -173,6 +177,11 @@ pub struct StatConfirm {
 pub fn confirm_stat(reads: &[StatRead], game_over: bool) -> StatConfirm {
     // The confirmed value and the confidence of the read that confirmed it.
     let mut confirmed: Option<(u32, f32)> = None;
+    // Whether any unsettled read since `confirmed` was set (or since the last
+    // reset) read strictly above the confirmed value. Once a higher read is
+    // seen, an unsure read of the older lower value cannot clear the run via
+    // `AgreesWithSure`.
+    let mut saw_higher = false;
     let mut unsettled: u32 = 0;
     let mut last: Option<u32> = None;
     // Where the current unsettled run starts (reads after the last read
@@ -182,6 +191,7 @@ pub fn confirm_stat(reads: &[StatRead], game_over: bool) -> StatConfirm {
     for (i, read) in reads.iter().enumerate() {
         if read.reset {
             confirmed = None;
+            saw_higher = false;
             unsettled = 0;
             run_start = i;
         }
@@ -190,11 +200,12 @@ pub fn confirm_stat(reads: &[StatRead], game_over: bool) -> StatConfirm {
         match read.value {
             Some(v) if !read.unsure && at_or_above(v) => {
                 confirmed = Some((v, conf));
+                saw_higher = false;
                 unsettled = 0;
                 run_start = i + 1;
                 reason = Reason::SureRead;
             }
-            Some(v) if read.unsure && confirmed.is_some_and(|(c, _)| c == v) => {
+            Some(v) if read.unsure && !saw_higher && confirmed.is_some_and(|(c, _)| c == v) => {
                 if let Some((_, c)) = confirmed.as_mut() {
                     *c = c.max(conf);
                 }
@@ -203,6 +214,11 @@ pub fn confirm_stat(reads: &[StatRead], game_over: bool) -> StatConfirm {
                 reason = Reason::AgreesWithSure;
             }
             _ => {
+                if let Some(v) = read.value
+                    && confirmed.is_some_and(|(c, _)| v > c)
+                {
+                    saw_higher = true;
+                }
                 unsettled = unsettled.saturating_add(1);
                 reason = Reason::Pending;
             }

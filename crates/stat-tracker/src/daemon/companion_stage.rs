@@ -43,7 +43,7 @@ fn canonical_maps(maps: &[String]) -> Vec<String> {
 pub(crate) fn stage_of(phase: &GamePhase, now: i64) -> Option<CompanionStage> {
     let (kind, maps) = match phase {
         GamePhase::MapVote { maps } => (StageKind::MapVote, canonical_maps(maps)),
-        GamePhase::HeroSelect => (StageKind::HeroSelect, Vec::new()),
+        GamePhase::PreferredHero | GamePhase::HeroSelect => (StageKind::HeroSelect, Vec::new()),
         GamePhase::HeroBan => (StageKind::HeroBan, Vec::new()),
         GamePhase::InGame => (StageKind::InGame, Vec::new()),
         GamePhase::Unknown => return None,

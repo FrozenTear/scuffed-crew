@@ -47,6 +47,7 @@ fn each_game_phase_maps_to_its_stage() {
     assert_eq!(blank.kind, StageKind::MapVote);
     assert!(blank.maps.is_empty());
     for (phase, kind) in [
+        (GamePhase::PreferredHero, StageKind::HeroSelect),
         (GamePhase::HeroSelect, StageKind::HeroSelect),
         (GamePhase::HeroBan, StageKind::HeroBan),
         (GamePhase::InGame, StageKind::InGame),
