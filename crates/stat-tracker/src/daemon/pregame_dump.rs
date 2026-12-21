@@ -994,7 +994,10 @@ impl<F: Clone> PregameTracker<F> {
     /// reason at info, and each later one at debug, and noted for the
     /// summary when it is the hero select.
     fn skip_phase(&mut self, phase: PregamePhase, why: &'static str) {
-        if phase == PregamePhase::HeroSelect {
+        if matches!(
+            phase,
+            PregamePhase::PreferredHero | PregamePhase::HeroSelect
+        ) {
             self.select_skip = Some(why);
         }
         if self.skip_logged == Some((phase, why)) {
