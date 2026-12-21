@@ -1124,6 +1124,14 @@ const SHELL_CSS: &str = r#"
         html:has(.site-group-subnav) {
             --group-subnav-height: calc(var(--hit-target-min) + 1px);
         }
+        /* The strip lives in div.site-subnav, which is only as tall as the
+           strip. Sticky on the inner nav cannot leave that box, so the
+           wrapper (a flex child of the tall .site-app) is what sticks. */
+        .site-subnav:has(.site-group-subnav) {
+            position: sticky;
+            top: var(--nav-height-used);
+            z-index: 20;
+        }
         .site-group-subnav {
             display: flex;
             position: sticky;
@@ -1246,6 +1254,21 @@ fn reveal_group_subnav_tab(selector: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn reveal_group_subnav_tab(_selector: &str) {}
 
+/// Stable key of the strip's entry ids. Auth resolving can grow Community
+/// from the guest list to the signed-in list without changing the route.
+fn group_subnav_entry_key(group: Option<&NavGroup>) -> String {
+    group
+        .map(|group| {
+            group
+                .entries
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default()
+}
+
 /// (more tabs before the left edge, more after the right edge).
 fn group_subnav_edges() -> (bool, bool) {
     #[cfg(target_arch = "wasm32")]
@@ -1320,9 +1343,10 @@ pub(crate) fn SiteShell(subnav: Option<Element>, children: Element) -> Element {
     let mut group_edges = use_signal(|| (false, false));
     let route_key = route.to_string();
     let show_group_strip = group_strip.is_some();
+    let group_entry_key = group_subnav_entry_key(group_strip.as_ref());
     use_effect(use_reactive(
-        (&route_key, &show_group_strip),
-        move |(_, shown)| {
+        (&route_key, &show_group_strip, &group_entry_key),
+        move |(_, shown, _)| {
             if shown {
                 reveal_group_subnav_tab("a.is-active");
                 group_edges.set(group_subnav_edges());
@@ -3551,6 +3575,100 @@ mod tests {
             .nth(1)
             .expect("end fade");
         assert!(fade[..fade.find('}').unwrap()].contains("var(--space-10)"));
+    }
+
+    /// Sticky on `.site-group-subnav` cannot leave `div.site-subnav`, which
+    /// is only as tall as the strip. The wrapper is the flex child of
+    /// `.site-app`, so it is the box that must stick under the top bar.
+    #[test]
+    fn group_subnav_sticky_is_not_trapped_in_a_short_wrapper() {
+        let html = render(Who::Guest, "/leaderboards", None);
+        let wrap_at = html.find("class=\"site-subnav\"").expect("wrapper");
+        let strip_at = html.find("id=\"site-group-subnav\"").expect("strip");
+        let main_at = html.find("<main").expect("main");
+        assert!(wrap_at < strip_at && strip_at < main_at, "{html}");
+
+        let (wide, phone) = SHELL_CSS
+            .split_once("@media (max-width: 820px) {")
+            .expect("phone block");
+        assert!(
+            !wide.contains(".site-subnav:has(.site-group-subnav)"),
+            "desktop keeps the wrapper in normal flow: {wide}"
+        );
+        let wrap = css_rule(phone, ".site-subnav:has(.site-group-subnav) {");
+        assert!(has_decl(&wrap, "position: sticky"), "{wrap}");
+        assert!(has_decl(&wrap, "top: var(--nav-height-used)"), "{wrap}");
+        assert!(has_decl(&wrap, "z-index: 20"), "{wrap}");
+
+        let app = css_rule(SHELL_CSS, ".site-app {");
+        for trap in [
+            "overflow: hidden",
+            "overflow: clip",
+            "overflow: auto",
+            "overflow-x: hidden",
+            "overflow-x: clip",
+            "overflow-y: hidden",
+            "overflow-y: clip",
+        ] {
+            assert!(!has_decl(&app, trap), "{trap} would trap sticky: {app}");
+        }
+        let hidden = css_rule(wide, ".site-group-subnav {");
+        assert!(has_decl(&hidden, "display: none"), "{hidden}");
+        assert!(
+            phone.contains("html:has(.site-group-subnav)"),
+            "phone height token still keys off the strip: {phone}"
+        );
+    }
+
+    #[test]
+    fn group_subnav_entry_key_changes_when_community_gains_signed_in_pages() {
+        let guest = nav_groups(NavContext {
+            signed_in: false,
+            is_member: false,
+            is_recruit: false,
+            admin_access: false,
+            is_admin: false,
+            strategies_enabled: true,
+            relay_on: true,
+        });
+        let member = nav_groups(NavContext {
+            signed_in: true,
+            is_member: true,
+            is_recruit: false,
+            admin_access: false,
+            is_admin: false,
+            strategies_enabled: true,
+            relay_on: true,
+        });
+        let guest_community = guest
+            .iter()
+            .find(|group| group.id == NavGroupId::Community)
+            .expect("guest community");
+        let member_community = member
+            .iter()
+            .find(|group| group.id == NavGroupId::Community)
+            .expect("member community");
+        assert_eq!(guest_community.entries.len(), 5);
+        assert_eq!(member_community.entries.len(), 9);
+        assert_ne!(
+            group_subnav_entry_key(Some(guest_community)),
+            group_subnav_entry_key(Some(member_community))
+        );
+        assert_eq!(group_subnav_entry_key(None), "");
+    }
+
+    #[test]
+    fn group_subnav_edges_rerun_when_the_entry_list_changes() {
+        let src = include_str!("shell.rs");
+        let prod = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(
+            prod.contains("(&route_key, &show_group_strip, &group_entry_key)"),
+            "auth resolving must remeasure strip overflow"
+        );
+        assert!(
+            prod.contains("group_subnav_entry_key(group_strip.as_ref())"),
+            "the effect key comes from the rendered strip entries"
+        );
     }
 
     #[test]
