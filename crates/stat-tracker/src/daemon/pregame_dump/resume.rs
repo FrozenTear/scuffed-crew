@@ -49,7 +49,7 @@ pub(super) struct GameKey {
 pub(super) struct OpenGame {
     pub(super) key: GameKey,
     pub(super) last_event: Instant,
-    pub(super) last_seen: [Option<Instant>; 3],
+    pub(super) last_seen: [Option<Instant>; PregamePhase::COUNT],
 }
 
 /// A game [`restore_game`] gives back, with the tracker state it implies.
@@ -68,7 +68,7 @@ pub(super) struct Restored {
 pub(super) struct SavedGame {
     pub(super) game: GameKey,
     pub(super) last_event: chrono::DateTime<Utc>,
-    pub(super) last_seen: [Option<chrono::DateTime<Utc>>; 3],
+    pub(super) last_seen: [Option<chrono::DateTime<Utc>>; PregamePhase::COUNT],
 }
 
 /// Keeps [`OPEN_GAME_FILE`] in step with the open game, and holds what the
@@ -230,12 +230,8 @@ pub(super) fn restore_game(
     // the writer thread puts the file on disk. A flag whose file is not in
     // the folder is cleared, so the save is made again instead of never.
     let folder = root.join(&key.folder);
-    let mut firsts = key.firsts & 0b111;
-    for phase in [
-        PregamePhase::MapVote,
-        PregamePhase::HeroBan,
-        PregamePhase::HeroSelect,
-    ] {
+    let mut firsts = key.firsts & ((1u8 << PregamePhase::COUNT) - 1);
+    for phase in PregamePhase::ALL {
         if !folder.join(phase.first_name()).is_file() {
             firsts &= !phase.bit();
         }

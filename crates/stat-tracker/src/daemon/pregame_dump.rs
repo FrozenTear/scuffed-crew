@@ -194,12 +194,22 @@ pub(crate) enum PregamePhase {
     MapVote,
     HeroBan,
     HeroSelect,
+    PreferredHero,
 }
 
 impl PregamePhase {
+    pub(crate) const COUNT: usize = 4;
+    pub(crate) const ALL: [Self; Self::COUNT] = [
+        Self::MapVote,
+        Self::HeroBan,
+        Self::HeroSelect,
+        Self::PreferredHero,
+    ];
+
     fn of(phase: &detect::GamePhase) -> Option<Self> {
         match phase {
             detect::GamePhase::MapVote { .. } => Some(Self::MapVote),
+            detect::GamePhase::PreferredHero => Some(Self::PreferredHero),
             detect::GamePhase::HeroBan => Some(Self::HeroBan),
             detect::GamePhase::HeroSelect => Some(Self::HeroSelect),
             _ => None,
@@ -209,6 +219,7 @@ impl PregamePhase {
     pub(crate) fn first_name(self) -> &'static str {
         match self {
             Self::MapVote => "mapvote_first.png",
+            Self::PreferredHero => "preferredhero_first.png",
             Self::HeroBan => "heroban_first.png",
             Self::HeroSelect => "heroselect_first.png",
         }
@@ -217,6 +228,7 @@ impl PregamePhase {
     pub(crate) fn last_name(self) -> &'static str {
         match self {
             Self::MapVote => "mapvote_last.png",
+            Self::PreferredHero => "preferredhero_last.png",
             Self::HeroBan => "heroban_last.png",
             Self::HeroSelect => "heroselect_last.png",
         }
@@ -227,6 +239,7 @@ impl PregamePhase {
             Self::MapVote => 0,
             Self::HeroBan => 1,
             Self::HeroSelect => 2,
+            Self::PreferredHero => 3,
         }
     }
 
@@ -318,7 +331,7 @@ struct PregameGame {
     /// [`PregamePhase::bit`]s whose first frame is written.
     firsts: u8,
     /// When each phase was last on screen, by [`PregamePhase::index`].
-    last_seen: [Option<Instant>; 3],
+    last_seen: [Option<Instant>; PregamePhase::COUNT],
     loading_saved: bool,
     ban_results_saved: bool,
     /// The roster screen showed and ended: not looked for again.
@@ -739,7 +752,7 @@ impl<F: Clone> PregameTracker<F> {
                 folder: new_folder(),
                 last_event: now,
                 firsts: 0,
-                last_seen: [None; 3],
+                last_seen: [None; PregamePhase::COUNT],
                 loading_saved: false,
                 ban_results_saved: false,
                 roster_done: false,
@@ -981,7 +994,10 @@ impl<F: Clone> PregameTracker<F> {
     /// reason at info, and each later one at debug, and noted for the
     /// summary when it is the hero select.
     fn skip_phase(&mut self, phase: PregamePhase, why: &'static str) {
-        if phase == PregamePhase::HeroSelect {
+        if matches!(
+            phase,
+            PregamePhase::PreferredHero | PregamePhase::HeroSelect
+        ) {
             self.select_skip = Some(why);
         }
         if self.skip_logged == Some((phase, why)) {

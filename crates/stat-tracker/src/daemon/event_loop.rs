@@ -939,7 +939,9 @@ pub(crate) async fn run_loop(
                                 Some(boundary::StartScreen::MapVote { candidates })
                             }
                             detect::GamePhase::HeroSelect => Some(boundary::StartScreen::HeroSelect),
-                            detect::GamePhase::HeroBan => Some(boundary::StartScreen::HeroBan),
+                            detect::GamePhase::PreferredHero | detect::GamePhase::HeroBan => {
+                                Some(boundary::StartScreen::HeroBan)
+                            }
                             _ => None,
                         };
                         // `retire_active_game` takes the game out of memory
@@ -1003,7 +1005,10 @@ pub(crate) async fn run_loop(
                                     finished: game.is_some_and(|g| g.finished()),
                                     new_screen: matches!(
                                         phase,
-                                        detect::GamePhase::MapVote { .. } | detect::GamePhase::HeroBan | detect::GamePhase::HeroSelect
+                                        detect::GamePhase::MapVote { .. }
+                                            | detect::GamePhase::PreferredHero
+                                            | detect::GamePhase::HeroBan
+                                            | detect::GamePhase::HeroSelect
                                     ),
                                     game_opened: game.map(|g| g.opened_at),
                                 }

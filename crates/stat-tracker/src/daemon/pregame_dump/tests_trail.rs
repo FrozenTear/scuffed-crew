@@ -208,3 +208,17 @@ fn reasons_read_without_em_dashes() {
         assert!(!reason.to_string().contains('\u{2014}'));
     }
 }
+
+#[test]
+fn preferred_hero_counts_as_select_seen_and_saved() {
+    let mut trail = PregameTrail::default();
+    trail.screen(Seen::Phase(PregamePhase::PreferredHero));
+    trail.shots(&select_save(PregamePhase::PreferredHero.first_name()));
+    trail.shots(&select_save(PregamePhase::PreferredHero.last_name()));
+
+    let summary = trail.summary(&ReaderResult::Status(BansPicksStatus::Ok));
+    assert!(summary.select_seen);
+    assert!(summary.select_frame);
+    assert!(summary.picks_stored);
+    assert_eq!(summary.reason, None);
+}
