@@ -598,3 +598,135 @@ fn a_frame_with_no_ban_title_near_it_is_no_ban_results_candidate() {
     let checked = classify_checked_with(want, &unknown, &dark, |_| false, check);
     assert_eq!(checked, Seen::Other.into());
 }
+
+#[test]
+fn preferred_hero_before_ban_does_not_suppress_roster() {
+    // Real Overwatch competitive pre-game order: loading, map vote,
+    // pre-ban preferred hero (classified as HeroSelect), hero ban, ban
+    // results, both-teams VS roster, post-ban hero select.
+    let mut run = Run::new();
+    run.tick(0, Seen::Loading, 1);
+    run.tick(1_500, VOTE, 2);
+    run.tick(10_000, SELECT, 3);
+    run.tick(11_500, SELECT, 4);
+    run.tick(20_000, BAN, 5);
+    run.tick(21_500, BAN, 6);
+    assert!(run.tracker.want(run.at(23_000)).roster);
+    run.tick(23_000, Seen::BanResults, 7);
+    assert!(run.tracker.want(run.at(24_500)).roster);
+    run.tick(24_500, Seen::Roster, 8);
+    run.tick(26_000, Seen::Roster, 9);
+    run.tick(27_500, Seen::Roster, 10);
+    run.tick(29_000, SELECT, 11);
+    assert_eq!(run.written(ROSTER_NAME), vec![9]);
+    assert_eq!(run.written(ROSTER_LAST_NAME), vec![10]);
+    assert_eq!(run.written(BAN_RESULTS_NAME), vec![7]);
+    assert_eq!(run.written(PregamePhase::HeroSelect.first_name()), vec![3]);
+    assert_eq!(run.written(PregamePhase::HeroSelect.last_name()), vec![4]);
+    assert!(!run.tracker.want(run.at(30_500)).roster);
+    assert!(run.staged.is_empty(), "{:?}", run.staged);
+}
+
+#[test]
+fn post_ban_hero_select_closes_roster_even_when_roster_was_missed() {
+    let mut run = Run::new();
+    run.tick(0, VOTE, 1);
+    // Pre-ban preferred hero ends at 11.5 s.
+    run.tick(10_000, SELECT, 2);
+    run.tick(11_500, SELECT, 3);
+    // Hero ban and ban results re-open the roster wait.
+    run.tick(20_000, BAN, 4);
+    run.tick(21_500, BAN, 5);
+    run.tick(23_000, Seen::BanResults, 6);
+    assert!(run.tracker.want(run.at(24_500)).roster);
+    // Post-ban hero select arrives > PHASE_FLICKER after preferred hero,
+    // with no roster screen detected in between: it still closes roster.
+    run.tick(30_000, SELECT, 7);
+    assert!(!run.tracker.want(run.at(31_500)).roster);
+    run.tick(31_500, Seen::Roster, 8);
+    run.tick(33_000, Seen::Roster, 9);
+    assert!(run.written(ROSTER_NAME).is_empty());
+}
+
+#[test]
+fn game_without_hero_bans_closes_roster_on_hero_select_and_does_not_leak_across_games() {
+    let mut run = Run::new();
+    // Game 1: no-ban mode (map vote -> hero select -> gameplay).
+    run.tick(0, VOTE, 1);
+    assert!(run.tracker.want(run.at(1_500)).roster);
+    run.tick(10_000, SELECT, 2);
+    assert!(!run.tracker.want(run.at(11_500)).roster);
+    run.tick(11_500, Seen::Roster, 3);
+    run.tick(13_000, Seen::Roster, 4);
+    assert!(run.written(ROSTER_NAME).is_empty());
+
+    // Game 2: a new map vote opens a fresh folder with roster re-enabled.
+    run.tick(30_000, VOTE, 5);
+    assert!(run.tracker.want(run.at(31_500)).roster);
+    run.tick(35_000, SELECT, 6);
+    run.tick(45_000, BAN, 7);
+    run.tick(46_500, Seen::Other, 0);
+    run.tick(48_000, Seen::Roster, 8);
+    run.tick(49_500, Seen::Roster, 9);
+    run.tick(51_000, SELECT, 10);
+    assert_eq!(run.written(ROSTER_NAME), vec![9]);
+    let roster_folders: Vec<&str> = run
+        .shots
+        .iter()
+        .filter(|(_, n, _)| *n == ROSTER_NAME)
+        .map(|(f, _, _)| f.as_str())
+        .collect();
+    assert_eq!(roster_folders, vec!["game2"]);
+}
+
+#[test]
+fn roster_closes_when_match_scoreboard_starts_without_post_ban_hero_select() {
+    let mut run = Run::new();
+    run.tick(0, VOTE, 1);
+    run.tick(10_000, SELECT, 2);
+    run.tick(20_000, BAN, 3);
+    run.tick(21_500, Seen::BanResults, 4);
+    // Under words-v1, post-ban ASSEMBLE YOUR TEAM may not emit HeroSelect.
+    assert!(run.tracker.want(run.at(25_000)).roster);
+    // Once a match scoreboard read is recorded after the pre-game phase,
+    // roster scanning stops.
+    run.tracker.set_match_read(Some(run.at(30_000)));
+    assert!(!run.tracker.want(run.at(31_500)).roster);
+}
+
+#[test]
+fn ban_results_reopens_roster_but_late_hero_ban_and_completed_roster_do_not() {
+    let mut run = Run::new();
+    run.tick(0, VOTE, 1);
+    run.tick(5_000, SELECT, 2);
+    assert!(!run.tracker.want(run.at(6_500)).roster);
+    // Direct BanResults re-opens roster (e.g. if observed after HeroSelect).
+    let ops = run
+        .tracker
+        .observe(run.at(8_000), Seen::BanResults, Some(Arc::new(3)), || {
+            "unused".to_string()
+        });
+    run.record(ops);
+    assert!(run.tracker.want(run.at(9_500)).roster);
+
+    // Real HeroBan, then post-ban HeroSelect closes roster.
+    run.tick(11_000, BAN, 4);
+    run.tick(12_500, Seen::Other, 0);
+    run.tick(20_000, SELECT, 5);
+    assert!(!run.tracker.want(run.at(21_500)).roster);
+    // A stray late HeroBan (> PHASE_FLICKER after HeroBan ended) must not
+    // re-open roster.
+    run.tick(30_000, BAN, 6);
+    assert!(!run.tracker.want(run.at(31_500)).roster);
+
+    // In a new game where roster already completed, a HeroBan flicker does
+    // not re-open it.
+    run.tick(50_000, VOTE, 7);
+    run.tick(55_000, BAN, 8);
+    run.tick(56_500, Seen::Other, 0);
+    run.tick(58_000, Seen::Roster, 9);
+    run.tick(59_500, Seen::Roster, 10);
+    run.tick(61_000, BAN, 11);
+    assert_eq!(run.written(ROSTER_NAME), vec![10]);
+    assert!(!run.tracker.want(run.at(62_500)).roster);
+}

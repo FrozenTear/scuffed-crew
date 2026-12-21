@@ -68,6 +68,7 @@ fn saved_game(
             loading_saved: false,
             ban_results_saved: false,
             roster_done: false,
+            roster_closed: false,
             on_screen,
             vote: None,
         },
@@ -686,4 +687,43 @@ fn a_failed_open_game_write_does_not_hold_back_a_changed_key() {
     std::fs::create_dir(&data).unwrap();
     r.note(Some(open(3)), t + Duration::from_secs(1), false);
     assert_eq!(saved_file(&data).game.firsts, 3);
+}
+
+#[test]
+fn roster_closed_survives_restart_and_ban_after_preferred_hero_keeps_roster_wanted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_with_folder(dir.path());
+    let now_i = Instant::now();
+    let now_w = Utc::now();
+    let vote = PregamePhase::MapVote;
+    let select = PregamePhase::HeroSelect;
+    let ban = PregamePhase::HeroBan;
+    for phase in [vote, select, ban] {
+        std::fs::write(root.join(FOLDER).join(phase.first_name()), b"png").unwrap();
+    }
+
+    // Stopped during HeroBan after pre-ban preferred hero: roster_closed is
+    // false, so the restored tracker still wants the post-ban roster.
+    let mut saved = saved_game(
+        FOLDER,
+        vote.bit() | select.bit() | ban.bit(),
+        Some(ban),
+        now_w - chrono::Duration::seconds(5),
+    );
+    saved.game.roster_closed = false;
+    let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
+    let mut t = PregameTracker::<Arc<u32>>::new(POLL);
+    t.set_session(Some("s1"));
+    t.resume_game(restored);
+    assert!(t.want(now_i + POLL).roster);
+
+    // Stopped after post-ban HeroSelect with no roster: roster_closed stays
+    // true after restart.
+    saved.game.on_screen = None;
+    saved.game.roster_closed = true;
+    let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
+    let mut t = PregameTracker::<Arc<u32>>::new(POLL);
+    t.set_session(Some("s1"));
+    t.resume_game(restored);
+    assert!(!t.want(now_i + POLL).roster);
 }

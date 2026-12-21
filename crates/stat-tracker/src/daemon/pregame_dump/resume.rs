@@ -39,6 +39,8 @@ pub(super) struct GameKey {
     pub(super) loading_saved: bool,
     pub(super) ban_results_saved: bool,
     pub(super) roster_done: bool,
+    #[serde(default)]
+    pub(super) roster_closed: bool,
     /// The phase on screen, if any.
     pub(super) on_screen: Option<PregamePhase>,
     /// The game's vote end, if its vote was kept ([`vote_end`]).
@@ -254,6 +256,7 @@ pub(super) fn restore_game(
             loading_saved,
             ban_results_saved,
             roster_done: key.roster_done,
+            roster_closed: key.roster_closed,
         },
         ban_ended_at,
         vote: key.vote,
@@ -274,6 +277,7 @@ impl<F: Clone> PregameTracker<F> {
                 loading_saved: g.loading_saved,
                 ban_results_saved: g.ban_results_saved,
                 roster_done: g.roster_done,
+                roster_closed: g.roster_closed,
                 on_screen: self.on_screen_phase(),
                 vote: self.vote_key(&g.folder),
             },
