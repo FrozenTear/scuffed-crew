@@ -7,10 +7,11 @@
 //! little role-icon brightness next to the row above is read as 5v5. That
 //! check uses the role-icon column only.
 //!
-//! A full frame is cut with the scoreboard crop plus the existing bottom pad
-//! (the pad that keeps the last portrait on the crop). A saved scoreboard
-//! crop, such as 1664x1007, is read as it is. A portrait that still hangs
-//! off the bottom of that crop keeps the full square's scale.
+//! A full frame is cut once per team size. The 5v5 attempt gets the bottom
+//! pad. The 6v6 attempt stays on the unpadded scoreboard crop, so the enemy
+//! block still ends on the image edge and keeps team 1's pitch. A saved
+//! scoreboard crop, such as 1664x1007, is read as it is. A portrait that
+//! still hangs off the bottom of that crop keeps the full square's scale.
 
 use std::time::Duration;
 
@@ -94,35 +95,49 @@ struct Attempt {
 /// board (no header, no rows, or mean score under [`BOARD_MIN_FIT`]).
 pub fn read_board_heroes(img: &RgbImage, set: &HeroSet) -> Option<BoardHeroRead> {
     let owned = DynamicImage::ImageRgb8(img.clone());
-    if is_saved_scoreboard_crop(img.width(), img.height()) {
-        return read_image(&owned, None, set);
+    if is_saved_scoreboard_crop(img.width(), img.height())
+        || !looks_like_desktop_frame(img.width(), img.height())
+    {
+        // A saved scoreboard crop, or a hand crop / synthetic board. Both
+        // team sizes see this image. It is not cut again.
+        return read_attempts(None, |_| owned.clone(), set);
     }
-    if looks_like_desktop_frame(img.width(), img.height()) {
-        // Full frame: the 5v5 bottom pad is the extra rows under the 6v6
-        // crop, so enemy row 6 is not cut off when the frame still has them.
-        let board = crate::ocr::preprocess::crop_scoreboard_for(&owned, 5);
-        return read_image(&board, Some(&owned), set);
-    }
-    // A hand crop or a synthetic board, not a desktop capture.
-    read_image(&owned, None, set)
+    // Full frame. Each attempt gets the crop for that team size. Team 6
+    // stays unpadded: the 5v5 bottom pad lets bright pixels under the enemy
+    // block move its pitch, and enemy row 6 scores fall through the gate.
+    read_attempts(Some(&owned), |team| full_frame_board(&owned, team), set)
 }
 
-fn read_image(
-    board: &DynamicImage,
+/// Scoreboard cut for one team-size attempt on a full frame.
+fn full_frame_board(frame: &DynamicImage, team: usize) -> DynamicImage {
+    let board = crate::ocr::preprocess::crop_scoreboard_for(frame, team);
+    #[cfg(test)]
+    FULL_FRAME_CROP_H.with(|heights| heights.borrow_mut().push(board.height()));
+    board
+}
+
+#[cfg(test)]
+thread_local! {
+    static FULL_FRAME_CROP_H: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn read_attempts(
     frame: Option<&DynamicImage>,
+    board_for: impl Fn(usize) -> DynamicImage,
     set: &HeroSet,
 ) -> Option<BoardHeroRead> {
     let mut attempts = Vec::with_capacity(2);
     for team in [5usize, 6] {
+        let board = board_for(team);
         let read = match frame {
-            Some(frame) => set.read_frame(frame, board, team, READ_BUDGET).ok(),
-            None => set.read_board(board, team, READ_BUDGET).ok(),
+            Some(frame) => set.read_frame(frame, &board, team, READ_BUDGET).ok(),
+            None => set.read_board(&board, team, READ_BUDGET).ok(),
         };
         let Some(read) = read else { continue };
         if read.board.rows.len() != team * 2 {
             continue;
         }
-        let matched = matched_rgb(frame, board, read.pad_px);
+        let matched = matched_rgb(frame, &board, read.pad_px);
         let role = if team == 6 {
             last_enemy_role_ratio(&matched, team)
         } else {
@@ -638,9 +653,10 @@ mod tests {
         let hdr = find_header(View::rgb(&board_img)).unwrap();
         let last = find_rows(View::rgb(&board_img), hdr, 6)[11];
         let (px0, py0, px1, py1) = portrait_box(hdr, last);
-        // Keep the board only through the last portrait, then hang that
-        // portrait 6 px past the unpadded 1440p crop. The pad on the full
-        // frame is 7 px, so those rows are on the frame the reader cuts.
+        // Hang the last portrait 6 px past the unpadded 1440p crop. The 6v6
+        // attempt stays on that unpadded crop, so the portrait is clipped
+        // and the scale-preserving match has to name it. The 5v5 pad would
+        // include the pixel, and that taller crop is not used for 6v6.
         let board_img =
             image::imageops::crop_imm(&board_img, 0, 0, board_img.width(), py1 as u32).to_image();
         let (cx, cy, cw, ch) = crate::ocr::preprocess::crop_scoreboard_rect(2560, 1440);
@@ -699,6 +715,27 @@ mod tests {
             "{:?}",
             from_crop.slots.last()
         );
+    }
+
+    #[test]
+    fn a_full_frame_crops_each_team_size_on_its_own() {
+        // The 6v6 attempt must not inherit the 5v5 bottom pad. That pad is
+        // what let bright pixels under the enemy block move its pitch.
+        let (_dir, set) = load(&[1, 2, 3, 4, 5]);
+        for (w, h) in [(2560u32, 1440u32), (1920, 1080)] {
+            let (_, _, cw, ch) = crate::ocr::preprocess::crop_scoreboard_rect(w, h);
+            let (_, _, _, ch5) = crate::ocr::preprocess::crop_scoreboard_rect_for(w, h, 5);
+            assert!(ch5 > ch, "{w}x{h}");
+            FULL_FRAME_CROP_H.with(|heights| heights.borrow_mut().clear());
+            let img = RgbImage::new(w, h);
+            assert!(read_board_heroes(&img, &set).is_none(), "{w}x{h}");
+            let got = FULL_FRAME_CROP_H.with(|heights| heights.borrow().clone());
+            assert_eq!(
+                got,
+                vec![ch5, ch],
+                "{w}x{h}: attempts must be 5 then 6, and 6 stays {cw}x{ch}"
+            );
+        }
     }
 
     #[test]
