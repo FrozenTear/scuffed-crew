@@ -12,7 +12,6 @@ pub(crate) use restart_skeletons::{
 };
 pub(crate) use source_text::{daemon_source, fn_source};
 pub(crate) use std::time::Duration;
-
 pub(crate) struct ScriptedWaiter {
     pub(crate) events: Vec<KeyboardWait>,
 }
