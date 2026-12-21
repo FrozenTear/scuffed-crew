@@ -36,7 +36,6 @@ pub(super) struct GameKey {
     pub(super) folder: String,
     /// [`PregamePhase::bit`]s whose first frame is written.
     pub(super) firsts: u8,
-    pub(super) loading_saved: bool,
     pub(super) ban_results_saved: bool,
     pub(super) roster_done: bool,
     #[serde(default)]
@@ -238,7 +237,6 @@ pub(super) fn restore_game(
             firsts &= !phase.bit();
         }
     }
-    let loading_saved = key.loading_saved && folder.join(LOADING_NAME).is_file();
     let ban_results_saved = key.ban_results_saved && folder.join(BAN_RESULTS_NAME).is_file();
     if ban_on_screen && !ban_results_saved {
         ban_ended_at = Some(now_i);
@@ -249,7 +247,6 @@ pub(super) fn restore_game(
             last_event,
             firsts,
             last_seen,
-            loading_saved,
             ban_results_saved,
             roster_done: key.roster_done,
             roster_closed: key.roster_closed,
@@ -270,7 +267,6 @@ impl<F: Clone> PregameTracker<F> {
                 session_id,
                 folder: g.folder.clone(),
                 firsts: g.firsts,
-                loading_saved: g.loading_saved,
                 ban_results_saved: g.ban_results_saved,
                 roster_done: g.roster_done,
                 roster_closed: g.roster_closed,

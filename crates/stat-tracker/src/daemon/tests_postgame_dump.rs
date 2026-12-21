@@ -853,7 +853,7 @@ fn the_staged_pre_game_sweep_leaves_post_game_files_alone() {
     for name in [postgame_name(0), POSTGAME_SIDECAR] {
         std::fs::write(old.join(name), b"x").unwrap();
     }
-    for name in [BAN_RESULTS_NAME, LOADING_NAME] {
+    for name in [BAN_RESULTS_NAME, ROSTER_LAST_NAME] {
         std::fs::write(old.join(staged_name(name)), b"x").unwrap();
     }
     let note = NoteFile {

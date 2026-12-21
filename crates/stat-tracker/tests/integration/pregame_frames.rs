@@ -19,8 +19,7 @@
 //!   is bright). Each must be the loading slab. One whose text is drawn
 //!   (glyphs at the glyph level, a text box measured) must pass the
 //!   loading rule; one with no text box yet is a fade-in the rule turns
-//!   down on purpose (rule A), and the saver keeps it as
-//!   `rejected_loading.png`.
+//!   down on purpose (rule A).
 //! * `*applying_update*.png` (on the reference set
 //!   `negative_applying_update.png`): must fail the loading rule (rule C,
 //!   the word ratio).

@@ -498,11 +498,11 @@ fn a_pre_game_on_screen_holds_the_reload_while_overwatch_runs() {
     // Overwatch closed: the pre-game it last showed is not on screen
     assert!(is_between_games(false, false, Some(&dump), None, now));
 
-    let mut loading = queue_only_dump(dir.path());
-    loading.observe(now, Seen::Loading, None);
-    assert!(loading.in_pregame(now), "the loading screen is on");
-    assert!(!is_between_games(false, true, Some(&loading), None, now));
-    assert!(is_between_games(false, false, Some(&loading), None, now));
+    let mut roster = queue_only_dump(dir.path());
+    roster.observe(now, Seen::Roster, None);
+    assert!(roster.in_pregame(now), "the roster screen is on");
+    assert!(!is_between_games(false, true, Some(&roster), None, now));
+    assert!(is_between_games(false, false, Some(&roster), None, now));
 }
 
 #[test]

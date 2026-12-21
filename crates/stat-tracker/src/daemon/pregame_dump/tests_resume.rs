@@ -61,7 +61,6 @@ fn saved_game(
             session_id: "s1".to_string(),
             folder: folder.to_string(),
             firsts,
-            loading_saved: false,
             ban_results_saved: false,
             roster_done: false,
             roster_closed: false,
@@ -352,7 +351,6 @@ fn saved_once_flags_survive_the_restart() {
     for name in [
         PregamePhase::MapVote.first_name(),
         PregamePhase::HeroBan.first_name(),
-        LOADING_NAME,
         BAN_RESULTS_NAME,
     ] {
         std::fs::write(root.join(FOLDER).join(name), b"png").unwrap();
@@ -361,7 +359,6 @@ fn saved_once_flags_survive_the_restart() {
     let now_w = Utc::now();
     let firsts = PregamePhase::MapVote.bit() | PregamePhase::HeroBan.bit();
     let mut saved = saved_game(FOLDER, firsts, None, now_w - chrono::Duration::seconds(5));
-    saved.game.loading_saved = true;
     saved.game.ban_results_saved = true;
     saved.game.roster_done = true;
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
@@ -648,22 +645,25 @@ fn a_saved_once_flag_without_its_file_is_cleared_on_restore() {
     let ban = PregamePhase::HeroBan;
     let firsts = vote.bit() | ban.bit();
     let mut saved = saved_game(FOLDER, firsts, None, now_w - chrono::Duration::seconds(5));
-    saved.game.loading_saved = true;
     saved.game.ban_results_saved = true;
     // Only the map vote first frame reached disk.
     std::fs::write(root.join(FOLDER).join(vote.first_name()), b"png").unwrap();
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
     assert_eq!(restored.game.firsts, vote.bit());
-    assert!(!restored.game.loading_saved);
     assert!(!restored.game.ban_results_saved);
 
     std::fs::write(root.join(FOLDER).join(ban.first_name()), b"png").unwrap();
-    std::fs::write(root.join(FOLDER).join(LOADING_NAME), b"png").unwrap();
     std::fs::write(root.join(FOLDER).join(BAN_RESULTS_NAME), b"png").unwrap();
     let restored = restore_game(&saved, Some("s1"), &root, now_i, now_w).unwrap();
     assert_eq!(restored.game.firsts, firsts);
-    assert!(restored.game.loading_saved);
     assert!(restored.game.ban_results_saved);
+
+    // An older pregame_open_game.json that still carries `loading_saved`
+    // deserializes cleanly across upgrades.
+    let mut legacy = serde_json::to_value(&saved).unwrap();
+    legacy["game"]["loading_saved"] = serde_json::Value::Bool(true);
+    let parsed: SavedGame = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.game, saved.game);
 }
 
 /// After a failed write, a changed key is written at once: the wait is
