@@ -66,8 +66,10 @@ enum RsvpAttempt {
     Other(crate::DbError),
 }
 
+/// A transaction conflict (typed `TransactionConflict`, or its text) is
+/// retried; anything else is returned as is.
 fn classify_rsvp_error(err: crate::DbError) -> RsvpAttempt {
-    if err.to_string().contains("Transaction conflict") {
+    if crate::errors::is_db_txn_conflict(&err) {
         RsvpAttempt::Conflict(err)
     } else {
         RsvpAttempt::Other(err)
