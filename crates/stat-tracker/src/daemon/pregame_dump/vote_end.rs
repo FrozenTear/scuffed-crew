@@ -197,7 +197,9 @@ impl<F: Clone> PregameTracker<F> {
             "its game folder closed"
         } else if matches!(
             seen,
-            Seen::Phase(PregamePhase::HeroBan | PregamePhase::HeroSelect)
+            Seen::Phase(
+                PregamePhase::PreferredHero | PregamePhase::HeroBan | PregamePhase::HeroSelect
+            )
         ) {
             "the next screen was read"
         } else {

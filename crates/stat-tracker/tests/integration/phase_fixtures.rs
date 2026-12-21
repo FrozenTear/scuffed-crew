@@ -2,10 +2,10 @@
 //!
 //! Drop screenshots into `tests/fixtures/phases/` (repo root, gitignored like
 //! the outcome fixtures) named by expected phase:
-//!   mapvote_*.png  ban_*.png  select_*.png   — match-start screens
-//!   none_*.png                               — frames that must NOT detect a
-//!                                              phase (scoreboards, menus,
-//!                                              end-cards, transitions)
+//!   mapvote_*.png  preferred_*.png  ban_*.png  select_*.png  - match-start screens
+//!   none_*.png                                               - frames that must NOT detect a
+//!                                                              phase (scoreboards, menus,
+//!                                                              end-cards, transitions)
 //!
 //! Run: cargo test -p scuffed-stat-tracker --test integration -- --ignored phase_fixtures::
 
@@ -31,6 +31,8 @@ fn phase_fixture_replay() {
         let got = detect_phase(&img);
         let ok = if name.starts_with("mapvote_") {
             matches!(got, GamePhase::MapVote { .. })
+        } else if name.starts_with("preferred_") {
+            got == GamePhase::PreferredHero
         } else if name.starts_with("ban_") {
             got == GamePhase::HeroBan
         } else if name.starts_with("select_") {

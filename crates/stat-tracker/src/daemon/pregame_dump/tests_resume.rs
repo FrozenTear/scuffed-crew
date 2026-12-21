@@ -50,12 +50,8 @@ fn saved_game(
     on_screen: Option<PregamePhase>,
     at: chrono::DateTime<Utc>,
 ) -> SavedGame {
-    let mut last_seen = [None; 3];
-    for phase in [
-        PregamePhase::MapVote,
-        PregamePhase::HeroBan,
-        PregamePhase::HeroSelect,
-    ] {
+    let mut last_seen = [None; PregamePhase::COUNT];
+    for phase in PregamePhase::ALL {
         if firsts & phase.bit() != 0 {
             last_seen[phase.index()] = Some(at);
         }
@@ -272,7 +268,7 @@ fn a_failed_open_game_write_is_tried_again() {
     let open = || OpenGame {
         key: saved_game(FOLDER, 1, None, Utc::now()).game,
         last_event: t,
-        last_seen: [Some(t), None, None],
+        last_seen: [Some(t), None, None, None],
     };
 
     // The data dir is missing: the temporary file cannot be written.
@@ -395,7 +391,7 @@ async fn the_file_follows_the_open_game() {
     let open = |firsts: u8, at: Instant| OpenGame {
         key: saved_game(FOLDER, firsts, None, Utc::now()).game,
         last_event: at,
-        last_seen: [Some(at), None, None],
+        last_seen: [Some(at), None, None, None],
     };
     r.note(Some(open(1, t)), t, false);
     assert!(path.exists());
@@ -680,7 +676,7 @@ fn a_failed_open_game_write_does_not_hold_back_a_changed_key() {
     let open = |firsts: u8| OpenGame {
         key: saved_game(FOLDER, firsts, None, Utc::now()).game,
         last_event: t,
-        last_seen: [Some(t), None, None],
+        last_seen: [Some(t), None, None, None],
     };
     r.note(Some(open(1)), t, false);
     std::fs::create_dir(&data).unwrap();
