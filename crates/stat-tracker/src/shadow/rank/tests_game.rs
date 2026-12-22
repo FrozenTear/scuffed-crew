@@ -2,7 +2,9 @@
 //! fixes that came with it, on the synthetic frames of `tests.rs`.
 
 use super::*;
-use crate::shadow::rank::game::{rank_role, read_for_game, roles_complete, to_rank_update};
+use crate::shadow::rank::game::{
+    rank_role, read_for_game, reads_frame_size, roles_complete, to_rank_update,
+};
 
 fn text(t: &Option<crate::model::RankText>) -> Option<&str> {
     t.as_ref().map(|t| t.value.as_str())
@@ -63,22 +65,108 @@ fn a_negative_progress_is_kept_as_it_is() {
 }
 
 #[test]
-fn only_a_2560x1440_frame_gives_a_rank() {
+fn a_16_9_1080p_or_1440p_frame_gives_a_rank() {
     use image::imageops::{self, FilterType};
     let painted = paint(&Scene::default());
     assert!(read_for_game(reader(), &painted).is_some());
-    // sizes the reader itself takes, refused by the wiring
-    for (w, h) in [(1920, 1080), (2524, 1420)] {
-        let img = imageops::resize(&painted, w, h, FilterType::Nearest);
-        assert!(layout::Scale::from_img(&img).is_some(), "{w}x{h}");
-        assert_eq!(read_for_game(reader(), &img), None, "{w}x{h}");
-    }
+    assert!(reads_frame_size(2560, 1440));
+    assert!(reads_frame_size(1920, 1080));
+    assert!(reads_frame_size(2524, 1420));
+    // 1440p sizes the reader takes, including a client a few rows short
+    let near_1440 = imageops::resize(&painted, 2524, 1420, FilterType::Nearest);
+    assert!(layout::Scale::from_img(&near_1440).is_some());
+    assert!(
+        !matches!(
+            reader().read(&near_1440),
+            Err(ReadError::Unsupported { .. })
+        ),
+        "2524x1420 is a size the reader takes"
+    );
     let one_080 = imageops::resize(&painted, 1920, 1080, FilterType::Nearest);
     assert!(reader().read(&one_080).is_ok(), "the reader reads 1080p");
-    // and sizes nobody takes
-    for (w, h) in [(0, 0), (1, 1), (1280, 720), (3840, 2160), (3440, 1440)] {
+    // sizes nobody takes
+    for (w, h) in [
+        (0, 0),
+        (1, 1),
+        (1280, 720),
+        (3840, 2160),
+        (2560, 1080),
+        (3440, 1440),
+        (2560, 1600),
+        (1920, 1200),
+    ] {
         let img = RgbImage::from_pixel(w, h, BG);
+        assert!(!reads_frame_size(w, h), "{w}x{h}");
         assert_eq!(read_for_game(reader(), &img), None, "{w}x{h}");
+    }
+}
+
+/// A pack learned from 1440p paints and their 1080p copies, so the game
+/// record can keep a 1080p synthetic rank screen.
+fn reader_1080() -> Reader {
+    use image::imageops::{self, FilterType};
+    let mut l = Learner::new();
+    for tr in training() {
+        let img = paint(&tr);
+        l.add_frame(&img, &labels(&tr));
+        let small = imageops::resize(&img, 1920, 1080, FilterType::Nearest);
+        l.add_frame(&small, &labels(&tr));
+    }
+    Reader::new(l.build())
+}
+
+#[test]
+fn a_1080p_synthetic_rank_screen_goes_on_the_game_record() {
+    use image::imageops::{self, FilterType};
+    let reader = reader_1080();
+    let img = imageops::resize(
+        &paint(&Scene {
+            role: Some(Role::Support),
+            ..Scene::default()
+        }),
+        1920,
+        1080,
+        FilterType::Nearest,
+    );
+    let u = read_for_game(&reader, &img).expect("a 1080p rank update");
+    assert_eq!(text(&u.role), Some("Support"));
+    assert_eq!(text(&u.role_rank), Some("HELLO"));
+    assert_eq!(num(&u.division), Some(5));
+    assert_eq!(num(&u.progress_pct), Some(31));
+    assert_eq!(num(&u.progress_change), Some(27));
+    assert_eq!(num(&u.higher_than_pct), Some(96));
+    assert_eq!(num(&u.hero_sr), Some(3597));
+    assert_eq!(num(&u.hero_sr_change), Some(12));
+}
+
+#[test]
+fn ultrawide_frames_give_no_rank_even_with_a_centered_16_9_screen() {
+    use image::imageops::{self, FilterType};
+    let reader = reader_1080();
+    let painted = paint(&Scene::default());
+    // 21:9 canvases with a nearest-scaled 16:9 rank screen in the centre.
+    // The reader takes the full client frame, so these stay unread until
+    // real ultrawide rank screens confirm the layout.
+    for (cw, ch, sw, sh) in [(2560, 1080, 1920, 1080), (3440, 1440, 2560, 1440)] {
+        let src = if (sw, sh) == (2560, 1440) {
+            painted.clone()
+        } else {
+            imageops::resize(&painted, sw, sh, FilterType::Nearest)
+        };
+        let mut canvas = RgbImage::from_pixel(cw, ch, BG);
+        let x0 = (cw - sw) / 2;
+        imageops::replace(&mut canvas, &src, i64::from(x0), 0);
+        assert!(layout::Scale::from_dims(cw, ch).is_none(), "{cw}x{ch}");
+        assert_eq!(
+            reader.read(&canvas).err(),
+            Some(ReadError::Unsupported {
+                width: cw,
+                height: ch
+            }),
+            "{cw}x{ch}"
+        );
+        assert_eq!(read_for_game(&reader, &canvas), None, "{cw}x{ch}");
+        assert_eq!(read_for_game(super::reader(), &canvas), None, "{cw}x{ch}");
     }
 }
 
@@ -239,7 +327,9 @@ fn a_pack_on_disk_loads_as_the_wirings_frame_read() {
     });
     let got = read(&img).expect("a rank update");
     assert_eq!(Some(got), read_for_game(reader(), &img));
-    // another size reads nothing; no pack is an error
+    // a blank 1080p frame is a size the wiring takes, but not a rank screen
     assert_eq!(read(&RgbImage::new(1920, 1080)), None);
+    // ultrawide and other unsupported sizes read nothing; no pack is an error
+    assert_eq!(read(&RgbImage::new(3440, 1440)), None);
     assert!(crate::shadow::rank::game::load_for_game(&dir.path().join("none")).is_err());
 }

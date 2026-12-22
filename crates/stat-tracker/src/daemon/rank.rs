@@ -12,8 +12,10 @@
 //! With it on, every poll frame the end detector reads as the rank screen
 //! (its result word, `OutcomeSource::RankScreen`) is read once, inside the
 //! tick's analysis, by [`stat_tracker::shadow::rank::game::read_for_game`]:
-//! 2560x1440 frames only, never the placement screen. The reads are held
-//! for the open game while the screen lasts ([`RankFeed::observe`]). One
+//! 16:9 frames at 1080p or 1440p, never the placement screen. Ultrawide,
+//! 16:10, 4K and other sizes give no rank, with one warning per run. The
+//! reads are held for the open game while the screen lasts
+//! ([`RankFeed::observe`]). One
 //! analyzed tick that misses the screen does not end it: it is held as a
 //! break between reads. A tick whose rank-screen word crop the stability
 //! gate held back on a first sighting (the history was dropped: by a focus
@@ -75,8 +77,8 @@ use chrono::{DateTime, Utc};
 use image::RgbImage;
 use stat_tracker::detect::match_end::OutcomeSource;
 use stat_tracker::model::{RankNumber, RankTags, RankText, RankUpdate};
-use stat_tracker::shadow::rank::game::load_for_game;
-use stat_tracker::shadow::rank::{FRAME_H, FRAME_W, RankSetting};
+use stat_tracker::shadow::rank::RankSetting;
+use stat_tracker::shadow::rank::game::{load_for_game, reads_frame_size};
 
 use super::pregame_dump::PregameDump;
 
@@ -232,8 +234,32 @@ pub(crate) struct Settled {
     pub(crate) at: DateTime<Utc>,
 }
 
-/// The pack in `data_dir` as the feed's read function: 2560x1440 frames
-/// only, with one log line per run for another size.
+/// Why a frame size gives no rank, or `None` when rank-v1 wiring reads it.
+/// Ultrawide and 16:10 get their own line: the rank UI on those aspects is
+/// not verified, so the reader does not crop a guessed 16:9 playfield.
+pub(crate) fn unsupported_size_warning(width: u32, height: u32) -> Option<&'static str> {
+    if reads_frame_size(width, height) {
+        return None;
+    }
+    if height == 0 {
+        return Some(
+            "rank update: this frame size gives no rank. Rank-v1 reads 16:9 frames at 1080p or 1440p (logged once per run)",
+        );
+    }
+    let aspect = width as f32 / height as f32;
+    if (aspect - 16.0 / 9.0).abs() > 0.02 {
+        Some(
+            "rank update: this frame is not 16:9, so the rank screen is not read. Ultrawide and 16:10 stay unread until the rank UI layout on those screens is verified (logged once per run)",
+        )
+    } else {
+        Some(
+            "rank update: rank-v1 reads 16:9 frames at 1080p or 1440p only, this frame size gives no rank (logged once per run)",
+        )
+    }
+}
+
+/// The pack in `data_dir` as the feed's read function: 16:9 frames at
+/// 1080p or 1440p, with one warning per run for another size.
 pub(crate) fn load_read(
     data_dir: &Path,
 ) -> Result<RankReadFn, stat_tracker::shadow::rank::TemplateError> {
@@ -243,8 +269,10 @@ pub(crate) fn load_read(
     let read = load_for_game(data_dir)?;
     Ok(Arc::new(move |img| {
         let (width, height) = img.dimensions();
-        if (width, height) != (FRAME_W, FRAME_H) && !SIZE_LOGGED.swap(true, Ordering::Relaxed) {
-            tracing::info!(target: "scuffed_stat_tracker", width, height, "rank update: only 2560x1440 frames are read, this frame size gives no rank (logged once per run)");
+        if let Some(msg) = unsupported_size_warning(width, height)
+            && !SIZE_LOGGED.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(target: "scuffed_stat_tracker", width, height, "{}", msg);
         }
         read(img)
     }))
@@ -456,7 +484,7 @@ impl RankFeed {
         if rank.is_empty() {
             let read = reads.iter().filter(|r| r.is_some()).count();
             if read == 0 {
-                tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), "rank update: the reader read none of the rank screen frames (a frame size other than 2560x1440, not a rank update screen, or unreadable), no rank for the game");
+                tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), "rank update: the reader read none of the rank screen frames (a frame size other than 16:9 at 1080p or 1440p, not a rank update screen, or unreadable), no rank for the game");
             } else {
                 tracing::info!(target: "scuffed_stat_tracker", session = %held.session, entries = reads.len(), read, lone_read = "none qualified", "rank update: no field read the same on its newest two reads in a row, no rank for the game");
             }
@@ -966,3 +994,7 @@ mod tests_role;
 #[cfg(test)]
 #[path = "tests_rank_lone.rs"]
 mod tests_lone;
+
+#[cfg(test)]
+#[path = "tests_rank_size.rs"]
+mod tests_size;
