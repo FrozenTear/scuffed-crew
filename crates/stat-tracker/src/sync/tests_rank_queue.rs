@@ -334,6 +334,64 @@ fn a_stadium_map_without_a_title_sends_stadium() {
     assert!(rank.get("role_rank").is_none(), "{rank}");
 }
 
+fn stadium_game(title: Option<QueueTitle>, team_size: Option<u8>) -> crate::storage::PersonalMatch {
+    let mut m = game(title, team_size, None);
+    m.map_name = "Arena Victoriae".into();
+    m.game_mode = "Stadium".into();
+    m
+}
+
+/// Arcade or Custom on a Stadium map must never upload with `rank` left
+/// off: a missing `rank.queue` is kept in omitted-`?queue=` main averages.
+#[test]
+fn arcade_or_custom_on_a_stadium_map_never_uploads_with_rank_none() {
+    for word in ["ARCADE", "CUSTOM"] {
+        for title in [
+            word.to_string(),
+            format!("{word}: ROLE QUEUE"),
+            format!("ROLE QUEUE: {word} PLAY"),
+        ] {
+            let m = stadium_game(Some(queue(&title)), Some(5));
+            let body: Value = serde_json::from_str(&body_of(&m)).unwrap();
+            let matches = body["matches"].as_array().expect("matches");
+            for entry in matches {
+                assert!(
+                    !entry.get("rank").unwrap_or(&Value::Null).is_null(),
+                    "{title}: uploaded Stadium Arcade/Custom with rank=None: {entry}"
+                );
+                assert!(
+                    entry["rank"].get("queue").is_some(),
+                    "{title}: uploaded Stadium Arcade/Custom with no rank.queue: {entry}"
+                );
+            }
+            assert!(
+                matches.is_empty(),
+                "{title}: Arcade/Custom on a Stadium map must stay off the upload"
+            );
+        }
+    }
+}
+
+#[test]
+fn competitive_or_quick_play_titles_on_a_stadium_map_send_stadium_queues() {
+    let cases = [
+        ("COMPETITIVE: ROLE QUEUE", "stadium_comp"),
+        ("COMPETITIVE", "stadium_comp"),
+        ("QUICK PLAY: ROLE QUEUE", "stadium_qp"),
+    ];
+    for (title, want) in cases {
+        let m = stadium_game(Some(queue(title)), Some(5));
+        let rank = sent(&m);
+        assert_queue_only(&rank, want, title);
+        let parsed: StatsUploadBody = serde_json::from_str(&body_of(&m)).unwrap();
+        assert_eq!(parsed.matches.len(), 1, "{title}");
+    }
+    let missing = stadium_game(None, Some(5));
+    let rank = sent(&missing);
+    assert_eq!(rank["queue"]["value"], json!("stadium"));
+    assert!(rank.get("queue_title").is_none(), "{rank}");
+}
+
 #[test]
 fn board_and_title_sizes_that_disagree_send_an_unknown_queue() {
     // Both ways round, and a title that names both sizes (#905 R3, R4).

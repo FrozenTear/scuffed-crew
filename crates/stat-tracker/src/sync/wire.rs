@@ -103,7 +103,9 @@ pub const RANK_RECOGNIZER_ID: &str = crate::model::RANK_RECOGNIZER_ID;
 /// object is sent only when the title names ROLE or OPEN. A confident
 /// Quick Play, Unranked or Stadium title, or a Stadium map, sends only
 /// `queue`, `queue_title` and `rank_recognizer` (#901). Arcade and Custom
-/// send no object at all, rank screen fields or not.
+/// send no object at all, rank screen fields or not. A Stadium map with a
+/// confident Arcade or Custom title is left off the upload entirely
+/// ([`row_held_off_upload`]), so it never lands with `rank` missing.
 ///
 /// The local `QueueTitle::mode_hint` is not sent as `rank.next_mode_hint`:
 /// that site field belongs to the game whose rank screen was read (the
@@ -453,6 +455,27 @@ pub fn row_needs_review(row: &PersonalMatch) -> bool {
         .is_empty()
 }
 
+/// A Stadium map whose confident title names Arcade or Custom. Stadium
+/// maps upload, and Arcade or Custom send no `rank` object, so uploading
+/// the row would omit `rank.queue` and leak into omitted-`?queue=` main
+/// averages. Arcade or Custom on a Stadium map stays on the machine.
+pub fn row_is_arcade_or_custom_on_stadium(row: &PersonalMatch) -> bool {
+    let stadium = crate::rank_queue::mode_names_stadium(&row.game_mode)
+        || crate::parse::map_mode(row.display_map_name()) == Some("Stadium");
+    stadium
+        && row
+            .queue_title
+            .as_ref()
+            .and_then(|t| t.confident_value())
+            .is_some_and(crate::rank_queue::title_is_arcade_or_custom)
+}
+
+/// True when [`upload_request`] leaves this row out: it needs review, or
+/// it is Arcade or Custom on a Stadium map.
+pub fn row_held_off_upload(row: &PersonalMatch) -> bool {
+    row_needs_review(row) || row_is_arcade_or_custom_on_stadium(row)
+}
+
 /// The JSON body `upload_matches` posts. A pure function so tests can pin
 /// the exact bytes (for example, that shadow mode leaves them unchanged).
 ///
@@ -464,7 +487,7 @@ pub fn row_needs_review(row: &PersonalMatch) -> bool {
 pub fn upload_request(matches: &[PersonalMatch], deleted_sessions: &[String]) -> UploadRequest {
     let entries: Vec<UploadEntry> = matches
         .iter()
-        .filter(|m| !row_needs_review(m))
+        .filter(|m| !row_held_off_upload(m))
         // Upload the effective (corrected-if-present, else OCR) values so
         // server aggregates and the leaderboard reflect manual fixes, and
         // flag edited rows for the site badge. The immutable OCR reads stay

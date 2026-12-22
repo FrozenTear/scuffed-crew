@@ -299,7 +299,11 @@ fn resolved_size(words: &[String], team_size: Option<u8>) -> Option<u8> {
 /// - Quick Play / Unranked: the matching `quick_play_*` value when Role
 ///   or Open and 5v5 or 6v6 are both confident, else `quick_play`.
 /// - Stadium title or Stadium mode: `stadium_comp`, `stadium_qp`, or
-///   `stadium`. A Stadium map with no title is `stadium`.
+///   `stadium`. COMPETITIVE on a Stadium map is `stadium_comp` even
+///   without the word STADIUM. QUICK or UNRANKED on a Stadium map is
+///   `stadium_qp`. A Stadium map with no title is `stadium`. A Stadium
+///   map never emits a Competitive or Quick Play queue. Arcade or Custom
+///   stays unknown and is not uploaded from a Stadium map.
 /// - Anything else is [`RankQueue::Unknown`].
 pub fn decide_rank_queue(
     title: Option<&str>,
@@ -313,15 +317,11 @@ pub fn decide_rank_queue(
     if names_arcade_or_custom(&words) {
         return DecidedQueue::unknown();
     }
-    if names_stadium(&words) || (title.is_none() && mode_is_stadium(game_mode)) {
-        return stadium_from_words(&words, title_confidence);
-    }
-    if mode_is_stadium(game_mode) && !words.iter().any(|w| w == "COMPETITIVE") {
-        // A Stadium map never joins a Competitive queue, even when the
-        // title names ROLE or OPEN without the word STADIUM.
-        if names_quick_play(&words) {
-            return DecidedQueue::known(RankQueue::StadiumQp, usable_confidence(title_confidence));
-        }
+    // A Stadium map, or a title that names STADIUM, is classified here
+    // before Competitive or Quick Play. COMPETITIVE without STADIUM is
+    // still `stadium_comp`; QUICK or UNRANKED without STADIUM is
+    // `stadium_qp`; any other title, or none, is `stadium`.
+    if names_stadium(&words) || mode_is_stadium(game_mode) {
         return stadium_from_words(&words, title_confidence);
     }
     if names_quick_play(&words) {
@@ -629,6 +629,63 @@ mod tests {
             Some("Stadium"),
         );
         assert_eq!(d.value, RankQueue::Stadium);
+    }
+
+    /// A Stadium map never emits a Competitive, Quick Play, or unknown
+    /// queue, even when the title names COMPETITIVE or QUICK without the
+    /// word STADIUM (#901).
+    #[test]
+    fn a_stadium_map_never_emits_a_competitive_quick_play_or_unknown_queue() {
+        let cases = [
+            (Some("COMPETITIVE: ROLE QUEUE"), RankQueue::StadiumComp),
+            (Some("COMPETITIVE"), RankQueue::StadiumComp),
+            (Some("QUICK PLAY: ROLE QUEUE"), RankQueue::StadiumQp),
+            (None, RankQueue::Stadium),
+        ];
+        for (title, want) in cases {
+            let d = decide_rank_queue(
+                title,
+                Some(0.93),
+                Some(5),
+                Some("Tank"),
+                Some(0.8),
+                Some("Stadium"),
+            );
+            assert_eq!(d.value, want, "{title:?}");
+            assert!(d.value.is_stadium(), "{title:?} {:?}", d.value);
+            assert!(!d.value.is_competitive_slot(), "{title:?}");
+            assert_ne!(d.value, RankQueue::Role5v5, "{title:?}");
+            assert_ne!(d.value, RankQueue::Open5v5, "{title:?}");
+            assert_ne!(d.value, RankQueue::Role6v6, "{title:?}");
+            assert_ne!(d.value, RankQueue::Open6v6, "{title:?}");
+            assert_ne!(d.value, RankQueue::QuickPlay, "{title:?}");
+            assert_ne!(d.value, RankQueue::QuickPlayRole5v5, "{title:?}");
+            assert_ne!(d.value, RankQueue::Unknown, "{title:?}");
+        }
+        for title in [
+            Some("COMPETITIVE: ROLE QUEUE"),
+            Some("COMPETITIVE"),
+            Some("QUICK PLAY: ROLE QUEUE"),
+            Some("ROLE QUEUE"),
+            Some("OPEN QUEUE"),
+            None,
+        ] {
+            for size in [Some(5), Some(6), None] {
+                let d = decide_rank_queue(
+                    title,
+                    Some(0.93),
+                    size,
+                    Some("Tank"),
+                    Some(0.8),
+                    Some("Stadium"),
+                );
+                assert!(
+                    d.value.is_stadium(),
+                    "{title:?} size={size:?} decided {:?}",
+                    d.value
+                );
+            }
+        }
     }
 
     #[test]
