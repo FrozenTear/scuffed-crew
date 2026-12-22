@@ -97,8 +97,9 @@
 //!   [`Reader::load`] fails and the reader is off.
 //!
 //! The tracker's wiring (`daemon::rank` in the binary) does this: it reads
-//! every frame the end detector flags as the rank screen, 2560x1440 only,
-//! through [`game::read_for_game`], and holds the reads for the open game.
+//! every frame the end detector flags as the rank screen, 16:9 at 1080p or
+//! 1440p, through [`game::read_for_game`], and holds the reads for the open
+//! game.
 //! While a screen is held, it also reads a frame whose rank-screen word the
 //! stability gate held back on a first sighting (the first tick after a
 //! focus pause, so the end detector never looked at it); a read there is
@@ -185,15 +186,6 @@ pub const OPEN_CONFIDENCE: f32 = 0.5;
 pub const FRAME_W: u32 = 2560;
 /// Reference frame height the layout was measured at.
 pub const FRAME_H: u32 = 1440;
-
-/// Whether rank-v1 reads this frame size.
-///
-/// Today that is [`FRAME_W`]x[`FRAME_H`] only. Callers (the game read, the
-/// wiring log, the fast-poll window) share this check so a later size
-/// extension updates one place.
-pub fn frame_size_supported(width: u32, height: u32) -> bool {
-    (width, height) == (FRAME_W, FRAME_H)
-}
 
 /// Whether rank-v1 runs. Off unless config `rank_reader` or [`ENV`] turns
 /// it on ([`Self::for_config`], see the module docs).

@@ -1018,7 +1018,7 @@ pub(crate) async fn run_loop(
                             poll_interval,
                             || poll_divisor(&st, Instant::now(), capture::shot_route(), poll_interval) == 1,
                         );
-                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (tick.source.filter(|_| tick.signal_confirmed), captured.stream.is_some(), stat_tracker::shadow::rank::frame_size_supported(frame_size.0, frame_size.1))), ticked, poll_interval, sooner);
+                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (tick.source.filter(|_| tick.signal_confirmed), captured.stream.is_some(), stat_tracker::shadow::rank::game::reads_frame_size(frame_size.0, frame_size.1))), ticked, poll_interval, sooner);
                         if let Some(next) = sooner {
                             poll_timer.reset_after(next);
                             post_regular_tick = Some(ticked + poll_interval);

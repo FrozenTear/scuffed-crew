@@ -25,12 +25,16 @@ pub struct Scale {
 /// Frame heights the layout is tested at (1080p and 1440p). [`Scale`]
 /// takes these within 2%, so a client area a few rows short still reads;
 /// 720p, 4K and anything between are refused rather than read with
-/// untested thresholds.
+/// untested thresholds. Ultrawide and 16:10 are refused too: the boxes
+/// are placed on a full 16:9 frame, and there are no verified rank
+/// screens that show how Overwatch draws that UI on those aspects.
 pub const HEIGHTS: [u32; 2] = [1080, 1440];
 
 impl Scale {
     /// Accept 16:9 frames (aspect within 0.02) whose height is within 2% of
-    /// one of [`HEIGHTS`].
+    /// one of [`HEIGHTS`]. A wider or taller frame is refused even when a
+    /// centered 16:9 playfield of a supported height would fit: that crop
+    /// is not used until real rank screens confirm the layout.
     pub fn from_dims(w: u32, h: u32) -> Option<Self> {
         if w == 0 || !HEIGHTS.iter().any(|&t| h.abs_diff(t) * 50 <= t) {
             return None;

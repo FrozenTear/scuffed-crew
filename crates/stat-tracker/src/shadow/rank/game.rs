@@ -5,9 +5,9 @@
 //!
 //! Stricter than [`Reader::read`]:
 //!
-//! * only a 2560x1440 frame is read (the size the pack was measured at); any
-//!   other size is `None`, with no error (the wiring logs the size once per
-//!   run);
+//! * only a 16:9 frame at 1080p or 1440p is read (the sizes
+//!   [`crate::shadow::rank::layout::Scale`] takes); any other size is
+//!   `None`, with no error (the wiring logs the size once per run);
 //! * a frame that is not a rank update screen (another screen, or the
 //!   placement screen, which has no "RANK PROGRESS:" label) is `None`;
 //! * the role is kept only when the pack holds all three role icons
@@ -24,7 +24,8 @@ use scuffed_types::api::RankRole;
 
 use crate::model::{RANK_MAX_CHANGE_TAGS, RankNumber, RankTags, RankText, RankUpdate};
 
-use super::{Family, Field, RankRead, Reader, Role, TemplateError, frame_size_supported};
+use super::layout::Scale;
+use super::{Family, Field, RankRead, Reader, Role, TemplateError};
 
 /// The site's spelling of a role ([`RankRole`]): the reader's [`Role`] maps
 /// onto it one to one, so the stored string is the one the site parses.
@@ -44,11 +45,18 @@ pub fn roles_complete(reader: &Reader) -> bool {
         .all(|r| reader.templates().has_class(Family::Role, r.as_str()))
 }
 
-/// Read `img` for the game record: `None` unless it is a 2560x1440 rank
-/// update screen with at least one field read.
+/// Whether rank-v1 wiring reads this frame size: a 16:9 client frame at
+/// 1080p or 1440p ([`Scale`]). Ultrawide, 16:10, 4K and other sizes are
+/// refused.
+pub fn reads_frame_size(width: u32, height: u32) -> bool {
+    Scale::from_dims(width, height).is_some()
+}
+
+/// Read `img` for the game record: `None` unless it is a 16:9 rank update
+/// screen at 1080p or 1440p with at least one field read.
 pub fn read_for_game(reader: &Reader, img: &RgbImage) -> Option<RankUpdate> {
     let (width, height) = img.dimensions();
-    if !frame_size_supported(width, height) {
+    if !reads_frame_size(width, height) {
         return None;
     }
     let read = reader.read(img).ok()?;

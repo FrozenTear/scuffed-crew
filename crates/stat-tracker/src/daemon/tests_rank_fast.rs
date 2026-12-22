@@ -313,13 +313,48 @@ fn an_unsupported_frame_size_does_not_open_the_window() {
         fast.sooner(&st, Some(&feed), none, ticked, REGULAR, None),
         None
     );
-    assert!(!stat_tracker::shadow::rank::frame_size_supported(
+    assert!(stat_tracker::shadow::rank::game::reads_frame_size(
         1920, 1080
     ));
-    assert!(stat_tracker::shadow::rank::frame_size_supported(
+    assert!(stat_tracker::shadow::rank::game::reads_frame_size(
         stat_tracker::shadow::rank::FRAME_W,
         stat_tracker::shadow::rank::FRAME_H
     ));
+    assert!(!stat_tracker::shadow::rank::game::reads_frame_size(
+        2560, 1080
+    ));
+    assert!(!stat_tracker::shadow::rank::game::reads_frame_size(
+        2560, 1600
+    ));
+    assert!(!stat_tracker::shadow::rank::game::reads_frame_size(
+        3840, 2160
+    ));
+}
+
+#[test]
+fn a_supported_1080p_frame_can_open_the_window() {
+    let now = test_now();
+    let ticked = tokio::time::Instant::now();
+    let st = session(None, now);
+    let feed = RankFeed::with_read(Arc::new(|_| None));
+    assert!(stat_tracker::shadow::rank::game::reads_frame_size(
+        1920, 1080
+    ));
+    let accolade = Some((Some(OutcomeSource::ResultWord), true, true));
+    let none = Some((None, true, true));
+    let mut fast = RankFastPoll::default();
+    assert_eq!(
+        fast.sooner(&st, Some(&feed), accolade, ticked, REGULAR, None),
+        None
+    );
+    assert!(
+        fast.last_accolade.is_some(),
+        "1080p is a size rank-v1 reads"
+    );
+    let next = fast
+        .sooner(&st, Some(&feed), none, ticked, REGULAR, None)
+        .expect("brought forward");
+    assert!(next <= RANK_FAST_POLL && next >= RANK_FAST_FLOOR);
 }
 
 #[test]
@@ -724,7 +759,7 @@ fn the_poll_loop_calls_the_window_where_these_tests_assume() {
     // whose analysis failed and a frame that was not the stream's are told
     let saves = at("PregameDump::post_after_decision(");
     let sooner = at(
-        "letsooner=rank_fast.sooner(&st,rank_feed.as_ref(),analysis_ok.then(||(tick.source.filter(|_|tick.signal_confirmed),captured.stream.is_some(),stat_tracker::shadow::rank::frame_size_supported(frame_size.0,frame_size.1))),ticked,poll_interval,sooner);",
+        "letsooner=rank_fast.sooner(&st,rank_feed.as_ref(),analysis_ok.then(||(tick.source.filter(|_|tick.signal_confirmed),captured.stream.is_some(),stat_tracker::shadow::rank::game::reads_frame_size(frame_size.0,frame_size.1))),ticked,poll_interval,sooner);",
     );
     let set = at(
         "ifletSome(next)=sooner{poll_timer.reset_after(next);post_regular_tick=Some(ticked+poll_interval);}",
