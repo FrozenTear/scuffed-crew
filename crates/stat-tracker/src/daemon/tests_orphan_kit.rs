@@ -393,18 +393,18 @@ async fn a_probe_tab_on_a_frame_with_no_result_still_opens_the_fresh_session() {
 }
 
 /// The same Tab on the rank screen, but the finished game's last board is
-/// too old for a probe (200 s), so the session opens at the press, before
-/// any frame is seen, and takes the frame's Defeat. That empty session gets
-/// no kit: the rank screen's crops are left out, and said so once.
+/// too old for a probe (200 s). The session choice waits for the frame, the
+/// rank screen keeps the finished game open, and a later rank read still
+/// belongs to that game (#923).
 #[tokio::test]
-async fn an_empty_session_a_tab_on_the_rank_screen_opened_gets_no_kit() {
+async fn a_tab_on_the_rank_screen_200s_after_the_last_board_opens_no_session() {
     let dir = tempfile::tempdir().unwrap();
     let store = storage::LocalStore::open(dir.path()).await.unwrap();
     let press = test_now();
     let mut st = session(Some(finished_game("oasis", press, 93, 200)), press);
     kit_of_a_recorded_game(dir.path(), "oasis");
 
-    let (fresh, probe) = rejected_tab(
+    let (_fresh, probe) = rejected_tab(
         &mut st,
         &store,
         dir.path(),
@@ -414,19 +414,25 @@ async fn an_empty_session_a_tab_on_the_rank_screen_opened_gets_no_kit() {
     .await;
     assert!(
         !probe,
-        "200 s after the last board: no probe, the press opens the session"
+        "200 s after the last board: no board compare, the frame still decides"
     );
-    let open = st.active_game.as_ref().expect("the Tab's session");
-    assert_eq!(open.session_id, fresh);
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("the finished game stays open");
     assert_eq!(
-        open.outcome,
-        detect::MatchOutcome::Defeat,
-        "the rank screen's word went onto the empty session, as on 2026-11-21"
+        open.session_id, "oasis",
+        "the rank screen is the Oasis game's own: no empty session opens"
     );
-    assert!(!open.session_created, "and it has no stored board");
+    assert_eq!(open.outcome, detect::MatchOutcome::Defeat);
+    assert!(open.session_created);
+    assert_eq!(
+        st.active_game.as_ref().map(|g| g.session_id.as_str()),
+        Some("oasis"),
+        "the rank read that follows is offered to the finished game"
+    );
 
-    let log = Logged::at(tracing::Level::INFO);
-    log.during(|| rank_screen_ticks(&st, dir.path()));
+    rank_screen_ticks(&st, dir.path());
 
     assert_eq!(
         orphan_kits(dir.path()),
@@ -438,13 +444,70 @@ async fn an_empty_session_a_tab_on_the_rank_screen_opened_gets_no_kit() {
         ["oasis"],
         "only the recorded game's kit"
     );
-    let left_out: Vec<String> = log
-        .all()
-        .into_iter()
-        .filter(|l| l.contains(LEFT_OUT))
-        .collect();
-    assert_eq!(left_out.len(), 1, "said once for three ticks: {left_out:?}");
-    assert!(left_out[0].contains(&fresh), "{}", left_out[0]);
+    assert!(
+        has_rank_crops(dir.path(), "oasis"),
+        "the rank screen's crops go to the game it belongs to"
+    );
+}
+
+/// Probe conditions missing: last board 107 s old, map from the text
+/// fallback. A Tab on the rank screen still keeps the finished game (#923,
+/// the #925 review P8 note).
+#[tokio::test]
+async fn a_tab_on_the_rank_screen_without_a_trusted_map_opens_no_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut game = finished_game("ilios", press, 93, 107);
+    game.map_source = Some(boundary::MapSource::TextFallback);
+    let mut st = session(Some(game), press);
+    assert!(
+        !finished_game_tab_probe(st.active_game.as_ref(), press),
+        "text fallback map: no probe"
+    );
+
+    let (_fresh, probe) = rejected_tab(
+        &mut st,
+        &store,
+        dir.path(),
+        press,
+        detect::MatchOutcome::Defeat,
+    )
+    .await;
+    assert!(!probe);
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("the finished game stays open");
+    assert_eq!(open.session_id, "ilios");
+    assert_eq!(open.outcome, detect::MatchOutcome::Defeat);
+}
+
+/// No map at all: same hold, the rank screen opens no empty session.
+#[tokio::test]
+async fn a_tab_on_the_rank_screen_with_no_map_opens_no_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut game = finished_game("ilios", press, 93, 107);
+    game.map = None;
+    game.map_source = None;
+    let mut st = session(Some(game), press);
+    assert!(!finished_game_tab_probe(st.active_game.as_ref(), press));
+
+    rejected_tab(
+        &mut st,
+        &store,
+        dir.path(),
+        press,
+        detect::MatchOutcome::Defeat,
+    )
+    .await;
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("the finished game stays open");
+    assert_eq!(open.session_id, "ilios");
 }
 
 /// An end screen with no game open: the poll confirmed DEFEAT on the
@@ -484,7 +547,7 @@ async fn an_end_screen_with_no_live_game_leaves_no_kit() {
     }
     assert!(st.active_game.is_none() && st.pending_outcome.is_some());
 
-    let (fresh, probe) = rejected_tab(
+    let (_fresh, probe) = rejected_tab(
         &mut st,
         &store,
         dir.path(),
@@ -493,9 +556,14 @@ async fn an_end_screen_with_no_live_game_leaves_no_kit() {
     )
     .await;
     assert!(!probe);
-    let open = st.active_game.as_ref().expect("the Tab's session");
-    assert_eq!(open.session_id, fresh);
-    assert!(open.finished() && !open.session_created);
+    assert!(
+        st.active_game.is_none(),
+        "a Tab on the end screen with no live game opens no session"
+    );
+    assert!(
+        st.pending_outcome.is_some(),
+        "the confirmed result stays pending"
+    );
 
     rank_screen_ticks(&st, dir.path());
     assert_eq!(
@@ -503,6 +571,82 @@ async fn an_end_screen_with_no_live_game_leaves_no_kit() {
         Vec::<String>::new(),
         "no board was ever seen: no kit"
     );
+}
+
+/// Park a confirmed Defeat with no live game, the way the poll does after
+/// the accolade screen when the session has already closed.
+fn park_pending_defeat(st: &mut SessionState, press: Instant) {
+    st.pending_outcome = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Defeat,
+        seen_at: press,
+        source: Some(stat_tracker::model::OUTCOME_SOURCE_RESULT_WORD.to_string()),
+    });
+}
+
+/// A held Tab whose report carries the peeked pending Defeat, the way the
+/// capture copies `game_outcome`, with `outcome_source` left as the frame
+/// produced it.
+async fn held_tab_with_pending(
+    st: &mut SessionState,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    press: Instant,
+    outcome_source: Option<String>,
+) -> String {
+    let req = tab_capture_request(st, store, data_dir, press, || std::future::ready(())).await;
+    assert_eq!(
+        req.game_outcome,
+        detect::MatchOutcome::Defeat,
+        "the held request peeked the pending Defeat"
+    );
+    let fresh = req.session_id.clone();
+    let mut report = rejected_report(&fresh);
+    report.outcome = req.game_outcome;
+    report.outcome_source = outcome_source;
+    let result = Ok(report);
+    let landed = press + Duration::from_millis(420);
+    let sid = settle_tab_probe(st, store, data_dir, fresh.clone(), &result, landed, || {
+        std::future::ready(())
+    })
+    .await;
+    apply_capture_report(st, store, data_dir, &sid, result, landed).await;
+    fresh
+}
+
+/// No live game, a pending Defeat, and a rejected frame with no result
+/// word: the inherited outcome must not look like an end screen (#923).
+#[tokio::test]
+async fn a_no_game_tab_on_a_rejected_frame_with_no_word_opens_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut st = session(None, press);
+    park_pending_defeat(&mut st, press);
+
+    let fresh = held_tab_with_pending(&mut st, &store, dir.path(), press, None).await;
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("a menu or loading frame still starts the next game");
+    assert_eq!(open.session_id, fresh);
+}
+
+/// A capture miss copies the pending Defeat onto the report and reads
+/// nothing on a frame. That miss is not a result screen (#923).
+#[tokio::test]
+async fn a_no_game_tab_capture_miss_with_a_pending_defeat_opens_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut st = session(None, press);
+    park_pending_defeat(&mut st, press);
+
+    let fresh = held_tab_with_pending(&mut st, &store, dir.path(), press, None).await;
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("a missed grab still starts the next game");
+    assert_eq!(open.session_id, fresh);
 }
 
 /// The rule itself: the crops go to a game with a stored board, and to a
@@ -548,6 +692,9 @@ fn only_a_rejected_frame_with_a_result_is_a_result_screen() {
     let report = |outcome| {
         let mut r = rejected_report("fresh");
         r.outcome = outcome;
+        r.outcome_source = outcome
+            .is_decided()
+            .then(|| stat_tracker::model::OUTCOME_SOURCE_RANK_SCREEN.to_string());
         r
     };
     assert!(probe_tab_shows_result_screen(&Ok(report(
@@ -560,6 +707,14 @@ fn only_a_rejected_frame_with_a_result_is_a_result_screen() {
     assert!(!probe_tab_shows_result_screen(&Ok(report(
         detect::MatchOutcome::Unknown
     ))));
+    // an inherited pending Defeat with no read on this frame
+    let mut inherited = rejected_report("fresh");
+    inherited.outcome = detect::MatchOutcome::Defeat;
+    inherited.outcome_source = None;
+    assert!(
+        !probe_tab_shows_result_screen(&Ok(inherited)),
+        "a pending result the frame did not read is not a result screen"
+    );
     // a failed capture
     assert!(!probe_tab_shows_result_screen(&Err("grab failed".into())));
     // a board: stored, or compared with the finished game's

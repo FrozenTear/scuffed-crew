@@ -10,8 +10,9 @@
 //!
 //! Games the readers did not touch (no queue title, a mode that is not
 //! Competitive, the rank reader off) keep the plain "-". A game that is
-//! still being played also keeps "-", because the rank only arrives after
-//! the game ends.
+//! still being played, and a game the tracker still has open while the
+//! rank settles, also keep "-", because the rank only arrives after the
+//! game ends.
 
 use iced::Element;
 use iced::widget::text;
@@ -27,12 +28,19 @@ pub const NOT_READ: &str = "Rank not read";
 
 /// True for a Competitive game ([`Game::rank_slot`] is set) with no rank
 /// screen field the upload keeps and no rank value the cell can show, once
-/// that game has ended. A game still being played is not a gap yet: the
+/// that game has ended and the tracker has closed it. A game still being
+/// played, or still open while the rank settles, is not a gap yet: the
 /// rank only arrives after the game.
 pub fn rank_not_read(g: &Game, in_progress: bool) -> bool {
     !in_progress
         && g.rank_slot.is_some_and(|slot| !slot.rank_read)
         && RankShown::from_game(g).is_none()
+}
+
+/// Whether the Rank cell should still wait: the Playing card, or the
+/// tracker still holding this game open after the result.
+pub fn rank_waiting(g: &Game, in_progress: bool, open_session: Option<&str>) -> bool {
+    in_progress || crate::model::rank_cell_waiting(&g.session_id, open_session)
 }
 
 /// The cell for a game with no rank to show: the note when [`rank_not_read`],
