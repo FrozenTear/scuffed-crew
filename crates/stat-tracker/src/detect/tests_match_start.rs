@@ -836,6 +836,50 @@ fn under_words_low_margin_cards_fall_back_to_ocr_map_names() {
 }
 
 #[test]
+fn cv_v1_publishes_maps_only_when_all_three_cards_are_sure() {
+    let sure = vec![
+        "ilios".to_string(),
+        "nepal".to_string(),
+        "oasis".to_string(),
+    ];
+    let maps = vote_maps_cv_from_sure(sure.clone(), || {
+        panic!("OCR ran although all three cards were sure")
+    });
+    assert_eq!(maps, sure);
+}
+
+#[test]
+fn cv_v1_withholds_a_partial_vote_list_when_ocr_is_off_or_short() {
+    let one = vec!["ilios".to_string()];
+    assert!(
+        vote_maps_cv_from_sure(one.clone(), || None).is_empty(),
+        "one sure card with OCR off must not publish maps"
+    );
+    let two = vec!["ilios".to_string(), "nepal".to_string()];
+    assert!(
+        vote_maps_cv_from_sure(two.clone(), || None).is_empty(),
+        "two sure cards with OCR off must not publish maps"
+    );
+    assert!(
+        vote_maps_cv_from_sure(two, || Some("VOTE FOR A MAP  ILIOS".to_string())).is_empty(),
+        "OCR with fewer than three canonical names must not publish maps"
+    );
+    // A blank vote frame names no sure cards. OCR off withholds maps.
+    let rgb = vote_frame();
+    assert!(vote_maps_cv(&rgb, || None).is_empty());
+}
+
+#[test]
+fn under_words_a_partial_ocr_fallback_withholds_vote_maps() {
+    let w = PhaseSource::Words;
+    let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS".to_string());
+    assert_eq!(
+        polled(&vote_frame(), w, sure_for(Phrase::VoteForAMap), text),
+        GamePhase::MapVote { maps: Vec::new() }
+    );
+}
+
+#[test]
 fn ocr_v1_vote_names_still_come_from_the_text_matcher() {
     let o = PhaseSource::Ocr;
     let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS".to_string());
