@@ -422,6 +422,15 @@ pub fn upload_request(matches: &[PersonalMatch], deleted_sessions: &[String]) ->
         // flag edited rows for the site badge. The immutable OCR reads stay
         // local; the transparency detail lives in the tracker GUI.
         .filter_map(|m| {
+            if let Some(heroes) = m.teammate_heroes.as_ref()
+                && crate::teammate_heroes::validate_board_heroes(heroes).is_err()
+            {
+                tracing::warn!(
+                    target: "scuffed_stat_tracker",
+                    session_id = %m.session_id,
+                    "teammate_heroes failed the privacy check at upload and was left off"
+                );
+            }
             let hero = m.display_hero().to_string();
             let map_name = m.display_map_name().to_string();
             let game_mode = crate::parse::uploaded_game_mode(&map_name, &m.game_mode);

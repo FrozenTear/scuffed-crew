@@ -704,6 +704,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // Linked to a site account, whatever `live_upload` says: the reader
     // packs still come from the site with uploads off.
     let site_linked = sync_client.is_some();
+    let board_store = store.clone();
     let ctx = Arc::new(DaemonCtx {
         backend,
         store,
@@ -733,6 +734,13 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             &config.data_dir,
         )
         .map(std::sync::Mutex::new),
+        // The board hero reader: `None` unless config `board_hero_reader`
+        // or its env override is on.
+        board_heroes: daemon::board_heroes::BoardHeroFeed::for_config(
+            config.board_hero_reader,
+            &config.data_dir,
+            board_store,
+        ),
     });
     // Watches the reader packs while OCR is asked off: a pack that goes away
     // holds its reads and is named in the status file. It never turns OCR on.

@@ -338,15 +338,16 @@ pub struct PersonalMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
     pub outcome_source: Option<String>,
-    /// Teammate hero slots from this game's scoreboard. Heroes only, never
-    /// player names, BattleTags or member ids. `None` when the reader is
-    /// off, the slots were not stored, or the game was recorded before this
-    /// field existed. Each slot is `Some(hero)` when that teammate hero was
-    /// read and `None` when the slot was not read. Local only: omitted from
-    /// JSON when absent, so an older row reads as `None`.
+    /// Teammate hero slots from this game's scoreboard
+    /// ([`crate::teammate_heroes::BoardHeroes`]). Heroes only, never player
+    /// names, BattleTags or member ids. `None` when the reader is off, no
+    /// board frame passed, the own row could not be left out, the payload
+    /// failed the privacy check, or the game was recorded before this field
+    /// existed. `Some` always has 4 slots (5v5) or 5 (6v6). Local only:
+    /// omitted from JSON when absent, so an older row reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
-    pub teammate_heroes: Option<Vec<Option<String>>>,
+    pub teammate_heroes: Option<crate::teammate_heroes::BoardHeroes>,
 }
 
 /// A game's real start and end ([`PersonalMatch::match_times`]). Either is
@@ -1032,20 +1033,23 @@ mod outcome_source_tests {
             "healing": 4000,
             "mitigation": 0,
             "played_at": "2026-11-01T12:00:00Z",
-            "teammate_heroes": ["Reinhardt", null, "Ana", "Kiriko"]
+            "teammate_heroes": {
+                "reader": "board-v1",
+                "slots": [
+                    {"hero": "reinhardt", "confidence": 0.91, "reads": 1, "frames": 1},
+                    {"confidence": 0.0, "reads": 0, "frames": 1},
+                    {"hero": "ana", "confidence": 0.88, "reads": 1, "frames": 1},
+                    {"hero": "kiriko", "confidence": 0.77, "reads": 1, "frames": 1}
+                ]
+            }
         }"#;
         let row: PersonalMatch = serde_json::from_str(raw).unwrap();
-        assert_eq!(
-            row.teammate_heroes.as_deref(),
-            Some(
-                &[
-                    Some("Reinhardt".into()),
-                    None,
-                    Some("Ana".into()),
-                    Some("Kiriko".into())
-                ][..]
-            )
-        );
+        let stored = row.teammate_heroes.as_ref().expect("slots");
+        assert_eq!(stored.reader, "board-v1");
+        assert_eq!(stored.slots.len(), 4);
+        assert_eq!(stored.slots[0].hero.as_deref(), Some("reinhardt"));
+        assert!(stored.slots[1].hero.is_none());
+        crate::teammate_heroes::validate_board_heroes(stored).unwrap();
         let json = serde_json::to_value(&row).unwrap();
         assert!(json.get("teammate_heroes").is_some());
         let omitted: PersonalMatch = serde_json::from_str(
