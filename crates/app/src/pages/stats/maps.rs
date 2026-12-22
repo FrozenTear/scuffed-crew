@@ -9,6 +9,7 @@ use crate::pages::stats_member::{
 
 use super::{MapStats, map_game_mode, wr_bar_color, wr_text_class};
 use crate::sample::{MAP_RULE_NOTE, TOO_FEW_GAMES, Tally, best_and_worst};
+use scuffed_types::BreakdownQueue;
 
 /// One map bar: the win rate from 10 decided games; below that an empty bar
 /// with "Too few games" and the record, or "No games" for an empty map.
@@ -100,12 +101,13 @@ fn mode_id(mode: &str) -> String {
 
 /// What screen readers hear for the tab. Always rendered, only the text
 /// changes.
-fn maps_status(loaded: Option<usize>, failed: bool) -> String {
+fn maps_status(loaded: Option<usize>, failed: bool, queue_filtered: bool) -> String {
     match loaded {
         // The failure card is an alert that says it; the status line stays
         // quiet so it is not announced twice.
         None if failed => String::new(),
         None => "Loading map stats.".to_string(),
+        Some(0) if queue_filtered => super::queue_filter::EMPTY_QUEUE.to_string(),
         Some(0) => "No map stats yet.".to_string(),
         Some(1) => "Showing 1 map.".to_string(),
         Some(n) => format!("Showing {n} maps."),
@@ -113,17 +115,35 @@ fn maps_status(loaded: Option<usize>, failed: bool) -> String {
 }
 
 /// "No map stats yet", with the next step: connect the tracker.
+/// A queue filter that matches nothing names the queue instead.
 #[component]
-fn MapsEmpty() -> Element {
-    rsx! {
-        EmptyCard {
-            title: "No map stats yet",
-            message: "Map results show up here after the tracker uploads your first games.",
-            actions: rsx! {
-                // The install steps are on this page, as the summary card's
-                // link says.
-                a { class: btn_class(true), href: "{super::TRACKER_ANCHOR}", "Set up the tracker" }
-            },
+fn MapsEmpty(queue_filtered: bool, mut page_queue: Signal<Option<BreakdownQueue>>) -> Element {
+    if queue_filtered {
+        rsx! {
+            EmptyCard {
+                title: "No games in this queue",
+                message: super::queue_filter::EMPTY_QUEUE,
+                actions: rsx! {
+                    button {
+                        r#type: "button",
+                        class: btn_class(false),
+                        onclick: move |_| page_queue.set(None),
+                        "Show all queues"
+                    }
+                },
+            }
+        }
+    } else {
+        rsx! {
+            EmptyCard {
+                title: "No map stats yet",
+                message: "Map results show up here after the tracker uploads your first games.",
+                actions: rsx! {
+                    // The install steps are on this page, as the summary card's
+                    // link says.
+                    a { class: btn_class(true), href: "{super::TRACKER_ANCHOR}", "Set up the tracker" }
+                },
+            }
         }
     }
 }
@@ -140,20 +160,24 @@ fn map_callout(kind: &'static str, m: &MapStats, wr: f64) -> Element {
     }
 }
 
-pub(super) fn maps_tab(maps: ApiResource<Vec<MapStats>>) -> Element {
+pub(super) fn maps_tab(
+    maps: ApiResource<Vec<MapStats>>,
+    queue_filtered: bool,
+    page_queue: Signal<Option<BreakdownQueue>>,
+) -> Element {
     let failed = maps.error.read().is_some();
     let data = maps.data.read();
     let list = data.as_ref().and_then(|d| d.as_ref());
     let map_err = maps.error.read().clone();
     let status = status_or_refusal(
-        maps_status(list.map(Vec::len), failed),
+        maps_status(list.map(Vec::len), failed, queue_filtered),
         "map stats",
         map_err.as_deref().filter(|_| list.is_none()),
     );
     let body = match list {
         None if failed => stats_load_error("map stats", maps.error.read().clone(), maps.refresh),
         None => rsx! { SkeletonBars { rows: 4 } },
-        Some(list) if list.is_empty() => rsx! { MapsEmpty {} },
+        Some(list) if list.is_empty() => rsx! { MapsEmpty { queue_filtered, page_queue } },
         Some(list) => {
             // Best and worst need a win rate, so only maps with 10+ games.
             let mut ranked: Vec<(&MapStats, f64)> = list
@@ -316,23 +340,29 @@ mod tests {
 
     #[test]
     fn status_line_names_every_state() {
-        assert_eq!(maps_status(None, false), "Loading map stats.");
-        assert_eq!(maps_status(None, true), "", "the alert says it once");
-        assert_eq!(maps_status(Some(0), false), "No map stats yet.");
-        assert_eq!(maps_status(Some(1), false), "Showing 1 map.");
-        assert_eq!(maps_status(Some(7), false), "Showing 7 maps.");
+        assert_eq!(maps_status(None, false, false), "Loading map stats.");
+        assert_eq!(maps_status(None, true, false), "", "the alert says it once");
+        assert_eq!(maps_status(Some(0), false, false), "No map stats yet.");
+        assert_eq!(
+            maps_status(Some(0), false, true),
+            super::super::queue_filter::EMPTY_QUEUE
+        );
+        assert_eq!(maps_status(Some(1), false, false), "Showing 1 map.");
+        assert_eq!(maps_status(Some(7), false, false), "Showing 7 maps.");
     }
 
     #[test]
     fn one_match_is_singular_and_empty_links_to_the_steps_on_this_page() {
         fn one() -> Element {
-            maps_tab(resource_of(Some(vec![map(1, 1)])))
+            let page_queue = use_signal(|| None);
+            maps_tab(resource_of(Some(vec![map(1, 1)])), false, page_queue)
         }
         let html = render(one);
         assert!(html.contains("1 match · "), "{html}");
         assert!(!html.contains("1 matches"), "{html}");
         fn none() -> Element {
-            maps_tab(resource_of(Some(Vec::<MapStats>::new())))
+            let page_queue = use_signal(|| None);
+            maps_tab(resource_of(Some(Vec::<MapStats>::new())), false, page_queue)
         }
         let html = render(none);
         assert!(html.contains("href=\"#stats-tracker\""), "{html}");
@@ -351,7 +381,8 @@ mod tests {
             let mut busan = map(20, 4);
             busan.map_name = "Busan".to_string();
             let maps = resource_of(Some(vec![map(10, 8), busan]));
-            maps_tab(maps)
+            let page_queue = use_signal(|| None);
+            maps_tab(maps, false, page_queue)
         }
         let html = render(view);
         assert!(!html.contains("<h1") && !html.contains("<main"), "{html}");
