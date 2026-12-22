@@ -1,7 +1,8 @@
 //! Write `teammate_heroes` onto every snapshot of a game after the privacy
-//! check. A failed check drops the field and leaves the game stored.
+//! check. A failed check drops the field and leaves the game stored. A
+//! write never replaces a newer aggregation with an older one.
 
-use crate::teammate_heroes::{BoardHeroes, keep_valid_teammate_heroes};
+use crate::teammate_heroes::{BoardHeroes, fresher_teammate_heroes, keep_valid_teammate_heroes};
 
 use super::{LocalStore, rewrite_match_log_session};
 
@@ -20,6 +21,11 @@ impl LocalStore {
         if snaps.is_empty() {
             return Ok(false);
         }
+        let stored = snaps
+            .iter()
+            .rev()
+            .find_map(|row| row.teammate_heroes.clone());
+        let heroes = fresher_teammate_heroes(heroes, stored);
         self.db
             .query("UPDATE personal_match SET teammate_heroes = $th WHERE session_id = $sid")
             .bind(("th", heroes.clone()))

@@ -73,6 +73,15 @@ impl LocalStore {
         }
         match_data.teammate_heroes =
             crate::teammate_heroes::keep_valid_teammate_heroes(match_data.teammate_heroes);
+        if !match_data.session_id.is_empty() {
+            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
+            let stored = snaps
+                .iter()
+                .rev()
+                .find_map(|row| row.teammate_heroes.clone());
+            match_data.teammate_heroes =
+                crate::teammate_heroes::fresher_teammate_heroes(match_data.teammate_heroes, stored);
+        }
         // A decided row with no source is a pre-PR game (or one adopted
         // from such a session). It keeps its result. A present source that
         // is not a named read is unread. New automatic writes name a read,

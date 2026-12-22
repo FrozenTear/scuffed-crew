@@ -3,8 +3,11 @@
 //! Off unless config `board_hero_reader` or
 //! [`stat_tracker::board_hero_setting::ENV`] turns it on. The matcher runs
 //! on a background thread, the same way the shadow worker does: capture
-//! never waits. A missing pack, a busy worker, a reader miss or a failed
-//! privacy check logs a warning and the game is still recorded.
+//! never waits. Persistence of `teammate_heroes` is serialized on that
+//! worker and again at insert, so a finished board read is never lost to
+//! attach-before-insert, a stale snapshot, or an out-of-order write.
+//! A missing pack, a busy worker, a reader miss or a failed privacy check
+//! logs a warning and the game is still recorded.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -32,6 +35,7 @@ struct Job {
 pub(crate) struct BoardHeroFeed {
     tx: SyncSender<Job>,
     games: Arc<Mutex<HashMap<String, GameBoardHeroes>>>,
+    persist: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl BoardHeroFeed {
@@ -65,7 +69,9 @@ impl BoardHeroFeed {
     fn start(data_dir: &std::path::Path, store: storage::LocalStore) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(1);
         let games = Arc::new(Mutex::new(HashMap::new()));
+        let persist = Arc::new(tokio::sync::Mutex::new(()));
         let worker_games = Arc::clone(&games);
+        let worker_persist = Arc::clone(&persist);
         let data_dir = data_dir.to_path_buf();
         let handle = tokio::runtime::Handle::try_current().ok();
         let spawned = std::thread::Builder::new()
@@ -73,28 +79,21 @@ impl BoardHeroFeed {
             .spawn(move || {
                 let live = LiveHeroSet::load(HeroDirs::in_data_dir(&data_dir));
                 while let Ok(job) = rx.recv() {
-                    let stored = run_job(&live, &worker_games, &job);
+                    run_job(&live, &worker_games, &job);
                     if let Some(handle) = handle.as_ref() {
                         let store = store.clone();
                         let data_dir = data_dir.clone();
                         let session = job.session.clone();
-                        handle.spawn(async move {
-                            if let Err(e) = store.attach_teammate_heroes(&session, stored).await {
-                                tracing::warn!(
-                                    target: "scuffed_stat_tracker",
-                                    error = %e,
-                                    session_id = %session,
-                                    "board hero reader: teammate_heroes not stored"
-                                );
-                                return;
-                            }
-                            refresh_snapshot(&store, &data_dir).await;
+                        let games = Arc::clone(&worker_games);
+                        let persist = Arc::clone(&worker_persist);
+                        handle.block_on(async move {
+                            persist_latest(&persist, &games, &store, &data_dir, &session).await;
                         });
                     }
                 }
             });
         match spawned {
-            Ok(_) => Some(Self { tx, games }),
+            Ok(_) => Some(Self { tx, games, persist }),
             Err(e) => {
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
@@ -142,11 +141,73 @@ impl BoardHeroFeed {
 
     /// Last aggregated teammate list for `session`, if any frame produced one.
     pub(crate) fn current(&self, session: &str) -> Option<BoardHeroes> {
-        self.games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session)
-            .and_then(GameBoardHeroes::finish)
+        current_of(&self.games, session)
+    }
+
+    /// Insert this capture under the persist lock so the row takes the
+    /// latest worker read, then write that read onto every snapshot.
+    pub(crate) async fn commit_stored_capture(
+        &self,
+        store: &storage::LocalStore,
+        data_dir: &std::path::Path,
+        staged: &StagedCapture,
+        parsed: &mut storage::PersonalMatch,
+        now: SurrealDatetime,
+    ) -> anyhow::Result<bool> {
+        let _guard = self.persist.lock().await;
+        parsed.teammate_heroes = self.current(&parsed.session_id);
+        let created = commit_capture_rows(store, data_dir, staged, parsed, now).await?;
+        persist_latest_locked(&self.games, store, data_dir, &parsed.session_id).await;
+        Ok(created)
+    }
+}
+
+fn current_of(
+    games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    session: &str,
+) -> Option<BoardHeroes> {
+    games
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .and_then(GameBoardHeroes::finish)
+}
+
+async fn persist_latest(
+    persist: &tokio::sync::Mutex<()>,
+    games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    session: &str,
+) {
+    let _guard = persist.lock().await;
+    persist_latest_locked(games, store, data_dir, session).await;
+}
+
+async fn persist_latest_locked(
+    games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    session: &str,
+) {
+    let heroes = current_of(games, session);
+    match store.attach_teammate_heroes(session, heroes).await {
+        Ok(true) => refresh_snapshot(store, data_dir).await,
+        Ok(false) => {
+            tracing::debug!(
+                target: "scuffed_stat_tracker",
+                session_id = %session,
+                "board hero reader: no stored row yet, insert will take the latest read"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "scuffed_stat_tracker",
+                error = %e,
+                session_id = %session,
+                "board hero reader: teammate_heroes not stored"
+            );
+        }
     }
 }
 
@@ -161,11 +222,7 @@ fn run_job(
             session_id = %job.session,
             "board hero reader: hero packs missing, game still recorded"
         );
-        return games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&job.session)
-            .and_then(GameBoardHeroes::finish);
+        return current_of(games, &job.session);
     };
     let read = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         read_board_heroes(&job.image, set.as_ref())
@@ -186,11 +243,7 @@ fn run_job(
             session_id = %job.session,
             "board hero reader: frame was not a board, game still recorded"
         );
-        return games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&job.session)
-            .and_then(GameBoardHeroes::finish);
+        return current_of(games, &job.session);
     };
     let mut map = games.lock().unwrap_or_else(|e| e.into_inner());
     let game = map.entry(job.session.clone()).or_default();
@@ -220,7 +273,42 @@ pub(crate) fn submit_tab(
 
 #[cfg(test)]
 mod feed_tests {
+    use super::*;
+    use crate::storage::PersonalMatch;
     use stat_tracker::board_hero_setting::BoardHeroSetting;
+    use stat_tracker::teammate_heroes::{BOARD_V1, BoardHeroSlot};
+
+    fn heroes(frames: u16, hero: &str) -> BoardHeroes {
+        BoardHeroes {
+            reader: BOARD_V1.into(),
+            slots: (0..4)
+                .map(|_| BoardHeroSlot {
+                    hero: Some(hero.into()),
+                    confidence: 0.9,
+                    reads: frames,
+                    frames,
+                })
+                .collect(),
+        }
+    }
+
+    fn feed_for_test() -> BoardHeroFeed {
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<Job>(1);
+        BoardHeroFeed {
+            tx,
+            games: Arc::new(Mutex::new(HashMap::new())),
+            persist: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    impl BoardHeroFeed {
+        fn install_for_test(&self, session: &str, heroes: BoardHeroes) {
+            self.games
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session.to_string(), GameBoardHeroes::from_stored(&heroes));
+        }
+    }
 
     #[test]
     fn off_by_default_starts_no_feed() {
@@ -229,5 +317,89 @@ mod feed_tests {
             stat_tracker::board_hero_setting::ENV,
             "STAT_TRACKER_BOARD_HERO_RECOGNIZER"
         );
+    }
+
+    #[tokio::test]
+    async fn attach_before_insert_is_kept_when_the_row_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::LocalStore::open(dir.path()).await.unwrap();
+        let feed = feed_for_test();
+        feed.install_for_test("g1", heroes(1, "ana"));
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        assert!(store.get_session_snapshots("g1").await.unwrap().is_empty());
+        let mut row = test_row("g1");
+        row.teammate_heroes = feed.current("g1");
+        store.insert_match(row).await.unwrap();
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        let snaps = store.get_session_snapshots("g1").await.unwrap();
+        assert_eq!(
+            snaps[0]
+                .teammate_heroes
+                .as_ref()
+                .and_then(|h| h.slots[0].hero.as_deref()),
+            Some("ana")
+        );
+    }
+
+    #[tokio::test]
+    async fn last_tab_insert_keeps_the_newer_board_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::LocalStore::open(dir.path()).await.unwrap();
+        let feed = feed_for_test();
+        let mut first = test_row("g1");
+        first.teammate_heroes = Some(heroes(1, "ana"));
+        store.insert_match(first).await.unwrap();
+        feed.install_for_test("g1", heroes(2, "kiriko"));
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        let mut stale = test_row("g1");
+        stale.elims = 2;
+        stale.teammate_heroes = Some(heroes(1, "ana"));
+        store.insert_match(stale).await.unwrap();
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        let snaps = store.get_session_snapshots("g1").await.unwrap();
+        let newest = snaps.last().unwrap();
+        assert_eq!(
+            newest
+                .teammate_heroes
+                .as_ref()
+                .and_then(|h| h.slots[0].hero.as_deref()),
+            Some("kiriko")
+        );
+        assert_eq!(
+            newest
+                .teammate_heroes
+                .as_ref()
+                .map(BoardHeroes::board_frames),
+            Some(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn later_attach_is_not_overwritten_by_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::LocalStore::open(dir.path()).await.unwrap();
+        store.insert_match(test_row("g1")).await.unwrap();
+        let feed = feed_for_test();
+        feed.install_for_test("g1", heroes(1, "ana"));
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        feed.install_for_test("g1", heroes(2, "kiriko"));
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        // A late write of the older list must not win.
+        store
+            .attach_teammate_heroes("g1", Some(heroes(1, "ana")))
+            .await
+            .unwrap();
+        let snaps = store.get_session_snapshots("g1").await.unwrap();
+        assert_eq!(
+            snaps[0]
+                .teammate_heroes
+                .as_ref()
+                .and_then(|h| h.slots[0].hero.as_deref()),
+            Some("kiriko")
+        );
+    }
+
+    fn test_row(session: &str) -> PersonalMatch {
+        crate::main_tests::test_match(session, "victory")
     }
 }

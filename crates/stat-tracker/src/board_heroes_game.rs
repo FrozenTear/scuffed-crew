@@ -13,17 +13,17 @@ use crate::teammate_heroes::{
 /// Running teammate read for one game.
 #[derive(Debug, Clone, Default)]
 pub struct GameBoardHeroes {
-    team_size: u8,
-    slots: Vec<SlotAgg>,
-    own_row_missed: bool,
+    pub(crate) team_size: u8,
+    pub(crate) slots: Vec<SlotAgg>,
+    pub(crate) own_row_missed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
-struct SlotAgg {
-    hero: Option<String>,
-    confidence: f32,
-    reads: u16,
-    frames: u16,
+pub(crate) struct SlotAgg {
+    pub(crate) hero: Option<String>,
+    pub(crate) confidence: f32,
+    pub(crate) reads: u16,
+    pub(crate) frames: u16,
 }
 
 /// Own-row index in the own-team block (0-based), without reading names.
@@ -162,6 +162,25 @@ impl GameBoardHeroes {
     /// True when a frame was skipped because the own row was missing.
     pub fn own_row_missed(&self) -> bool {
         self.own_row_missed
+    }
+
+    /// A finished aggregation with these stored slots. Used when a test
+    /// needs a known `teammate_heroes` value without reading a board.
+    pub fn from_stored(heroes: &BoardHeroes) -> Self {
+        Self {
+            team_size: (heroes.slots.len() as u8) + 1,
+            slots: heroes
+                .slots
+                .iter()
+                .map(|s| SlotAgg {
+                    hero: s.hero.clone(),
+                    confidence: s.confidence,
+                    reads: s.reads,
+                    frames: s.frames,
+                })
+                .collect(),
+            own_row_missed: false,
+        }
     }
 }
 

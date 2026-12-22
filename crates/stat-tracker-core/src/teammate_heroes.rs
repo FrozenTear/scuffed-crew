@@ -56,6 +56,23 @@ impl BoardHeroes {
     pub fn slot_heroes(&self) -> impl Iterator<Item = Option<&str>> {
         self.slots.iter().map(|s| s.hero.as_deref())
     }
+
+    /// Board frames folded into this list. A later aggregation of the same
+    /// game never has fewer frames than an earlier one.
+    pub fn board_frames(&self) -> u16 {
+        self.slots.iter().map(|s| s.frames).max().unwrap_or(0)
+    }
+}
+
+/// Keep `stored` when it is a later aggregation than `incoming`.
+pub fn fresher_teammate_heroes(
+    incoming: Option<BoardHeroes>,
+    stored: Option<BoardHeroes>,
+) -> Option<BoardHeroes> {
+    match (incoming, stored) {
+        (Some(new), Some(old)) if old.board_frames() > new.board_frames() => Some(old),
+        (new, _) => new,
+    }
 }
 
 /// Round a confidence to two decimal places.

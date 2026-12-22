@@ -346,6 +346,9 @@ mod tests;
 mod tests_bans_picks;
 
 #[cfg(test)]
+mod tests_teammate_heroes;
+
+#[cfg(test)]
 mod tests_queue_title;
 
 #[cfg(test)]
