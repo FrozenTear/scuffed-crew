@@ -190,7 +190,9 @@ pub(super) fn measure(img: &RgbImage, team: usize) -> Result<Board, Fail> {
 }
 
 /// Light header pixel: every channel >= 150 and channel spread <= 40.
-fn header_light(p: [u8; 3]) -> bool {
+/// The name-column fallback keeps only such pixels of a row (white and
+/// grey digits and icons).
+pub(super) fn header_light(p: [u8; 3]) -> bool {
     let mn = p[0].min(p[1]).min(p[2]);
     let mx = p[0].max(p[1]).max(p[2]);
     mn >= 150 && mx - mn <= 40
@@ -262,7 +264,20 @@ fn measure_header(
         .filter(|&(st, en)| (en - st) as f64 >= 850.0 * s)
         .collect();
     if (clean.len() as f64) < 8.0 * s {
-        return Err(Fail::new("header strip not found"));
+        let longest = light[..first]
+            .iter()
+            .map(|row| {
+                let (start, end) = longest_run(&close_gaps(row, speck));
+                end.saturating_sub(start)
+            })
+            .max()
+            .unwrap_or(0);
+        let wide = (850.0 * s).ceil() as usize;
+        return Err(Fail::new(format!(
+            "header strip not found: {} rows at least {wide}px wide, need {:.0}, longest run {longest}px",
+            clean.len(),
+            8.0 * s
+        )));
     }
     let mut sts: Vec<usize> = clean.iter().map(|c| c.0).collect();
     let mut ens: Vec<usize> = clean.iter().map(|c| c.1).collect();

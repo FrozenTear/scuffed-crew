@@ -21,9 +21,60 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+
+/// Cleared while a self-restart has removed `run.marker`. The heartbeat
+/// must not write the file back. Restored if the exec fails.
+static MARKER_HELD: AtomicBool = AtomicBool::new(true);
+
+/// The heartbeat's lock. `release_run_marker` takes it before clearing
+/// [`MARKER_HELD`], so a touch that already passed that check cannot
+/// recreate the file afterwards.
+static HEARTBEAT: Mutex<Option<Arc<Mutex<Shared>>>> = Mutex::new(None);
+
+pub fn marker_is_held() -> bool {
+    MARKER_HELD.load(Ordering::Acquire)
+}
+
+/// Delete `run.marker` and stop the heartbeat from recreating it.
+/// Returns the text that was there, so a failed exec can put it back.
+pub fn release_run_marker(data_dir: &Path) -> Option<RunMarker> {
+    let shared = HEARTBEAT
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    // Hold the heartbeat lock across the flag and the delete. `touch`
+    // checks the flag under this same lock.
+    let _guard = shared
+        .as_ref()
+        .map(|shared| shared.lock().unwrap_or_else(|err| err.into_inner()));
+    MARKER_HELD.store(false, Ordering::Release);
+    let path = run_marker_path(data_dir);
+    let parsed = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| RunMarker::parse(&text));
+    let _ = std::fs::remove_file(&path);
+    parsed
+}
+
+/// Put `run.marker` back after a failed re-exec and let the heartbeat
+/// write it again.
+pub fn restore_run_marker(data_dir: &Path, marker: Option<&RunMarker>) -> io::Result<()> {
+    MARKER_HELD.store(true, Ordering::Release);
+    let path = run_marker_path(data_dir);
+    if path.exists() {
+        return Ok(());
+    }
+    let marker = marker.cloned().unwrap_or(RunMarker {
+        pid: std::process::id(),
+        started_at: Utc::now(),
+        last_seen: Utc::now(),
+    });
+    write_atomic(&path, &marker)
+}
 
 pub const RUN_MARKER: &str = "run.marker";
 pub const LAST_CRASH_MARKER: &str = "last_crash.marker";
@@ -164,6 +215,25 @@ pub struct RunMarkerGuard {
     shared: Arc<Mutex<Shared>>,
 }
 
+/// What one heartbeat tick does. A released marker is skipped, not an exit:
+/// a failed re-exec restores the marker and the loop must still be running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeartbeatStep {
+    Stop,
+    Skip,
+    Touch,
+}
+
+fn heartbeat_step(stopped: bool, held: bool) -> HeartbeatStep {
+    if stopped {
+        HeartbeatStep::Stop
+    } else if !held {
+        HeartbeatStep::Skip
+    } else {
+        HeartbeatStep::Touch
+    }
+}
+
 /// Rewrites `last_seen` in this run's marker. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct MarkerHeartbeat {
@@ -175,7 +245,7 @@ impl MarkerHeartbeat {
     /// marker, or when the file no longer names this process.
     pub fn touch(&self, now: DateTime<Utc>) -> io::Result<()> {
         let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
-        if s.stopped || !file_names(&s.path, s.marker.pid) {
+        if !marker_is_held() || s.stopped || !file_names(&s.path, s.marker.pid) {
             return Ok(());
         }
         let next = RunMarker {
@@ -195,11 +265,17 @@ impl MarkerHeartbeat {
         tick.tick().await; // the first tick is immediate; the file is fresh
         loop {
             tick.tick().await;
-            if self.shared.lock().map(|s| s.stopped).unwrap_or(true) {
-                return;
-            }
-            if let Err(e) = self.touch(Utc::now()) {
-                tracing::warn!(error = %e, "could not update run.marker");
+            match heartbeat_step(
+                self.shared.lock().map(|s| s.stopped).unwrap_or(true),
+                marker_is_held(),
+            ) {
+                HeartbeatStep::Stop => return,
+                HeartbeatStep::Skip => continue,
+                HeartbeatStep::Touch => {
+                    if let Err(e) = self.touch(Utc::now()) {
+                        tracing::warn!(error = %e, "could not update run.marker");
+                    }
+                }
             }
         }
     }
@@ -242,7 +318,7 @@ impl RunMarkerGuard {
 impl Drop for RunMarkerGuard {
     /// Stop the heartbeat and leave the marker. Any exit that did not go
     /// through [`Self::finish`] is not clean: a panic, or an error return
-    /// such as "keyboard devices lost" (exit 1, restarted by systemd). Those
+    /// (exit 1, restarted by systemd). Those
     /// are the "tracking stopped" cases a crash report is for, so the next
     /// start must find the marker and offer one.
     fn drop(&mut self) {
@@ -255,13 +331,13 @@ impl Drop for RunMarkerGuard {
 pub fn write_run_marker(data_dir: &Path, marker: RunMarker) -> io::Result<RunMarkerGuard> {
     let path = run_marker_path(data_dir);
     write_atomic(&path, &marker)?;
-    Ok(RunMarkerGuard {
-        shared: Arc::new(Mutex::new(Shared {
-            path,
-            marker,
-            stopped: false,
-        })),
-    })
+    let shared = Arc::new(Mutex::new(Shared {
+        path,
+        marker,
+        stopped: false,
+    }));
+    *HEARTBEAT.lock().unwrap_or_else(|err| err.into_inner()) = Some(Arc::clone(&shared));
+    Ok(RunMarkerGuard { shared })
 }
 
 /// Daemon startup: recover a stale marker, then write this run's marker.
@@ -398,13 +474,45 @@ mod tests {
             .expect("sleep binary")
     }
 
-    /// Spawn a just-copied binary. Another test thread's fork can still hold
-    /// the copy's write fd until its own exec, which fails this exec with
-    /// ETXTBSY ("Text file busy"); retry until that fd is gone.
+    /// A 30 s process whose `/proc/<pid>/exe` basename is `path`'s file
+    /// name. Built with rustc so it does not depend on the system
+    /// coreutils: a copy of uutils `sleep` named after the tracker
+    /// dispatches on the exec path (AT_EXECFN), prints "unknown program"
+    /// and exits 1, even when argv[0] is `sleep`.
+    fn write_fake_tracker(path: &Path) {
+        let src = path.with_extension("rs");
+        std::fs::write(
+            &src,
+            "fn main() { std::thread::sleep(std::time::Duration::from_secs(30)); }\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("rustc")
+            .args(["--edition", "2024", "-o"])
+            .arg(path)
+            .arg(&src)
+            .output()
+            .unwrap_or_else(|e| panic!("rustc {}: {e}", path.display()));
+        assert!(
+            out.status.success(),
+            "rustc {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Spawn `bin`. The retry is only a spawn guard: another test
+    /// thread's fork can still hold the file's write fd until its own
+    /// exec, which fails this exec with ETXTBSY ("Text file busy").
+    /// Stderr is piped so a child that has already exited can be
+    /// reported after wait.
     fn spawn_retrying_busy(bin: &Path) -> std::process::Child {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            match std::process::Command::new(bin).arg("30").spawn() {
+            match std::process::Command::new(bin)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
                 Ok(child) => return child,
                 Err(e)
                     if e.kind() == std::io::ErrorKind::ExecutableFileBusy
@@ -415,6 +523,15 @@ mod tests {
                 Err(e) => panic!("spawn {}: {e}", bin.display()),
             }
         }
+    }
+
+    fn child_stderr(child: &mut std::process::Child) -> String {
+        let mut text = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            use std::io::Read;
+            let _ = stderr.read_to_string(&mut text);
+        }
+        text
     }
 
     struct Child(std::process::Child);
@@ -486,6 +603,14 @@ mod tests {
         tokio::time::sleep(HEARTBEAT_INTERVAL * 2).await;
         assert!(task.is_finished(), "the task stops after a clean finish");
         assert!(!run_marker_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn a_released_marker_skips_a_tick_and_a_stopped_one_ends_it() {
+        assert_eq!(heartbeat_step(true, true), HeartbeatStep::Stop);
+        assert_eq!(heartbeat_step(true, false), HeartbeatStep::Stop);
+        assert_eq!(heartbeat_step(false, false), HeartbeatStep::Skip);
+        assert_eq!(heartbeat_step(false, true), HeartbeatStep::Touch);
     }
 
     #[test]
@@ -572,16 +697,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = tempfile::tempdir().unwrap();
         let fake = bin_dir.path().join(crate::proc_id::DAEMON_BIN);
-        std::fs::copy(sleep_bin(), &fake).unwrap();
-        let child = Child(spawn_retrying_busy(&fake));
+        write_fake_tracker(&fake);
+        let mut child = Child(spawn_retrying_busy(&fake));
         let pid = child.0.id();
         // The child can still show the test binary in /proc for a moment.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !crate::proc_id::pid_is_live_tracker(pid) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the fake tracker never showed as live"
-            );
+            if std::time::Instant::now() >= deadline {
+                let waited = child.0.try_wait();
+                // Kill first so read_to_string cannot block for the
+                // sleeper's remaining 30 s.
+                let _ = child.0.kill();
+                let _ = child.0.wait();
+                panic!(
+                    "the fake tracker never showed as live: /proc exe {:?}, try_wait {:?}, stderr {:?}",
+                    crate::proc_id::proc_exe(pid),
+                    waited,
+                    child_stderr(&mut child.0),
+                );
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let text = marker(pid).format();

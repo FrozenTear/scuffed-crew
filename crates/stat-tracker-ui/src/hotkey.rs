@@ -446,12 +446,38 @@ pub fn consume_toggle(data_dir: &Path, last: &mut Option<SystemTime>) -> bool {
     }
 }
 
-pub fn subscription(bind: Keybind) -> Subscription<Message> {
-    Subscription::run_with(bind, listen_stream)
+/// Which companion shortcut the evdev thread should fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HotkeyAction {
+    Toggle,
+    NextPage,
+    PrevPage,
+    SafePage,
 }
 
-fn listen_stream(bind: &Keybind) -> BoxStream<'static, Message> {
+impl HotkeyAction {
+    /// The message one press of this action's bind sends.
+    pub fn message(self) -> Message {
+        match self {
+            HotkeyAction::Toggle => Message::ToggleOverlay,
+            HotkeyAction::NextPage => Message::CompanionPage(crate::companion_keys::PageCmd::Next),
+            HotkeyAction::PrevPage => Message::CompanionPage(crate::companion_keys::PageCmd::Prev),
+            HotkeyAction::SafePage => Message::CompanionPage(crate::companion_keys::PageCmd::Safe),
+        }
+    }
+}
+
+pub fn subscription(bind: Keybind) -> Subscription<Message> {
+    subscription_with(bind, HotkeyAction::Toggle)
+}
+
+pub fn subscription_with(bind: Keybind, action: HotkeyAction) -> Subscription<Message> {
+    Subscription::run_with((bind, action), listen_stream)
+}
+
+fn listen_stream((bind, action): &(Keybind, HotkeyAction)) -> BoxStream<'static, Message> {
     let bind = *bind;
+    let action = *action;
     Box::pin(iced::stream::channel(4, async move |mut output| {
         let (tx, mut rx) = mpsc::unbounded_channel();
         if let Err(e) = std::thread::Builder::new()
@@ -461,8 +487,9 @@ fn listen_stream(bind: &Keybind) -> BoxStream<'static, Message> {
             tracing::warn!(error = %e, "companion shortcut thread failed to start");
             return;
         }
+        let message = action.message();
         while rx.recv().await.is_some() {
-            if output.send(Message::ToggleOverlay).await.is_err() {
+            if output.send(message.clone()).await.is_err() {
                 break;
             }
         }
@@ -619,6 +646,27 @@ mod tests {
             bind: DEFAULT_BIND.into(),
         };
         assert_eq!(off.footer_hint(), None);
+    }
+
+    #[test]
+    fn each_action_sends_its_own_message() {
+        use crate::companion_keys::PageCmd;
+        assert!(matches!(
+            HotkeyAction::Toggle.message(),
+            Message::ToggleOverlay
+        ));
+        assert!(matches!(
+            HotkeyAction::NextPage.message(),
+            Message::CompanionPage(PageCmd::Next)
+        ));
+        assert!(matches!(
+            HotkeyAction::PrevPage.message(),
+            Message::CompanionPage(PageCmd::Prev)
+        ));
+        assert!(matches!(
+            HotkeyAction::SafePage.message(),
+            Message::CompanionPage(PageCmd::Safe)
+        ));
     }
 
     #[test]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Ping healthchecks when the Scuffed Crew backup fails
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=/etc/scuffed-crew/backup.env
+# On this host use /root/github/scuffed-crew/scripts/backup-fail-ping.sh.
+ExecStart=/opt/scuffed-crew/scripts/backup-fail-ping.sh

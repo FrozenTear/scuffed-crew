@@ -1,8 +1,7 @@
 //! Section 9 fixtures for log-only bundles: the log fixture, the manifest
 //! checked against section 2, and the zip rules.
 
-use std::io::Read;
-use std::path::PathBuf;
+use std::{io::Read, path::PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -42,8 +41,7 @@ fn ctx() -> ScrubContext {
         account_name: Some(ACCOUNT.into()),
         hostname: Some(HOSTNAME.into()),
         player_name: Some(SELF_NAME.into()),
-        // FIELD_NAME is deliberately not on the list: only the field drop
-        // can keep it out of log.txt.
+        // FIELD_NAME is not on the list on purpose: only the field drop keeps it out of log.txt.
         names: vec![OTHER_1.into(), OTHER_2.into(), MISREAD.into(), SHORT.into()],
     }
 }
@@ -61,6 +59,7 @@ fn system() -> SystemInfo {
         prerelease: true,
         daemon_running: true,
         last_exit: LastExit::Crashed,
+        host: None,
     }
 }
 
@@ -156,7 +155,7 @@ fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
         let mut f = ar.by_index(i).unwrap();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
-        out.push((f.name().to_string(), data));
+        out.push((f.name().unwrap().into_owned(), data));
     }
     out
 }
@@ -468,7 +467,7 @@ fn system_reports_the_ocr_switch_only_when_classic_ocr_is_off() {
     assert_eq!(keys(&off["system"]), sorted(&with_switch));
     assert_eq!(off["system"]["ocr"], "off");
     // the reader id says OCR was off; the OCR recognizer id does not change
-    assert_eq!(off["recognizers"]["matcher"], "cv-v7-noocr");
+    assert_eq!(off["recognizers"]["matcher"], "cv-v9-noocr");
     assert_eq!(off["recognizers"]["ocr"], "ocr-v1");
     assert_eq!(
         off["system"]["ocr_blocked_calls"],
@@ -524,6 +523,9 @@ fn system_collects_the_ocr_switch_from_the_daemon_status() {
             })
             .collect(),
         leptess_created: 0,
+        share_open: false,
+        share_notice: String::new(),
+        ..Status::default()
     };
     // The daemon refused off (a pack was missing): what ran was on.
     ocr_switch::write_status(dir.path(), &status(1, OcrSetting::On, &[])).unwrap();
@@ -554,14 +556,15 @@ fn system_collects_the_ocr_switch_from_the_daemon_status() {
 
     // With a daemon running, only the file that daemon wrote counts.
     let written = ocr_switch::read_status(dir.path());
-    let used = |running, pid| bundle::switch_for_report(written.clone(), running, pid).is_some();
+    let used =
+        |running, pid| super::input::switch_for_report(written.clone(), running, pid).is_some();
     assert!(used(false, None), "no daemon: the last run's file");
     assert!(used(true, Some(1)), "this daemon's file");
     assert!(!used(true, Some(2)), "another run's file");
     assert!(!used(true, None), "a daemon without a pid file");
-    assert!(bundle::switch_for_report(None, false, None).is_none());
+    assert!(super::input::switch_for_report(None, false, None).is_none());
 
-    assert!(bundle::blocked_sites(&status(1, OcrSetting::On, &sites)).is_empty());
+    assert!(super::input::blocked_sites(&status(1, OcrSetting::On, &sites)).is_empty());
 }
 
 /// Whatever the status file holds, the call sites a report sends pass the
@@ -592,13 +595,16 @@ fn the_call_sites_a_report_sends_always_pass_the_site_validator() {
             })
             .collect(),
         leptess_created: 0,
+        share_open: false,
+        share_notice: String::new(),
+        ..Status::default()
     };
     // The manifest a report with these sites carries, through the validator.
     let sent = |sites: &[(String, u64)]| -> Value {
         let mut inp = input(dir.path(), LogWindow::log_only(t("2026-10-09T12:06:00Z")));
         inp.system = SystemInfo {
             ocr: OcrSetting::Off,
-            ocr_blocked_calls: bundle::blocked_sites(&status(sites)),
+            ocr_blocked_calls: super::input::blocked_sites(&status(sites)),
             ..system()
         };
         let json = bundle::build_log_report(&inp).unwrap().manifest_json;
@@ -649,7 +655,7 @@ fn the_call_sites_a_report_sends_always_pass_the_site_validator() {
     many.push(site("main.rs:7 recognize_cell", u64::from(u32::MAX) + 9));
     many.push(site("detect/match_end.rs:1133 recognize_prepared", 4000));
     many.push(site("detect/match_end.rs:1133 recognize_prepared", 500));
-    let capped = bundle::blocked_sites(&status(&many));
+    let capped = super::input::blocked_sites(&status(&many));
     assert_eq!(capped.len(), bundle::OCR_BLOCKED_SITES_MAX);
     assert_eq!(
         capped[0],
@@ -763,10 +769,33 @@ fn performance_report_sends_only_the_perf_log_with_empty_suspect_reads() {
     );
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(report.bytes)).unwrap();
     let mut names: Vec<_> = (0..zip.len())
-        .map(|i| zip.by_index(i).unwrap().name().to_string())
+        .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
         .collect();
     names.sort();
     assert_eq!(names, ["log.txt", "manifest.json"]);
+}
+
+/// Two full `perf.log` files (the rotation size, about 20 hours of the
+/// longest lines) fit in a Performance report's `log.txt` with no line cut.
+#[test]
+fn a_full_perf_log_pair_fits_a_performance_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = format!(
+        "2026-10-22T01:00:00Z sample window_s=60 {}",
+        "compositor_cpu_pct=38.2 ".repeat(34)
+    );
+    assert!(line.len() > 840, "{}", line.len());
+    // Enough lines to rotate once and fill the new file again.
+    let per_file = crate::perf_log::MAX_BYTES as usize / (line.len() + 1);
+    for _ in 0..per_file * 2 {
+        crate::perf_log::append_to(dir.path(), &line, crate::perf_log::MAX_BYTES);
+    }
+    assert!(dir.path().join(crate::perf_log::ROTATED).is_file());
+    let raw = crate::perf_log::read(dir.path());
+    assert!(raw.len() > 1_000_000, "{}", raw.len());
+    let text = bundle::performance_log_text(&ctx(), &raw);
+    assert_eq!(text.lines().count(), raw.lines().count(), "no line was cut");
+    assert!(text.len() <= super::scrub::LOG_MAX_BYTES / 2);
 }
 
 #[test]
@@ -799,8 +828,7 @@ fn le32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-/// Walk the central directory by hand and check each header field the
-/// spec fixes. Returns the entry names in zip order.
+/// Walk the central directory by hand and check each header the spec fixes; names in zip order.
 fn raw_zip_entries(b: &[u8]) -> Vec<String> {
     let eocd = (0..=b.len() - 22)
         .rev()
@@ -829,6 +857,8 @@ fn raw_zip_entries(b: &[u8]) -> Vec<String> {
     names
 }
 
+/// Dates, names, and uncompressed hashes. zip 9 can compress differently.
+/// The check is the same files and content hashes.
 #[test]
 fn zip_fixture_dates_entries_hashes_and_bom() {
     let dir = tempfile::tempdir().unwrap();
@@ -858,7 +888,8 @@ fn zip_fixture_dates_entries_hashes_and_bom() {
             (1980, 1, 1, 0, 0, 0)
         );
         assert!(f.extra_data().is_none_or(|e| e.is_empty()));
-        assert!(!f.name().contains('\\') && !f.name().starts_with('/'));
+        let name = f.name().unwrap();
+        assert!(!name.contains('\\') && !name.starts_with('/'));
     }
     drop(ar);
 
@@ -901,6 +932,48 @@ fn server_validator_accepts_log_only_manifest() {
         assert_eq!(checked.reason_category, category.as_str());
         assert_eq!(checked.files.len(), 1);
     }
+}
+
+const HOST_LINE: &str = "host desktop=KDE session=wayland drm=card0:amdgpu[eDP-1:disconnected];card1:nvidia[DP-1:connected] drm_output_cards=card1 nvidia_drm_modeset=Y";
+
+/// The host line (desktop, GPU topology) leads `log.txt` in every log-only
+/// report, and the manifest's `system` keys do not change, so the site's
+/// validator (unknown `system` keys are invalid) still takes it.
+#[test]
+fn the_host_line_leads_log_txt_and_leaves_the_manifest_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_logs(dir.path());
+    crate::perf_log::append_to(
+        dir.path(),
+        "2026-10-16T17:00:00Z setup app=x session=wayland kernel=6.8.0 cpus=8 ram_mb=15890 proton=none cpu_model=\"x\"",
+        crate::perf_log::MAX_BYTES,
+    );
+    for category in [
+        LogOnlyCategory::Crash,
+        LogOnlyCategory::Performance,
+        LogOnlyCategory::Other,
+    ] {
+        let mut inp = input(dir.path(), LogWindow::log_only(t("2026-10-09T12:06:00Z")));
+        inp.category = category;
+        let without = bundle::build_log_report(&inp).unwrap();
+        // The host name is scrubbed here too.
+        inp.system.host = Some(format!("{HOST_LINE} {HOSTNAME}"));
+        let with = bundle::build_log_report(&inp).unwrap();
+        let expected = format!("{HOST_LINE} [host]\n{}", without.log_text);
+        assert_eq!(with.log_text, expected, "{}", category.as_str());
+        let m: Value = serde_json::from_str(&with.manifest_json).unwrap();
+        assert_eq!(keys(&m["system"]), sorted(SYSTEM_KEYS));
+        assert_eq!(m["files"][0]["bytes"], with.log_text.len());
+        scuffed_types::stat_report::parse_bundle_manifest(with.manifest_json.as_bytes())
+            .unwrap_or_else(|e| panic!("{}: {e}", category.as_str()));
+    }
+    // A blank host line adds nothing.
+    let mut inp = input(dir.path(), LogWindow::log_only(t("2030-01-01T00:00:00Z")));
+    inp.system.host = Some("  ".into());
+    assert_eq!(
+        bundle::build_log_report(&inp).unwrap().log_text,
+        "[no log lines in window]\n"
+    );
 }
 
 /// The daemon's own OCR log lines carry other players' names in fields that
@@ -948,15 +1021,15 @@ fn real_ocr_text_fields_are_dropped_without_a_name_list() {
 
 // --- Game reports ---
 
-mod game {
+pub(super) mod game {
     use super::*;
-    use crate::report::blank::synth::{self, Layout};
+    use crate::report::blank::tests_synth::{self as synth, Layout};
     use crate::report::bundle::{GameCategory, GameReportInput, build_game_report};
     use crate::report::kit::{self, KitRead, KitReads};
     use image::{DynamicImage, Rgb, RgbImage};
     use std::collections::BTreeMap;
 
-    fn reads(team_size: Option<u32>) -> KitReads {
+    pub(in crate::report) fn reads(team_size: Option<u32>) -> KitReads {
         let mut r = BTreeMap::new();
         for key in ["mode", "result", "hero", "e", "a", "d", "dmg", "h", "mit"] {
             r.insert(
@@ -990,11 +1063,14 @@ mod game {
 
     /// A 2560x1440 frame with a synthetic 6v6 scoreboard whose name cells
     /// hold bright strokes, so a blank miss shows as a non-fill pixel.
-    fn frame() -> DynamicImage {
+    pub(in crate::report) fn frame() -> DynamicImage {
         synth::frame(Layout::L1, &synth::VALUES)
     }
 
-    fn input(dir: &std::path::Path, category: GameCategory) -> GameReportInput {
+    pub(in crate::report) fn input(
+        dir: &std::path::Path,
+        category: GameCategory,
+    ) -> GameReportInput {
         GameReportInput {
             session_id: "sess-1".into(),
             category,
@@ -1006,6 +1082,7 @@ mod game {
             ui_scale: None,
             system: system(),
             training: true,
+            rank_included: false,
             scrub: ctx(),
             window: LogWindow::session(t("2026-10-09T12:00:00Z"), t("2026-10-09T12:10:00Z")),
             log_dir: dir.to_path_buf(),
@@ -1015,21 +1092,20 @@ mod game {
         }
     }
 
-    fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    pub(in crate::report) fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut out = BTreeMap::new();
         for i in 0..z.len() {
             let mut f = z.by_index(i).unwrap();
             let mut buf = Vec::new();
             f.read_to_end(&mut buf).unwrap();
-            out.insert(f.name().to_string(), buf);
+            out.insert(f.name().unwrap().into_owned(), buf);
         }
         out
     }
 
-    /// QA note on #290: the per-game board names in the kit folder stay on
-    /// this machine. No game report category ever puts `names.json` (or
-    /// any of its names) in the zip.
+    /// QA note: the per-game board names in the kit folder stay on this machine:
+    /// no game report category ever puts `names.json` (or any of its names) in the zip.
     #[test]
     fn names_json_is_never_in_a_built_report_zip() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1054,6 +1130,21 @@ mod game {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_game_report_log_starts_with_the_host_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        seed_logs(tmp.path());
+        kit::record_scoreboard(tmp.path(), "sess-1", &frame(), Some(6), &reads(Some(6))).unwrap();
+        let without = build_game_report(&input(tmp.path(), GameCategory::WrongHero)).unwrap();
+        let mut inp = input(tmp.path(), GameCategory::WrongHero);
+        inp.system.host = Some(HOST_LINE.into());
+        let with = build_game_report(&inp).unwrap();
+        assert_eq!(with.log_text, format!("{HOST_LINE}\n{}", without.log_text));
+        assert_eq!(unzip(&with.bytes)["log.txt"], with.log_text.as_bytes());
+        scuffed_types::stat_report::parse_bundle_manifest(with.manifest_json.as_bytes())
+            .expect("the site's validator takes the manifest");
     }
 
     /// The card preview shows the same pictures the report would carry,
@@ -1293,6 +1384,80 @@ mod game {
         assert!(zip.images.is_empty());
     }
 
+    /// The kit is saved at Tab time, before the result screen, so its own
+    /// result read is unknown. The stored game later says defeat. The
+    /// manifest must say defeat. alpha.10 copied the Tab read; #316 fills
+    /// the result from the stored row when the report is built.
+    #[test]
+    fn a_kit_with_an_unknown_result_reports_the_stored_defeat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut kit_reads = reads(Some(6));
+        kit_reads.result = Some("unknown".into());
+        let result = kit_reads.reads.get_mut("result").unwrap();
+        result.value = Some("unknown".into());
+        result.ocr_v1 = Some("unknown".into());
+        result.suspect = true;
+        kit::record_scoreboard(tmp.path(), "sess-1", &frame(), Some(6), &kit_reads).unwrap();
+        let on_disk = kit::load(tmp.path(), "sess-1");
+        assert_eq!(
+            on_disk.reads.as_ref().and_then(|r| r.result.as_deref()),
+            Some("unknown"),
+            "the kit still holds the Tab read"
+        );
+
+        let played = crate::storage::PersonalMatch {
+            recognizer: "cv-v7".into(),
+            ..serde_json::from_str(
+                r#"{"hero":"Ana","map_name":"Ilios","game_mode":"Control","role":"Support","outcome":"defeat","elims":7,"deaths":3,"assists":4,"damage":1000,"healing":2000,"mitigation":0,"played_at":"2026-10-09T12:05:00Z","session_id":"sess-1"}"#,
+            )
+            .unwrap()
+        };
+        let snapshot = crate::storage::Snapshot {
+            matches: vec![played],
+            ..crate::storage::Snapshot::default()
+        };
+        std::fs::write(
+            tmp.path().join("live_snapshot.json"),
+            serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
+
+        let config = crate::config::Config {
+            data_dir: tmp.path().to_path_buf(),
+            ..crate::config::Config::default()
+        };
+        let input = GameReportInput::from_config(
+            &config,
+            "sess-1",
+            GameCategory::WrongResult,
+            String::new(),
+            CaptureBackend::None,
+            false,
+            Vec::new(),
+            t("2026-10-09T13:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            kit::load(tmp.path(), "sess-1")
+                .reads
+                .as_ref()
+                .and_then(|r| r.result.as_deref()),
+            Some("unknown"),
+            "building the report does not rewrite the Tab kit"
+        );
+
+        let zip = build_game_report(&input).unwrap();
+        let files = unzip(&zip.bytes);
+        let m: Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+        assert_eq!(m["game"]["result"], "defeat");
+        assert_eq!(m["reads"]["result"]["value"], "defeat");
+        assert_eq!(
+            m["reads"]["result"]["ocr_v1"], "unknown",
+            "the Tab read stays beside the stored result"
+        );
+        assert_eq!(m["session_id"], "sess-1");
+    }
+
     #[test]
     fn categories_match_the_validator_list() {
         let ids: Vec<_> = GameCategory::ALL.iter().map(|c| c.as_str()).collect();
@@ -1333,22 +1498,9 @@ mod own_name_seeds {
 
     fn game_input(dir: &std::path::Path) -> GameReportInput {
         GameReportInput {
-            session_id: "sess-1".into(),
-            category: GameCategory::MissedGame,
             text: "the game was missed".into(),
-            resolution: Resolution {
-                width: 1920,
-                height: 1080,
-            },
-            ui_scale: None,
-            system: system(),
-            training: true,
-            scrub: ctx(),
-            window: LogWindow::session(t("2026-10-09T12:00:00Z"), t("2026-10-09T12:10:00Z")),
-            log_dir: dir.to_path_buf(),
-            kit: kit::load(dir, "sess-1"),
             corrections: BTreeMap::new(),
-            built_at: t("2026-10-09T13:00:00Z"),
+            ..super::game::input(dir, GameCategory::MissedGame)
         }
     }
 

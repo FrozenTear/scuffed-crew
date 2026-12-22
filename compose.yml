@@ -10,7 +10,18 @@ services:
     # x-podman.name_separator_compat would match container names and also
     # rename networks (hyphen vs the existing underscore networks).
     # Fully qualified so podman does not stop on a short-name registry prompt.
-    image: docker.io/surrealdb/surrealdb:v3.0
+    # Exact version, equal to the surrealdb crate in Cargo.lock
+    # (scripts/check-surrealdb-version.sh fails CI otherwise). A floating
+    # tag such as v3.0 hid that production stayed on 3.0.5 after the crate
+    # moved past the 3.1.0 / 3.1.5 security fixes.
+    # Any `up` of site-server without --no-deps, or a plain `up -d`, follows
+    # depends_on and recreates this container on the tag below when the
+    # running one differs, over the live volume, with no backup. A newer
+    # SurrealDB rewrites the datastore so the older one cannot open it.
+    # update.sh, install.sh and reset-local-admin.sh refuse that
+    # (scripts/lib/surreal-guard.sh). Change the database image only with
+    # "Upgrading the SurrealDB server" in docs/deploy.md (backup first).
+    image: docker.io/surrealdb/surrealdb:v3.2.3
     # Image runs as non-root by default; Podman named volumes are root-owned,
     # which causes: Failed to create RocksDB directory: Permission denied.
     # Run as root in the container for single-tenant VPS deploys.
@@ -26,13 +37,18 @@ services:
     networks:
       - internal
     # Minimal image: no curl or shell. `is-ready` asks the running server, so
-    # this checks the database and not only the binary. The surreal CLI waits
-    # about 5s on exit after it has answered (measured on 3.0.5, with `version`
-    # too). An older 5s timeout therefore failed every check and the container
-    # sat at "unhealthy" while the database was fine. That is also why
-    # `is-ready` once looked unreliable. Keep the timeout well above 5s.
+    # this checks the database and not only the binary. On SurrealDB 3.2.3,
+    # is-ready over http fails every check with
+    # "ERROR surrealdb_server::cli: Method not allowed". The same command
+    # with a ws:// endpoint returns OK (read-only check on the live server,
+    # 2026-12-07). The surreal CLI waits about 5s on exit after it has
+    # answered (measured on 3.0.5, with `version` too; the exit wait is not
+    # re-measured on 3.2.3, where `is-ready` still exists). An older 5s
+    # timeout therefore failed every check and the container sat at
+    # "unhealthy" while the database was fine. That is also why `is-ready`
+    # once looked unreliable. Keep the timeout well above 5s.
     healthcheck:
-      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "ws://127.0.0.1:8000"]
       interval: 30s
       timeout: 20s
       retries: 3
@@ -126,6 +142,8 @@ services:
       DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # Public origin only. A path or query is ignored. The AUTH allow-list
+      # adds wss://host/relay for an https base, or ws://host/relay for http.
       REDIRECT_BASE_URL: ${REDIRECT_BASE_URL:-http://127.0.0.1:3000}
       # Single level. A nested fallback to REDIRECT_BASE_URL is what
       # podman-compose 1.5 turns into a stray brace or a literal. When
@@ -136,6 +154,28 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://127.0.0.1:3000}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       ENCRYPTION_KEY_VERSION: ${ENCRYPTION_KEY_VERSION:-1}
+      # Key rotation: older keys as `ver:base64,ver:base64`. Without this a
+      # rotated ENCRYPTION_KEY cannot read rows sealed with the old key
+      # (Nostr secret keys, OAuth ids, DMs). Empty entries are skipped, so a
+      # blank value is the same as unset.
+      ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
+      # Exactly "1" turns off the empty-AAD legacy decrypt. It is already off
+      # when PRODUCTION is truthy. Anything else, blank included, is unset.
+      CRYPTO_STRICT_AAD: ${CRYPTO_STRICT_AAD:-}
+      # Exactly "1" allows cleartext OAuth provider ids against a remote DB,
+      # non-production only. Anything else, blank included, is unset.
+      ALLOW_PLAINTEXT_PROVIDER_IDS: ${ALLOW_PLAINTEXT_PROVIDER_IDS:-}
+      # Root bootstrap on start. Off only for 0/false/no/off; blank or unset
+      # bootstraps (today's behaviour). SURREALDB_MIGRATE_ONLY is left out on
+      # purpose: it makes the server exit after migrating, which would loop
+      # under `restart: unless-stopped`. Use (--no-deps, or compose starts and
+      # may recreate surrealdb first):
+      #   compose run --rm --no-deps -e SURREALDB_MIGRATE_ONLY=1 site-server
+      SURREALDB_BOOTSTRAP: ${SURREALDB_BOOTSTRAP:-}
+      # Exactly "1" re-DEFINEs the app DB user's password on every boot (to
+      # push a changed SURREALDB_APP_PASSWORD). Blank or unset: define only
+      # when the user is missing.
+      FORCE_APP_PASSWORD_SYNC: ${FORCE_APP_PASSWORD_SYNC:-}
       NOSTR_RELAY_URL: ${NOSTR_RELAY_URL:-}
       # Public domain serving /.well-known/nostr.json — the right-hand side of
       # members' NIP-05 identifiers. Unset (or loopback/IP/private) means kind-0
@@ -153,6 +193,9 @@ services:
       UPLOAD_DIR: /app/data/uploads
       # Private member bug-report zips. The entrypoint gives this path to scuffed.
       REPORTS_DIR: /app/data/reports
+      # Private member-contributed hero icon PNGs (owner and admins only,
+      # never served as static files). The entrypoint gives this path to scuffed.
+      HERO_ICONS_DIR: /app/data/hero-icons
       # Private recognizer packs. Read-only. See docs/tracker-packs.md.
       PACKS_DIR: /app/data/packs
       # Rate-limiter trusted proxies (comma-separated IPs/CIDRs). Forwarded
@@ -167,6 +210,35 @@ services:
       WS_MAX_PER_IP: ${WS_MAX_PER_IP:-32}
       PRODUCTION: ${PRODUCTION:-}
       SECURE_COOKIES: ${SECURE_COOKIES:-}
+      # Content-Security-Policy. CSP_ENFORCE=0 (or false/no/off) sends the
+      # policy as Report-Only; blank or unset enforces. The two source lists
+      # are split on spaces and commas and empty items are dropped, so blank
+      # adds nothing. See docs/deploy.md and .env.example.
+      CSP_ENFORCE: ${CSP_ENFORCE:-}
+      CSP_EXTRA_CONNECT_SRC: ${CSP_EXTRA_CONNECT_SRC:-}
+      CSP_IMG_SRC: ${CSP_IMG_SRC:-}
+      # Public leaderboard cache. Blank or non-numeric uses the defaults
+      # (30 s, 2 scans), the same as unset.
+      LEADERBOARD_CACHE_TTL_SECS: ${LEADERBOARD_CACHE_TTL_SECS:-}
+      LEADERBOARD_CACHE_MAX_SCANS: ${LEADERBOARD_CACHE_MAX_SCANS:-}
+      # Discord notifications. A blank URL skips that channel; with both
+      # blank the notifier is off. DISCORD_WEBHOOKS_ENABLED is a kill switch:
+      # 0/false/off/no disables, blank or unset leaves it on when a URL is set.
+      DISCORD_WEBHOOK_OFFICERS: ${DISCORD_WEBHOOK_OFFICERS:-}
+      DISCORD_WEBHOOK_GENERAL: ${DISCORD_WEBHOOK_GENERAL:-}
+      DISCORD_WEBHOOKS_ENABLED: ${DISCORD_WEBHOOKS_ENABLED:-}
+      # Matrix notifications. Off unless all four are non-empty.
+      MATRIX_HOMESERVER_URL: ${MATRIX_HOMESERVER_URL:-}
+      MATRIX_BOT_ACCESS_TOKEN: ${MATRIX_BOT_ACCESS_TOKEN:-}
+      MATRIX_OFFICER_ROOM_ID: ${MATRIX_OFFICER_ROOM_ID:-}
+      MATRIX_GENERAL_ROOM_ID: ${MATRIX_GENERAL_ROOM_ID:-}
+      # On by default: POST /api/stats/upload rejects more than 200 matches
+      # or 500 deleted sessions with 413. Blank or unset here passes 1. Set
+      # 0, false, no, or off to turn the cap off (the rollback if trackers
+      # that cannot split batches are still in use). The per-token 429,
+      # the per-IP 429 (burst 40, then 1 every 2 seconds, body includes
+      # "code":"rate_limited"), and token_expired 401 do not depend on this flag.
+      STATS_UPLOAD_BATCH_CAP: ${STATS_UPLOAD_BATCH_CAP:-1}
       BOOTSTRAP_ADMIN_RESET: ${BOOTSTRAP_ADMIN_RESET:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
@@ -174,6 +246,7 @@ services:
     volumes:
       - uploads-data:/app/data/uploads
       - reports-data:/app/data/reports
+      - hero-icons-data:/app/data/hero-icons
       - packs-data:/app/data/packs:ro
     networks:
       - internal
@@ -191,5 +264,6 @@ volumes:
   surrealdb-data:
   uploads-data:
   reports-data:
+  hero-icons-data:
   packs-data:
   strfry-data:

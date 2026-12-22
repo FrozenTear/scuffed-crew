@@ -92,6 +92,18 @@ flatten_subject_dashes() {
   printf '%s' "$text"
 }
 
+# "HOLD-MERGE:", a leading "HOLD-MERGE ", "[HOLD-MERGE]" and "(HOLD-MERGE)"
+# are internal merge-gate markers in PR titles. Members read the commit
+# list, so drop a leading "HOLD-MERGE:", "HOLD-MERGE " or "[HOLD-MERGE]"
+# from each "- subject" line (or bare subject line), a "[HOLD-MERGE]"
+# anywhere in it, and a "(HOLD-MERGE)" anywhere in it. The rest is kept.
+strip_hold_merge() {
+  printf '%s' "$1" | sed -E \
+    -e 's/^(-[[:space:]]+)?(HOLD-MERGE:|HOLD-MERGE[[:space:]]+|\[HOLD-MERGE\])[[:space:]]*/\1/' \
+    -e 's/[[:space:]]*\[HOLD-MERGE\]//g' \
+    -e 's/[[:space:]]*\(HOLD-MERGE\)//g'
+}
+
 # Rewrite bootstrap one-liners onto this tag. Manual draft tags
 # (stat-tracker-manual-*) are not git refs that host bootstrap.sh, so
 # those bodies are left as written in the changelog.
@@ -138,18 +150,21 @@ FOOTER="$(cat <<'EOF'
 **Also required:** Linux + Wayland (wlr-screencopy compositor or XDG portal), or X11 (experimental, auto-detected; force with `STAT_TRACKER_CAPTURE=x11`), plus membership in the `input` group. OCR models (`eng` + game-font `koverwatch`) are bundled.
 
 **Install:** extract the tarball and run `./install.sh` inside it. No Rust toolchain needed. Existing Dioxus installs: run the same installer (or `crates/stat-tracker/install.sh` from a source checkout) to replace `stat-tracker-gui`.
+
+**Licenses:** third-party texts ship in the tarball at share/licenses/scuffed-stat-tracker/, including SurrealDB's Business Source License 1.1.
 EOF
 )"
 no_long_dash "requirements footer" "$FOOTER"
 
-# Every stat-tracker-v* body carries a terminal update, pinned to the tag,
-# for a player whose in-app Update button does not offer this release.
+# Every stat-tracker-v* body carries a terminal update, pinned to the tag.
+# An older app shows this body inside its own Update offer, so the lead
+# points at the Update button first and keeps the terminal as the fallback.
 TERMINAL_UPDATE=""
 if [[ "$TAG" == stat-tracker-v* ]]; then
   TERMINAL_UPDATE="$(cat <<TERMINAL
 ## Update from the terminal
 
-This is for the tarball install. If the Update button in the app does not offer this release, close the app and paste this in a terminal. It installs this release into \`~/.local\` and replaces both the tracker and the app. Afterwards About shows ${NOTES_VERSION}.
+This is for the tarball install. Prefer the Update button in the app. If it fails or does not offer this release, close the app and paste this in a terminal. It installs this release into \`~/.local\` and replaces both the tracker and the app. Afterwards About shows ${NOTES_VERSION}.
 
 If you installed from the AUR, update with your AUR helper instead, so you do not end up with a second copy in \`~/.local\`.
 
@@ -162,7 +177,7 @@ TERMINAL
   no_long_dash "terminal update" "$TERMINAL_UPDATE"
 fi
 
-INTRO="Prebuilt Linux x86_64 build of the Overwatch 2 stat tracker (daemon + Iced GUI)."
+INTRO="Prebuilt Linux x86_64 build of the Overwatch stat tracker (daemon + Iced GUI)."
 no_long_dash "release intro" "$INTRO"
 
 MAIN_BOOTSTRAP_URL="https://raw.githubusercontent.com/FrozenTear/scuffed-crew/main/crates/stat-tracker/dist/bootstrap.sh"
@@ -171,17 +186,27 @@ COMMITS_BLOCK=""
 if [[ "$SKIP_COMMITS" -eq 0 ]]; then
   if [[ -n "$COMMITS_FILE" ]]; then
     if [[ -s "$COMMITS_FILE" ]]; then
-      subjects="$(flatten_subject_dashes "$(cat "$COMMITS_FILE")")"
+      subjects="$(strip_hold_merge "$(flatten_subject_dashes "$(cat "$COMMITS_FILE")")")"
       COMMITS_BLOCK="$(printf '## Commits\n\n%s' "$subjects")"
     fi
   else
     # Exclude the tag being released. On a tag push that tag is already local.
-    PREV="$(git -C "$REPO" tag --list 'stat-tracker-v*' --sort=-creatordate \
-      | grep -vx "${TAG}" | head -1 || true)"
+    # A stable tag (no '-') lists the commits since the previous stable tag,
+    # not since the last rc or alpha in between.
+    if [[ "${TAG#stat-tracker-v}" == *-* ]]; then
+      PREV="$(git -C "$REPO" tag --list 'stat-tracker-v*' --sort=-creatordate \
+        | grep -vx "${TAG}" | head -1 || true)"
+    else
+      PREV="$(git -C "$REPO" tag --list 'stat-tracker-v*' --sort=-creatordate \
+        | grep -vx "${TAG}" | grep -vE '^stat-tracker-v[^-]*-' | head -1 || true)"
+    fi
     if [[ -n "${PREV}" ]]; then
-      subjects="$(flatten_subject_dashes "$(git -C "$REPO" log "${PREV}..HEAD" --no-merges --pretty='- %s' -- \
-        crates/stat-tracker crates/stat-tracker-ui \
-        .github/workflows/stat-tracker-release.yml)")"
+      # 'crates/stat-tracker*' is every tracker crate: the daemon, the GUI and
+      # the crates split out of the lib (stat-tracker-core, ...). A plain
+      # pathspec's * also matches '/', so it covers their files.
+      subjects="$(strip_hold_merge "$(flatten_subject_dashes "$(git -C "$REPO" log "${PREV}..HEAD" --no-merges --pretty='- %s' -- \
+        'crates/stat-tracker*' \
+        .github/workflows/stat-tracker-release.yml)")")"
       COMMITS_BLOCK="$(printf '## Commits since %s\n\n%s' "${PREV#stat-tracker-}" "$subjects")"
     fi
   fi

@@ -250,7 +250,7 @@ else
         warn "session environment was not imported; the oneshot retries when the daemon starts"
     fi
     # After the session import, so a restarted daemon starts with it.
-    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN")" == restarted ]]; then
+    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN" 1)" == restarted ]]; then
         info "Restarted the running tracker service on the new version (a game in progress is not kept)"
     fi
     info "Installed systemd service → $SYSTEMD_DIR (this installer does not enable or disable it)"
@@ -287,7 +287,8 @@ info "Wrote install manifest → $MANIFEST"
     echo "  Autostart (systemd) starts the daemon automatically on login."
     if [[ "$INSTALLED_UNITS" -eq 1 ]]; then
         echo "  The user unit loads ~/.config/scuffed-stat-tracker/session.env"
-        echo "  (WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE)."
+        echo "  (WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE,"
+        echo "  KDE_SESSION_VERSION)."
         echo "  On Sway/Hyprland those are read from the compositor each start."
         echo "  If you installed with no graphical session, start the daemon"
         echo "  again after login: the oneshot retries."

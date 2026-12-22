@@ -39,7 +39,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use iced::widget::image::Handle;
-use iced::widget::{button, column, container, opaque, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, opaque, row, space, text, text_input};
 use iced::{Alignment, Element, Fill, Length, Padding};
 
 use scuffed_types::{
@@ -47,14 +47,25 @@ use scuffed_types::{
 };
 use stat_tracker::config::{Config, SetupDiskPatch, SyncConfig};
 
-use crate::app::Message;
 use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_FEATURED, SIZE_META, SIZE_TITLE,
     TEXT, TEXT_2, TEXT_3,
 };
+use crate::{app::Message, scroll_gutter::guttered_area};
 
 pub const CAPTURE_FAILED: &str =
     "Could not capture the screen. Allow screen capture for this app, then try again.";
+
+/// The capture failure line plus the real cause, so a member can send it
+/// to us instead of a guess.
+pub fn capture_failed_with(detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        CAPTURE_FAILED.to_string()
+    } else {
+        format!("{CAPTURE_FAILED} Details: {detail}")
+    }
+}
 pub const REACH_SITE: &str = "Could not reach the site. Check the address and try again.";
 pub const TOKEN_REJECTED: &str = "That token wasn't accepted. Check it and try again.";
 pub const TOKEN_UNCHECKED: &str =
@@ -120,6 +131,9 @@ pub fn user_facing_copy() -> &'static [&'static str] {
     &[
         CAPTURE_FAILED,
         REACH_SITE,
+        stat_tracker::sync::REDIRECT_OFF_SITE_ABOVE,
+        // The report upload's form, checked here with the guide's.
+        stat_tracker::sync::REDIRECT_OFF_SITE,
         TOKEN_REJECTED,
         TOKEN_UNCHECKED,
         CAPTURE_CONTINUE_WARN,
@@ -166,7 +180,7 @@ pub fn user_facing_copy() -> &'static [&'static str] {
         "Check token",
         "Download reader pack",
         "Open setup guide",
-        "Skip",
+        "Skip setup",
         "Continue",
         "Finish",
         "Back",
@@ -224,12 +238,13 @@ pub fn memory_frame_from_image(img: &::image::DynamicImage) -> MemoryFrame {
 pub async fn capture_test_frame(
     backend: stat_tracker::capture::CaptureBackend,
     output: Option<String>,
+    data_dir: std::path::PathBuf,
 ) -> Result<MemoryFrame, String> {
     let backend =
-        crate::capture::backend_ready(Some(backend)).map_err(|_| CAPTURE_FAILED.to_string())?;
-    let img = stat_tracker::capture::capture_screen_output(&backend, output.as_deref())
+        crate::capture::backend_ready(Some(backend)).map_err(|e| capture_failed_with(&e))?;
+    let img = stat_tracker::capture::capture_screen_oneshot(&backend, output.as_deref(), &data_dir)
         .await
-        .map_err(|_| CAPTURE_FAILED.to_string())?;
+        .map_err(|e| capture_failed_with(&e.to_string()))?;
     let frame = tokio::task::spawn_blocking(move || memory_frame_from_image(&img))
         .await
         .map_err(|_| "Could not prepare the test capture.".to_string())?;
@@ -818,11 +833,24 @@ pub fn site_link_url(server_url: &str) -> Result<String, String> {
     Ok(format!("{base}/link"))
 }
 
+/// Sign-in link and token check. These carry the device code or the sync
+/// token, so a redirect is followed only on the site's own scheme, host
+/// and port, the same rule as the tracker's uploads.
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
+        .redirect(stat_tracker::sync::token_safe_redirects())
         .build()
         .map_err(|_| REACH_SITE.to_string())
+}
+
+/// Text for a request that got no response: the site's redirect advice,
+/// naming where it redirected to, when [`http_client`] refused an off-site
+/// hop, else [`REACH_SITE`].
+fn send_error_message(e: &reqwest::Error) -> String {
+    // The Website URL field is on the guide's own page, above this message.
+    stat_tracker::sync::off_site_redirect_message(e, stat_tracker::sync::WebsiteUrlField::Above)
+        .unwrap_or_else(|| REACH_SITE.to_string())
 }
 
 fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -868,7 +896,7 @@ pub async fn start_link(
         })
         .send()
         .await
-        .map_err(|_| REACH_SITE.to_string())?;
+        .map_err(|e| send_error_message(&e))?;
     let status = response.status();
     let retry = retry_after_secs(response.headers());
     if status.as_u16() == 429 {
@@ -912,7 +940,7 @@ pub async fn poll_link(base: String, device_code: String) -> Result<PollUpdate, 
         })
         .send()
         .await
-        .map_err(|_| REACH_SITE.to_string())?;
+        .map_err(|e| send_error_message(&e))?;
     let status = response.status();
     let retry = retry_after_secs(response.headers());
     if status.as_u16() == 429 {
@@ -939,7 +967,7 @@ pub async fn check_token(base: String, token: String) -> Result<TokenCheckResult
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|_| REACH_SITE.to_string())?;
+        .map_err(|e| send_error_message(&e))?;
     let status = response.status().as_u16();
     let retry = retry_after_secs(response.headers());
     if status == 429 {
@@ -972,6 +1000,7 @@ pub enum SetupMessage {
     CheckToken,
     TokenChecked(Result<TokenCheckResult, String>),
     OpenSite,
+    CopyCode,
     DownloadPack,
     PackReady(Result<String, String>),
 }
@@ -1003,6 +1032,7 @@ impl std::fmt::Debug for SetupMessage {
             Self::TokenChecked(Ok(result)) => f.debug_tuple("TokenChecked").field(result).finish(),
             Self::TokenChecked(Err(_)) => f.write_str("TokenChecked(Err([redacted]))"),
             Self::OpenSite => f.write_str("OpenSite"),
+            Self::CopyCode => f.write_str("CopyCode"),
             Self::DownloadPack => f.write_str("DownloadPack"),
             Self::PackReady(Ok(message)) => f.debug_tuple("PackReady").field(message).finish(),
             Self::PackReady(Err(_)) => f.write_str("PackReady(Err([redacted]))"),
@@ -1037,6 +1067,8 @@ pub struct GuideUi {
     link_unsupported: bool,
     link: Option<LinkMachine>,
     link_message: Option<String>,
+    /// Result of the last Copy code press. Never holds the code itself.
+    copy_note: Option<String>,
     poll_inflight: bool,
     next_poll_at: Option<Instant>,
     check_inflight: bool,
@@ -1071,6 +1103,7 @@ impl GuideUi {
             link_unsupported: false,
             link: None,
             link_message: None,
+            copy_note: None,
             poll_inflight: false,
             next_poll_at: None,
             check_inflight: false,
@@ -1257,6 +1290,7 @@ impl GuideUi {
                     start.machine.user_code()
                 ));
                 self.link = Some(start.machine);
+                self.copy_note = None;
                 self.next_poll_at = Some(Instant::now() + Duration::from_secs(interval));
             }
             Ok(LinkStartOutcome::Unsupported) => {
@@ -1422,6 +1456,19 @@ impl GuideUi {
         })
     }
 
+    /// The sign-in code to copy, if one is showing. Clears the last copy note.
+    pub fn code_to_copy(&mut self) -> Option<String> {
+        self.copy_note = None;
+        self.link
+            .as_ref()
+            .map(|machine| machine.user_code().to_string())
+    }
+
+    /// Record how the Copy code press went, shown under the code.
+    pub fn code_copied(&mut self, note: String) {
+        self.copy_note = Some(note);
+    }
+
     pub fn prepare_site_url(&mut self) -> Option<String> {
         match site_link_url(&self.sync_url) {
             Ok(url) => Some(url),
@@ -1502,7 +1549,7 @@ pub fn view(guide: &GuideUi) -> Element<'_, Message> {
         ));
     }
     footer = footer.push(guide_button(
-        "Skip",
+        "Skip setup",
         false,
         Some(Message::Setup(SetupMessage::Skip)),
     ));
@@ -1530,7 +1577,7 @@ pub fn view(guide: &GuideUi) -> Element<'_, Message> {
     footer = footer.push(guide_button(forward, true, forward_msg));
 
     let card = container(
-        column![header, scrollable(body).height(Fill).width(Fill), footer,]
+        column![header, guttered_area(body, Fill), footer,]
             .spacing(16)
             .height(Fill),
     )
@@ -1668,6 +1715,14 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
                 .color(TEXT),
         );
         col = col.push(guide_button(
+            "Copy code",
+            true,
+            Some(Message::Setup(SetupMessage::CopyCode)),
+        ));
+        if let Some(note) = &guide.copy_note {
+            col = col.push(body_text(note));
+        }
+        col = col.push(guide_button(
             "Open the site",
             false,
             Some(Message::Setup(SetupMessage::OpenSite)),
@@ -1736,7 +1791,7 @@ fn frame_view(frame: &MemoryFrame) -> Element<'static, Message> {
 }
 
 fn body_text(value: &str) -> Element<'static, Message> {
-    text(value.to_string())
+    crate::scroll_gutter::wrap_text(value.to_string())
         .size(SIZE_BODY)
         .font(FONT_MEDIUM)
         .color(TEXT_2)
@@ -1744,7 +1799,7 @@ fn body_text(value: &str) -> Element<'static, Message> {
 }
 
 fn error_text(value: &str) -> Element<'static, Message> {
-    text(value.to_string())
+    crate::scroll_gutter::wrap_text(value.to_string())
         .size(SIZE_META)
         .font(FONT_MEDIUM)
         .color(theme::DANGER)
@@ -1752,7 +1807,7 @@ fn error_text(value: &str) -> Element<'static, Message> {
 }
 
 fn warn_text(value: &str) -> Element<'static, Message> {
-    text(value.to_string())
+    crate::scroll_gutter::wrap_text(value.to_string())
         .size(SIZE_META)
         .font(FONT_MEDIUM)
         .color(theme::WARN)
@@ -1760,7 +1815,7 @@ fn warn_text(value: &str) -> Element<'static, Message> {
 }
 
 fn ok_text(value: &str) -> Element<'static, Message> {
-    text(value.to_string())
+    crate::scroll_gutter::wrap_text(value.to_string())
         .size(SIZE_META)
         .font(FONT_MEDIUM)
         .color(theme::OK)
@@ -1772,7 +1827,7 @@ fn guide_button(
     primary: bool,
     msg: Option<Message>,
 ) -> Element<'static, Message> {
-    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT);
+    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD);
     if primary {
         let mut btn = button(label)
             .padding(Padding::from([8, 16]))
@@ -1797,6 +1852,35 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn copy_code_returns_only_the_user_code() {
+        let config = Config::default();
+        let mut guide = GuideUi::startup(true, &config, Some("0.4.24"));
+        assert_eq!(guide.code_to_copy(), None);
+        let secret = "synthetic-device-secret";
+        guide.link_started(Ok(LinkStartOutcome::Ready(LinkStart {
+            machine: LinkMachine::start(
+                secret.into(),
+                "ABCD-EFGH".into(),
+                "https://example.test".into(),
+                5,
+                600,
+            ),
+        })));
+        assert_eq!(guide.code_to_copy().as_deref(), Some("ABCD-EFGH"));
+        guide.code_copied("Copied. Paste it on the site.".into());
+        assert!(
+            guide
+                .copy_note
+                .as_deref()
+                .is_some_and(|n| !n.contains(secret))
+        );
+        assert_eq!(format!("{:?}", SetupMessage::CopyCode), "CopyCode");
+        // A fresh press clears the old note before copying again.
+        let _ = guide.code_to_copy();
+        assert_eq!(guide.copy_note, None);
+    }
 
     fn no_dash(text: &str) -> bool {
         !text.contains('\u{2014}') && !text.contains('\u{2013}')
@@ -2534,6 +2618,53 @@ mod tests {
         }
     }
 
+    /// The token check follows a redirect only on the site's own origin:
+    /// a hop to another port never reaches it, so the token stays home.
+    #[tokio::test]
+    async fn token_check_does_not_follow_a_redirect_off_the_site() {
+        let elsewhere_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let elsewhere_log = elsewhere_hits.clone();
+        let elsewhere = spawn_mock(move |head, _body| {
+            elsewhere_log.lock().expect("hits").push(head.to_string());
+            (200, vec![], r#"{"display_name":"someone"}"#.into())
+        });
+        let target = format!("{elsewhere}/api/stats/token-check");
+        let site = spawn_mock(move |_head, _body| {
+            (302, vec![("Location", target.clone())], String::new())
+        });
+
+        // The message names the target's scheme, host and port, never its path.
+        let named = format!(
+            "The site redirected to {elsewhere}. If that is your site's new address, set the Website URL above to it."
+        );
+        assert_plain(&named);
+        assert!(!named.contains("token-check"));
+        // The Website URL field is on the guide page, not in Settings.
+        assert!(!named.contains("in Settings"));
+
+        // The sign-in link's start and poll name the redirect the same way.
+        let started = start_link(site.clone(), "desk".into(), "0.6".into()).await;
+        assert!(
+            matches!(&started, Err(message) if *message == named),
+            "link start: {started:?}"
+        );
+        let polled = poll_link(site.clone(), "a".repeat(64)).await;
+        assert!(
+            matches!(&polled, Err(message) if *message == named),
+            "link poll: {polled:?}"
+        );
+
+        let result = check_token(site, "tok-must-stay-home".into()).await;
+        assert!(
+            matches!(&result, Err(message) if *message == named),
+            "a refused redirect names the redirect, not an unreachable site: {result:?}"
+        );
+        assert!(
+            elsewhere_hits.lock().expect("hits").is_empty(),
+            "nothing may reach the redirect target"
+        );
+    }
+
     #[tokio::test]
     async fn rate_limit_ignores_plain_text_and_json_bodies() {
         let hits = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -2829,6 +2960,16 @@ mod tests {
             );
             assert_eq!(guide.link.as_ref().expect("machine").interval_secs(), 5);
         }
+    }
+
+    #[test]
+    fn capture_failure_shows_the_real_cause() {
+        assert_eq!(capture_failed_with(""), CAPTURE_FAILED);
+        assert_eq!(capture_failed_with("  "), CAPTURE_FAILED);
+        let shown = capture_failed_with("portal: permission denied");
+        assert!(shown.starts_with(CAPTURE_FAILED));
+        assert!(shown.ends_with("Details: portal: permission denied"));
+        assert!(!shown.contains('\u{2014}') && !shown.contains('\u{2013}'));
     }
 
     #[test]

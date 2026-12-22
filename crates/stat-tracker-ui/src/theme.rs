@@ -1,7 +1,16 @@
-//! Rev 2 dark tokens from `docs/notes/stat-tracker-gui-redesign-2026-09-02.md`.
+//! Rev 2 tokens (colours, radii and pads), plus later 0.6 sizes. The
+//! rev 2 writeup is `docs/notes/stat-tracker-gui-redesign-2026-09-02.md`
+//! on the unmerged branch `docs/tracker-gui-redesign` (PR #55). The 0.6
+//! spec (variant A, top tabs) is not in this tree either. This file
+//! holds the colours, radii and the pads below. Other 0.6 sizes live
+//! elsewhere too, including `settings_bar.rs` (the bar pad and
+//! `ONE_LINE_MIN`), `nav_fit.rs`, `nav.rs`, `layout.rs`,
+//! `settings_page.rs`, `settings_model.rs`, `settings_rows.rs`,
+//! `status_pill.rs`, `overview_page.rs` and `widgets.rs`.
 //!
 //! Urbanist is the labelled *tracker product face* (OFL; bundled TTFs).
-//! `radius-card` 16 is a documented product exception. Inner pad 12, page pad 24/32.
+//! `RADIUS_CARD` 16 is a product exception. `PAD_INNER` 12 replaces the
+//! writeup's inner padding 16. Page pad is 24/32.
 
 use iced::border::Radius;
 use iced::font::{Family, Stretch, Style, Weight};
@@ -40,10 +49,23 @@ pub const SURFACE: Color = Color::from_rgb(
     0x1c as f32 / 255.0,
     0x25 as f32 / 255.0,
 );
+/// Inner tiles and tracks on a surface (spec `--surface2`).
+pub const SURFACE_2: Color = Color::from_rgb(
+    0x23 as f32 / 255.0,
+    0x23 as f32 / 255.0,
+    0x2e as f32 / 255.0,
+);
 pub const BORDER: Color = Color::from_rgb(
     0x2a as f32 / 255.0,
     0x2a as f32 / 255.0,
     0x36 as f32 / 255.0,
+);
+/// Resting edge of a text field. The site's `--border-strong` (`#72727f`),
+/// 3.57:1 on [`SURFACE`]. [`BORDER`] is 1.19:1 there, under 3:1 for a control.
+pub const BORDER_STRONG: Color = Color::from_rgb(
+    0x72 as f32 / 255.0,
+    0x72 as f32 / 255.0,
+    0x7f as f32 / 255.0,
 );
 pub const TEXT: Color = Color::from_rgb(
     0xf2 as f32 / 255.0,
@@ -65,6 +87,10 @@ pub const ACCENT: Color = Color::from_rgb(
     0x73 as f32 / 255.0,
     0xff as f32 / 255.0,
 );
+/// Ink for text on an [`ACCENT`] fill, and on the role fills that share that
+/// selected treatment. [`TEXT`] on [`ACCENT`] is 3.10:1; this is [`BG`],
+/// 5.39:1, which clears 4.5:1 for 14 px semibold.
+pub const ON_ACCENT: Color = BG;
 pub const OK: Color = Color::from_rgb(
     0x46 as f32 / 255.0,
     0xd8 as f32 / 255.0,
@@ -80,6 +106,16 @@ pub const WARN: Color = Color::from_rgb(
     0xb8 as f32 / 255.0,
     0x4a as f32 / 255.0,
 );
+/// Spec `--accent-soft`: the accent at 16%.
+pub const ACCENT_SOFT: Color = Color { a: 0.16, ..ACCENT };
+/// The amber outline on undecided and need-a-look items (never a fill).
+pub const WARN_LINE: Color = Color { a: 0.45, ..WARN };
+
+/// Mint at 50% or above, red below (Best and Worst lists).
+pub fn pct_color(pct: u32) -> Color {
+    if pct >= 50 { OK } else { DANGER }
+}
+
 pub const ROLE_TANK: Color = Color::from_rgb(
     0x5b as f32 / 255.0,
     0x8d as f32 / 255.0,
@@ -92,7 +128,7 @@ pub const ROLE_DAMAGE: Color = Color::from_rgb(
 );
 pub const ROLE_SUPPORT: Color = OK;
 
-/// Card radius, documented product exception (Nirify 16–20 range).
+/// Card radius 16, the rev 2 product exception (Nirify 16-20 range).
 pub const RADIUS_CARD: f32 = 16.0;
 /// Inner blocks / stat boxes.
 pub const RADIUS_INNER: f32 = 12.0;
@@ -101,6 +137,10 @@ pub const RADIUS_CHIP: f32 = 999.0;
 pub const PAD_INNER: f32 = 12.0;
 pub const PAGE_PAD_Y: f32 = 24.0;
 pub const PAGE_PAD_X: f32 = 32.0;
+/// 0.6 side gutter below [`WIDE_GUTTER_MIN`] ([`page_gutter`]).
+pub const PAGE_PAD_X_NARROW: f32 = 24.0;
+/// Window width from which the 0.6 gutter is [`PAGE_PAD_X`].
+pub const WIDE_GUTTER_MIN: f32 = 1440.0;
 pub const GRID_GAP: f32 = 12.0;
 /// Outcome stripe, 4 px, not a Fill-height child (that collapses in Row).
 pub const STRIPE: f32 = 4.0;
@@ -109,7 +149,7 @@ pub const HEIGHT_COMPACT: f32 = 180.0;
 /// Open game on the Games tab: label, two stat rows, and the not-final note.
 pub const HEIGHT_IN_PROGRESS: f32 = 292.0;
 pub const HEIGHT_HERO: f32 = 160.0;
-/// Maps screen compact card, name, featured WR, games · W–L, win bar.
+/// Maps screen compact card, name, featured WR, games · W-L, win bar.
 pub const HEIGHT_MAP: f32 = 148.0;
 /// Fixed sidebar; the content pane flexes (rev 3, no left-pinned 1400 cap).
 pub const SIDEBAR_WIDTH: f32 = 168.0;
@@ -119,6 +159,17 @@ pub const SIZE_META: f32 = 13.0;
 pub const SIZE_BODY: f32 = 14.0;
 pub const SIZE_TITLE: f32 = 20.0;
 pub const SIZE_FEATURED: f32 = 28.0;
+
+/// Side gutter of the 0.6 top bar and the page under it at window `width`
+/// (spec: 24 px at 1024, 32 px at 1600). Both use it, so the brand and the
+/// page line up. The classic sidebar layout keeps [`PAGE_PAD_X`].
+pub fn page_gutter(width: f32) -> f32 {
+    if width.is_finite() && width >= WIDE_GUTTER_MIN {
+        PAGE_PAD_X
+    } else {
+        PAGE_PAD_X_NARROW
+    }
+}
 
 pub fn iced_theme() -> Theme {
     Theme::custom(
@@ -267,12 +318,20 @@ pub fn stat_box(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Ink on a [`chip`] fill: dark on the accent chip. The quiet arm is
+/// [`TEXT`], the update banner's body text, not the [`TEXT_2`] that
+/// `chip(false)` sets as its `text_color`, so a label that takes this ink
+/// paints full body text on a chip that cannot be pressed.
+pub fn chip_ink(on: bool) -> Color {
+    if on { ON_ACCENT } else { TEXT }
+}
+
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, _status| {
         if selected {
             button::Style {
                 background: Some(Background::Color(ACCENT)),
-                text_color: TEXT,
+                text_color: ON_ACCENT,
                 border: Border {
                     color: ACCENT,
                     width: 1.0,
@@ -300,8 +359,8 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
 /// Header filter segment inside a season or role tray.
 ///
 /// Selected treatment is the same shape for every group: a filled pill,
-/// semibold light text. `accent` is the brand accent for season and the
-/// role colour for role. Unselected segments are flat text in the tray,
+/// semibold [`ON_ACCENT`] text. `accent` is the brand accent for season and
+/// the role colour for role. Unselected segments are flat text in the tray,
 /// not a second bordered pill.
 pub fn filter_segment(
     accent: Color,
@@ -312,7 +371,7 @@ pub fn filter_segment(
         if selected {
             button::Style {
                 background: Some(Background::Color(accent)),
-                text_color: TEXT,
+                text_color: ON_ACCENT,
                 border: Border {
                     color: accent,
                     width: 0.0,
@@ -371,7 +430,7 @@ pub fn nav_btn(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
         if selected {
             button::Style {
                 background: Some(Background::Color(ACCENT)),
-                text_color: TEXT,
+                text_color: ON_ACCENT,
                 border: Border {
                     color: ACCENT,
                     width: 1.0,
@@ -410,10 +469,44 @@ pub fn ghost_btn() -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// Background tint for a quiet button (a tab, a link, a fold row) while
+/// it is hovered or pressed, so it reacts like the other controls. `None`
+/// at rest.
+pub fn hover_tint(status: button::Status) -> Option<Background> {
+    let alpha = match status {
+        button::Status::Hovered => 0.05,
+        button::Status::Pressed => 0.09,
+        button::Status::Active | button::Status::Disabled => return None,
+    };
+    Some(Background::Color(Color { a: alpha, ..TEXT }))
+}
+
+/// No chrome at rest, [`hover_tint`] on hover and press. `radius` rounds
+/// the tint.
+pub fn quiet_btn(radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| button::Style {
+        background: hover_tint(status),
+        text_color: TEXT,
+        border: Border {
+            radius: radius.into(),
+            ..Border::default()
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// Ink on a [`danger_btn`]. Armed text sits on the danger fill, so it
+/// uses [`ON_ACCENT`] (about 6:1). A quiet danger button keeps [`DANGER`]
+/// on the surface.
+pub fn danger_ink(armed: bool) -> Color {
+    if armed { ON_ACCENT } else { DANGER }
+}
+
 pub fn danger_btn(armed: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, _status| button::Style {
         background: Some(Background::Color(if armed { DANGER } else { SURFACE })),
-        text_color: if armed { TEXT } else { DANGER },
+        text_color: danger_ink(armed),
         border: Border {
             color: DANGER,
             width: 1.0,
@@ -424,22 +517,64 @@ pub fn danger_btn(armed: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
     }
 }
 
+/// The edge of a dropdown (a pick list): [`BORDER_STRONG`] at rest, so the
+/// field shows on the surface, and [`ACCENT`] while hovered or open.
+pub fn pick_list_edge(status: iced::widget::pick_list::Status) -> Color {
+    match status {
+        iced::widget::pick_list::Status::Active => BORDER_STRONG,
+        _ => ACCENT,
+    }
+}
+
 pub fn text_input_style(
     _theme: &Theme,
-    _status: iced::widget::text_input::Status,
+    status: iced::widget::text_input::Status,
 ) -> iced::widget::text_input::Style {
+    use iced::widget::text_input::Status;
+    // Focus is 2 px. A 1 px accent edge on the strong resting edge is
+    // 1.37:1, so hue alone does not show the focus. The border is drawn
+    // inside the field, so the extra pixel does not move the text.
+    // A disabled field keeps the quiet [`BORDER`], or a locked, demo or
+    // sending field would look ready to type.
+    let (color, width) = match status {
+        Status::Focused { .. } => (ACCENT, 2.0),
+        Status::Disabled => (BORDER, 1.0),
+        Status::Active | Status::Hovered => (BORDER_STRONG, 1.0),
+    };
     iced::widget::text_input::Style {
         background: Background::Color(BG),
         border: Border {
-            color: BORDER,
-            width: 1.0,
+            color,
+            width,
             radius: inner_radius(),
         },
         icon: TEXT_3,
         placeholder: TEXT_3,
         value: TEXT,
-        selection: ACCENT,
+        // Selected text sits on this wash over the field, not on solid accent.
+        selection: Color { a: 0.4, ..ACCENT },
     }
+}
+
+/// WCAG contrast of two opaque colours. Test-only so the UI checks share
+/// one formula ([`crate::bans_picks_setting`] uses it too).
+#[cfg(test)]
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn lum(c: Color) -> f32 {
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let (hi, lo) = {
+        let (la, lb) = (lum(a), lum(b));
+        if la > lb { (la, lb) } else { (lb, la) }
+    };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 #[cfg(test)]
@@ -455,8 +590,8 @@ mod tests {
     fn header_filters_share_one_selected_treatment() {
         let season = segment(ACCENT, true, button::Status::Active);
         let role = segment(ROLE_TANK, true, button::Status::Active);
-        assert_eq!(season.text_color, TEXT);
-        assert_eq!(role.text_color, TEXT);
+        assert_eq!(season.text_color, ON_ACCENT);
+        assert_eq!(role.text_color, ON_ACCENT);
         assert_eq!(season.border.radius, role.border.radius);
         assert_eq!(season.border.width, role.border.width);
         assert_eq!(season.background, Some(Background::Color(ACCENT)));
@@ -477,6 +612,29 @@ mod tests {
     }
 
     #[test]
+    fn bar_and_page_share_one_gutter() {
+        assert_eq!(page_gutter(1000.0), 24.0);
+        assert_eq!(page_gutter(1280.0), 24.0);
+        assert_eq!(page_gutter(WIDE_GUTTER_MIN - 1.0), 24.0);
+        assert_eq!(page_gutter(WIDE_GUTTER_MIN), PAGE_PAD_X);
+        assert_eq!(page_gutter(1600.0), 32.0);
+        assert_eq!(page_gutter(f32::NAN), PAGE_PAD_X_NARROW);
+    }
+
+    #[test]
+    fn quiet_buttons_react_to_hover_and_press() {
+        let style = |status| quiet_btn(6.0)(&iced_theme(), status);
+        assert!(style(button::Status::Active).background.is_none());
+        assert!(style(button::Status::Disabled).background.is_none());
+        let alpha = |status| match style(status).background {
+            Some(Background::Color(c)) => c.a,
+            _ => 0.0,
+        };
+        assert!(alpha(button::Status::Hovered) > 0.0);
+        assert!(alpha(button::Status::Pressed) > alpha(button::Status::Hovered));
+    }
+
+    #[test]
     fn companion_toggle_is_a_switch_not_a_filled_chip() {
         let on = companion_toggle(&iced_theme(), toggler::Status::Active { is_toggled: true });
         let off = companion_toggle(&iced_theme(), toggler::Status::Active { is_toggled: false });
@@ -488,5 +646,124 @@ mod tests {
         assert_eq!(on.text_color, Some(TEXT));
         assert_eq!(off.text_color, Some(TEXT_2));
         assert!(on.border_radius.is_none(), "switch track stays round");
+    }
+
+    fn near(ratio: f32, expected: f32) {
+        assert!(
+            (ratio - expected).abs() < 0.02,
+            "{ratio:.3}:1, expected {expected:.2}:1"
+        );
+    }
+
+    #[test]
+    fn on_accent_clears_body_text_on_accent_and_role_fills() {
+        // The pairs the 0.7 review measured, checked here rather than copied.
+        near(contrast(TEXT, ACCENT), 3.10);
+        assert!(contrast(TEXT, ACCENT) < 4.5);
+        assert_eq!(ON_ACCENT, BG);
+        near(contrast(ON_ACCENT, ACCENT), 5.39);
+        assert!(contrast(ON_ACCENT, ACCENT) >= 4.5);
+        for fill in [ACCENT, ROLE_TANK, ROLE_DAMAGE, ROLE_SUPPORT] {
+            let ratio = contrast(ON_ACCENT, fill);
+            assert!(ratio >= 4.5, "{ratio:.3}:1 on {fill:?}");
+        }
+
+        let active = button::Status::Active;
+        assert_eq!(chip(true)(&iced_theme(), active).text_color, ON_ACCENT);
+        assert_eq!(chip(false)(&iced_theme(), active).text_color, TEXT_2);
+        assert_eq!(nav_btn(true)(&iced_theme(), active).text_color, ON_ACCENT);
+        assert_eq!(nav_btn(false)(&iced_theme(), active).text_color, TEXT_2);
+        assert_eq!(
+            filter_segment(ACCENT, true)(&iced_theme(), active).text_color,
+            ON_ACCENT
+        );
+        let primary = crate::settings_page::primary_btn(true)(&iced_theme(), active);
+        assert_eq!(primary.text_color, ON_ACCENT);
+        assert!(contrast(primary.text_color, ACCENT) >= 4.5);
+        let disabled = crate::settings_page::primary_btn(false)(&iced_theme(), active);
+        assert_eq!(disabled.text_color, Color { a: 0.45, ..TEXT });
+        assert_eq!(crate::settings_page::primary_ink(true), ON_ACCENT);
+        assert_eq!(
+            crate::settings_page::primary_ink(false),
+            Color { a: 0.45, ..TEXT }
+        );
+        assert_eq!(chip_ink(true), ON_ACCENT);
+        assert_eq!(chip_ink(false), TEXT);
+        let armed = danger_btn(true)(&iced_theme(), active);
+        assert_eq!(armed.text_color, ON_ACCENT);
+        assert_eq!(danger_ink(true), ON_ACCENT);
+        let danger_ratio = contrast(armed.text_color, DANGER);
+        assert!(
+            danger_ratio >= 4.5,
+            "armed danger ink is {danger_ratio:.3}:1"
+        );
+        assert_eq!(danger_btn(false)(&iced_theme(), active).text_color, DANGER);
+        let hover = crate::settings_page::primary_btn(true)(&iced_theme(), button::Status::Hovered);
+        let Some(Background::Color(fill)) = hover.background else {
+            panic!("primary hover has a fill");
+        };
+        let over_surface = composite(fill, SURFACE);
+        let hover_ratio = contrast(ON_ACCENT, over_surface);
+        assert!(
+            hover_ratio >= 4.5,
+            "ON_ACCENT on a hovered primary is {hover_ratio:.3}:1"
+        );
+    }
+
+    fn composite(fg: Color, bg: Color) -> Color {
+        let mix = |f: f32, b: f32| f * fg.a + b * (1.0 - fg.a);
+        Color {
+            r: mix(fg.r, bg.r),
+            g: mix(fg.g, bg.g),
+            b: mix(fg.b, bg.b),
+            a: 1.0,
+        }
+    }
+
+    #[test]
+    fn text_fields_show_a_focus_edge_and_a_strong_resting_edge() {
+        use iced::widget::text_input::Status;
+
+        near(contrast(BORDER, SURFACE), 1.19);
+        assert!(contrast(BORDER, SURFACE) < 3.0);
+        near(contrast(BORDER_STRONG, SURFACE), 3.57);
+        assert!(contrast(BORDER_STRONG, SURFACE) >= 3.0);
+        assert!(contrast(BORDER_STRONG, BG) >= 3.0);
+        near(contrast(ACCENT, BG), 5.39);
+        assert!(contrast(ACCENT, BG) >= 3.0);
+
+        let theme = iced_theme();
+        let edge = |status| text_input_style(&theme, status).border;
+        let resting = edge(Status::Active);
+        assert_eq!(resting.color, BORDER_STRONG);
+        assert!((resting.width - 1.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Hovered).color, BORDER_STRONG);
+        assert!((edge(Status::Hovered).width - 1.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Disabled).color, BORDER);
+        assert!((edge(Status::Disabled).width - 1.0).abs() < f32::EPSILON);
+        let focused = edge(Status::Focused { is_hovered: false });
+        assert_eq!(focused.color, ACCENT);
+        assert!((focused.width - 2.0).abs() < f32::EPSILON);
+        assert_eq!(edge(Status::Focused { is_hovered: true }).color, ACCENT);
+        let selection = text_input_style(&theme, Status::Active).selection;
+        assert!((selection.a - 0.4).abs() < f32::EPSILON);
+        let wash = composite(selection, BG);
+        assert!(
+            contrast(TEXT, wash) >= 4.5,
+            "selected text on the field is {:.3}:1",
+            contrast(TEXT, wash)
+        );
+    }
+
+    /// The filter chip, Overview chip and Settings row dropdowns all take
+    /// their edge from [`pick_list_edge`] (#1145 nit 5).
+    #[test]
+    fn dropdowns_rest_on_the_strong_edge_and_show_accent_when_live() {
+        use iced::widget::pick_list::Status;
+
+        assert_eq!(pick_list_edge(Status::Active), BORDER_STRONG);
+        assert_eq!(pick_list_edge(Status::Hovered), ACCENT);
+        assert_eq!(pick_list_edge(Status::Opened { is_hovered: false }), ACCENT);
+        assert_eq!(pick_list_edge(Status::Opened { is_hovered: true }), ACCENT);
     }
 }

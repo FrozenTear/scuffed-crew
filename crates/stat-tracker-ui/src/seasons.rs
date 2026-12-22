@@ -1,7 +1,7 @@
 //! Server seasons: fetch / cache / selection / Seasons screen (design §4.4, §5).
 //!
 //! `GET /api/public/seasons` on launch and every 30 minutes. Cached to
-//! `<data_dir>/seasons.json`. Header selection persists in `<data_dir>/ui_state.json`.
+//! `<data_dir>/seasons.json`. The season choice persists in `<data_dir>/ui_state.json`.
 //! Fixture mode never hits the network. Aggregation is half-open
 //! `starts_at <= played_at < ends_at` (UTC), same as the website.
 
@@ -18,7 +18,7 @@ use crate::aggregate::{Record, SeasonWindow, aggregate};
 use crate::app::{Message, TrackerApp};
 use crate::hotkey::{self, OverlayHotkey};
 use crate::layout::seasons_columns;
-use crate::model::{Game, SeasonSel};
+use crate::model::{Game, Screen, SeasonSel};
 use crate::theme::{
     FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, GRID_GAP, SIZE_FEATURED, SIZE_META, SIZE_TITLE, TEXT,
     TEXT_2, TEXT_3,
@@ -59,11 +59,27 @@ struct UiStateFile {
     /// Missing → on. The overlay stays click-through; this is an evdev bind.
     #[serde(default)]
     overlay_hotkey_enabled: Option<bool>,
+    /// "Show Companion during games" on the 0.6 Settings page. Missing →
+    /// on. Off keeps the Companion closed whatever the per-game toggle says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    companion_during_games: Option<bool>,
     /// Tracker version whose in-app notes were last closed. Missing on the
     /// first launch, so the notes open once. Install method does not matter:
     /// the GUI compares this with the version it is actually running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_seen_version: Option<String>,
+    /// Companion next-page bind. Missing -> Super+Shift+N.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    companion_next_bind: Option<String>,
+    /// Companion previous-page bind. Missing -> Super+Shift+B.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    companion_prev_bind: Option<String>,
+    /// Companion safe-page bind. Missing -> Super+Shift+G.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    companion_safe_bind: Option<String>,
+    /// "Hold the stream page". Missing -> off (auto-advance on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hold_stream_page: Option<bool>,
 }
 
 pub fn cache_path(data_dir: &Path) -> PathBuf {
@@ -128,6 +144,14 @@ pub fn save_ui_state(data_dir: &Path, sel: &SeasonSel) -> std::io::Result<()> {
     write_ui_state_file(data_dir, &file)
 }
 
+/// [`save_ui_state`], logging a failure instead of returning it: the
+/// choice still applies for this run.
+pub fn persist_selection(data_dir: &Path, sel: &SeasonSel) {
+    if let Err(e) = save_ui_state(data_dir, sel) {
+        tracing::warn!(error = %e, "failed to write ui_state.json");
+    }
+}
+
 /// Missing file / missing field → Auto (show while the game is running).
 pub fn load_overlay_hidden_key(data_dir: &Path) -> Option<String> {
     read_ui_state_file(data_dir).and_then(|f| f.overlay_hidden_key)
@@ -159,6 +183,20 @@ pub fn save_overlay_hotkey(data_dir: &Path, hotkey: &OverlayHotkey) -> std::io::
     write_ui_state_file(data_dir, &file)
 }
 
+/// Missing file or field → on.
+pub fn load_companion_during_games(data_dir: &Path) -> bool {
+    read_ui_state_file(data_dir)
+        .and_then(|f| f.companion_during_games)
+        .unwrap_or(true)
+}
+
+/// Other `ui_state.json` fields are left as they were.
+pub fn save_companion_during_games(data_dir: &Path, on: bool) -> std::io::Result<()> {
+    let mut file = read_ui_state_file(data_dir).unwrap_or_default();
+    file.companion_during_games = Some(on);
+    write_ui_state_file(data_dir, &file)
+}
+
 /// `None` when the file is missing, the field is absent, or it is blank.
 pub fn load_last_seen_version(data_dir: &Path) -> Option<String> {
     read_ui_state_file(data_dir).and_then(|file| {
@@ -174,6 +212,38 @@ pub fn save_last_seen_version(data_dir: &Path, version: &str) -> std::io::Result
     let mut file = read_ui_state_file(data_dir).unwrap_or_default();
     let trimmed = version.trim();
     file.last_seen_version = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    write_ui_state_file(data_dir, &file)
+}
+
+/// Missing file / fields -> the C5 defaults (auto-advance on).
+pub fn load_page_keys(data_dir: &Path) -> crate::companion_keys::PageKeys {
+    match read_ui_state_file(data_dir) {
+        Some(file) => crate::companion_keys::PageKeys::normalized(
+            file.companion_next_bind
+                .as_deref()
+                .unwrap_or(crate::companion_keys::DEFAULT_NEXT_BIND),
+            file.companion_prev_bind
+                .as_deref()
+                .unwrap_or(crate::companion_keys::DEFAULT_PREV_BIND),
+            file.companion_safe_bind
+                .as_deref()
+                .unwrap_or(crate::companion_keys::DEFAULT_SAFE_BIND),
+            file.hold_stream_page.unwrap_or(false),
+        ),
+        None => crate::companion_keys::PageKeys::default(),
+    }
+}
+
+/// Other `ui_state.json` fields are left as they were.
+pub fn save_page_keys(
+    data_dir: &Path,
+    keys: &crate::companion_keys::PageKeys,
+) -> std::io::Result<()> {
+    let mut file = read_ui_state_file(data_dir).unwrap_or_default();
+    file.companion_next_bind = Some(keys.next_bind.clone());
+    file.companion_prev_bind = Some(keys.prev_bind.clone());
+    file.companion_safe_bind = Some(keys.safe_bind.clone());
+    file.hold_stream_page = Some(keys.hold_stream_page);
     write_ui_state_file(data_dir, &file)
 }
 
@@ -270,7 +340,7 @@ pub fn apply_fetched_seasons(existing: Vec<Season>, fetched: Vec<Season>) -> Vec
 
 pub fn format_window(starts_at: DateTime<Utc>, ends_at: DateTime<Utc>) -> String {
     format!(
-        "{} – {}",
+        "{} to {}",
         starts_at.format("%d %b %Y"),
         ends_at.format("%d %b %Y")
     )
@@ -321,15 +391,16 @@ fn system_time_to_utc(t: SystemTime) -> Option<DateTime<Utc>> {
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let rows = season_rows(&app.games, &app.seasons.seasons);
     let cols = seasons_columns(content_width);
-    let mut col = column![
-        text("Seasons").size(SIZE_TITLE).font(FONT_BOLD).color(TEXT),
+    let mut col = column![].spacing(GRID_GAP).width(Fill);
+    if let Some(title) = crate::nav::classic_title(app, Screen::Seasons) {
+        col = col.push(title);
+    }
+    col = col.push(
         text("Read-only. Seasons are managed on the website under /admin/seasons.")
             .size(SIZE_META)
             .font(FONT_MEDIUM)
             .color(TEXT_3),
-    ]
-    .spacing(GRID_GAP)
-    .width(Fill);
+    );
 
     if let Some(note) = last_refreshed_note(&app.seasons) {
         col = col.push(text(note).size(SIZE_META).font(FONT_MEDIUM).color(TEXT_3));
@@ -354,7 +425,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     col.into()
 }
 
-/// Maps grammar: name, featured WR, `N games · W–L`, muted window, win bar.
+/// Maps grammar: name, featured WR, `N games · W-L`, muted window, win bar.
 /// Undecided is appended only when some games have no outcome.
 pub fn season_card_line(record: &Record) -> String {
     let base = format!("{} · {}", record.games_label(), record.wl_label());
@@ -451,6 +522,15 @@ mod tests {
             upload_reject: None,
             suspect_fields: Vec::new(),
             synced: false,
+            recognizer: String::new(),
+            bans_picks: None,
+            bans_picks_status: None,
+            queue_title: None,
+            rank_update: None,
+            rank_slot: None,
+            team_size: None,
+            match_times: None,
+            teammate_heroes: None,
         }
     }
 
@@ -567,6 +647,54 @@ mod tests {
         );
         assert!(!show_season_picker(&[]));
         assert!(show_season_picker(&list));
+    }
+
+    #[test]
+    fn companion_during_games_defaults_on_and_keeps_other_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_companion_during_games(dir.path()));
+        save_ui_state(dir.path(), &SeasonSel::Season("s5".into())).unwrap();
+        save_companion_during_games(dir.path(), false).unwrap();
+        assert!(!load_companion_during_games(dir.path()));
+        assert_eq!(
+            load_ui_state(dir.path()),
+            Some(SeasonSel::Season("s5".into()))
+        );
+        save_companion_during_games(dir.path(), true).unwrap();
+        assert!(load_companion_during_games(dir.path()));
+    }
+
+    #[test]
+    fn page_keys_default_and_keep_other_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = load_page_keys(dir.path());
+        assert_eq!(keys.next_bind, crate::companion_keys::DEFAULT_NEXT_BIND);
+        assert_eq!(keys.prev_bind, crate::companion_keys::DEFAULT_PREV_BIND);
+        assert_eq!(keys.safe_bind, crate::companion_keys::DEFAULT_SAFE_BIND);
+        assert!(!keys.hold_stream_page);
+        save_ui_state(dir.path(), &SeasonSel::Season("s5".into())).unwrap();
+        save_overlay_hotkey(
+            dir.path(),
+            &crate::hotkey::OverlayHotkey::normalized(true, "Super+Shift+C"),
+        )
+        .unwrap();
+        let custom = crate::companion_keys::PageKeys {
+            next_bind: "Super+Shift+J".into(),
+            hold_stream_page: true,
+            ..crate::companion_keys::PageKeys::default()
+        };
+        save_page_keys(dir.path(), &custom).unwrap();
+        let loaded = load_page_keys(dir.path());
+        assert_eq!(loaded.next_bind, "Super+Shift+J");
+        assert!(loaded.hold_stream_page);
+        assert_eq!(
+            load_ui_state(dir.path()),
+            Some(SeasonSel::Season("s5".into()))
+        );
+        assert_eq!(
+            load_overlay_hotkey(dir.path()).bind,
+            crate::hotkey::DEFAULT_BIND
+        );
     }
 
     #[test]
@@ -707,7 +835,7 @@ mod tests {
     fn format_window_utc_dates() {
         assert_eq!(
             format_window(ts(2026, 6, 24, 0), ts(2026, 9, 1, 0)),
-            "24 Jun 2026 – 01 Sep 2026"
+            "24 Jun 2026 to 01 Sep 2026"
         );
     }
 
@@ -719,7 +847,7 @@ mod tests {
             losses: 1,
             draws: 0,
         };
-        assert_eq!(season_card_line(&decided), "4 games · 3–1");
+        assert_eq!(season_card_line(&decided), "4 games · 3-1");
 
         let draws = Record {
             games: 5,
@@ -727,7 +855,7 @@ mod tests {
             losses: 2,
             draws: 1,
         };
-        assert_eq!(season_card_line(&draws), "5 games · 2–2–1");
+        assert_eq!(season_card_line(&draws), "5 games · 2-2-1");
 
         let mixed = Record {
             games: 62,
@@ -735,7 +863,7 @@ mod tests {
             losses: 15,
             draws: 0,
         };
-        assert_eq!(season_card_line(&mixed), "62 games · 10–15 · 37 undecided");
+        assert_eq!(season_card_line(&mixed), "62 games · 10-15 · 37 undecided");
     }
 
     #[test]

@@ -1,34 +1,28 @@
-//! Match-start phase screens: map vote, hero ban, hero select (OCR site P7).
+//! Match-start phase screens: map vote, preferred hero, hero ban, hero select (OCR site P7).
 //!
-//! Each screen has a pixel gate (no OCR) and then a title check:
+//! Each screen has a pixel gate (no OCR) and then a title or layout check:
 //!
 //! | phase | pixel gate | ocr-v1 title check (Tesseract, top-centre h/4 crop) | `reader = "new"` |
 //! |---|---|---|---|
-//! | [`GamePhase::MapVote`] | navy ≥ 0.40 in the top quarter | `VOTE` and `MAP`; map names from the same text | words-v1 `vote_for_a_map` or `selecting_map` |
+//! | [`GamePhase::MapVote`] | navy ≥ 0.40 in the top quarter | `VOTE` and `MAP`; map names from the same text | words-v1 `vote_for_a_map` or `selecting_map`; map names from card art (`cv-v1`), OCR text when a card is low-margin |
 //! | [`GamePhase::HeroBan`] | red ≥ 0.003 and dark ≥ 0.30 in the top sixth | `BAN HERO`, `TEAM BAN SCORE` or `VOTE TO BAN` | words-v1 `ban_heroes` |
-//! | [`GamePhase::HeroSelect`] | dark ≥ 0.50 in the top eighth and grid variance ≥ 2000 | `ASSEMBLE`, `PREFERRED HERO`, or `SELECT` and `HERO` | words-v1 `select_a_preferred_hero` |
+//! | [`GamePhase::PreferredHero`] | navy chrome (with dimmed-overlay fallback), center-only ban-red veto, 3 role-icon NCC, Row-0 gutters and nameplate contrast ([`super::preferred_hero`]); or select gate | `PREFERRED HERO`, or `SELECT` and `HERO` on dark navy chrome | layout check (language-independent) or words-v1 `select_a_preferred_hero` |
+//! | [`GamePhase::HeroSelect`] | dark ≥ 0.50 in the top eighth and grid variance ≥ 2000 | `ASSEMBLE`, or `SELECT` and `HERO` without dark navy chrome | OCR fallback when `select_a_preferred_hero` mask is unloaded |
 //!
-//! The order is vote, ban, select; the first confirmed detector wins. Under
-//! `reader = "new"` ([`PhaseSource::Words`]) a detector with a loaded mask
-//! is confirmed by its masks alone ([`crate::shadow::result::phrase`]): a
-//! sure read of one of them is the phase, a suspect or absent read is not,
-//! and no OCR runs. The map vote then names no maps.
-//!
-//! The unit is the detector, not the title. A detector with none of its
-//! masks loaded keeps the OCR check, with all of its OCR phrases. A
-//! detector with a mask loaded reads only the titles it has masks for: the
-//! other titles in its OCR column are then not read at all (with words-v1:
-//! `TEAM BAN SCORE`, `VOTE TO BAN`, `ASSEMBLE`; and `SELECTING MAP` on a
-//! version 1 pack, which has no `selecting_map` mask). The pixel gates, the
-//! stability deferral and the order are the same for both readers.
+//! The order is vote, ban, preferred, select; the first confirmed detector wins.
+//! `reader = "new"` confirms a loaded mask and runs no OCR for the title.
+//! Map names on a confirmed vote use card art first; OCR text is asked only
+//! when a card is low-margin. A detector with no mask keeps its OCR phrases.
+//! Pixel gates and the stability deferral are the same for both readers.
 
 use image::{DynamicImage, RgbImage};
 
 use super::GamePhase;
+use super::preferred_hero;
 use super::stability::FrameStability;
 use crate::shadow::result::phrase::{Phrase, PhraseRead};
 
-/// Detect map-vote / hero-ban / hero-select phase (ocr-v1).
+/// Detect map-vote / preferred-hero / hero-ban / hero-select phase (ocr-v1).
 ///
 /// Converts the frame to RGB once; detectors share that buffer (P6).
 pub fn detect_phase(img: &DynamicImage) -> GamePhase {
@@ -37,7 +31,7 @@ pub fn detect_phase(img: &DynamicImage) -> GamePhase {
 }
 
 /// Same as [`detect_phase`] when the caller already holds an RGB conversion
-/// (e.g. poll tick that also runs banner detection on the same frame).
+/// (e.g. poll tick that also runs the outcome detectors on the same frame).
 pub fn detect_phase_with_rgb(img: &DynamicImage, rgb: &RgbImage) -> GamePhase {
     if let Some(phase) = detect_map_vote(img, rgb) {
         return phase;
@@ -45,8 +39,12 @@ pub fn detect_phase_with_rgb(img: &DynamicImage, rgb: &RgbImage) -> GamePhase {
     if detect_hero_ban(img, rgb) {
         return GamePhase::HeroBan;
     }
-    if detect_hero_select(img, rgb) {
-        return GamePhase::HeroSelect;
+    if preferred_hero::is_preferred_hero(rgb) {
+        tracing::info!("preferred hero screen detected (layout)");
+        return GamePhase::PreferredHero;
+    }
+    if let Some(phase) = detect_select_or_preferred(img, rgb) {
+        return phase;
     }
     GamePhase::Unknown
 }
@@ -103,6 +101,7 @@ pub fn detect_phase_polled(
         rgb,
         stability,
         source,
+        false,
         crate::shadow::read_phrase,
         // A screen without a mask keeps the OCR check, while OCR is on.
         // With OCR off there is no check to fall back to: that screen is
@@ -122,12 +121,13 @@ pub fn detect_phase_polled(
 /// (tests). `words` is called only under [`PhaseSource::Words`], for a
 /// gate-passing screen; `None` from it (no mask) leaves that screen to the
 /// OCR. `ocr` runs at most once per tick, and only when a gate-passing
-/// screen needs it.
-fn detect_phase_polled_with(
+/// screen needs it. `quiet` leaves the miss lines without the OCR text.
+pub fn detect_phase_polled_with(
     img: &DynamicImage,
     rgb: &RgbImage,
     stability: &mut FrameStability,
     source: PhaseSource,
+    quiet: bool,
     words: impl Fn(Phrase, &RgbImage) -> Option<PhraseRead>,
     ocr: impl FnOnce(&DynamicImage) -> Option<String>,
 ) -> GamePhase {
@@ -136,7 +136,8 @@ fn detect_phase_polled_with(
     let navy = navy_ratio(rgb);
     let vote_gate = navy >= 0.40;
     let (red_ratio, dark_ratio) = ban_ratios(rgb);
-    let ban_gate = red_ratio >= 0.003 && dark_ratio >= 0.30;
+    let ban_gate = red_ratio >= BAN_RED_MIN && dark_ratio >= BAN_DARK_MIN;
+    let preferred_layout = preferred_hero::is_preferred_hero(rgb);
     let select_dark = select_header_dark_ratio(rgb);
     // The grid-variance scan only matters when the header gate passed.
     let select_variance = if select_dark >= 0.50 {
@@ -146,16 +147,20 @@ fn detect_phase_polled_with(
     };
     let select_gate = select_dark >= 0.50 && select_variance >= 2000.0;
 
-    if !vote_gate && !ban_gate && !select_gate {
+    if !vote_gate && !ban_gate && !preferred_layout && !select_gate {
+        tracing::debug!(navy, red_ratio, dark_ratio, select_dark, "phase gates fail");
         return GamePhase::Unknown;
     }
 
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     if !stability.check("phase_top", &top_region) {
-        tracing::trace!(
-            vote_gate,
-            ban_gate,
-            select_gate,
+        tracing::debug!(
+            navy,
+            red_ratio,
+            dark_ratio,
+            preferred_layout,
+            select_dark,
+            select_variance,
             "phase pixel gate passed but top region not stable: deferring confirm"
         );
         return GamePhase::Unknown;
@@ -168,7 +173,9 @@ fn detect_phase_polled_with(
             return None;
         }
         let read = words(phrase, rgb)?;
-        tracing::debug!(phrase = phrase.id(), ?read, "phase title (words-v1)");
+        if !quiet {
+            tracing::debug!(phrase = phrase.id(), ?read, "phase title (words-v1)");
+        }
         Some(read.is_signal())
     };
     // The crop's OCR text, recognized on first use only.
@@ -198,12 +205,16 @@ fn detect_phase_polled_with(
         match (vote, selecting) {
             (Some(true), _) | (_, Some(true)) => {
                 tracing::info!(navy_ratio = navy, "map vote screen detected (words-v1)");
-                return GamePhase::MapVote { maps: Vec::new() };
+                let maps = vote_maps_cv(rgb, &mut upper);
+                return GamePhase::MapVote { maps };
             }
             (Some(false), _) | (_, Some(false)) => {}
             (None, None) => {
-                if let Some(phase) = upper().and_then(|t| confirm_map_vote(&t, navy)) {
-                    return phase;
+                if let Some(text) = upper() {
+                    let phase = confirm_map_vote(&text, navy, quiet);
+                    if let Some(phase) = phase {
+                        return phase;
+                    }
                 }
             }
         }
@@ -216,27 +227,32 @@ fn detect_phase_polled_with(
                 }
                 sure
             }
-            None => upper().is_some_and(|t| confirm_hero_ban(&t, red_ratio, dark_ratio)),
+            None => upper().is_some_and(|t| confirm_hero_ban(&t, red_ratio, dark_ratio, quiet)),
         };
         if confirmed {
             return GamePhase::HeroBan;
         }
     }
+    if preferred_layout {
+        tracing::info!("preferred hero screen detected (layout)");
+        return GamePhase::PreferredHero;
+    }
     if select_gate {
-        let confirmed = match read(Phrase::SelectAPreferredHero) {
-            Some(sure) => {
-                if sure {
-                    tracing::info!(
-                        variance = select_variance,
-                        "hero select screen detected (words-v1)"
-                    );
-                }
-                sure
+        let phase = match read(Phrase::SelectAPreferredHero) {
+            Some(true) => {
+                tracing::info!(
+                    variance = select_variance,
+                    "preferred hero screen detected (words-v1)"
+                );
+                Some(GamePhase::PreferredHero)
             }
-            None => upper().is_some_and(|t| confirm_hero_select(&t, select_dark, select_variance)),
+            Some(false) => None,
+            None => upper().and_then(|t| {
+                confirm_select_or_preferred(&t, rgb, select_dark, select_variance, quiet)
+            }),
         };
-        if confirmed {
-            return GamePhase::HeroSelect;
+        if let Some(phase) = phase {
+            return phase;
         }
     }
     GamePhase::Unknown
@@ -263,6 +279,8 @@ pub struct GateMetrics {
     /// Color variance across the lower-half sample grid (hero-select gate,
     /// needs ≥2000).
     pub select_grid_variance: f64,
+    /// Layout/chrome scores for the pre-ban Preferred Hero screen.
+    pub preferred_hero: preferred_hero::PreferredHeroScores,
 }
 
 /// Measure every phase pixel gate on a frame without running any OCR.
@@ -274,6 +292,7 @@ pub fn gate_metrics(rgb: &RgbImage) -> GateMetrics {
         ban_dark_ratio: dark,
         select_dark_header_ratio: select_header_dark_ratio(rgb),
         select_grid_variance: select_grid_variance(rgb),
+        preferred_hero: preferred_hero::scores(rgb),
     }
 }
 
@@ -319,27 +338,48 @@ fn detect_map_vote(img: &DynamicImage, rgb: &RgbImage) -> Option<GamePhase> {
     // out around 0.17h, so crop h/4 to include it whole.
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     match crate::ocr::recognize_sparse_region(&top_region) {
-        Ok(text) => confirm_map_vote(&text.to_uppercase(), navy_ratio),
+        Ok(text) => confirm_map_vote(&text.to_uppercase(), navy_ratio, false),
         Err(_) => None,
     }
 }
 
-/// Phrase check for the vote screen's OCR text. Requires BOTH words — the
-/// top-center crop can also catch chat/scoreboard text where one alone may
-/// appear.
-fn confirm_map_vote(upper: &str, navy_ratio: f32) -> Option<GamePhase> {
+/// A phase miss. `quiet` drops the OCR text and keeps the same message.
+macro_rules! phase_miss {
+    ($quiet:expr, $text:expr, $msg:literal, $($field:tt)*) => {
+        if $quiet {
+            tracing::debug!($($field)* $msg);
+        } else {
+            let text = $text.chars().take(80).collect::<String>();
+            tracing::debug!($($field)* text = %text, $msg);
+        }
+    };
+}
+
+/// Vote-screen phrase: both `VOTE` and `MAP`. One word can be chat.
+fn confirm_map_vote(upper: &str, navy_ratio: f32, quiet: bool) -> Option<GamePhase> {
     if upper.contains("VOTE") && upper.contains("MAP") {
         let maps = extract_map_names(upper);
         tracing::info!(navy_ratio, maps = ?maps, "map vote screen detected");
         Some(GamePhase::MapVote { maps })
     } else {
-        tracing::debug!(
-            navy_ratio,
-            text = %upper.chars().take(80).collect::<String>(),
-            "map-vote pixel gate passed but OCR did not confirm"
+        phase_miss!(
+            quiet,
+            upper,
+            "map-vote pixel gate passed but OCR did not confirm",
+            navy_ratio = navy_ratio,
         );
         None
     }
+}
+
+/// Hero-ban pixel gate: red-accent and dark ratios in the top sixth.
+const BAN_RED_MIN: f32 = 0.003;
+const BAN_DARK_MIN: f32 = 0.30;
+
+/// Whether `rgb` passes the hero-ban pixel gate (no OCR, no stability).
+pub fn passes_ban_gate(rgb: &RgbImage) -> bool {
+    let (red, dark) = ban_ratios(rgb);
+    red >= BAN_RED_MIN && dark >= BAN_DARK_MIN
 }
 
 /// (red-accent, dark) ratios in the top sixth of the frame (hero-ban gates).
@@ -381,7 +421,7 @@ fn detect_hero_ban(img: &DynamicImage, rgb: &RgbImage) -> bool {
     // (~0.5% of the top sixth on the 2026-07 screen), so the red gate is a
     // low bar — the OCR phrase check is what carries specificity.
     let (red_ratio, dark_ratio) = ban_ratios(rgb);
-    if red_ratio < 0.003 || dark_ratio < 0.30 {
+    if red_ratio < BAN_RED_MIN || dark_ratio < BAN_DARK_MIN {
         return false;
     }
 
@@ -389,44 +429,70 @@ fn detect_hero_ban(img: &DynamicImage, rgb: &RgbImage) -> bool {
     // "BAN HEROES n" bottoms out around 0.20h.
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     match crate::ocr::recognize_sparse_region(&top_region) {
-        Ok(text) => confirm_hero_ban(&text.to_uppercase(), red_ratio, dark_ratio),
+        Ok(text) => confirm_hero_ban(&text.to_uppercase(), red_ratio, dark_ratio, false),
         Err(_) => false,
     }
 }
 
-/// Phrase check for the hero-ban screen's OCR text. Requires a phrase, not
-/// bare "BAN" — the crop can catch scoreboard player names and chat.
-fn confirm_hero_ban(upper: &str, red_ratio: f32, dark_ratio: f32) -> bool {
+/// Hero-ban phrase, not bare `BAN`. The crop can catch names and chat.
+fn confirm_hero_ban(upper: &str, red_ratio: f32, dark_ratio: f32, quiet: bool) -> bool {
     if hero_ban_phrase(upper) {
         tracing::info!(red_ratio, "hero ban screen detected");
         true
     } else {
-        tracing::debug!(
-            red_ratio,
-            dark_ratio,
-            text = %upper.chars().take(80).collect::<String>(),
-            "hero-ban pixel gate passed but OCR did not confirm"
+        phase_miss!(
+            quiet,
+            upper,
+            "hero-ban pixel gate passed but OCR did not confirm",
+            red_ratio = red_ratio,
+            dark_ratio = dark_ratio,
         );
         false
     }
 }
 
-fn hero_ban_phrase(upper: &str) -> bool {
+pub(crate) fn hero_ban_phrase(upper: &str) -> bool {
     upper.contains("BAN HERO") || upper.contains("TEAM BAN SCORE") || upper.contains("VOTE TO BAN")
 }
 
-/// Cheap Ban Heroes layout — not an outcome / end-reel wake.
-///
-/// Future: OCR should register the voted hero bans (parse the grid +
-/// `YOUR VOTES` slots). This hook only answers "is this the ban UI?"
-/// so callers can keep it off [`crate::detect::match_end::detect_end_reel`]
-/// and off `end_reel_wake_until`. Not wired into `poll_slow_mode`.
-///
-/// Layout only (no Tesseract): dark chrome header + red accent and/or the
-/// full-width `VOTE TO BAN HEROES` bar. Phrase OCR stays on
-/// [`detect_hero_ban`] / [`detect_phase`] for the match-start path.
+fn confirm_select_or_preferred(
+    upper: &str,
+    rgb: &RgbImage,
+    dark_ratio: f32,
+    variance: f64,
+    quiet: bool,
+) -> Option<GamePhase> {
+    if upper.contains("PREFERRED HERO") {
+        tracing::info!(variance, "preferred hero screen detected (ocr)");
+        return Some(GamePhase::PreferredHero);
+    }
+    if upper.contains("SELECT") && upper.contains("HERO") {
+        if preferred_hero::has_dark_navy_chrome(rgb) {
+            tracing::info!(
+                variance,
+                "preferred hero screen detected (ocr + navy chrome)"
+            );
+            return Some(GamePhase::PreferredHero);
+        }
+        tracing::info!(variance, "hero select screen detected");
+        return Some(GamePhase::HeroSelect);
+    }
+    if upper.contains("ASSEMBLE") {
+        tracing::info!(variance, "hero select screen detected");
+        return Some(GamePhase::HeroSelect);
+    }
+    phase_miss!(
+        quiet,
+        upper,
+        "hero-select pixel gates passed but OCR did not confirm",
+        dark_ratio = dark_ratio,
+        variance = variance,
+    );
+    None
+}
+
+/// Ban Heroes layout, not an end-reel wake. No Tesseract.
 pub fn detect_ban_screen(_img: &DynamicImage, rgb: &RgbImage) -> bool {
-    // `_img` reserved for future ban-grid OCR (register voted heroes).
     ban_screen_layout(rgb)
 }
 
@@ -434,10 +500,7 @@ pub fn detect_ban_screen(_img: &DynamicImage, rgb: &RgbImage) -> bool {
 pub(crate) fn ban_screen_layout(rgb: &RgbImage) -> bool {
     let (red, dark) = ban_ratios(rgb);
     let banner = center_red_banner_ratio(rgb);
-    // Strong full-width vote bar is enough (FrozenTear batch: Ban Heroes looks
-    // letterboxed). Header red+dark is the existing hero-ban pixel gate;
-    // require a weaker banner so a red-title-only header does not veto
-    // unrelated screens.
+    // A full-width vote bar is enough. A red title alone is not.
     banner >= 0.10 || (red >= 0.003 && dark >= 0.30 && banner >= 0.04)
 }
 
@@ -529,55 +592,35 @@ fn select_grid_variance(rgb: &RgbImage) -> f64 {
         / colors.len() as f64
 }
 
-fn detect_hero_select(img: &DynamicImage, rgb: &RgbImage) -> bool {
+fn detect_select_or_preferred(img: &DynamicImage, rgb: &RgbImage) -> Option<GamePhase> {
     let (w, h) = rgb.dimensions();
 
-    // Hero select screen characteristics:
-    // - Header shows "SELECT A PREFERRED HERO" (2026-07 ban patch) before the
-    //   ban vote, and "ASSEMBLE YOUR TEAM" on the in-match hero select
+    // Hero select / preferred hero fallback characteristics:
+    // - Header shows "SELECT A PREFERRED HERO" before the ban vote, and
+    //   "ASSEMBLE YOUR TEAM" on the post-ban hero select
     // - Has a bright, colorful hero grid in the lower 2/3
     // - Top banner area is relatively dark with text
     // - Bottom area has high color variance from hero portraits
 
     let dark_ratio = select_header_dark_ratio(rgb);
     if dark_ratio < 0.50 {
-        return false;
+        return None;
     }
 
     let variance = select_grid_variance(rgb);
     if variance < 2000.0 {
-        return false;
+        return None;
     }
 
     // Confirm with OCR. The title bottoms out around 0.20h — well below the
     // h/8 dark-header band — so crop h/4.
     let top_region = img.crop_imm(w / 4, 0, w / 2, h / 4);
     match crate::ocr::recognize_sparse_region(&top_region) {
-        Ok(text) => confirm_hero_select(&text.to_uppercase(), dark_ratio, variance),
-        Err(_) => false,
+        Ok(text) => {
+            confirm_select_or_preferred(&text.to_uppercase(), rgb, dark_ratio, variance, false)
+        }
+        Err(_) => None,
     }
-}
-
-/// Phrase check for the hero-select screen's OCR text. Scoreboard frames pass
-/// both pixel gates and their top rows land in the crop, so bare "HERO" would
-/// match player names/titles ("Unrelenting Hero"); require phrases instead.
-/// The pre-patch "CHOOSE YOUR HERO" title is gone from the game, so a bare
-/// "CHOOSE" (chat, a player name) is no longer a hero select.
-fn confirm_hero_select(upper: &str, dark_ratio: f32, variance: f64) -> bool {
-    let is_hero_select = upper.contains("ASSEMBLE")
-        || upper.contains("PREFERRED HERO")
-        || (upper.contains("SELECT") && upper.contains("HERO"));
-    if is_hero_select {
-        tracing::info!(variance, "hero select screen detected");
-    } else {
-        tracing::debug!(
-            dark_ratio,
-            variance,
-            text = %upper.chars().take(80).collect::<String>(),
-            "hero-select pixel gates passed but OCR did not confirm"
-        );
-    }
-    is_hero_select
 }
 
 const MAP_NAMES: &[&str] = &[
@@ -627,6 +670,69 @@ const MAP_NAMES: &[&str] = &[
     "AATLIS",
     "GUILLARD",
 ];
+
+/// True when `raw` names three distinct canonical maps.
+fn three_canonical_vote_maps(raw: &[String]) -> bool {
+    let mut names = Vec::new();
+    for m in raw {
+        let Some(name) = crate::parse::canonical_map(m) else {
+            continue;
+        };
+        if !names.iter().any(|n| n == &name) {
+            names.push(name);
+        }
+    }
+    names.len() == 3
+}
+
+/// Publish vote maps only when three distinct canonical names are known.
+/// A partial list would arm the candidate veto and hide a correct top-bar
+/// read of a winning map that was never named.
+fn publish_complete_vote_maps(raw: Vec<String>) -> Vec<String> {
+    if three_canonical_vote_maps(&raw) {
+        raw
+    } else {
+        Vec::new()
+    }
+}
+
+/// Map names for a vote the new reader already confirmed.
+///
+/// Card art (`cv-v1`) is tried first. When all three cards are sure and
+/// name three distinct canonical maps, those names are returned and OCR is
+/// not asked. A low-margin card falls back to the existing text matcher on
+/// the same top-centre crop ocr-v1 uses. Maps are published only when that
+/// combined read still names three distinct canonical maps. A partial list
+/// is withheld (`Vec::new()`), so session `map_candidates` stays empty and
+/// the candidate veto stays inactive.
+fn vote_maps_cv(rgb: &RgbImage, ocr_upper: impl FnOnce() -> Option<String>) -> Vec<String> {
+    vote_maps_cv_from_sure(crate::shadow::map_vote::sure_map_queries(rgb), ocr_upper)
+}
+
+/// [`vote_maps_cv`] with the sure card names already in hand (tests).
+fn vote_maps_cv_from_sure(
+    sure: Vec<String>,
+    ocr_upper: impl FnOnce() -> Option<String>,
+) -> Vec<String> {
+    if three_canonical_vote_maps(&sure) {
+        tracing::info!(maps = ?sure, "map vote cards read (cv-v1)");
+        return sure;
+    }
+    if let Some(text) = ocr_upper() {
+        let maps = extract_map_names(&text);
+        if !maps.is_empty() {
+            tracing::info!(maps = ?maps, "map vote names from OCR fallback");
+            return publish_complete_vote_maps(maps);
+        }
+    }
+    Vec::new()
+}
+
+/// Text matcher used by ocr-v1 and by the cv-v1 low-margin fallback.
+#[cfg(test)]
+pub(crate) fn vote_maps_from_text(text: &str) -> Vec<String> {
+    extract_map_names(&text.to_uppercase())
+}
 
 /// Pull map names off the vote screen's OCR text. `text` is the uppercased OCR
 /// dump. Exact `contains` alone went 0-for-2 in the field (07-18) — even a clean
@@ -710,764 +816,5 @@ fn reconcile_watchpoint_votes(norm: &str, found: &mut Vec<String>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vote_reader_recovers_mangled_names() {
-        // The vote screen OCR text is uppercased before extract_map_names.
-        // Glyph-mangled ILIOS variants and a clean ROUTE 66 must all resolve.
-        // (Mutation check: revert extract_map_names to `text.contains(name)`
-        // and every ILIOS assertion here fails — plus the field-observed clean
-        // "ROUTE 66" that the old exact path also missed.)
-        assert!(extract_map_names("1LIOS").contains(&"ILIOS".to_string()));
-        assert!(extract_map_names("IL10S").contains(&"ILIOS".to_string()));
-        assert!(extract_map_names("|LIOS").contains(&"ILIOS".to_string()));
-        assert!(extract_map_names("ROUTE 66").contains(&"ROUTE 66".to_string()));
-        // A realistic multi-option vote line.
-        let maps = extract_map_names("VOTE FOR A MAP  1LIOS   NEPAL   0ASIS");
-        assert!(maps.contains(&"ILIOS".to_string()));
-        assert!(maps.contains(&"NEPAL".to_string()));
-        assert!(maps.contains(&"OASIS".to_string()));
-    }
-
-    #[test]
-    fn vote_reader_splits_the_two_watchpoint_maps() {
-        let gibraltar = extract_map_names("WATCHPOINT: GIBRALTAR");
-        assert!(gibraltar.contains(&"GIBRALTAR".to_string()));
-        assert!(!gibraltar.iter().any(|name| name == "GRIMSVOTN"));
-        assert_eq!(
-            crate::parse::canonical_map("GIBRALTAR").as_deref(),
-            Some("Watchpoint: Gibraltar")
-        );
-
-        let grimsvotn = extract_map_names("WATCHPOINT: GRÍMSVÖTN");
-        assert!(grimsvotn.contains(&"GRIMSVOTN".to_string()));
-        assert!(!grimsvotn.iter().any(|name| name == "GIBRALTAR"));
-        assert_eq!(
-            crate::parse::canonical_map("GRIMSVOTN").as_deref(),
-            Some("Watchpoint: Grímsvötn")
-        );
-
-        let bare = extract_map_names("WATCHPOINT");
-        assert!(bare.contains(&"WATCHPOINT".to_string()));
-        assert_eq!(
-            crate::parse::canonical_map("WATCHPOINT").as_deref(),
-            None,
-            "a lone watchpoint token is not a Gibraltar candidate"
-        );
-        let prefixed = extract_map_names("WATCHPOINT: GRIMSVOTN");
-        assert!(prefixed.contains(&"GRIMSVOTN".to_string()));
-        assert!(
-            !prefixed.iter().any(|name| name == "WATCHPOINT"),
-            "one prefix beside Grímsvötn is that card: {prefixed:?}"
-        );
-
-        let both = extract_map_names("WATCHPOINT   WATCHPOINT: GRÍMSVÖTN");
-        assert!(
-            both.contains(&"GIBRALTAR".to_string()),
-            "a second watchpoint card is Gibraltar: {both:?}"
-        );
-        assert!(both.contains(&"GRIMSVOTN".to_string()));
-        assert!(!both.iter().any(|name| name == "WATCHPOINT"));
-        assert_eq!(
-            crate::parse::canonical_map("GIBRALTAR").as_deref(),
-            Some("Watchpoint: Gibraltar")
-        );
-
-        let labeled = extract_map_names("WATCHPOINT: GIBRALTAR WATCHPOINT: GRIMSVOTN");
-        assert!(labeled.contains(&"GIBRALTAR".to_string()));
-        assert!(labeled.contains(&"GRIMSVOTN".to_string()));
-        assert_eq!(
-            labeled.iter().filter(|name| *name == "GIBRALTAR").count(),
-            1,
-            "an existing Gibraltar token is not added twice: {labeled:?}"
-        );
-
-        let twice = extract_map_names("WATCHPOINT: GRIMSVOTN WATCHPOINT: GRIMSVOTN");
-        assert!(
-            !twice.iter().any(|name| name == "GIBRALTAR"),
-            "the same Grímsvötn card read twice is not a second map: {twice:?}"
-        );
-        assert!(twice.iter().any(|name| name == "GRIMSVOTN"));
-    }
-
-    #[test]
-    fn vote_reader_keeps_halloween_aliases() {
-        let adlers = extract_map_names("ADLERSBRUNN");
-        assert!(adlers.contains(&"ADLERSBRUNN".to_string()));
-        assert_eq!(
-            crate::parse::canonical_map("ADLERSBRUNN").as_deref(),
-            Some("Eichenwalde")
-        );
-        let hollywood = extract_map_names("HALLOWEEN HOLLYWOOD");
-        assert!(hollywood.contains(&"HOLLYWOOD".to_string()));
-        let lijiang = extract_map_names("HALLOWEEN LIJIANG");
-        assert!(lijiang.contains(&"LIJIANG".to_string()));
-        let guillard = extract_map_names("CHATEAU GUILLARD");
-        assert!(guillard.contains(&"GUILLARD".to_string()));
-        assert_eq!(
-            crate::parse::canonical_map("GUILLARD").as_deref(),
-            Some("Château Guillard")
-        );
-    }
-
-    #[test]
-    fn vote_reader_ignores_non_map_text() {
-        // Header words and hero names on the vote screen must not read as maps.
-        let maps = extract_map_names("VOTE FOR A MAP  REAPER  SOMBRA  DOCTRINE");
-        assert!(maps.is_empty(), "unexpected maps: {maps:?}");
-    }
-
-    // ------------------------------------------------ polled path (P7)
-
-    /// Top quarter navy: passes the map-vote gate only.
-    fn vote_frame() -> RgbImage {
-        let mut img = RgbImage::from_pixel(1280, 720, image::Rgb([90, 90, 90]));
-        for y in 0..180 {
-            for x in 0..1280 {
-                img.put_pixel(x, y, image::Rgb([16, 25, 58]));
-            }
-        }
-        img
-    }
-
-    /// Dark top sixth with a red title strip: passes the ban gate only.
-    fn ban_frame() -> RgbImage {
-        let mut img = RgbImage::from_pixel(1280, 720, image::Rgb([120, 120, 120]));
-        for y in 0..120 {
-            for x in 0..1280 {
-                img.put_pixel(x, y, image::Rgb([10, 10, 20]));
-            }
-        }
-        for y in 20..30 {
-            for x in 560..720 {
-                img.put_pixel(x, y, image::Rgb([200, 24, 24]));
-            }
-        }
-        img
-    }
-
-    /// Colourful lower half under `top`: passes the select gate (and with a
-    /// navy top, the vote gate too).
-    fn select_frame(top: [u8; 3]) -> RgbImage {
-        let mut img = RgbImage::from_pixel(1280, 720, image::Rgb(top));
-        for y in 360..720u32 {
-            for x in 0..1280u32 {
-                let c = [
-                    (x * 7 % 256) as u8,
-                    (y * 13 % 256) as u8,
-                    ((x + y) * 5 % 256) as u8,
-                ];
-                img.put_pixel(x, y, image::Rgb(c));
-            }
-        }
-        img
-    }
-
-    /// Navy top with a red strip over a hero grid: passes all three gates.
-    fn all_gates_frame() -> RgbImage {
-        let mut img = select_frame([16, 25, 58]);
-        for y in 20..30 {
-            for x in 560..720 {
-                img.put_pixel(x, y, image::Rgb([200, 24, 24]));
-            }
-        }
-        img
-    }
-
-    /// Two polled ticks of one frame (the first only primes stability).
-    fn polled(
-        rgb: &RgbImage,
-        source: PhaseSource,
-        words: impl Fn(Phrase, &RgbImage) -> Option<PhraseRead>,
-        ocr: impl Fn(&DynamicImage) -> Option<String>,
-    ) -> GamePhase {
-        let img = DynamicImage::ImageRgb8(rgb.clone());
-        let mut stab = FrameStability::default();
-        let first = detect_phase_polled_with(&img, rgb, &mut stab, source, &words, &ocr);
-        assert_eq!(first, GamePhase::Unknown, "first sighting defers");
-        detect_phase_polled_with(&img, rgb, &mut stab, source, &words, &ocr)
-    }
-
-    fn no_ocr(_: &DynamicImage) -> Option<String> {
-        panic!("OCR ran although the phrase mask is loaded")
-    }
-
-    fn no_words(_: Phrase, _: &RgbImage) -> Option<PhraseRead> {
-        panic!("the words-v1 masks were read under ocr-v1")
-    }
-
-    fn sure_for(want: Phrase) -> impl Fn(Phrase, &RgbImage) -> Option<PhraseRead> {
-        move |p, _| {
-            Some(if p == want {
-                PhraseRead::Sure(0.95)
-            } else {
-                PhraseRead::Absent(0.3)
-            })
-        }
-    }
-
-    #[test]
-    fn the_test_frames_pass_only_their_gates() {
-        let m = gate_metrics(&vote_frame());
-        assert!(m.navy_ratio >= 0.40 && m.ban_red_ratio < 0.003);
-        assert!(m.select_grid_variance < 2000.0);
-        let m = gate_metrics(&ban_frame());
-        assert!(m.navy_ratio < 0.40 && m.ban_red_ratio >= 0.003 && m.ban_dark_ratio >= 0.30);
-        assert!(m.select_grid_variance < 2000.0);
-        let m = gate_metrics(&select_frame([10, 10, 10]));
-        assert!(m.navy_ratio < 0.40 && m.ban_red_ratio < 0.003);
-        assert!(m.select_dark_header_ratio >= 0.50 && m.select_grid_variance >= 2000.0);
-        let m = gate_metrics(&select_frame([16, 25, 58]));
-        assert!(m.navy_ratio >= 0.40 && m.select_grid_variance >= 2000.0);
-    }
-
-    #[test]
-    fn under_words_a_sure_phrase_is_the_phase_and_no_ocr_runs() {
-        let w = PhaseSource::Words;
-        assert_eq!(
-            polled(&vote_frame(), w, sure_for(Phrase::VoteForAMap), no_ocr),
-            GamePhase::MapVote { maps: Vec::new() }
-        );
-        assert_eq!(
-            polled(&ban_frame(), w, sure_for(Phrase::BanHeroes), no_ocr),
-            GamePhase::HeroBan
-        );
-        assert_eq!(
-            polled(
-                &select_frame([10, 10, 10]),
-                w,
-                sure_for(Phrase::SelectAPreferredHero),
-                no_ocr
-            ),
-            GamePhase::HeroSelect
-        );
-    }
-
-    #[test]
-    fn under_words_a_suspect_or_absent_phrase_is_no_phase_and_no_ocr_runs() {
-        for read in [PhraseRead::Suspect(0.69), PhraseRead::Absent(0.2)] {
-            let words = move |_: Phrase, _: &RgbImage| Some(read);
-            for frame in [vote_frame(), ban_frame(), select_frame([10, 10, 10])] {
-                assert_eq!(
-                    polled(&frame, PhaseSource::Words, words, no_ocr),
-                    GamePhase::Unknown,
-                    "{read:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn under_words_a_screen_without_a_mask_keeps_the_ocr_check() {
-        // No mask for this screen's title: the OCR confirms it, as today.
-        let unloaded = |missing: Phrase| {
-            move |p: Phrase, _: &RgbImage| {
-                let vote = |p| matches!(p, Phrase::VoteForAMap | Phrase::SelectingMap);
-                // the vote detector has two masks: both are missing
-                (p != missing && !(vote(p) && vote(missing))).then_some(PhraseRead::Absent(0.2))
-            }
-        };
-        let text = |t: &'static str| move |_: &DynamicImage| Some(t.to_string());
-        let w = PhaseSource::Words;
-        assert_eq!(
-            polled(
-                &vote_frame(),
-                w,
-                unloaded(Phrase::VoteForAMap),
-                text("vote for a map  ilios")
-            ),
-            GamePhase::MapVote {
-                maps: vec!["ILIOS".to_string()]
-            }
-        );
-        assert_eq!(
-            polled(
-                &ban_frame(),
-                w,
-                unloaded(Phrase::BanHeroes),
-                text("BAN HEROES 20")
-            ),
-            GamePhase::HeroBan
-        );
-        assert_eq!(
-            polled(
-                &select_frame([10, 10, 10]),
-                w,
-                unloaded(Phrase::SelectAPreferredHero),
-                text("ASSEMBLE YOUR TEAM")
-            ),
-            GamePhase::HeroSelect
-        );
-        // A loaded mask is never overruled by the OCR, sure or not.
-        let absent = |_: Phrase, _: &RgbImage| Some(PhraseRead::Absent(0.2));
-        assert_eq!(
-            polled(
-                &select_frame([10, 10, 10]),
-                w,
-                absent,
-                text("SELECT A PREFERRED HERO")
-            ),
-            GamePhase::Unknown
-        );
-    }
-
-    #[test]
-    fn ocr_v1_never_reads_the_masks() {
-        let o = PhaseSource::Ocr;
-        let text = |t: &'static str| move |_: &DynamicImage| Some(t.to_string());
-        assert_eq!(
-            polled(&vote_frame(), o, no_words, text("VOTE FOR A MAP")),
-            GamePhase::MapVote { maps: Vec::new() }
-        );
-        assert_eq!(
-            polled(&ban_frame(), o, no_words, text("TEAM BAN SCORE")),
-            GamePhase::HeroBan
-        );
-        assert_eq!(
-            polled(
-                &select_frame([10, 10, 10]),
-                o,
-                no_words,
-                text("ASSEMBLE YOUR TEAM")
-            ),
-            GamePhase::HeroSelect
-        );
-        assert_eq!(
-            polled(&vote_frame(), o, no_words, |_: &DynamicImage| None),
-            GamePhase::Unknown
-        );
-        assert_eq!(PhaseSource::for_reader(false), PhaseSource::Ocr);
-        assert_eq!(PhaseSource::for_reader(true), PhaseSource::Words);
-        assert_eq!(PhaseSource::default(), PhaseSource::Ocr);
-    }
-
-    #[test]
-    fn the_pixel_gates_still_gate_the_phrase_read() {
-        let black = RgbImage::from_pixel(1280, 720, image::Rgb([0, 0, 0]));
-        let sky = RgbImage::from_pixel(1280, 720, image::Rgb([150, 190, 230]));
-        let read_any = |_: Phrase, _: &RgbImage| -> Option<PhraseRead> {
-            panic!("a phrase was read with every gate shut")
-        };
-        for frame in [black, sky] {
-            let img = DynamicImage::ImageRgb8(frame.clone());
-            let mut stab = FrameStability::default();
-            for _ in 0..2 {
-                assert_eq!(
-                    detect_phase_polled_with(
-                        &img,
-                        &frame,
-                        &mut stab,
-                        PhaseSource::Words,
-                        read_any,
-                        no_ocr
-                    ),
-                    GamePhase::Unknown
-                );
-            }
-        }
-        // Only the gate-passing screen's phrases are read.
-        for (frame, open) in [
-            (
-                vote_frame(),
-                vec![Phrase::VoteForAMap, Phrase::SelectingMap],
-            ),
-            (ban_frame(), vec![Phrase::BanHeroes]),
-            (
-                select_frame([10, 10, 10]),
-                vec![Phrase::SelectAPreferredHero],
-            ),
-        ] {
-            let only_open = move |p: Phrase, _: &RgbImage| {
-                assert!(open.contains(&p), "a shut gate's phrase was read: {p:?}");
-                Some(PhraseRead::Absent(0.2))
-            };
-            assert_eq!(
-                polled(&frame, PhaseSource::Words, only_open, no_ocr),
-                GamePhase::Unknown
-            );
-        }
-    }
-
-    #[test]
-    fn under_words_the_order_is_vote_then_ban_then_select() {
-        // Navy top over a hero grid passes the vote and the select gates.
-        let both = select_frame([16, 25, 58]);
-        let all_sure = |_: Phrase, _: &RgbImage| Some(PhraseRead::Sure(0.95));
-        assert_eq!(
-            polled(&both, PhaseSource::Words, all_sure, no_ocr),
-            GamePhase::MapVote { maps: Vec::new() }
-        );
-        // The preferred-hero pick sits on the vote screen's navy: the vote
-        // title is absent, so the select title decides.
-        assert_eq!(
-            polled(
-                &both,
-                PhaseSource::Words,
-                sure_for(Phrase::SelectAPreferredHero),
-                no_ocr
-            ),
-            GamePhase::HeroSelect
-        );
-    }
-
-    /// F260-6: every position in the order, on one frame that passes all
-    /// three gates.
-    #[test]
-    fn under_words_the_order_holds_with_every_gate_open() {
-        let all = all_gates_frame();
-        let m = gate_metrics(&all);
-        assert!(m.navy_ratio >= 0.40);
-        assert!(m.ban_red_ratio >= 0.003 && m.ban_dark_ratio >= 0.30);
-        assert!(m.select_dark_header_ratio >= 0.50 && m.select_grid_variance >= 2000.0);
-        let sure = |these: &'static [Phrase]| {
-            move |p: Phrase, _: &RgbImage| {
-                Some(if these.contains(&p) {
-                    PhraseRead::Sure(0.95)
-                } else {
-                    PhraseRead::Absent(0.3)
-                })
-            }
-        };
-        let w = PhaseSource::Words;
-        let vote = GamePhase::MapVote { maps: Vec::new() };
-        use Phrase::{BanHeroes, SelectAPreferredHero, SelectingMap, VoteForAMap};
-        // vote before ban and select, by either title
-        assert_eq!(
-            polled(
-                &all,
-                w,
-                sure(&[VoteForAMap, BanHeroes, SelectAPreferredHero]),
-                no_ocr
-            ),
-            vote
-        );
-        assert_eq!(
-            polled(
-                &all,
-                w,
-                sure(&[SelectingMap, BanHeroes, SelectAPreferredHero]),
-                no_ocr
-            ),
-            vote
-        );
-        assert_eq!(
-            polled(&all, w, sure(&[VoteForAMap, BanHeroes]), no_ocr),
-            vote
-        );
-        assert_eq!(
-            polled(&all, w, sure(&[VoteForAMap, SelectAPreferredHero]), no_ocr),
-            vote
-        );
-        // ban before select
-        assert_eq!(
-            polled(&all, w, sure(&[BanHeroes, SelectAPreferredHero]), no_ocr),
-            GamePhase::HeroBan
-        );
-        assert_eq!(
-            polled(&all, w, sure(&[BanHeroes]), no_ocr),
-            GamePhase::HeroBan
-        );
-        // select last
-        assert_eq!(
-            polled(&all, w, sure(&[SelectAPreferredHero]), no_ocr),
-            GamePhase::HeroSelect
-        );
-        assert_eq!(polled(&all, w, sure(&[]), no_ocr), GamePhase::Unknown);
-        // The same order under ocr-v1, from one text.
-        let text = |t: &'static str| move |_: &DynamicImage| Some(t.to_string());
-        let o = PhaseSource::Ocr;
-        assert_eq!(
-            polled(
-                &all,
-                o,
-                no_words,
-                text("VOTE FOR A MAP  BAN HEROES  ASSEMBLE")
-            ),
-            vote
-        );
-        assert_eq!(
-            polled(&all, o, no_words, text("BAN HEROES  ASSEMBLE")),
-            GamePhase::HeroBan
-        );
-        assert_eq!(
-            polled(&all, o, no_words, text("ASSEMBLE")),
-            GamePhase::HeroSelect
-        );
-    }
-
-    /// F260-6: the OCR text is recognized once per tick and every detector
-    /// that needs it gets the same text.
-    #[test]
-    fn two_detectors_share_one_ocr_text_on_a_tick() {
-        use std::cell::Cell;
-        let all = all_gates_frame();
-        // The vote detector takes the text first and rejects it; the ban
-        // and select detectors then check the same text.
-        for (said, want) in [
-            ("TEAM BAN SCORE", GamePhase::HeroBan),
-            ("ASSEMBLE YOUR TEAM", GamePhase::HeroSelect),
-            ("NOTHING HERE", GamePhase::Unknown),
-        ] {
-            let calls = Cell::new(0);
-            let once = |_: &DynamicImage| {
-                calls.set(calls.get() + 1);
-                Some(said.to_string())
-            };
-            assert_eq!(
-                polled(&all, PhaseSource::Ocr, no_words, once),
-                want,
-                "{said}"
-            );
-            // two ticks; the first defers before any OCR
-            assert_eq!(calls.get(), 1, "{said}");
-            // Under words with no mask at all: the same, shared the same way.
-            let calls = Cell::new(0);
-            let once = |_: &DynamicImage| {
-                calls.set(calls.get() + 1);
-                Some(said.to_string())
-            };
-            let none = |_: Phrase, _: &RgbImage| None;
-            assert_eq!(polled(&all, PhaseSource::Words, none, once), want, "{said}");
-            assert_eq!(calls.get(), 1, "{said}");
-        }
-        // No text (OCR failed): asked once, no phase for any detector.
-        let calls = Cell::new(0);
-        let fails = |_: &DynamicImage| {
-            calls.set(calls.get() + 1);
-            None
-        };
-        assert_eq!(
-            polled(&all, PhaseSource::Ocr, no_words, fails),
-            GamePhase::Unknown
-        );
-        assert_eq!(calls.get(), 1);
-    }
-
-    // ------------------------------------------- SELECTING MAP (O7b)
-
-    /// A read per phrase; a phrase not listed has no mask.
-    fn reads(list: &[(Phrase, PhraseRead)]) -> impl Fn(Phrase, &RgbImage) -> Option<PhraseRead> {
-        let list = list.to_vec();
-        move |p, _| list.iter().find(|(q, _)| *q == p).map(|(_, r)| *r)
-    }
-
-    #[test]
-    fn under_words_a_sure_selecting_map_is_the_map_vote_and_no_ocr_runs() {
-        let w = PhaseSource::Words;
-        let vote = GamePhase::MapVote { maps: Vec::new() };
-        let (sure, suspect, absent) = (
-            PhraseRead::Sure(0.95),
-            PhraseRead::Suspect(0.5),
-            PhraseRead::Absent(0.2),
-        );
-        const V: Phrase = Phrase::VoteForAMap;
-        const S: Phrase = Phrase::SelectingMap;
-        // SELECTING MAP on screen: the vote title half-matches (suspect).
-        assert_eq!(
-            polled(&vote_frame(), w, reads(&[(V, suspect), (S, sure)]), no_ocr),
-            vote
-        );
-        assert_eq!(
-            polled(&vote_frame(), w, reads(&[(V, absent), (S, sure)]), no_ocr),
-            vote
-        );
-        // A pack with the selecting mask alone still confirms by it.
-        assert_eq!(polled(&vote_frame(), w, reads(&[(S, sure)]), no_ocr), vote);
-        // VOTE FOR A MAP on screen: sure by the first title, as before.
-        assert_eq!(
-            polled(&vote_frame(), w, reads(&[(V, sure), (S, absent)]), no_ocr),
-            vote
-        );
-    }
-
-    #[test]
-    fn under_words_a_suspect_or_absent_selecting_map_is_no_phase_and_no_ocr_runs() {
-        let w = PhaseSource::Words;
-        const V: Phrase = Phrase::VoteForAMap;
-        const S: Phrase = Phrase::SelectingMap;
-        const SUSPECT: PhraseRead = PhraseRead::Suspect(0.69);
-        const ABSENT: PhraseRead = PhraseRead::Absent(0.2);
-        for list in [
-            &[(V, ABSENT), (S, SUSPECT)][..],
-            &[(V, ABSENT), (S, ABSENT)],
-            &[(V, SUSPECT), (S, SUSPECT)],
-            // one mask loaded and not sure: the detector is loaded, no OCR
-            &[(S, SUSPECT)],
-            &[(S, ABSENT)],
-            &[(V, SUSPECT)],
-        ] {
-            assert_eq!(
-                polled(&vote_frame(), w, reads(list), no_ocr),
-                GamePhase::Unknown,
-                "{list:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn selecting_map_confirms_only_the_map_vote() {
-        let w = PhaseSource::Words;
-        // Sure on the ban and the select screens (their own titles absent):
-        // not a ban, not a select, and the vote gate is shut so not a vote.
-        let sel_only = sure_for(Phrase::SelectingMap);
-        assert_eq!(
-            polled(&ban_frame(), w, &sel_only, no_ocr),
-            GamePhase::Unknown
-        );
-        assert_eq!(
-            polled(&select_frame([10, 10, 10]), w, &sel_only, no_ocr),
-            GamePhase::Unknown
-        );
-        // With every gate open it is the vote, never the ban or the select.
-        assert_eq!(
-            polled(&all_gates_frame(), w, &sel_only, no_ocr),
-            GamePhase::MapVote { maps: Vec::new() }
-        );
-    }
-
-    /// A words-v1 version 1 pack has no `selecting_map` mask: the vote
-    /// detector behaves exactly as before (#260).
-    #[test]
-    fn a_pack_without_selecting_map_reads_the_vote_as_before() {
-        use std::cell::RefCell;
-        let w = PhaseSource::Words;
-        const V: Phrase = Phrase::VoteForAMap;
-        let asked = RefCell::new(Vec::new());
-        let v1 = |read: PhraseRead| {
-            let asked = &asked;
-            move |p: Phrase, _: &RgbImage| {
-                asked.borrow_mut().push(p);
-                (p == V).then_some(read)
-            }
-        };
-        // sure: the vote, and the missing mask is not even asked for
-        assert_eq!(
-            polled(&vote_frame(), w, v1(PhraseRead::Sure(0.95)), no_ocr),
-            GamePhase::MapVote { maps: Vec::new() }
-        );
-        assert_eq!(*asked.borrow(), vec![V]);
-        // not sure (SELECTING MAP reads 0.50 on the vote mask): no phase,
-        // and no OCR although the selecting mask is missing
-        for read in [PhraseRead::Suspect(0.5), PhraseRead::Absent(0.2)] {
-            assert_eq!(
-                polled(&vote_frame(), w, v1(read), no_ocr),
-                GamePhase::Unknown
-            );
-        }
-        // neither mask: the OCR check, with SELECTING MAP through "VOTES"
-        let text = |t: &'static str| move |_: &DynamicImage| Some(t.to_string());
-        let none = |_: Phrase, _: &RgbImage| None;
-        assert_eq!(
-            polled(&vote_frame(), w, none, text("SELECTING MAP  2 VOTES")),
-            GamePhase::MapVote { maps: Vec::new() }
-        );
-    }
-
-    #[test]
-    fn under_words_the_first_sighting_still_defers() {
-        let img = DynamicImage::ImageRgb8(vote_frame());
-        let rgb = vote_frame();
-        let mut stab = FrameStability::default();
-        let never = |_: Phrase, _: &RgbImage| -> Option<PhraseRead> {
-            panic!("the phrase was read before the screen held still")
-        };
-        assert_eq!(
-            detect_phase_polled_with(&img, &rgb, &mut stab, PhaseSource::Words, never, no_ocr),
-            GamePhase::Unknown
-        );
-    }
-
-    #[test]
-    fn hero_select_ocr_no_longer_takes_a_bare_choose() {
-        assert!(!confirm_hero_select("CHOOSE YOUR HERO", 0.9, 5000.0));
-        assert!(!confirm_hero_select("CHOOSE", 0.9, 5000.0));
-        assert!(confirm_hero_select("ASSEMBLE YOUR TEAM", 0.9, 5000.0));
-        assert!(confirm_hero_select("SELECT A PREFERRED HERO", 0.9, 5000.0));
-    }
-
-    #[test]
-    fn hero_ban_phrase_accepts_vote_to_ban() {
-        assert!(hero_ban_phrase("BAN HEROES 20"));
-        assert!(hero_ban_phrase("TEAM BAN SCORE"));
-        assert!(hero_ban_phrase("VOTE TO BAN HEROES"));
-        assert!(!hero_ban_phrase("BAN"));
-        assert!(!hero_ban_phrase("READY"));
-        assert!(!hero_ban_phrase("ENTERING GAME"));
-    }
-
-    fn ban_heroes_layout_frame() -> RgbImage {
-        use image::Rgb;
-        let mut img = RgbImage::from_pixel(640, 360, Rgb([12, 16, 28]));
-        for y in 0..40 {
-            for x in 0..640 {
-                img.put_pixel(x, y, Rgb([8, 8, 12]));
-                img.put_pixel(x, 359 - y, Rgb([8, 8, 12]));
-            }
-        }
-        // Colorful hero-grid tiles in the mid band.
-        for row in 0..3 {
-            for col in 0..8 {
-                let x0 = 40 + col * 72;
-                let y0 = 70 + row * 70;
-                let color = Rgb([
-                    40 + (col as u8) * 24,
-                    80 + (row as u8) * 40,
-                    160u8.saturating_sub(col as u8 * 12),
-                ]);
-                for y in y0..y0 + 50 {
-                    for x in x0..x0 + 60 {
-                        if x < 640 && y < 360 {
-                            img.put_pixel(x, y, color);
-                        }
-                    }
-                }
-            }
-        }
-        // Full-width VOTE TO BAN bar (y ~46–54%).
-        for y in 166..196 {
-            for x in 0..640 {
-                img.put_pixel(x, y, Rgb([180, 28, 32]));
-            }
-        }
-        // Header red accent ("BAN HEROES 20").
-        for y in 8..22 {
-            for x in 250..390 {
-                img.put_pixel(x, y, Rgb([200, 24, 24]));
-            }
-        }
-        img
-    }
-
-    #[test]
-    fn detect_ban_screen_fires_on_vote_bar_layout() {
-        let rgb = ban_heroes_layout_frame();
-        let img = DynamicImage::ImageRgb8(rgb.clone());
-        assert!(
-            ban_screen_layout(&rgb),
-            "Ban Heroes chrome + red vote bar must open the hook"
-        );
-        assert!(
-            detect_ban_screen(&img, &rgb),
-            "public hook is the layout gate (OCR not required this PR)"
-        );
-    }
-
-    #[test]
-    fn detect_ban_screen_rejects_flat_loading_and_combat() {
-        use image::Rgb;
-        let black = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
-        assert!(!ban_screen_layout(&black));
-        let sky = RgbImage::from_pixel(640, 360, Rgb([180, 200, 220]));
-        assert!(!ban_screen_layout(&sky));
-        // ENTERING GAME: dark bars + flat navy mid, no red vote bar.
-        let mut entering = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
-        for y in 140..220 {
-            for x in 0..640 {
-                entering.put_pixel(x, y, Rgb([18, 24, 38]));
-            }
-        }
-        assert!(!ban_screen_layout(&entering));
-    }
-}
+#[path = "tests_match_start.rs"]
+mod tests;

@@ -40,7 +40,7 @@ struct DbPollVote {
 fn map_vote_unique_violation(e: surrealdb::Error) -> crate::DbError {
     // SurrealDB reports unique violations as:
     //   "Database index `poll_vote_unique_idx` already contains [...]"
-    if e.to_string().contains("already contains") {
+    if crate::errors::is_unique_conflict_on(&e, "poll_vote_unique_idx") {
         crate::DbError::Conflict("You have already voted for this option".into())
     } else {
         crate::DbError::Surreal(e)
@@ -186,7 +186,8 @@ impl Database {
                     .bind(("pid", poll_id.to_string()))
                     .bind(("mid", member_id.to_string()))
                     .bind(("oidx", option_index as i64))
-                    .await?;
+                    .await?
+                    .check()?;
             }
 
             // Create the chosen vote. The UNIQUE index (poll_id, member_id,
@@ -225,7 +226,8 @@ impl Database {
                 .bind(("pid", poll_id.to_string()))
                 .bind(("mid", member_id.to_string()))
                 .bind(("oidx", option_index as i64))
-                .await?;
+                .await?
+                .check()?;
             Ok(())
         })
         .await
@@ -305,7 +307,8 @@ impl Database {
             self.client
                 .query("UPDATE $rid SET is_active = false")
                 .bind(("rid", RecordId::new("poll", id)))
-                .await?;
+                .await?
+                .check()?;
             Ok(())
         })
         .await

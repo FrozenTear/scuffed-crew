@@ -17,7 +17,7 @@ This is the supported path for a **single VPS** with Podman Compose. You do **no
 | `SURREALDB_APP_USER` / `SURREALDB_APP_PASSWORD` | Runtime DB user (default `scuffed_app`) — **EDITOR**, not root. **Must differ from root password** when `PRODUCTION=1` |
 | `SURREALDB_AUTH_MODE` | `scoped` (default in prod) — root bootstrap (migrate + ensure user), then app reconnects as EDITOR |
 | `SURREALDB_BOOTSTRAP` | Default: bootstrap on start (single-container). Set `SURREALDB_BOOTSTRAP=0` for **app-only** containers that must never use root |
-| `SURREALDB_MIGRATE_ONLY=1` | Server runs root bootstrap (`Database::bootstrap_from_env`) then **exits** — for init/migrate jobs |
+| `SURREALDB_MIGRATE_ONLY=1` | Server runs root bootstrap (`Database::bootstrap_from_env`) then **exits** — for init/migrate jobs. `compose.yml` does not forward it (the service would exit and restart in a loop); run it as `podman compose --env-file data/secrets.env run --rm --no-deps -e SURREALDB_MIGRATE_ONLY=1 site-server` (without `--no-deps`, compose starts and may recreate `surrealdb` first) |
 | `ENCRYPTION_KEY` | **Required** for remote DB — OAuth IDs, Nostr keys, DM at rest (AES-256-GCM + AAD) |
 | `ENCRYPTION_KEY_VERSION` | Current key version (default `1`) |
 | `ENCRYPTION_KEY_PREVIOUS` | Optional `ver:base64,ver:base64` for rotation reads |
@@ -32,23 +32,35 @@ In production scoped mode, missing or root-equal `SURREALDB_APP_PASSWORD` is a h
 
 Never ship with `root`/`root`. Migrations run as root during bootstrap only; the long-lived app uses a database-scoped **EDITOR** user.
 
+## Stats upload limits
+
+`POST /api/stats/upload` has two always-on rate limits. Per client IP: 40 requests, then one more every 2 seconds. That budget is this route's own. It is looser than the per-token limit, so a few devices on one home IP hit the token limit first. Avatar and image uploads stay at 8 requests, then one every 10 seconds. The key is the trusted-proxy client IP. Over the IP limit the response is `429` with `Retry-After` (seconds), `Cache-Control: no-store`, and `{"code":"rate_limited","error":"rate_limited","retry_after":N}`. Per daemon token, after the token is validated: 10 requests, then one more every 6 seconds. The bucket is the token id. Unknown bearers do not create buckets, and idle buckets are pruned every 60 seconds. Over that limit the response is `429` with `Retry-After`, `Cache-Control: no-store`, and `{"code":"rate_limited"}`. Both 429 bodies include `code`, so a client can branch on that field alone. The batch-cap `413` also sends `Cache-Control: no-store`.
+
+New daemon tokens expire 180 days after they are created. A token already stored with `expires_at` NONE keeps working. An expired token on upload or daemon-config is `401` `{"code":"token_expired"}`. Token-check and pack downloads still use one shared unauthorized body. These two limits are always on. They do not follow `STATS_UPLOAD_BATCH_CAP`.
+
+`STATS_UPLOAD_BATCH_CAP` is on by default. Compose passes `1` when the variable is blank or unset, and the server also treats an unset variable as on. `0` / `false` / `no` / `off` (any case) or an empty value set directly in the process turns it off. While on, the server rejects one upload with more than 200 matches or more than 500 `deleted_sessions` before any write: `413` `{"code":"batch_too_large","max_matches":200,"max_deleted_sessions":500}`. While the flag is off, oversized batches are stored whole.
+
+The cap needs a tracker that splits its sync into batches of at most 200 matches and 500 deletions (alpha.3 item 21). A tracker that sends every unsynced game in one request gets `413` once it has more than 200 queued. If older trackers are still in use after a deploy, set `STATS_UPLOAD_BATCH_CAP=0` in the host env and restart the site container. The process reads the variable on each upload.
+
 ### Split migrator vs app (optional multi-container)
 
 Single-container install keeps default bootstrap on every start (root session is short-lived, then EDITOR). For a stricter split:
 
-1. **Init job:** `SURREALDB_MIGRATE_ONLY=1` (needs root + app passwords) — migrate, ensure app user, exit.
+1. **Init job:** `SURREALDB_MIGRATE_ONLY=1` (needs root + app passwords) — migrate, ensure app user, exit. With this compose file: `podman compose --env-file data/secrets.env run --rm --no-deps -e SURREALDB_MIGRATE_ONLY=1 site-server`.
 2. **App:** `SURREALDB_BOOTSTRAP=0` + app credentials only — never signs in as root.
 
 Kubernetes is out of scope. **Quadlet** (systemd-native containers) is an optional later migration if you want boot integration without Compose — no Quadlet units ship yet.
 
 ## Prebuilt images (recommended)
 
-GitHub Actions builds the `site-server` image on every push to `main` and publishes to GHCR:
+GitHub Actions publishes the `site-server` image to GHCR only after CI passes on `main`. The **Publish image** workflow runs when a CI run for a push to `main` completes, and builds the newest `main` commit whose CI succeeded. It skips a run when `:main` already carries that commit or a newer one, or when nothing the image is built from (`Cargo.*`, `Containerfile`, `Dioxus.toml`, `crates/`, `scripts/build.sh`, `scripts/site-entrypoint.sh`, the workflow) changed since the commit `:main` was built from. So not every commit gets an image:
 
 | Tag | Image |
 |-----|--------|
-| `main` / `latest` | `ghcr.io/frozentear/scuffed-crew:main` |
-| commit | `ghcr.io/frozentear/scuffed-crew:sha-<short>` |
+| `main` / `latest` | `ghcr.io/frozentear/scuffed-crew:main`, the newest published commit |
+| commit | `ghcr.io/frozentear/scuffed-crew:sha-<short>`, only for commits that were published. A skipped commit (docs-only, red CI, or overtaken by a newer green commit) has no `sha-` tag |
+
+Check what is live: `curl -s https://ow.scuffedcrew.no/api/health` returns `{"status":"ok","git_sha":"<commit>"}`, and the response carries the same commit in the `x-scuffed-git-sha` header. `unknown` means an image built without the commit stamp (a local `--build`, or an image published before this was added).
 
 **Do not compile on the VPS** unless you must. First CI run can take a while; later runs use Buildx cache.
 
@@ -73,6 +85,46 @@ Before compose runs, `scripts/lib/compose-env.sh` fills a blank `ALLOWED_ORIGINS
 
 On Contabo-style day-2 hosts, if a project Surreal is already Up, `update.sh` recreates site-server with `up -d --no-deps` so `/bin/podman-compose` does not spawn an underscore-named DB twin on the same volume (see Troubleshooting: duplicate Surreal `_` vs `-`).
 
+`update.sh` never creates or recreates the `surrealdb` container while one exists or its volume holds data. It starts `site-server` with `--no-deps` (starting a stopped database container as it is), and it stops with an error when the database container runs another image than `compose.yml` names. A new SurrealDB tag in `compose.yml` is applied only by [Upgrading the SurrealDB server](#upgrading-the-surrealdb-server). `SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1 ./scripts/update.sh` updates the app and leaves the database on its current image.
+
+#### Rollback and `--backup`
+
+Before `update.sh` removes the running site-server it reads the live `git_sha` from `/api/health` and tags that container's image as `<repo>:rollback` (for example `ghcr.io/frozentear/scuffed-crew:rollback`). It prints both. If the new container is not healthy within 60 s (`SCUFFED_UPDATE_HEALTH_SECS` to change it), the script stops it, starts the `:rollback` image again (with `--no-deps`, the database is left alone) and **exits non-zero**, naming the previous `git_sha`. A non-zero exit means the update failed even when the old site is back up. If the rollback also fails, the output says so and gives the manual command. On success the script prints the new live `git_sha`.
+
+The same rollback runs for every failure from the removal of the site-server on, not only a failed health check: `HOST_PORT` still busy after the removal, a stopped database container that does not start (or is not Up afterwards), `compose up` failing, and an interrupt (Ctrl-C, SIGTERM), including one during the removal itself. Once the rollback has started, further interrupts are ignored until it is done. Run `update.sh` in the foreground, not under `nohup` and not with SIGINT ignored (for example `./scripts/update.sh &` from a script): bash cannot trap an ignored SIGINT, so Ctrl-C does nothing, though SIGTERM still rolls back. INT and TERM are ignored only during the rollback. Each podman or compose stop, rm and start in the removal and the rollback gets 60 s (`SCUFFED_UPDATE_PODMAN_SECS` to change it, 1 to 3600), then is killed and counts as failed, so a hung stop, rm or start cannot block the rollback. A SIGTERM sent only to the `update.sh` pid (`kill <pid>`, systemd `KillMode=process`) during a hung podman call before the rollback starts the rollback only when the bound ends that call, up to `SCUFFED_UPDATE_PODMAN_SECS` + 5 s (65 s by default). The database container is never created or recreated on these paths either. If the cause is still there (port taken, database down), the previous image cannot serve and the output says the rollback failed.
+
+- The tag is local to the host and is replaced on every update, so it only reaches back one update. If the site does not answer `/api/health` before the update and a `:rollback` tag already exists, that tag is kept.
+- After a rollback the container runs `<repo>:rollback`, but `SITE_SERVER_IMAGE` in `data/secrets.env` still names the image that failed. The next `compose up` of site-server, or the next `update.sh`, starts that pin again. The output prints what to set:
+  - To stay on the previous build, set `SITE_SERVER_IMAGE=<repo>:rollback`. The output names its image ID and `git_sha`.
+  - `:rollback` is a local tag and `update.sh` pulls its pin, so before the next `update.sh` set a tag that can be pulled: the fixed image, or `<repo>:sha-<short>` of the previous `git_sha` if that commit was published.
+- The rollback is the image only, on every path above. Database changes made by the failed boot (startup migrations) stay, so the old image can end up on an already-migrated database. Without `--backup` the script prints a warning that says so and goes on. `--backup` plus `scripts/backup.sh` or a volume snapshot is mandatory for the DB7 run. For an ordinary day-2 update `--backup` stays optional.
+- The rollback starts `:rollback` through the `compose.yml` as it is after the `git pull` and the current `data/secrets.env`, with only `SITE_SERVER_IMAGE` overridden. Env, volumes, ports and networks are not a snapshot of the old container.
+- A fresh install has no previous container, so there is nothing to tag and a failed health check only fails.
+
+`./scripts/update.sh --backup` takes a SurrealDB export first, before any container is touched. It calls the HTTP `/export` endpoint of the running project Surreal on its compose-network IP as the root user (`SURREALDB_USER`, `SURREALDB_NS`, `SURREALDB_DB` from `secrets.env`) and writes `backups-manual/surreal-export-<UTC timestamp>.surql` (directory mode 700, file mode 600, ignored by git). If the request fails, the HTTP status is not 2xx, the file is empty, or the body is not a SurrealQL export (an HTML or JSON error page, for example), the script exits non-zero and the site keeps running on the old image. The host must be able to reach the container IP, which is the case for rootful podman. The export holds the whole database in plain text: keep it off shared storage and delete it when it is no longer needed. This is a one-off logical export on the host. It does not replace `scripts/backup.sh` (restic, off-host, see [Backups](#backups)).
+
+Tested so far: the stub tests in `scripts/test-update-rollback.sh` (36 scenarios, stubbed podman and curl, no real containers), and one rootless dry run of commit 94e12813 by Soot, recorded in [PR 824](https://github.com/FrozenTear/scuffed-crew/pull/824#issuecomment-7101602787). Rootful podman and a Contabo-like host have not been tested yet.
+
+### Which variables reach the server
+
+`compose.yml` has no `env_file:`. `data/secrets.env` only fills in the `${...}` values, so a variable reaches the server only when it is listed under `site-server` → `environment:`. Setting an unlisted name in `secrets.env` does nothing. `scripts/check-compose-env.sh` (CI) fails when the server reads a name that compose does not pass, apart from a short allow-list (`PORT`, `SURREALDB_MIGRATE_ONLY`, and the test-only `SCUFFED_EXTRA_INDEX`).
+
+Optional names passed through as blank when unset. For each one the server treats blank the same as unset:
+
+| Name | Effect when set |
+|---|---|
+| `ENCRYPTION_KEY_PREVIOUS` | Older keys (`ver:base64,ver:base64`) for reading rows sealed before a key rotation. A malformed entry or a version equal to `ENCRYPTION_KEY_VERSION` stops the server at boot |
+| `CRYPTO_STRICT_AAD` | `1` disables the empty-AAD legacy decrypt (already off when `PRODUCTION` is truthy) |
+| `ALLOW_PLAINTEXT_PROVIDER_IDS` | `1` allows cleartext OAuth ids on a remote DB, non-production only. No effect with `PRODUCTION=1` |
+| `SURREALDB_BOOTSTRAP` | `0`/`false`/`no`/`off` skips root bootstrap, so migrations do **not** run on start. Use only with a separate migrate job |
+| `FORCE_APP_PASSWORD_SYNC` | `1` re-defines the app DB user's password on every boot |
+| `CSP_ENFORCE`, `CSP_EXTRA_CONNECT_SRC`, `CSP_IMG_SRC` | See [Public settings in the HTML shell](#public-settings-in-the-html-shell) |
+| `LEADERBOARD_CACHE_TTL_SECS`, `LEADERBOARD_CACHE_MAX_SCANS` | See [Public leaderboard cache](#public-leaderboard-cache) |
+| `DISCORD_WEBHOOK_OFFICERS`, `DISCORD_WEBHOOK_GENERAL`, `DISCORD_WEBHOOKS_ENABLED` | Discord notifications. A blank URL skips that channel. `DISCORD_WEBHOOKS_ENABLED=0` turns both off |
+| `MATRIX_HOMESERVER_URL`, `MATRIX_BOT_ACCESS_TOKEN`, `MATRIX_OFFICER_ROOM_ID`, `MATRIX_GENERAL_ROOM_ID` | Matrix notifications. Off unless all four are non-empty |
+
+Before these names were forwarded (up to rc.5), they were ignored even when present in `secrets.env`. If one of them is already in your `secrets.env`, it takes effect on the next `update.sh`. Check them first: [Phase A](#phase-a-app-update-database-unchanged).
+
 Override image pin in `data/secrets.env` if needed:
 
 ```bash
@@ -84,7 +136,8 @@ SITE_SERVER_IMAGE=ghcr.io/frozentear/scuffed-crew:main
 
 ```bash
 BUILD_FROM_SOURCE=1 ./scripts/install.sh
-# or: podman compose --env-file data/secrets.env up --build -d
+# or, with a database container already running:
+#   podman compose --env-file data/secrets.env up --build -d --no-deps site-server
 ```
 
 ## Troubleshooting
@@ -102,9 +155,11 @@ podman compose --env-file data/secrets.env down
 podman compose --env-file data/secrets.env up -d
 ```
 
+This `up -d` creates the database container on the image `compose.yml` names. If an older SurrealDB wrote that volume, that is an upgrade with no backup and no rollback: follow [Upgrading the SurrealDB server](#upgrading-the-surrealdb-server) instead.
+
 ### SurrealDB: `is unhealthy` but logs show “Started web server”
 
-DB is fine; an old healthcheck probe was wrong. Current `compose.yml` does **not** healthcheck Surreal and uses `depends_on: service_started`. Pull latest and `up -d` again.
+The database is fine; an old probe had a 5 s timeout, shorter than the time the `surreal` CLI waits before it exits. Current `compose.yml` has a Surreal healthcheck: `/surreal is-ready --endpoint ws://127.0.0.1:8000` every 30 s, with a 20 s timeout, 3 retries and a 20 s start period. `site-server` still only waits for the database container to start, not for it to be healthy. The probe belongs to the database container, so a fix only takes effect when that container is recreated, and `./scripts/update.sh` never does that. If `compose.yml` names the image the container already runs (`podman inspect <surreal container> --format '{{.ImageName}}'`), stop site-server, then `podman compose --env-file data/secrets.env up -d --no-deps surrealdb` recreates it on the same image and volume, then `./scripts/update.sh`. If the images differ, that is a database upgrade: follow [Upgrading the SurrealDB server](#upgrading-the-surrealdb-server).
 
 ### SurrealDB: duplicate container (`_` vs `-`) and site-server stuck Created / public 502
 
@@ -157,7 +212,7 @@ What install does:
    - Random **encryption key**
    - Free **`HOST_PORT`** (tries 3000, 8080, … then a high random port)
    - Optional prompt for public site URL → `REDIRECT_BASE_URL`
-2. Runs `podman compose --env-file data/secrets.env up --build -d`
+2. Runs `podman compose --env-file data/secrets.env up --build -d` on a new host. On a host that already has a database container it starts only `site-server`, with `--no-deps`, and stops if that container runs another image than `compose.yml` names
 3. Prints the bound address: `127.0.0.1:$HOST_PORT`
 
 Then:
@@ -204,10 +259,13 @@ Wait until `dig +short ow.scuffedcrew.no` returns the VPS.
 ```caddy
 ow.scuffedcrew.no {
 	encode zstd gzip
-	header X-Frame-Options "DENY"
-	header Referrer-Policy "strict-origin-when-cross-origin"
 	# Same-origin Nostr relay. See "Optional Nostr relay" below and deploy/Caddyfile.
 	handle /relay* {
+		header X-Frame-Options "DENY"
+		header Referrer-Policy "strict-origin-when-cross-origin"
+		header X-Content-Type-Options "nosniff"
+		header Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 		uri strip_prefix /relay
 		reverse_proxy 127.0.0.1:7777
 	}
@@ -217,7 +275,7 @@ ow.scuffedcrew.no {
 }
 ```
 
-`X-Content-Type-Options: nosniff` is set by scuffed-server. Do not add `header X-Content-Type-Options "nosniff"` in Caddy. A second line is sent beside the origin header. If the live host file still has that line, delete it and reload Caddy.
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin` are set by scuffed-server on every response it serves. Do not add them for the site in Caddy. A second line is sent beside the origin header. Only the `/relay*` block sets these headers in Caddy, because strfry answers that path: the three above plus `Permissions-Policy` and the production `Strict-Transport-Security` value, all copied from `crates/server/src/security.rs`. If the live host file still has site-wide `header X-Content-Type-Options`, `header X-Frame-Options` or `header Referrer-Policy` lines, move or delete them as above and reload Caddy.
 
 Do not add a Caddy `Cache-Control` header for `*.wasm` / `*.js` / `*.css`. The origin is the only cache policy (`cache_control_value` in `crates/site-server`): Dioxus `dxh`-hashed assets are `public, max-age=31536000, immutable`, unhashed `.js` / `.css` / `.wasm` are `no-cache`, other static files are one day, and the HTML shell is `no-cache`. A matcher on every `.js` / `.css` / `.wasm` path also covers unhashed files and the HTML fallback, and Caddy emits a second `Cache-Control` beside the origin's.
 
@@ -354,7 +412,9 @@ then remove `CSP_ENFORCE=0` to enforce again.
 > Set the two variables in `data/secrets.env`. Compose passes them through.
 > Leave them unset to keep the defaults.
 
-**3. App public URL** (required for cookies / redirects):
+**3. App public URL** (required for cookies / redirects).
+
+`REDIRECT_BASE_URL` is the public origin: scheme, host, and port. A path or query on it is ignored. Chat AUTH then allows this site's relay at `wss://<host>/relay` when the base is `https`, or `ws://<host>/relay` when the base is `http`. `http` and `https` relay tags are not signed. The relay path is always `/relay`.
 
 ```bash
 cd /root/github/scuffed-crew   # your clone path
@@ -365,7 +425,7 @@ cd /root/github/scuffed-crew   # your clone path
 #   # (F-API-004). Do not leave it empty thinking it means "allow all".
 #   NIP05_DOMAIN=ow.scuffedcrew.no      # see "NIP-05 domain" below
 
-podman compose --env-file data/secrets.env up -d --force-recreate site-server
+podman compose --env-file data/secrets.env up -d --force-recreate --no-deps site-server
 ```
 
 **4. From home PC:** open `https://ow.scuffedcrew.no`  
@@ -381,7 +441,7 @@ Each stored entry stays fresh for `TTL` times a factor chosen once in the inclus
 
 At most `LEADERBOARD_CACHE_MAX_SCANS` scans run at once (default 2, clamped to 1..=8). Background refreshes may use at most one fewer slot than that cap, and always at least one. They try once and do not wait. If no refresh slot is free, the key joins a queue ordered by board age, bounded by the key cap. When a scan finishes, that slot is handed to the oldest key still waiting, so refreshes run back to back while a slot is free. A request does not sit on the 10 TTL cap while a refresh slot is idle and a stale key is queued. If nothing hands the key a slot, the next request-driven try waits a jittered backoff between 0.25 and 1 times the TTL, so skipped keys do not all retry on the same millisecond. Cold keys and boards older than 10 TTLs may use any free slot, including the one a refresh cannot take, so they are not queued behind background refreshes. A blocking read whose refresh is already running joins that one scan.
 
-One scan covers a whole season. The query groups `personal_match` by member and hero once. Every hero, every metric (winrate, kd, games), and every limit is a sort and a truncate of that result. The public page's hero list is 54 names, so those filters share one cache entry per season instead of 54 scans. With the default cap of 2, filling 54 separate hero keys at about 1.4 seconds per pair took about 40 seconds, and the last cold reader waited about 19 seconds. After this change that wait is one grouped scan of the same table. A single-hero scan in that harness was about 1.4 seconds. The grouped query does the same pass with a wider `GROUP BY`. Even at a few times that cost the wait stays under 19 seconds, and the aim is one scan (about 5 seconds or less).
+One scan covers a whole season. The query groups `personal_match` by member and hero once. Every hero, every metric (winrate, kd, games), and every limit is a sort and a truncate of that result. The public page's hero filter lists `HEROES`. That list's length is the derived `HERO_PACK_ICON_HERO_COUNT` (`HERO_NAMES` minus `HERO_PACK_ICON_DEFERRED_STEMS`), so those filters share one cache entry per season instead of one scan per name. With the default cap of 2, filling 54 separate hero keys in that harness at about 1.4 seconds per pair took about 40 seconds, and the last cold reader waited about 19 seconds. After this change that wait is one grouped scan of the same table. A single-hero scan in that harness was about 1.4 seconds. The grouped query does the same pass with a wider `GROUP BY`. Even at a few times that cost the wait stays under 19 seconds, and the aim is one scan (about 5 seconds or less).
 
 Steady state for one hot season is about one TTL plus that scan. A quiet rerun of the previous commit measured a 135 second median and a 234 second p99 (4 to 10 times a 30 second TTL) because every skipped key retried on the same half-TTL tick, one won, and the rest waited another 15 seconds. Only 11 scans ran in 90 seconds while Surreal sat at 30% CPU. The handoff removes that idle gap. If many seasons are hot at once, age grows with how long the refresh slots take to walk the queue. `LEADERBOARD_CACHE_MAX_SCANS` and `LEADERBOARD_CACHE_TTL_SECS` are still the knobs. The 10 TTL cap still forces a wait, so a board is not served older than that.
 
@@ -395,7 +455,7 @@ The cache key for this route is the season id and a public audience tag. Metric,
 
 ## Power-user path
 
-Copy `.env.example` → `data/secrets.env` (or `.env`), set values yourself, then:
+Copy `.env.example` → `data/secrets.env` (or `.env`), set values yourself, then (first install only; later, use `update.sh` or `up -d --no-deps site-server`):
 
 ```bash
 podman compose --env-file data/secrets.env up --build -d
@@ -419,7 +479,7 @@ static musl binaries. The runtime base is
 (Alpine 3.18, musl). A short name (`dockurr/strfry@sha256:...`) makes
 `podman build` wait for a registry prompt, so the Containerfiles and
 `compose.yml` use a registry host on every image (`docker.io/library/...`
-for official images, `docker.io/surrealdb/surrealdb:v3.0` for SurrealDB,
+for official images, `docker.io/surrealdb/surrealdb:v3.2.3` for SurrealDB,
 `ghcr.io/...` for the site image). A glibc build of those plugins does not
 load there. CI builds this image, seeds team channel rows the same way
 `ensure_team_channel_rows` does, and walks the site chat path: NIP-42 AUTH
@@ -694,6 +754,70 @@ and the server is restarted.
 `scripts/backup.sh` includes the `reports-data` volume in the restic snapshot,
 the same way it includes uploads.
 
+## Hero icon contributions
+
+Member-contributed hero icon PNGs (opt-in, owner and admins only) stay on
+disk, outside the web root and outside the upload tree. Compose sets
+`HERO_ICONS_DIR` to `/app/data/hero-icons` and mounts the named volume
+`hero-icons-data` there. Without the variable the server uses
+`data/hero-icons` relative to its working directory when `PRODUCTION` is set,
+and `scuffed-hero-icons` under the system temp dir otherwise, so a dev server
+started from the repo root never writes icons into the repo tree.
+
+The entrypoint prepares this directory the same way as `REPORTS_DIR`: it
+creates it, gives it to `scuffed`, and sets mode 0700. Icon files are written
+with mode 0600 and named by a server-made id only.
+
+If the directory is missing, not writable, or overlaps the upload directory,
+`REPORTS_DIR`, `PACKS_DIR` or the web root, hero icons turn themselves off. The log line is
+`hero icons disabled: ...`, the rest of the site keeps serving, and every
+`/api/hero-icons` route except `/api/hero-icons/opt-in` returns 503 with body
+`{"error":"hero_icons_disabled"}` until the directory is fixed and the server
+is restarted.
+
+At startup the server removes icon files older than one hour that have no
+database row, and logs `hero icon orphan sweep done` with the count.
+
+The `hero-icons-data` volume is not in `scripts/backup.sh`. Members' uploaded
+crop images stay on the server under the privacy rule. That is on purpose,
+and it is revisited when a true off-site backup target is added. See
+[Backups](#backups). Endpoints,
+caps and the privacy rule are in `docs/api/hero-icons.md`. The same directory
+also holds opt-in training crops from the tracker (`/api/training-crops`, see
+`docs/api/training-crops.md`).
+
+### Removing a deactivated or banned member's crops
+
+The API cannot delete the crops of an inactive member (a deactivated or
+banned member, since a ban deactivates): the owner can no longer sign in and
+admin deletes answer 404 for them, the same rule as for hero icons. When the
+crops must go anyway (for example the member asks by another channel), an
+operator removes them by hand. This deletes the member's contributions of
+every kind for good, so get FrozenTear's yes first and write it in the fleet
+log; it is not in the audit log. Nothing here runs on its own.
+
+1. Check the member is the right one and inactive (read only):
+   ```surql
+   SELECT id, display_name, is_active FROM member WHERE record::id(id) = '<member_id>';
+   ```
+2. List the crops and note the count (read only):
+   ```surql
+   SELECT id, kind, file_name FROM hero_icon WHERE member_id = '<member_id>';
+   ```
+3. Delete each listed `file_name` (`<id>.png`) from the `hero-icons-data`
+   volume (`HERO_ICONS_DIR`). Files go first, as in the API.
+4. Delete the rows:
+   ```surql
+   DELETE hero_icon WHERE member_id = '<member_id>';
+   ```
+   Add `AND kind = '<kind>'` to steps 2 and 4 to remove one kind only.
+5. Run step 2 again and expect no rows. A file left behind by mistake is
+   removed by the orphan sweep at the next start, once it is an hour old.
+
+The consent flags on `member_settings` are left as they are. They hide
+nothing once the crops are gone, and a member who is reactivated keeps the
+choice they made.
+
 ## Recognizer asset packs
 
 Hero icons and other recognizer packs are game art. Do not commit them, do not
@@ -701,6 +825,10 @@ attach them to a release, and do not put them in fixtures. Compose mounts the
 named volume `packs-data` (on the VPS: `scuffed-crew_packs-data`) read-only at
 `/app/data/packs` and sets `PACKS_DIR` to that path. The directory is outside
 SurrealDB and outside the web root.
+
+The one approved exception to the no-game-art rule is the nine rank emblems in
+`crates/app/assets/rank-icons` (see the `LICENCE-NOTE.md` there). They are
+built into the app, not served from `packs-data`.
 
 Fill the volume with `scripts/publish-packs.sh`, from the machine that built
 the packs. Do not copy files into the volume by hand:
@@ -731,42 +859,428 @@ If `PACKS_DIR` is unset, the directory cannot be read, or it has no valid
 `packs-data` is not in `scripts/backup.sh`. The copy of record is the build
 folder on the operator's machine.
 
+## 0.6 first boot: roster dedupe (DB7)
+
+The first start of a 0.6 build collapses duplicate `plays_on` roster edges
+(one member on one team more than once), then installs the UNIQUE index
+`plays_on_member_team_idx` on (in, out). The deletes are permanent and every
+deleted edge is logged at info. Later boots see the index and skip the pass.
+
+1. **Back up first.** Roll out with `./scripts/update.sh --backup`: it
+   writes a SurrealDB HTTP export to `backups-manual/` (mode 600) before it
+   touches a container, and an empty, failed or junk export stops the
+   update with the site still running. Run `scripts/backup.sh` (restic,
+   off-host) as well, or snapshot the volume. Both are mandatory for this
+   run. Plain `./scripts/update.sh` takes no backup and only warns.
+   The `update.sh` with `--backup` and rollback must be merged and on the
+   host before any DB7 deploy.
+2. **Run the read-only duplicate count first** and note it:
+   ```surql
+   SELECT * FROM (SELECT in, out, count() AS n FROM plays_on GROUP BY in, out) WHERE n > 1;
+   ```
+   The dedupe runs inside startup migrations, before `/api/health` answers.
+   It handles about 74 duplicate groups per second (1783 groups took about
+   23 s in QA), so a large count means a longer wait before health is green.
+   Raise the health or start timeout if needed rather than restarting.
+   `update.sh` waits 60 s and then rolls the image back, which stops a boot
+   that is still migrating: for a large count run it with
+   `SCUFFED_UPDATE_HEALTH_SECS=<seconds>`.
+3. **Stop the old site-server first.** During a rolling deploy an old
+   container that still adds roster entries can create a duplicate between
+   the dedupe and the index, which blocks the new container from starting
+   until the old one stops. Bring the old one down, then start the new one.
+4. **The migrating container must run the new build.** Containers with
+   `SURREALDB_BOOTSTRAP=0` never run migrations, so they never run DB7. The
+   container that bootstraps (or the `SURREALDB_MIGRATE_ONLY=1` job) has to
+   be on the new image.
+5. **After boot:** expect the info log `plays_on is UNIQUE on (in, out)`.
+   Its `duplicate_pairs` equals the number of rows the step 2 query returned
+   (one row per duplicate group). Its `deleted` is the number of extra edges,
+   the sum of `n - 1` over those rows. Re-run the step 2 query: 0 rows.
+
+Two servers that boot against one database at the same moment can hit
+`Transaction conflict: Resource busy ... can be retried` in a startup
+migration. Each fatal migration step retries that error up to 4 times with
+a short backoff (about 2 s in total) before it gives up. A failed step names
+itself in the startup panic, for example
+`SurrealDB startup migration failed: DB7 roster dedupe/unique index failed after 1 attempt(s): ...`.
+A panic that starts with `Failed to connect to SurrealDB` is a connection or
+login problem, not a migration.
+
+**Rollback to a pre-0.6 build:** that build relates a new edge on every add,
+which the index rejects (500 on re-add or double click). Run
+`REMOVE INDEX plays_on_member_team_idx ON plays_on` as root, or accept that.
+Deleted duplicates come back only from the backup.
+
+`update.sh` does this image rollback by itself when the new container fails
+its health check: it restarts the image tagged `<repo>:rollback` and exits
+non-zero (see [Rollback and `--backup`](#rollback-and---backup)). That puts
+the old build back. It does not undo a dedupe that already ran, so the
+note above applies and the `--backup` export is the way back for the data.
+
+## Upgrading the SurrealDB server
+
+`compose.yml` pins the server image to an exact tag equal to the `surrealdb`
+crate in `Cargo.lock` (CI runs `scripts/check-surrealdb-version.sh`). Changing
+that tag in `compose.yml` does not upgrade the database by itself, and must
+not do so by accident:
+
+- Any `compose up` of `site-server` **without `--no-deps`**, a plain `up -d`,
+  or `compose run` without `--no-deps` follows `depends_on`. When the running
+  database container's image differs from `compose.yml`, or no database
+  container is Up, compose creates the database container on the new tag
+  over the live volume. That is an upgrade with no backup.
+- `update.sh`, `install.sh` and `reset-local-admin.sh` refuse to do that
+  (`scripts/lib/surreal-guard.sh`, tested by `scripts/test-surreal-guard.sh`).
+  They start `site-server` with `--no-deps` whenever a project database
+  container exists, start a stopped one as it is, and stop with an error
+  when that container runs another image than `compose.yml` names, or when
+  no container exists but the data volume does.
+- `SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1` lets them go on and leave the
+  database on its current image. `SCUFFED_ALLOW_DB_CREATE=1` lets compose
+  create the database container over an existing volume. Use the second
+  only after a backup, or when the `compose.yml` image wrote that data.
+
+**There is no tag-only rollback.** Measured on a scratch datastore: 3.0.5
+data opens in place on 3.2.3, but once 3.2.3 has opened it, 3.0.5 no longer
+starts on it (its log repeats ``A deserialization error occured: Invalid
+revision `2` for type `Node` `` and `is-ready` never succeeds). Rolling back
+means restoring the cold copy of the volume taken in step B5, and loses
+every write made after it.
+
+SurrealDB's notes say 3.0.x → 3.1.0 and 3.1.x → 3.2.x upgrade in place with
+unchanged catalog and on-disk layouts. 3.2.5 and later write data an earlier
+3.2 binary cannot read, so do not jump past the crate version.
+
+**Crate bumps.** Dependabot security updates are on for this repository. A
+Dependabot PR that moves the `surrealdb` crate fails
+`scripts/check-surrealdb-version.sh` on purpose. Merge it only together with
+the matching `compose.yml` tag, and treat that merge as the start of a Phase B
+window: until it is done, `update.sh` refuses (or needs
+`SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1`). Read the release notes of the new
+version for one-way format changes (3.2.5 and later) before you merge.
+
+**4.x upgrade (draft).** The planned 3.2.3 to 4.0.2 upgrade (route A2: cold
+copy, convert the copy to SurrealKV) is drafted in
+[docs/notes/surrealdb-4-upgrade-a2.md](notes/surrealdb-4-upgrade-a2.md). It
+is a draft and does not apply yet: `compose.yml` still pins v3.2.3. PR1
+and the window each need FrozenTear's separate go.
+
+The upgrade from rc.5 has two phases. Do Phase A first and let it run. Do
+Phase B as its own maintenance window.
+
+### Phase A: app update, database unchanged
+
+rc.6 also starts passing 17 variables from `data/secrets.env` to the server
+(see [Which variables reach the server](#which-variables-reach-the-server)).
+Until now they were ignored. Any of them already in your `secrets.env` takes
+effect in this phase.
+
+1. Pull and list which of them you have (names only, values stay hidden):
+
+   ```bash
+   cd /path/to/scuffed-crew
+   git pull --ff-only
+   grep -nE '^(ENCRYPTION_KEY_PREVIOUS|CRYPTO_STRICT_AAD|ALLOW_PLAINTEXT_PROVIDER_IDS|SURREALDB_BOOTSTRAP|FORCE_APP_PASSWORD_SYNC|CSP_|LEADERBOARD_CACHE_|DISCORD_WEBHOOK|MATRIX_)' data/secrets.env | cut -d= -f1
+   ```
+
+2. For each name printed, decide whether you want it now. Delete or comment
+   the line if not:
+   - `SURREALDB_BOOTSTRAP=0`: migrations stop running on start. Remove it
+     unless you run a separate migrate job.
+   - `CSP_ENFORCE=0`: the CSP becomes report-only. Remove it unless intended.
+   - `DISCORD_WEBHOOK_*`, `MATRIX_*`: notifications start posting. Check the
+     webhook and room are still the right ones.
+   - `ENCRYPTION_KEY_PREVIOUS`: must be `ver:base64[,ver:base64]` with no
+     version equal to `ENCRYPTION_KEY_VERSION`, or the server refuses to boot.
+   - `FORCE_APP_PASSWORD_SYNC=1`: re-defines the app DB password on every boot.
+   - The others (`CRYPTO_STRICT_AAD`, `ALLOW_PLAINTEXT_PROVIDER_IDS`) change
+     nothing while `PRODUCTION=1`. `LEADERBOARD_CACHE_*` only tune the cache.
+
+3. Update the app and leave the database where it is:
+
+   ```bash
+   SCUFFED_ALLOW_DB_IMAGE_MISMATCH=1 ./scripts/update.sh
+   ```
+
+   Without the variable, `update.sh` stops before touching any container,
+   because the database runs `surrealdb:v3.0` and `compose.yml` names the new
+   tag. That refusal is expected until Phase B is done; it is the reminder.
+
+4. Check: `curl -fsS http://127.0.0.1:$HOST_PORT/api/health`, no errors in
+   `podman logs <site-server>`, admin login, `/stats`, and the CSP header
+   (`curl -sI https://<site>/ | grep -i content-security-policy` shows
+   `Content-Security-Policy:` unless you kept `CSP_ENFORCE=0`).
+
+### Phase B: database upgrade (own maintenance window)
+
+The site is down for a few minutes. The names below are examples. Find yours
+first:
+
+```bash
+cd /path/to/scuffed-crew
+podman ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep -E 'surrealdb|site-server|strfry'
+podman volume ls | grep surrealdb-data
+DB=scuffed-crew-surrealdb-1          # the one Up container (see Troubleshooting if there are two)
+APP=scuffed-crew_site-server_1       # underscore (podman-compose 1.5); the DB above is hyphen
+podman ps -a --format '{{.Names}}' | grep -E '^scuffed-crew[-_]site-server([-_][0-9]+)?$'
+                                     # as update.sh finds it: must print $APP; stop if empty
+VOL=scuffed-crew_surrealdb-data
+RELAY=                               # strfry container name, if the relay is deployed
+set -a; . data/secrets.env; set +a
+```
+
+#### B1. Record what runs now
+
+```bash
+git pull --ff-only
+podman exec "$DB" /surreal version    # e.g. 3.0.5 for linux on x86_64
+podman inspect "$DB" --format '{{.ImageName}}' | tee /root/scuffed-surrealdb-old-image.txt
+podman inspect "$DB" --format '{{.Image}}'          # image ID
+```
+
+That image is the rollback target. Do not run `podman image prune` until the
+upgrade has held for a week.
+
+#### B2. Pause the backup timer and check its path
+
+```bash
+systemctl stop scuffed-backup.timer
+systemctl cat scuffed-backup.service | grep ExecStart
+```
+
+The shipped unit runs `/opt/scuffed-crew/scripts/backup.sh`. If this checkout
+lives elsewhere (for example `/root/github/scuffed-crew`), the timer has been
+running another copy, or nothing. Run the backup below from this checkout
+either way, and fix the unit's `ExecStart` after the upgrade.
+
+#### B3. Back up
+
+```bash
+set -a; . /etc/scuffed-crew/backup.env; set +a
+./scripts/backup.sh
+if [ -n "${SFTP_COMMAND:-}" ]; then
+  restic -o "sftp.command=${SFTP_COMMAND}" snapshots --tag scuffed-crew | tail -3
+else
+  restic snapshots --tag scuffed-crew | tail -3
+fi
+```
+
+Also keep a logical export on the host, outside restic. `surreal export` over HTTP returns "Method not allowed" on SurrealDB 3.2.3, so this uses `GET /export` from the site-server container. The password stays in that container and is passed to curl on stdin.
+
+```bash
+out=/root/scuffed-pre-upgrade-$(date +%F).surql
+cat > /root/scuffed-http-export.sh <<'EOF'
+set -eu
+u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
+p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf 'user = "%s:%s"\n' "$u" "$p" | curl -sS -f -K - \
+  -H "surreal-ns: ${SURREALDB_NS}" \
+  -H "surreal-db: ${SURREALDB_DB}" \
+  -H "Accept: text/plain" \
+  --max-time 600 \
+  http://surrealdb:8000/export
+EOF
+podman cp /root/scuffed-http-export.sh "$APP":/tmp/scuffed-http-export.sh
+podman exec "$APP" /bin/sh /tmp/scuffed-http-export.sh > "$out"
+podman exec "$APP" rm -f /tmp/scuffed-http-export.sh
+rm -f /root/scuffed-http-export.sh
+test -s "$out"
+chmod 600 "$out"
+ls -lh "$out"
+```
+
+#### B4. Pull the new image before the downtime
+
+```bash
+NEW_IMAGE="$(awk '/^  surrealdb:/{s=1} s && /^    image:/{print $2; exit}' compose.yml)"
+echo "$NEW_IMAGE"
+podman pull "$NEW_IMAGE"
+```
+
+#### B5. Stop, copy the volume cold, remove the containers
+
+```bash
+podman stop "$APP"; podman rm "$APP"  # first: podman-compose may have made it depend on $DB
+podman stop "$DB"
+podman volume export "$VOL" -o /root/scuffed-surrealdb-pre-upgrade-$(date +%F).tar
+tar tf /root/scuffed-surrealdb-pre-upgrade-*.tar | head    # scuffed.db/...
+podman rm "$DB"                       # the container only; never `podman volume rm`
+podman ps -a | grep surrealdb         # must print nothing
+```
+
+The copy is taken with the database stopped, so it is consistent. The restic
+snapshot's volume copy is taken while it runs; the logical export is the
+consistent part of that snapshot.
+
+#### B6. Start the new server
+
+```bash
+podman compose --env-file data/secrets.env up -d --no-deps surrealdb
+podman ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep surrealdb   # exactly one, the new tag
+DB=<the name printed above>
+podman exec "$DB" /surreal version
+# `surreal is-ready` over HTTP returns "Method not allowed" on 3.2.3.
+ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$DB" | awk '{print $1}')
+curl -fsS --max-time 20 "http://${ip}:8000/version" && echo ready
+podman logs "$DB" 2>&1 | grep -iE 'error|panic' | head
+```
+
+If there are two surreal containers, stop the new one and see Troubleshooting
+(duplicate `_` vs `-`) before going on.
+
+#### B7. Start the app and the relay
+
+```bash
+./scripts/update.sh                   # images match now; no flag needed
+[ -n "$RELAY" ] && podman restart "$RELAY"
+```
+
+The relay policy and read gate inside the strfry container connect to
+SurrealDB once at startup, so they need the restart after the database was
+replaced.
+
+#### B8. Check, then resume backups
+
+```bash
+curl -fsS "http://127.0.0.1:${HOST_PORT:-3000}/api/health"; echo
+podman logs "$APP" 2>&1 | grep -iE 'error|panic|migrat' | head
+```
+
+In a browser: log in as an admin (checks the app DB user and sessions), open
+`/stats` and one member's stats page, the public leaderboard, and the admin
+audit log. Send one chat message if the relay is on. Wait for the surrealdb
+container to show `healthy` in `podman ps`. Then:
+
+```bash
+systemctl start scuffed-backup.timer
+./scripts/backup.sh                   # first snapshot on the new version
+```
+
+Keep the `.tar`, the `.surql` export, `/root/scuffed-surrealdb-old-image.txt`
+and the old image for at least a week.
+
+### Optional later: rebuild compound unique indexes
+
+3.1.0 changed how unique indexes store rows whose indexed columns are `NONE`
+or `NULL`, and says existing compound unique indexes need `REBUILD INDEX`.
+Measured on scratch data: a 3.0.5-written index `COLUMNS m, e, d UNIQUE`
+does not find a row with `d = NONE` through `WHERE m = .. AND e = ..`, on
+3.0.5 and on 3.2.3 alike (today's behaviour). After `REBUILD INDEX` on 3.2.3
+it does. Duplicate `NONE` tuples are allowed before and after on both
+versions. A rebuild therefore changes query results (rows that were missed
+start showing up), so it is a separate decision, not part of this upgrade.
+Do not run `REBUILD INDEX` across a version change.
+
+### Roll back
+
+Do this if B6 or B8 fails and the cause is not obvious in a few minutes.
+**Everything written to the database after B5 is lost**: new games, chat,
+sign-ups, admin changes. Decide quickly, or fix forward.
+
+```bash
+podman stop "$APP"; podman rm "$APP"
+podman stop "$DB"; podman rm "$DB"
+# Keep the failed state for later diagnosis:
+podman volume export "$VOL" -o /root/scuffed-surrealdb-failed-$(date +%F).tar
+# Replace the datastore with the cold copy from B5:
+rm -rf "$(podman volume inspect "$VOL" --format '{{.Mountpoint}}')/scuffed.db"
+podman volume import "$VOL" /root/scuffed-surrealdb-pre-upgrade-<date>.tar
+# Point compose at the image recorded in B1 (a local edit; undo it before the next upgrade):
+OLD_IMAGE="$(cat /root/scuffed-surrealdb-old-image.txt)"
+sed -i -E "s#^(    image: )docker\.io/surrealdb/surrealdb:[^[:space:]]+#\1${OLD_IMAGE}#" compose.yml
+grep -n 'image:' compose.yml | head -3   # the surrealdb line shows the old image
+podman compose --env-file data/secrets.env up -d --no-deps surrealdb
+podman exec <new surreal name> /surreal version   # the old version
+./scripts/update.sh
+[ -n "$RELAY" ] && podman restart "$RELAY"
+systemctl start scuffed-backup.timer
+```
+
+`update.sh` runs `git pull --ff-only`, which keeps the local `compose.yml`
+edit unless `main` changed that file. If the `.tar` is unusable, restore the
+restic snapshot and import with `./scripts/restore.sh --import-file` and the
+`.surql` path from [Restore](#restore) step 3. `--import-file` does not ask before it writes. It
+refuses a database that already has tables, defines the namespace and
+database, fails if any statement returns `ERR`, and compares per-table
+counts with the manifest before it reports success. Use
+`./scripts/restore.sh --import-file` for that import. `surreal import` does
+not refuse a database that already has tables and does not compare counts.
+**Do not** start the old version on a volume the new one has opened.
+
 ## Backups
 
-`scripts/backup.sh` stores the SurrealDB export, data volumes, and
-`data/secrets.env` (including `ENCRYPTION_KEY`) in the **same** restic
-repository. One repository password opens both the database and the key that
-decrypts Nostr keys, OAuth ids, and DMs. That is deliberate: a second store for
-`ENCRYPTION_KEY` is easy to forget, and forgetting it is how a host loss becomes
-unreadable data.
+Installing this on the server is a separate step. It needs FrozenTear's go. Merging the change does not install restic, does not create `/etc/scuffed-crew/backup.env`, and does not enable the timer.
+
+`scripts/backup.sh` stores a logical SurrealQL export, a per-table row-count manifest, the SurrealDB image reference, the SurrealDB data volume, uploads, reports, strfry data when that volume exists, and `data/secrets.env` (including `ENCRYPTION_KEY`) in one off-host restic repository. One repository password opens both the database and the key that decrypts Nostr keys, OAuth ids, and DMs. That is deliberate: a second store for `ENCRYPTION_KEY` is easy to forget, and forgetting it is how a host loss becomes unreadable data.
+
+Nightly restic snapshots include surrealdb-data, uploads-data, reports-data and strfry-data (if present); hero-icons-data and packs-data stay out. `hero-icons-data` (members' uploaded crop images) is left out on purpose, under the project's privacy rule. Those files are not copied off the server. Revisit that when a true off-site target is added. The copy of record for packs is the build machine.
+
+SurrealDB 3.2.3 answers "Method not allowed" for `surreal export` and `surreal is-ready` over HTTP, and it does not export over a websocket. The nightly export is `GET /export` from inside the site-server container (default `scuffed-crew_site-server_1`, override with `SCUFFED_SITE_CONTAINER`). The database container default is `scuffed-crew-surrealdb-1` (`SCUFFED_DB_CONTAINER`). The database password is written to curl's config on stdin (`curl -K -`). It is not a process argument, and the script does not print it. Row counts are not parsed from the export text. After the export, `scripts/backup.sh` starts a throwaway `docker.io/surrealdb/surrealdb:v3.2.3` on memory storage, bound to `127.0.0.1` only and not attached to the compose network, imports the `.surql` over HTTP, and fails unless every statement status is `OK`. It then runs `INFO FOR DB` and `SELECT count() FROM <table> GROUP ALL` for each table. The script removes that container when the count finishes and from its EXIT trap. SIGKILL skips the trap. The next backup or restore check removes leftover containers labeled `scuffed.backup.throwaway=1`, and a failed rm fails the run. Before the export, the script reads live per-table counts. After the throwaway import it compares them and, because rows written during the export are not bounded, retries the export once on a mismatch and then fails. It also fails if the database container logged `Export task failed` during the export, if that log cannot be read, if a Content-Length header does not match the body, or if any line-anchored `-- TABLE:` has no matching `-- TABLE DATA:`. SurrealDB 3.2.3 writes no end-of-export marker. An empty export (0 bytes), a failed curl, or a body that is not SurrealQL fails the job before restic runs. The nightly job does not write to the live database. It does not call compose, so it cannot recreate the database container. If you source the backup env file and then run podman-compose yourself, set `COMPOSE_FILE`. On this host that value is `compose.yml:/root/scuffed-crew-overrides/env-fix.yml`.
+
+Each snapshot includes `manifest.json` (image reference, image tag, namespace, database, the sha256 of the export, and a row count per table). A manifest with no tables is refused. and `encryption-key.fingerprint` (a sha256 of the key material, not the key). The counts in that manifest come from the throwaway import described above, not from a text scan of the export. After every backup, `scripts/restore-check.sh` restores the latest snapshot into a temp directory and uses the same throwaway helper on the image recorded in the manifest: memory storage, `127.0.0.1` only, no compose network, import, then `INFO FOR DB` and per-table counts. It compares those counts with the manifest, which is how the off-host copy is shown to restore to the same numbers, and runs `scripts/check-restore-key.sh`. The temp directory and the throwaway container are removed by the EXIT trap, including on failure. SIGKILL skips that trap; the next run sweeps leftovers by label. The check also refuses a manifest with no tables or an export sha256 that does not match the file. The check never imports into the live database and never stops or removes the live containers. On Sundays in Europe/Oslo the backup runs `restic forget --prune` (14 daily, 8 weekly, 6 monthly) and the restore check runs `restic check --read-data-subset=10%`. Other days do not prune and do not run `restic check`.
 
 Two different secrets, stored in two different places:
 
 | Secret | Where it lives | Why |
 |---|---|---|
-| Restic **repository** | **Off this host** (`sftp:`, `s3:`, `rest:`, or any other restic backend) | A disk on the same machine dies with the host |
-| `RESTIC_PASSWORD` | **On this host**, for the daily timer, in a root-owned mode-600 file **outside** the repo and outside every path restic snapshots. A copy also goes in a password manager | An unattended timer cannot prompt |
-| `ENCRYPTION_KEY` | `data/secrets.env` on the host (mode 600), **and inside the snapshot**, **and** a copy in the same password manager | The snapshot cannot decrypt Nostr keys or DMs without it. The password-manager copy covers a backup that predates this, or a snapshot you cannot open yet |
+| Restic repository | Off this host (`sftp:`, `s3:`, `b2:`, `rest:`, or any other restic backend) | A disk on the same machine dies with the host |
+| `RESTIC_PASSWORD` | On this host, for the daily timer, in a root-owned mode-600 file outside the repo and outside every path restic snapshots. A copy also goes in FrozenTear's password manager | An unattended timer cannot prompt |
+| `ENCRYPTION_KEY` | `data/secrets.env` on the host (mode 600), inside the snapshot, and a copy in the same password manager | The snapshot cannot decrypt Nostr keys or DMs without it |
 
-`backup.sh` refuses a local `RESTIC_REPOSITORY` (`/var/backups/...`, `local:...`, or a relative path) unless `BACKUP_ALLOW_LOCAL_REPO=1`. Do not set that on the production timer. It also refuses to run if `ENCRYPTION_KEY` is missing or blank, or if `RESTIC_PASSWORD` is assigned inside `data/secrets.env` (that file is copied into the snapshot). Each snapshot carries `encryption-key.fingerprint` (a sha256 of the key material, not the key) so restore fails when the host key does not match.
+`backup.sh` refuses a local `RESTIC_REPOSITORY` unless `BACKUP_ALLOW_LOCAL_REPO=1`. Do not set that on the production timer. It refuses to run if `ENCRYPTION_KEY` is missing or blank, or if `RESTIC_PASSWORD` is assigned inside `data/secrets.env` (that file is copied into the snapshot).
 
-The timer reads `/etc/scuffed-crew/backup.env` (not `data/secrets.env`):
+The timer reads `/etc/scuffed-crew/backup.env` (not `data/secrets.env`). A copy with placeholders only is `deploy/backup.env.example`. The documented first target is SFTP on Soot, FrozenTear's Linux PC, over Tailscale and SSH. Any other restic backend still works: change `RESTIC_REPOSITORY` in that file (and unset `SFTP_COMMAND` unless the new URL is also sftp). Backend credentials (`AWS_*`, `B2_*`, `RESTIC_REST_*`, and so on) live in the same file. The scripts do not hard-code a backend.
 
 ```
-RESTIC_REPOSITORY=sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew
+# RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic"
+# SFTP_COMMAND="ssh -i /etc/scuffed-crew/backup_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/scuffed-crew/backup_known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 scuffed-backup@soot -s sftp"
 RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
 ```
 
-`RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them.
+`SFTP_COMMAND` is passed to every restic call as one `-o sftp.command=` argument when it is set. Quote it. `set -a; . /etc/scuffed-crew/backup.env` and systemd's `EnvironmentFile` both strip that one layer of quotes. Do not put backslashes in the value: systemd treats them as escapes inside double quotes, and `apply_backup_env_file` does not. Leave `SFTP_COMMAND` unset for B2, S3-compatible storage, or a rest server. `RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Keep a copy of that password in FrozenTear's password manager. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them. `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` are optional ping URLs with no trailing slash. When one is unset or empty, that script skips every ping, logs one line saying monitoring pings are disabled, and still exits nonzero on failure so systemd marks the run failed. When set, each gets `/start` at the beginning, an empty suffix on success, and `/fail` on failure. The URL is passed to curl on stdin, not as an argument. If the URL is set, `OnFailure=scuffed-backup-fail.service` pings `/fail` again if the service exits before that trap.
+
+Soot is on-site-adjacent (the PC is on the same side of the network as the operator, reached over Tailscale). It is not a true off-site copy. A later off-site target is recommended. Adding one does not require a code change.
 
 ### Enable the daily backup
 
-The repo ships `deploy/scuffed-backup.service` and `deploy/scuffed-backup.timer` (daily, 03:00, with a short random delay). They do nothing until they are installed and restic is pointed at an off-host repository. Pick any restic backend; the URL below is a placeholder.
+Do this only after FrozenTear says yes. Nothing below is done by merging this change. The files under `deploy/` do nothing until they are installed.
 
-1. Install restic on the host (`restic version`).
-2. Create a repository on another machine (sftp), an S3-compatible bucket, or a [rest-server](https://github.com/restic/rest-server). You need the URL restic will use.
-3. Put a copy of the repository password **and** of `ENCRYPTION_KEY` (from `data/secrets.env`) in a password manager. A lost host is recoverable from the off-host backup plus those two values.
-4. On the host, as root:
+1. Install restic (`restic version`) and confirm `python3` is on the host (`python3 --version`). The row-count manifest is built with python3.
+2. On Soot, create a dedicated `scuffed-backup` user that can only use SFTP. No shell, no TCP forwarding, no agent forwarding, no X11, no tunnels, no passwords. The chroot directory is owned by root and is not writable by the user. The repository directory inside it is owned by `scuffed-backup`. The client path is `/restic` (`RESTIC_REPOSITORY=sftp:scuffed-backup@soot:/restic`).
+
+```bash
+useradd --system --home-dir /srv/scuffed-backup --shell /usr/sbin/nologin scuffed-backup
+install -d -o root -g root -m 755 /srv/scuffed-backup
+install -d -o scuffed-backup -g scuffed-backup -m 750 /srv/scuffed-backup/restic
+```
+
+```
+Match User scuffed-backup
+    ChrootDirectory /srv/scuffed-backup
+    ForceCommand internal-sftp
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    PasswordAuthentication no
+```
+
+Soot must be powered on at 03:00 Europe/Oslo. If the server is up and Soot is off, that night's run fails and, if the healthcheck URL is set, pings `/fail`. `Persistent=true` does not retry it later the same night. The next attempt is the next 03:00. The server key can write and delete the repository. That is what `restic forget --prune` needs. Do not reuse the key for anything else.
+3. On the server, as root, create a dedicated ed25519 key used only for this backup. Mode 600, root only. Install the public key in `scuffed-backup`'s `authorized_keys` on Soot and nowhere else. Pin Soot's host key into a root-only known_hosts file (Tailscale name `soot`, no raw address in the repo):
+
+```bash
+install -d -m 700 /etc/scuffed-crew
+ssh-keygen -t ed25519 -f /etc/scuffed-crew/backup_ed25519 -N ''
+chown root:root /etc/scuffed-crew/backup_ed25519 /etc/scuffed-crew/backup_ed25519.pub
+chmod 600 /etc/scuffed-crew/backup_ed25519
+ssh-keyscan -t ed25519 soot > /etc/scuffed-crew/backup_known_hosts
+chmod 600 /etc/scuffed-crew/backup_known_hosts
+chown root:root /etc/scuffed-crew/backup_known_hosts
+```
+
+Check the keyscan line before you trust it. On Soot, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. On the server, `ssh-keygen -lf /etc/scuffed-crew/backup_known_hosts`. The fingerprints must match. Put a copy of the restic repository password and of `ENCRYPTION_KEY` (from `data/secrets.env`) in FrozenTear's password manager. A lost server is recoverable from Soot plus those two values. Soot itself is not an off-site copy.
+4. On the server, as root, create the env file mode 600:
 
 ```bash
 install -d -m 700 /etc/scuffed-crew
@@ -774,18 +1288,17 @@ install -m 600 /dev/null /etc/scuffed-crew/restic-password
 # write the password into that file (one line), then:
 chmod 600 /etc/scuffed-crew/restic-password
 chown root:root /etc/scuffed-crew/restic-password
+install -m 600 deploy/backup.env.example /etc/scuffed-crew/backup.env
+```
 
-cat > /etc/scuffed-crew/backup.env <<'EOF'
-RESTIC_REPOSITORY=sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew
-RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
-EOF
+Edit `/etc/scuffed-crew/backup.env`. For Soot, uncomment `RESTIC_REPOSITORY` and `SFTP_COMMAND` and keep the double quotes around `SFTP_COMMAND`. For another backend, set that URL instead and leave `SFTP_COMMAND` commented. systemd's `EnvironmentFile` strips one layer of matching quotes and does not expand variables. To get monitoring pings, uncomment `HEALTHCHECKS_URL` and `HEALTHCHECKS_RESTORE_URL` and set them to real ping URLs. Both are optional. Then:
+
+```bash
 chmod 600 /etc/scuffed-crew/backup.env
 chown root:root /etc/scuffed-crew/backup.env
 ```
 
-Replace the `RESTIC_REPOSITORY` line with the real URL (`sftp:user@host:/path`, `s3:https://s3.example.com/bucket/path`, `rest:https://backup.example:8000/scuffed-crew`, and so on).
-
-5. Initialize the repository once:
+5. Initialize the repository once (`restic init` via the helper, which refuses a local path unless you explicitly allow it):
 
 ```bash
 set -a
@@ -794,47 +1307,155 @@ set +a
 ./scripts/backup-init.sh
 ```
 
-6. Install and start the timer (paths assume the repo is at `/opt/scuffed-crew`):
+6. Install and enable the timer. It runs as root at 03:00 Europe/Oslo because `OnCalendar` includes `Europe/Oslo` (`Timezone=` is not a timer key). It waits a random amount up to 15 minutes (`RandomizedDelaySec=15min`), and `Persistent=true` so a missed night runs after boot. The shipped units use `/opt/scuffed-crew`. On this host the checkout is `/root/github/scuffed-crew`, so before you enable them set `WorkingDirectory=/root/github/scuffed-crew` and point both `ExecStart` lines at `/root/github/scuffed-crew/scripts/backup.sh`, `restore-check.sh`, and `backup-fail-ping.sh`. The service allows a long run (`TimeoutStartSec=6h`) because the restore check imports a full copy. Hardening that would break rootful podman (for example `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, `PrivateDevices`, `ProtectHome`, `RestrictNamespaces`) is not set. Copy the failure unit too. It is not enabled on its own. `OnFailure=` starts it.
 
 ```bash
-cp deploy/scuffed-backup.service deploy/scuffed-backup.timer /etc/systemd/system/
+cp deploy/scuffed-backup.service deploy/scuffed-backup.timer deploy/scuffed-backup-fail.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now scuffed-backup.timer
-systemctl start scuffed-backup.service
-systemctl status scuffed-backup.service
 ```
 
-7. `systemctl start scuffed-backup.service` must succeed, and `restic snapshots --tag scuffed-crew` on the off-host repo must show a snapshot. Snapshots taken before `secrets.env` was included do **not** contain `ENCRYPTION_KEY`. Keep the password-manager copy until a new snapshot exists.
+7. Run once by hand and check before trusting the timer:
 
-`BACKUP_ALLOW_LOCAL_REPO=1` is only for a deliberate same-host drill. Leave it unset on the timer.
+```bash
+systemctl start scuffed-backup.service
+systemctl status scuffed-backup.service
+set -a; . /etc/scuffed-crew/backup.env; set +a
+if [ -n "${SFTP_COMMAND:-}" ]; then
+  restic -o "sftp.command=${SFTP_COMMAND}" snapshots --tag scuffed-crew
+else
+  restic snapshots --tag scuffed-crew
+fi
+```
+
+`systemctl start` runs `scripts/backup.sh` and, only if that exits 0, `scripts/restore-check.sh`. Both must succeed. `restic snapshots` must show a snapshot from this run. The restore check must print `row counts match the manifest`, `encryption key matches`, and `running site-server key matches this snapshot` in the journal (`journalctl -u scuffed-backup.service`). If the healthcheck URLs are set, both should show a success. `surrealdb-data`, `uploads-data`, and `reports-data` are required. A night that cannot find one of them fails. `strfry-data` is optional. The `.surql` is the restore source for the database. The surrealdb volume is a hot copy. Restic exit 3 is accepted only when every unreadable path is under that volume. An unreadable uploads or reports file fails the night.
+
+`BACKUP_ALLOW_LOCAL_REPO=1` is only for a deliberate same-host drill. Leave it unset on the timer. `SCUFFED_BACKUP_WDAY` is a test hook. Leave it unset on the server.
+
+### Remove the backup install
+
+This is the rollback of the install. It does not delete snapshots already stored off the host, and it does not write to the live database.
+
+```bash
+systemctl disable --now scuffed-backup.timer
+rm -f /etc/systemd/system/scuffed-backup.service /etc/systemd/system/scuffed-backup.timer /etc/systemd/system/scuffed-backup-fail.service
+systemctl daemon-reload
+rm -f /etc/scuffed-crew/backup.env \
+  /etc/scuffed-crew/backup_ed25519 \
+  /etc/scuffed-crew/backup_ed25519.pub \
+  /etc/scuffed-crew/backup_known_hosts
+```
+
+Leave `data/secrets.env` where it is. The restic password file can stay until you have decided you do not need this host to reach the repository. Remove the matching public key from `scuffed-backup`'s `authorized_keys` on Soot when this host should no longer write the repository.
 
 ## Restore
 
-Stop the app first. Restore secrets **before** starting it. A fresh
-`install.sh` on a rebuilt host generates a new `ENCRYPTION_KEY`, and that key
-cannot decrypt the restored database.
+The nightly snapshots come from the backup in pull request 1172 (<https://github.com/FrozenTear/scuffed-crew/pull/1172>). This section is the manual restore. `scripts/restore-check.sh` is the throwaway check the timer runs. It does not replace these steps, and it does not touch the live database.
 
-On a new host, export `RESTIC_PASSWORD` from the password manager (or recreate
-the mode-600 `RESTIC_PASSWORD_FILE`) and set `RESTIC_REPOSITORY` to the same
-off-host URL:
+This is one order. Do not start `site-server` until `./scripts/restore.sh --import-file` on the step 3 export has exited 0. First boot seeds rows, including `bootstrap_lock:setup`, and a SurrealDB 3.2.3 export then fails its plain `INSERT` on those ids. Do not run `scripts/install.sh` here. It generates a new `ENCRYPTION_KEY` and starts the full stack.
 
-```bash
-export RESTIC_REPOSITORY='sftp:USER@BACKUP-HOST:/srv/restic/scuffed-crew'
-export RESTIC_PASSWORD='from-the-password-manager'
-./scripts/restore.sh latest
-```
+The root user is stored in the volume. Start `surrealdb` on an empty volume with the restored `SURREALDB_PASSWORD`, so that password is the one written into the new volume.
 
-`restore.sh` copies the snapshot's `secrets.env` into `data/secrets.env` when
-the host key is missing or different, then runs `scripts/check-restore-key.sh`.
-That check exits non-zero if `ENCRYPTION_KEY` is missing or its fingerprint
-does not match the snapshot. Do not start the app until it prints
-`encryption key matches`.
-
-Non-interactive install of the backup's secrets file:
+1. Stop the public proxy. Stop `site-server`. Stop `strfry` if it is running. Leave them stopped.
+2. On a new host, before any restic command, create a new key. This step needs FrozenTear's access to Soot. Remove the lost server's public key from `scuffed-backup`'s `authorized_keys` there. That old key can delete the repository.
 
 ```bash
-SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest
+install -d -m 700 /etc/scuffed-crew
+ssh-keygen -t ed25519 -f /etc/scuffed-crew/backup_ed25519 -N ''
+chown root:root /etc/scuffed-crew/backup_ed25519 /etc/scuffed-crew/backup_ed25519.pub
+chmod 600 /etc/scuffed-crew/backup_ed25519
+# On Soot, as FrozenTear: add backup_ed25519.pub to scuffed-backup's
+# authorized_keys and delete the lost server's line from that file.
+ssh-keyscan -t ed25519 soot > /etc/scuffed-crew/backup_known_hosts
+chmod 600 /etc/scuffed-crew/backup_known_hosts
+chown root:root /etc/scuffed-crew/backup_known_hosts
+ssh-keygen -lf /etc/scuffed-crew/backup_known_hosts
+# On Soot: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+# The fingerprints must match before you continue.
 ```
+
+3. Install the snapshot secrets, including `SURREALDB_PASSWORD` and `ENCRYPTION_KEY`, and do not import yet. Everything from the snapshot goes into one directory, `<checkout>/data/restore` (override with `SCUFFED_RESTORE_DIR`). `data/restore/` is gitignored. Later steps use that same directory, then step 7 removes it. `site-server` and `strfry` stay stopped. `surrealdb` may still be running; step 4 stops it.
+
+```bash
+install -d -m 700 /etc/scuffed-crew
+install -m 600 /dev/null /etc/scuffed-crew/restic-password
+# one line, the password from the password manager
+chown root:root /etc/scuffed-crew/restic-password
+install -m 600 /dev/null /etc/scuffed-crew/backup.env
+chown root:root /etc/scuffed-crew/backup.env
+# Write RESTIC_REPOSITORY="sftp:scuffed-backup@soot:/restic",
+# RESTIC_PASSWORD_FILE, and the quoted SFTP_COMMAND from
+# deploy/backup.env.example (the commented SFTP_COMMAND line).
+# Mode stays 600 and the owner stays root.
+# apply_backup_env_file refuses anything else.
+set -a
+. /etc/scuffed-crew/backup.env
+set +a
+SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest </dev/null
+```
+
+That command must print `encryption key matches` and must not import. It also prints `Restoring snapshot 'latest'` and `Found logical export: <path>`. Keep that path. Do not run `restore.sh latest` again. A newer snapshot could land between the two calls.
+4. On this host, set `COMPOSE_FILE` before any compose command. The value is the commented `COMPOSE_FILE` line in `deploy/backup.env.example`. Stop and remove the surrealdb container, keep a cold copy of the volume, then start only `surrealdb` on an empty volume using `data/secrets.env`. Do not run `install.sh`. Do not start `site-server` or `strfry`. podman-compose has no `rm` command, so remove the container with `podman rm`.
+
+```bash
+export COMPOSE_FILE="${COMPOSE_FILE:-compose.yml:/root/scuffed-crew-overrides/env-fix.yml}"
+podman compose --env-file data/secrets.env stop surrealdb
+DB=$(podman ps -aq --filter label=com.docker.compose.service=surrealdb | head -1)
+if [ -z "$DB" ]; then
+  DB=$(podman ps -a --format '{{.Names}}' | grep -E '(^|[_-])surrealdb([_-]|$)' | head -1)
+fi
+[ -n "$DB" ] && podman rm -f "$DB"
+if podman volume inspect scuffed-crew_surrealdb-data >/dev/null 2>&1; then
+  podman volume export scuffed-crew_surrealdb-data -o "/root/scuffed-surrealdb-pre-restore-$(date +%F).tar"
+  podman volume rm scuffed-crew_surrealdb-data
+fi
+podman compose --env-file data/secrets.env up -d --no-deps surrealdb
+podman ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep surrealdb   # exactly one
+DB=$(podman ps --format '{{.Names}}' | grep -E '(^|[_-])surrealdb([_-]|$)' | head -1)
+podman exec "$DB" /surreal version
+ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$DB" | awk '{print $1}')
+curl -fsS --max-time 20 "http://${ip}:8000/version" && echo ready
+```
+
+If two surreal containers are running, stop the extra one and see Troubleshooting (duplicate `_` vs `-`) before going on. The volume name is `scuffed-crew_surrealdb-data`.
+5. Import the export from step 3 while `site-server` is still stopped. Compose does not publish port 8000. `--import-file` posts to the surrealdb container's address on the compose network. The password is read from the installed secrets file and passed to curl on stdin. The manifest must be the `manifest.json` beside that `.surql`.
+
+```bash
+./scripts/restore.sh --import-file '<the .surql path from step 3>'
+```
+
+`--import-file` checks the manifest before it writes. It refuses a database that already has tables, including a database whose only content is `DEFINE TABLE`. It runs `DEFINE NAMESPACE` and `DEFINE DATABASE` for the namespace and database named in the secrets file. The import response must be a list whose items all have status `OK` (SurrealDB 3.2.3 answers `[]` when the import succeeded). It then compares every table in the target with `manifest.json`, including tables the manifest does not list. It prints `Import complete` only after those counts match. If the import fails after it has started writing, 3.2.3 keeps those rows and a second import is refused. Go back to step 4 and empty the volume before you retry. Do not start `site-server` when this command fails.
+6. Put `scuffed-crew_uploads-data` and `scuffed-crew_reports-data` back from that same restore directory. `scuffed-crew_strfry-data` is copied when the snapshot has it. `site-server` and `strfry` are still stopped. The snapshot stores each volume as `.../scuffed-crew_<name>/_data`. `hero-icons-data` and `packs-data` are not in the snapshot. A missing uploads or reports tree fails the command.
+
+```bash
+./scripts/restore.sh --copy-volumes
+```
+
+7. Start `site-server`. If step 6 restored strfry, start `strfry` as well. Compare the running `ENCRYPTION_KEY` with the snapshot fingerprint. Do not run `restore-check.sh` for this. It imports the snapshot again, and it pings the restore check if `HEALTHCHECKS_RESTORE_URL` is set. Open the public proxy only after the two fingerprints match, then remove the restore directory.
+
+```bash
+export COMPOSE_FILE="${COMPOSE_FILE:-compose.yml:/root/scuffed-crew-overrides/env-fix.yml}"
+podman compose --env-file data/secrets.env up -d --no-deps site-server
+if find data/restore -type d -path '*/scuffed-crew_strfry-data/_data' | grep -q .; then
+  podman compose --env-file data/secrets.env --profile relay up -d --no-deps strfry
+fi
+APP=$(podman ps --format '{{.Names}}' | grep -E '(^|[_-])site-server([_-]|$)' | head -1)
+fp=$(find data/restore -name encryption-key.fingerprint -type f | head -1)
+snap=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$fp")
+live=$(podman exec "$APP" /bin/sh -c 'key=$ENCRYPTION_KEY; ver=${ENCRYPTION_KEY_VERSION:-1}; prev=$ENCRYPTION_KEY_PREVIOUS; case $ver in ""|*[!0-9]*) ver=1;; *) ver=$(echo "$ver" | sed "s/^0*//"); [ -n "$ver" ] || ver=0; [ "$ver" -gt 4294967295 ] && ver=1;; esac; printf "%s\n%s\n%s" "$key" "$ver" "$prev" | sha256sum' | awk '{print $1}')
+echo "snapshot $snap"
+echo "running  $live"
+```
+
+The version rule matches `scripts/lib/encryption-key.sh`: a blank or non-numeric version is 1, and leading zeros collapse. `awk` prints only the hex, the same way `encryption_key_fingerprint_hex` does. The container name is `scuffed-crew_site-server_1` or `scuffed-crew-site-server-1`. The two hex strings must match before you open the proxy.
+
+8. After the two hex strings match, remove the restore directory:
+
+```bash
+rm -rf data/restore
+```
+
+`restore.sh` without `--import-file` never imports. `--import-file` refuses to run while `site-server` is running, whether the container name uses `_` or `-`, and when the compose service label is `site-server`. Pass it the `.surql` path from step 3. There is no `--import` mode.
 
 Check an already restored tree yourself:
 

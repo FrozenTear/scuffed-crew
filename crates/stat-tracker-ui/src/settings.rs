@@ -1,8 +1,8 @@
 //! Settings form + screen. Writes today's `Config` fields via `Config::save`.
 //!
-//! Layout: masonry in 1–4 columns by width (Maps density tokens, G4),
-//! Stored data spanning the pane, Save as a full-width footer strip. Does
-//! not invent daemon config keys.
+//! Layout: masonry in 1-4 columns by width (Maps density tokens, G4),
+//! Stored data spanning the pane, Save as a full-width footer strip.
+//! `capture_route` chooses the screen stream or the older screenshot portal.
 //! `data_dir`, `ocr_threads`, and `finished_game_close_secs` are preserved
 //! from the loaded file. The extra number reader writes `shadow_recognizer`.
 //! The new reader switch writes `reader`. The classic OCR switch writes `ocr`.
@@ -14,20 +14,27 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Fill, Length, Padding};
 use stat_tracker::config::{
-    AutoDetectConfig, Config, OcrSetting, ShadowRecognizerControl, SyncConfig,
+    AutoDetectConfig, CaptureRoute, Config, OcrSetting, ShadowRecognizerControl, SyncConfig,
 };
 use stat_tracker::ocr_switch::{
     self, Audience, PackReadiness, Read as OcrRead, Status as OcrSwitchStatus,
 };
 
 use crate::app::{Message, TrackerApp};
+use crate::capture_shared::{self, capture_route_help};
+use crate::form_widgets::{
+    DEMO_NOTE, REPORT_HINT, action_btn, checkbox_style, field_caption, hint, output_chip,
+    uninstall_button,
+};
 use crate::layout::{SCROLLBAR_WIDTH, SETTINGS_SINGLE_MAX, SettingsLayout, settings_layout};
+use crate::settings_model::parse_process_names;
 use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, GRID_GAP, PAD_INNER, SIZE_BODY, SIZE_LABEL,
     SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 use crate::update;
 use crate::widgets;
+pub(crate) use stat_tracker::capture::SessionKind;
 
 /// Seconds / counts, must stay compact on ultrawide.
 pub(crate) const FIELD_NUMERIC: f32 = 168.0;
@@ -36,9 +43,8 @@ pub(crate) const FIELD_SHORT: f32 = 280.0;
 /// URL, token, process list. Capped so they do not become a full-pane bar.
 pub(crate) const FIELD_TEXT: f32 = 480.0;
 
-/// Help copy follows the card up to this width (about 130 characters at
-/// `SIZE_LABEL`). At 520 px the two-line hints on a 760-790 px card ended in
-/// a line of one or two words.
+/// Help copy follows the card up to this width (about 130 characters at `SIZE_LABEL`).
+/// At 520 px the two-line hints on a 760-790 px card ended in a line of one or two words.
 pub(crate) const HELP_MEASURE: f32 = 640.0;
 /// Widest a "text … button" row gets inside a card that spans the pane
 /// (Report a problem, Uninstall, the Save strip). Past this the button was
@@ -136,7 +142,7 @@ pub(crate) const SHADOW_READER_ENV_NOTE: &str = "\
 SCUFFED_SHADOW_RECOGNIZER is set for this app, so the toggle stays on and is not written to the config file. \
 The tracker service may differ.";
 
-pub(crate) const NEW_READER_LABEL: &str = "New reader (alpha)";
+pub(crate) const NEW_READER_LABEL: &str = "New reader";
 
 pub(crate) const NEW_READER_HINT: &str = "\
 Saved games and uploads use the new scoreboard reader. \
@@ -179,7 +185,7 @@ pub(crate) const DISMISS_REFUSAL_LABEL: &str = "OK";
 pub(crate) const CLASSIC_OCR_RESTART: &str =
     "The tracker reads this when it starts. Restart it after you save.";
 
-/// Shown in place of the "New reader (alpha)" switch while the tracker runs
+/// Shown in place of the "New reader" switch while the tracker runs
 /// with classic OCR off.
 pub(crate) const NEW_READER_IMPLIED: &str =
     "The tracker is running with classic OCR off, so it always uses the new reader.";
@@ -197,14 +203,24 @@ pub struct OcrSwitchView {
     /// What the running tracker reports: it kept OCR on, or it runs with
     /// OCR off and holds reads for a missing pack.
     pub notice: Option<String>,
-    /// The running tracker's notice for Tracker health
-    /// ([`daemon_health_notice`]): a hold or a stopped read, never a
-    /// refused off.
+    /// The running tracker's notice for Tracker health: what
+    /// [`daemon_health_notice`] gives (the keyboard line, an OCR hold or a
+    /// stopped read, a failed bans and picks read), never a refused off.
     pub health_notice: Option<String>,
     /// The running tracker decided to run with classic OCR off
     /// ([`daemon_runs_ocr_off`]). The card hides what only classic OCR uses
     /// when this is true, not when the box is merely unticked.
     pub daemon_off: bool,
+    /// Why captures are stopped after a declined screen share. Shown in
+    /// Tracker health, not mixed into the OCR notice.
+    pub share_notice: Option<String>,
+    /// Why the running tracker is not on the capture method asked for
+    /// (KDE direct did not answer). Shown under the capture method.
+    pub capture_notice: Option<String>,
+    /// Why Tab presses cannot reach the running tracker (set each tick in
+    /// `focus_status`). Top tabs has no Tracker health panel, so it shows
+    /// this under the page title on every tab.
+    pub input_notice: Option<String>,
 }
 
 /// A click on the classic OCR switch. Turning it on always works. Turning
@@ -278,15 +294,275 @@ pub(crate) fn daemon_runs_ocr_off(
     live_status(status, daemon_pid).is_some_and(|status| status.effective.is_off())
 }
 
-/// The tracker's notice for Tracker health: only what is wrong while it
-/// runs with classic OCR off. A refused off is not a health problem (the
-/// tracker reads everything with classic OCR), so health stays "Ready" and
-/// the reason is shown in Settings ([`daemon_ocr_notice`]).
+/// The tracker's notice for Tracker health: an unread keyboard first, then
+/// what is wrong with classic OCR off, then a failed bans and picks read.
+/// A refused off is not in it: health stays "Ready" and the reason is
+/// shown in Settings ([`daemon_ocr_notice`]).
 pub(crate) fn daemon_health_notice(
     status: Option<&OcrSwitchStatus>,
     daemon_pid: Option<u32>,
 ) -> Option<String> {
     live_status(status, daemon_pid)?.health_notice()
+}
+
+/// The running tracker's declined-share sentence, for Tracker health.
+/// Empty, or a status file from another run, is nothing to show.
+pub(crate) fn daemon_share_notice(
+    status: Option<&OcrSwitchStatus>,
+    daemon_pid: Option<u32>,
+) -> Option<String> {
+    let notice = live_status(status, daemon_pid)?.share_notice.trim();
+    (!notice.is_empty()).then(|| notice.to_string())
+}
+
+/// The running tracker's capture-route sentence ([`OcrSwitchStatus::capture_notice`]).
+pub(crate) fn daemon_capture_notice(
+    status: Option<&OcrSwitchStatus>,
+    daemon_pid: Option<u32>,
+) -> Option<String> {
+    let notice = live_status(status, daemon_pid)?.capture_notice.trim();
+    (!notice.is_empty()).then(|| notice.to_string())
+}
+
+/// The running tracker's screen share is open ([`live_status`]).
+pub(crate) fn daemon_share_open(status: Option<&OcrSwitchStatus>, daemon_pid: Option<u32>) -> bool {
+    live_status(status, daemon_pid).is_some_and(|status| status.share_open)
+}
+
+/// KDE direct is checked again when the tracker restarted (a new pid,
+/// after a capture route change) or its screen share just closed. `seen`
+/// is (tracker pid, share open) at the last tick and at this one.
+pub(crate) fn kde_direct_recheck_due(
+    before: (Option<u32>, bool),
+    now: (Option<u32>, bool),
+) -> bool {
+    let restarted = now.0.is_some() && now.0 != before.0;
+    let share_closed = before.1 && !now.1;
+    restarted || share_closed
+}
+
+/// Shown under the capture method when KDE direct can be chosen.
+pub(crate) const KDE_DIRECT_HELP: &str = "KDE direct asks KWin directly; Plasma shows no prompt or indicator; images stay in memory and are never saved unless a debug option is on. Needs Plasma 6.8 or later.";
+
+/// KDE direct has not been tried on this desktop yet.
+pub(crate) const KDE_DIRECT_NOT_CHECKED: &str =
+    "KDE direct has not been checked here yet. Choosing it runs a short check.";
+
+/// Shown on GNOME next to the Older screenshot choice.
+pub(crate) const GNOME_SCREENSHOT_NOTE: &str =
+    "Older screenshot: GNOME flashes the screen and plays a sound on every capture.";
+
+/// How a line under the capture method is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoteTone {
+    Info,
+    Warn,
+}
+
+/// Whether the app may run KDE direct's 1x1 KWin render: only when KDE
+/// direct is the saved route, or automatic is saved and automatic would
+/// use KDE direct ([`stat_tracker::capture::KWIN_DIRECT_DEFAULT_ON_KDE`]),
+/// or the user just chose its chip. Otherwise Settings reads the version
+/// only, which renders nothing.
+pub(crate) fn render_wanted(saved_route: CaptureRoute, chip_clicked: bool) -> bool {
+    render_wanted_with(
+        saved_route,
+        chip_clicked,
+        stat_tracker::capture::KWIN_DIRECT_DEFAULT_ON_KDE,
+    )
+}
+
+fn render_wanted_with(saved_route: CaptureRoute, chip_clicked: bool, default_on: bool) -> bool {
+    saved_route == CaptureRoute::Kwin
+        || (saved_route == CaptureRoute::Auto && default_on)
+        || chip_clicked
+}
+
+/// The install / update row in the Tracker service card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstallRow {
+    pub caption: &'static str,
+    pub line: String,
+    /// Whether `line` is a command with a Copy button.
+    pub copy: bool,
+}
+
+/// A package install is told to update with its package manager, with no
+/// command to copy: the curl installer would add a second install in
+/// `~/.local` that shadows the package (S5-UP-2). Until the package probe
+/// answers there is no command yet. Any other install gets the pinned
+/// install command, as before.
+pub(crate) fn install_row(
+    package: update::PackageProbe<'_>,
+    advertised: Option<&str>,
+    current: Option<&str>,
+) -> InstallRow {
+    match package {
+        update::PackageProbe::Done(Some(owner)) => InstallRow {
+            caption: "Updates",
+            line: update::package_update_line(owner),
+            copy: false,
+        },
+        update::PackageProbe::Pending => InstallRow {
+            caption: "Install / update command",
+            line: update::PACKAGE_PROBE_PENDING.to_string(),
+            copy: false,
+        },
+        update::PackageProbe::Done(None) => InstallRow {
+            caption: "Install / update command",
+            line: update::install_command_for(advertised, current),
+            copy: true,
+        },
+    }
+}
+
+/// The KDE direct chip is shown on KDE, or when it is the saved choice.
+pub(crate) fn show_kde_direct(desktop: &str, route: CaptureRoute) -> bool {
+    stat_tracker::capture::is_kde(desktop) || route == CaptureRoute::Kwin
+}
+
+/// The session as the tracker sees it ([`SessionKind::from_env`], its
+/// three-state rule) for this process's environment. Settings hides the
+/// Wayland-only capture methods only on [`SessionKind::X11`], where the
+/// tracker ignores them too. [`SessionKind::Unknown`] (no `WAYLAND_DISPLAY`
+/// and a type that is unset, `tty` or `unspecified`, or `x11` beside a
+/// stray `WAYLAND_DISPLAY`) renders like rc.7: every chip, no warning.
+pub(crate) fn session_from_env() -> SessionKind {
+    SessionKind::from_env(
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+    )
+}
+
+/// Capture methods that need a Wayland session: the screen stream and KDE
+/// direct. Older screenshot (the portal) also runs on X11.
+pub(crate) fn wayland_only_route(route: CaptureRoute) -> bool {
+    matches!(route, CaptureRoute::Screencast | CaptureRoute::Kwin)
+}
+
+/// The capture method chips, in order: Automatic, Screen stream, Older
+/// screenshot, and KDE direct on KDE or when it is saved. On a session
+/// known to be X11 the Wayland-only methods are left out, except a saved
+/// one, which stays (selected) so the warning under it has a chip to point
+/// at. Wayland and an unknown session get every chip.
+pub(crate) fn capture_route_chips(
+    desktop: &str,
+    session: SessionKind,
+    route: CaptureRoute,
+) -> Vec<CaptureRoute> {
+    let mut chips = vec![
+        CaptureRoute::Auto,
+        CaptureRoute::Screencast,
+        CaptureRoute::Screenshot,
+    ];
+    if show_kde_direct(desktop, route) {
+        chips.push(CaptureRoute::Kwin);
+    }
+    if session == SessionKind::X11 {
+        chips.retain(|chip| !wayland_only_route(*chip) || *chip == route);
+    }
+    chips
+}
+
+pub(crate) fn capture_route_label(route: CaptureRoute) -> &'static str {
+    match route {
+        CaptureRoute::Auto => "Automatic",
+        CaptureRoute::Screencast => "Screen stream",
+        CaptureRoute::Screenshot => "Older screenshot",
+        CaptureRoute::Kwin => "KDE direct",
+    }
+}
+
+/// Shown on X11 next to the Older screenshot choice.
+pub(crate) const X11_SCREENSHOT_NOTE: &str = "Older screenshot captures the whole desktop on X11 with more than one monitor, so Automatic is recommended.";
+
+/// The warning under a saved Wayland-only method on X11.
+pub(crate) fn x11_route_warning(route: CaptureRoute) -> String {
+    format!(
+        "{} works only on Wayland. This is an X11 session, so the tracker uses Automatic instead.",
+        capture_route_label(route)
+    )
+}
+
+/// The tracker's capture notice as a Settings line. A notice that already
+/// ends a sentence (the screenshot portal's) keeps one period, not two.
+fn tracker_note(notice: &str) -> String {
+    let notice = notice.trim_end();
+    format!("Tracker: {}.", notice.strip_suffix('.').unwrap_or(notice))
+}
+
+/// Lines under the capture method: a saved Wayland-only method on X11,
+/// Older screenshot on X11, the GNOME flash for Older screenshot, KDE
+/// direct that is not there, and what the running tracker said. A line
+/// about the selected choice is a warning. On X11 the KDE direct lines are
+/// left out (it is not offered there), and so is the tracker's notice about
+/// the same Wayland-only method, which the warning already says.
+pub(crate) fn capture_route_notes(
+    desktop: &str,
+    session: SessionKind,
+    route: CaptureRoute,
+    kde_direct: Option<&stat_tracker::capture::KwinProbe>,
+    daemon_notice: Option<&str>,
+) -> Vec<(String, NoteTone)> {
+    let tone = |selected: bool| {
+        if selected {
+            NoteTone::Warn
+        } else {
+            NoteTone::Info
+        }
+    };
+    let mut notes = Vec::new();
+    if session == SessionKind::X11 {
+        let warned = wayland_only_route(route);
+        if warned {
+            notes.push((x11_route_warning(route), NoteTone::Warn));
+        }
+        notes.push((
+            X11_SCREENSHOT_NOTE.to_string(),
+            tone(route == CaptureRoute::Screenshot),
+        ));
+        if stat_tracker::capture::is_gnome(desktop) {
+            notes.push((
+                GNOME_SCREENSHOT_NOTE.to_string(),
+                tone(route == CaptureRoute::Screenshot),
+            ));
+        }
+        // The tracker's notice about the same saved method is the warning
+        // above, unless it adds that nothing else works here.
+        if let Some(notice) = daemon_notice
+            && !(warned
+                && notice.contains("needs a Wayland session")
+                && !notice.contains("no other capture method works here"))
+        {
+            notes.push((tracker_note(notice), NoteTone::Warn));
+        }
+        return notes;
+    }
+    if stat_tracker::capture::is_gnome(desktop) {
+        notes.push((
+            GNOME_SCREENSHOT_NOTE.to_string(),
+            tone(route == CaptureRoute::Screenshot),
+        ));
+    }
+    match kde_direct {
+        Some(stat_tracker::capture::KwinProbe::Unavailable(reason)) => notes.push((
+            format!("KDE direct is not available here: {reason}."),
+            tone(route == CaptureRoute::Kwin),
+        )),
+        // Not a verdict: said plainly, never as a warning.
+        Some(stat_tracker::capture::KwinProbe::NotChecked(reason)) => notes.push((
+            format!("KDE direct was not checked: {reason}."),
+            NoteTone::Info,
+        )),
+        Some(stat_tracker::capture::KwinProbe::NotProbed) => {
+            notes.push((KDE_DIRECT_NOT_CHECKED.to_string(), NoteTone::Info));
+        }
+        Some(stat_tracker::capture::KwinProbe::Available) | None => {}
+    }
+    if let Some(notice) = daemon_notice {
+        notes.push((tracker_note(notice), NoteTone::Warn));
+    }
+    notes
 }
 
 /// The lines under the classic OCR switch that depend on the tracker
@@ -330,6 +606,33 @@ pub(crate) fn card_problem<'a>(
     }
 }
 
+/// What both pages show under the reader controls: the problem line drawn
+/// by `warn` (with OK when it is a refused click), then the "new reader"
+/// hint while the running tracker has classic OCR off.
+pub(crate) fn ocr_problem_lines<'a>(
+    app: &'a TrackerApp,
+    warn: impl Fn(&'a str) -> Element<'a, Message>,
+) -> Vec<Element<'a, Message>> {
+    let mut lines = Vec::new();
+    if let Some((problem, dismissable)) = card_problem(
+        app.ocr_switch.refusal.as_deref(),
+        app.ocr_switch.notice.as_deref(),
+    ) {
+        lines.push(warn(problem));
+        if dismissable {
+            lines.push(action_btn(
+                DISMISS_REFUSAL_LABEL,
+                false,
+                Message::DismissOcrRefusal,
+            ));
+        }
+    }
+    if app.ocr_switch.daemon_off {
+        lines.push(hint(NEW_READER_IMPLIED));
+    }
+    lines
+}
+
 /// "Reader packs ready: 2 of 3", or a placeholder until they were checked.
 pub(crate) fn pack_status_line(packs: Option<&PackReadiness>) -> String {
     packs.map_or_else(
@@ -341,11 +644,11 @@ pub(crate) fn pack_status_line(packs: Option<&PackReadiness>) -> String {
 /// Which parts of the Scoreboard reading card are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OcrCardBlocks {
-    /// "Install reading model" / "Rebuild reading model" and the model
+    /// "Install reading model" and the model
     /// status. Tesseract's model: of no use to a tracker that runs with
     /// classic OCR off.
     pub reading_model: bool,
-    /// The "New reader (alpha)" switch. Off implies the new reader, so the
+    /// The "New reader" switch. Off implies the new reader, so the
     /// switch has nothing to choose.
     pub new_reader: bool,
 }
@@ -373,6 +676,8 @@ pub(crate) const PRERELEASE_UPDATES_APPLIES: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsForm {
     pub capture_output: String,
+    /// `capture_route`. Automatic, the screen stream, or the older screenshot.
+    pub capture_route: CaptureRoute,
     pub player_name: String,
     pub session_window_secs: String,
     pub game_process_names: String,
@@ -419,6 +724,7 @@ impl SettingsForm {
     pub fn from_config_and_shadow(config: &Config, shadow: ShadowRecognizerControl) -> Self {
         Self {
             capture_output: config.capture_output.clone().unwrap_or_default(),
+            capture_route: config.capture_route,
             player_name: config.player_name.clone().unwrap_or_default(),
             session_window_secs: config.session_window_secs.to_string(),
             game_process_names: config.game_process_names.join(", "),
@@ -516,16 +822,16 @@ impl SettingsForm {
         }
     }
 
-    /// Map the form onto `base`, keeping `data_dir`, `ocr_threads`, the report kit caps,
-    /// `finished_game_close_secs`, `setup_completed`, and `reader_pack_url`.
+    /// Map the form onto `base`. Every key the form has no field for is kept
+    /// as in `base`.
     /// `shadow_recognizer` comes from the form's persisted reader (the file
     /// value). An env lock never writes true by itself. `update_channel`
     /// keeps the file's value (unset stays unset) unless the checkbox was
     /// flipped, then it becomes `prerelease` or `stable`.
     pub fn to_config(&self, base: &Config) -> Config {
         Config {
-            data_dir: base.data_dir.clone(),
             capture_output: nonempty(&self.capture_output),
+            capture_route: self.capture_route,
             player_name: nonempty(&self.player_name),
             sync: sync_from_fields(&self.sync_url, &self.sync_token),
             auto_detect: AutoDetectConfig {
@@ -540,23 +846,18 @@ impl SettingsForm {
                         .auto_detect
                         .poll_interval_secs
                         .filter(|&s| s == stat_tracker::config::LEGACY_DEFAULT_POLL_SECS)),
+                poll_interval_ms: base.auto_detect.poll_interval_ms,
                 cooldown_secs: parse_u64(&self.cooldown_secs, 120),
             },
             session_window_secs: parse_u64(&self.session_window_secs, 1800),
-            finished_game_close_secs: base.finished_game_close_secs,
             game_process_names: parse_process_names(&self.game_process_names),
             debug_ocr: self.debug_ocr,
-            report_kit_max_games: base.report_kit_max_games,
-            report_kit_max_mb: base.report_kit_max_mb,
-            ocr_threads: base.ocr_threads,
             shadow_recognizer: self.persisted_reader().file_flag(),
             update_channel: update_channel_for(
                 base,
                 self.prerelease_updates_shown,
                 self.prerelease_updates,
             ),
-            setup_completed: base.setup_completed,
-            reader_pack_url: base.reader_pack_url.clone(),
             reader: if self.new_reader {
                 stat_tracker::config::ReaderSetting::New
             } else {
@@ -567,6 +868,8 @@ impl SettingsForm {
             } else {
                 OcrSetting::Off
             },
+            // Every key the form has no field for is kept as in `base`.
+            ..base.clone()
         }
     }
 }
@@ -624,15 +927,6 @@ pub fn sync_url_problem(url: &str) -> Option<&'static str> {
 
 pub fn parse_u64(raw: &str, fallback: u64) -> u64 {
     raw.trim().parse().unwrap_or(fallback)
-}
-
-/// Comma or newline list. Empty → empty vec (process gate off, as in Config).
-pub fn parse_process_names(raw: &str) -> Vec<String> {
-    raw.split([',', '\n'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect()
 }
 
 pub fn save_config(config: &Config) -> Result<(), String> {
@@ -751,13 +1045,12 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             app.update_notes_ui(),
             app.update_notes_expanded,
             app.restart_need(),
+            app.package_probe(),
         ));
     }
 
     if demo {
-        col = col.push(widgets::empty_surface(
-            "Demo mode: settings, the tracker service, and stored data are not changed.",
-        ));
+        col = col.push(widgets::empty_surface(DEMO_NOTE));
     }
 
     col = col.push(action_btn(
@@ -807,13 +1100,13 @@ fn section_card(id: SettingsSection, app: &TrackerApp, demo: bool) -> Element<'_
     match id {
         SettingsSection::Daemon => daemon_card(app, demo),
         SettingsSection::Capture => capture_card(app, demo),
-        SettingsSection::Companion => companion_card(app, demo),
+        SettingsSection::Companion => settings_card("Companion", companion_body(app, demo)),
         SettingsSection::Player => player_card(app, demo),
-        SettingsSection::AutoDetect => auto_detect_card(app, demo),
-        SettingsSection::Sync => sync_card(app, demo),
+        SettingsSection::AutoDetect => settings_card("Auto-detect", auto_detect_body(app, demo)),
+        SettingsSection::Sync => settings_card("Website sync", sync_body(app, demo)),
         SettingsSection::Ocr => ocr_card(app, demo),
-        SettingsSection::Diagnostics => diagnostics_card(app, demo),
-        SettingsSection::Data => data_card(app, demo),
+        SettingsSection::Diagnostics => settings_card("Diagnostics", diagnostics_body(app, demo)),
+        SettingsSection::Data => settings_card("Stored data", data_body(app, demo)),
     }
 }
 
@@ -842,6 +1135,13 @@ fn section_columns<'a>(columns: Vec<Vec<Element<'a, Message>>>) -> Element<'a, M
 }
 
 fn daemon_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+    let body = column![service_body(app, demo), updates_body(app, demo)].spacing(6);
+    settings_card("Tracker service", body.into())
+}
+
+/// Status and the start, stop and login buttons. The process id is on
+/// the 0.6 Troubleshooting row, not here.
+pub(crate) fn service_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let d = &app.daemon;
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if !demo && !app.daemon_busy {
@@ -878,22 +1178,10 @@ fn daemon_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     }
 
     let mut body = column![
-        row![
-            text(d.status_label())
-                .size(SIZE_BODY)
-                .font(FONT_SEMIBOLD)
-                .color(if d.running() { theme::OK } else { TEXT_2 }),
-            space().width(Fill),
-            text(if let Some(pid) = d.pid {
-                format!("process {pid}")
-            } else {
-                String::new()
-            })
-            .size(SIZE_META)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-        ]
-        .align_y(Alignment::Center),
+        text(d.status_label())
+            .size(SIZE_BODY)
+            .font(FONT_SEMIBOLD)
+            .color(if d.running() { theme::OK } else { TEXT_2 }),
         text(if d.service_installed {
             if d.autostart {
                 "Starts with this computer"
@@ -918,32 +1206,48 @@ fn daemon_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         );
     }
     body = body.push(actions);
+    body.into()
+}
 
-    let install_cmd = update::install_command_for(
+/// How this install updates, the copy button and the pre-release switch.
+pub(crate) fn updates_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+    let mut body = column![].spacing(6);
+    let install = install_row(
+        app.package_probe(),
         app.update.as_ref().map(|i| i.latest.as_str()),
         app.installed_version.as_deref(),
     );
     body = body.push(
-        text("Install / update command")
+        text(install.caption)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
             .color(TEXT_2),
     );
     body = body.push(
-        text(install_cmd)
+        text(install.line)
             .size(SIZE_LABEL)
             .font(FONT_MEDIUM)
-            .color(theme::ACCENT),
+            .color(if install.copy { theme::ACCENT } else { TEXT_2 }),
     );
-    if !demo {
+    if install.copy && !demo {
         body = body.push(action_btn("Copy command", false, Message::CopyUpdateCmd));
     }
     body = body.push(prerelease_updates_block(app));
-
-    settings_card("Tracker service", body.into())
+    body.into()
 }
 
 fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+    let route = app.settings.capture_route;
+    let session = app.session;
+    let mut route_chips = row![].spacing(8);
+    for choice in capture_route_chips(&app.desktop, session, route) {
+        route_chips = route_chips.push(output_chip(
+            capture_route_label(choice),
+            route == choice,
+            Message::SelectCaptureRoute(choice),
+        ));
+    }
+
     let mut chips = row![output_chip(
         "Auto (first monitor)",
         app.settings.capture_output.is_empty(),
@@ -958,54 +1262,54 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         ));
     }
 
-    let backend = match app.backend {
-        None => "Looking for a capture method…",
-        Some(stat_tracker::capture::CaptureBackend::Wayshot) => "Wayland",
-        Some(stat_tracker::capture::CaptureBackend::X11) => "X11",
-        Some(stat_tracker::capture::CaptureBackend::Portal) => "Desktop portal",
-        Some(stat_tracker::capture::CaptureBackend::None) => "None available",
-    };
-
-    let capture_label = if app.backend.is_none() {
-        "Looking for a capture method…"
-    } else if app.capturing {
-        "Capturing…"
-    } else {
-        "Capture now"
-    };
-
     let mut body = column![
-        field_caption("Monitor"),
-        chips.wrap(),
-        text(format!("Capture method: {backend}"))
+        field_caption("Capture method"),
+        route_chips.wrap(),
+        text(capture_route_help(session))
             .size(SIZE_META)
             .font(FONT_MEDIUM)
             .color(TEXT_3),
     ]
     .spacing(6);
-
-    if !demo {
-        let mut btn = button(
-            text(capture_label)
-                .size(SIZE_META)
-                .font(FONT_SEMIBOLD)
-                .color(TEXT),
-        )
-        .padding(Padding::from([8, 16]))
-        .style(theme::chip(true));
-        if app.backend.is_some() && !app.capturing {
-            btn = btn.on_press(Message::CaptureNow);
-        }
-        body = body.push(btn);
-    }
-
-    if let Some(err) = &app.preview_error {
+    if capture_shared::shows_kde_direct_help(app) {
         body = body.push(
-            text(err.clone())
+            text(KDE_DIRECT_HELP)
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_3),
+        );
+    }
+    body = capture_shared::push_route_notes(body, app);
+    body = body.push(capture_shared::classic_window_toggles(app, demo));
+    body = body.push(field_caption("Monitor")).push(chips.wrap()).push(
+        text(format!(
+            "Detected: {}",
+            capture_shared::backend_label(app.backend)
+        ))
+        .size(SIZE_META)
+        .font(FONT_MEDIUM)
+        .color(TEXT_3),
+    );
+    if let Some(note) = app.capture_env_note() {
+        body = body.push(
+            text(note)
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(theme::DANGER),
         );
+    }
+    if !demo {
+        let label = capture_shared::capture_button_label(app.backend.is_some(), app.capturing);
+        let mut btn = button(text(label).size(SIZE_META).font(FONT_SEMIBOLD))
+            .padding(Padding::from([8, 16]))
+            .style(theme::chip(true));
+        if capture_shared::can_capture(app) {
+            btn = btn.on_press(Message::CaptureNow);
+        }
+        body = body.push(btn);
+    }
+    if let Some(err) = capture_shared::preview_error(app) {
+        body = body.push(err);
     }
 
     if let Some((handle, when)) = &app.preview {
@@ -1021,17 +1325,19 @@ fn capture_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .height(iced::Length::Fixed(280.0)),
         );
         body = body.push(
-            text("What the tracker sees. The scoreboard should be visible.")
-                .size(SIZE_LABEL)
-                .font(FONT_MEDIUM)
-                .color(TEXT_3),
+            text(capture_shared::preview_caption(
+                app.saved_config.capture_mode.is_window(),
+            ))
+            .size(SIZE_LABEL)
+            .font(FONT_MEDIUM)
+            .color(TEXT_3),
         );
     }
 
     settings_card("Capture", body.into())
 }
 
-fn companion_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+pub(crate) fn companion_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let mut body = column![
         checkbox(app.settings.overlay_hotkey_enabled)
             .label("Keyboard shortcut to hide or show the overlay")
@@ -1051,11 +1357,11 @@ fn companion_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             SettingsField::OverlayHotkey,
             false,
             demo,
-            Some("Super = Windows key. Join with +."),
+            None,
         ));
     }
-
-    settings_card("Companion", body.into())
+    let page_rows = crate::settings_cards::companion_page_rows(app, demo);
+    body.extend(page_rows).into()
 }
 
 /// In-game name and session window, side by side.
@@ -1081,7 +1387,7 @@ fn player_fields_row<'a>(
             SettingsField::SessionWindow,
             false,
             demo,
-            Some("Nearby games count as one session."),
+            Some(crate::session_window::hint(session_window_secs)),
         )),
     )
 }
@@ -1107,7 +1413,7 @@ fn player_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     settings_card("Player and sessions", body.into())
 }
 
-fn auto_detect_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+pub(crate) fn auto_detect_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let mut body = column![
         checkbox(app.settings.auto_detect_enabled)
             .label("Watch for match start and end")
@@ -1142,10 +1448,10 @@ fn auto_detect_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         body = body.push(hint(POLL_INTERVAL_HELP));
     }
 
-    settings_card("Auto-detect", body.into())
+    body.into()
 }
 
-fn sync_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+pub(crate) fn sync_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let mut body = column![field_input(
         "Website URL",
         "https://your-site.com",
@@ -1173,7 +1479,7 @@ fn sync_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
         demo,
         Some("Both needed to upload. Blank either to turn sync off."),
     ));
-    settings_card("Website sync", body.into())
+    body.into()
 }
 
 fn ocr_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
@@ -1206,49 +1512,41 @@ fn classic_ocr_block(app: &TrackerApp) -> Element<'_, Message> {
             .push(hint(CLASSIC_OCR_RESTART))
             .push(hint(pack_status_line(app.ocr_switch.packs.as_ref())));
     }
-    if let Some((problem, dismissable)) = card_problem(
-        app.ocr_switch.refusal.as_deref(),
-        app.ocr_switch.notice.as_deref(),
-    ) {
-        body = body.push(
-            text(problem.to_string())
-                .size(SIZE_META)
-                .font(FONT_MEDIUM)
-                .color(theme::WARN),
-        );
-        if dismissable {
-            body = body.push(action_btn(
-                DISMISS_REFUSAL_LABEL,
-                false,
-                Message::DismissOcrRefusal,
-            ));
-        }
-    }
-    if app.ocr_switch.daemon_off {
-        body = body.push(hint(NEW_READER_IMPLIED));
+    for line in ocr_problem_lines(app, |problem| {
+        text(problem.to_string())
+            .size(SIZE_META)
+            .font(FONT_MEDIUM)
+            .color(theme::WARN)
+            .into()
+    }) {
+        body = body.push(line);
     }
     body.into()
 }
 
-fn reading_model_block(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
-    let installed = if app.tessdata_installed {
+/// READ-1: the model is not needed to read the scoreboard under the default
+/// new reader. Without it, classic Tesseract reads fall back to `eng`.
+pub(crate) fn reading_model_status(installed: bool) -> &'static str {
+    if installed {
         "Reading model is installed"
     } else {
-        "Reading model is missing. Install it to read the scoreboard"
-    };
+        "Reading model is missing. Classic OCR reads use the generic English model, which is less accurate."
+    }
+}
+
+pub(crate) const READING_MODEL_HINT: &str = "\
+Install puts back the game-font model that ships with the tracker. It does not \
+train one on this computer.";
+
+pub(crate) fn reading_model_block(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+    let installed = reading_model_status(app.tessdata_installed);
     let mut actions = row![].spacing(8);
     if !demo && !app.tessdata_busy {
-        actions = actions
-            .push(action_btn(
-                "Install reading model",
-                true,
-                Message::InstallModel,
-            ))
-            .push(action_btn(
-                "Rebuild reading model",
-                false,
-                Message::RebuildModel,
-            ));
+        actions = actions.push(action_btn(
+            "Install reading model",
+            true,
+            Message::InstallModel,
+        ));
     }
     let mut body = column![
         text(installed)
@@ -1259,7 +1557,7 @@ fn reading_model_block(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             } else {
                 theme::WARN
             }),
-        hint("Install if missing. Rebuild retrains (needs network, a few minutes)."),
+        hint(READING_MODEL_HINT),
     ]
     .spacing(6);
     if app.tessdata_busy {
@@ -1304,7 +1602,7 @@ fn new_reader_block(app: &TrackerApp) -> Element<'_, Message> {
     .into()
 }
 
-fn shadow_reader_block(app: &TrackerApp) -> Element<'_, Message> {
+pub(crate) fn shadow_reader_block(app: &TrackerApp) -> Element<'_, Message> {
     let mut toggle = checkbox(app.settings.displayed_reader().file_flag())
         .label(SHADOW_READER_LABEL)
         .size(16)
@@ -1333,13 +1631,13 @@ pub(crate) fn shadow_toggle_interactive(locked: bool) -> bool {
 
 /// Help under the poll interval field. Empty or 4 is auto, which polls every
 /// 1.5 s with the new reader and every 4 s with classic OCR.
-const POLL_INTERVAL_HELP: &str = "Empty means auto: 1.5 s with the new reader, 4 s with classic OCR. 4 also means auto. For slower checks on a low-power laptop, enter 5 or more.";
+pub(crate) const POLL_INTERVAL_HELP: &str = "Empty means auto: 1.5 s with the new reader, 4 s with classic OCR. 4 also means auto. For slower checks on a low-power laptop, enter 5 or more.";
 /// Help under "Save debug images from each capture". The accepted and
 /// rejected scoreboard frames are not blanked, so it says whose names they
 /// show and where they stay.
-const DEBUG_IMAGES_HELP: &str = "Writes Tab crops, the accepted and rejected scoreboard frames, and poll Victory/Defeat evidence frames (not every tick). The scoreboard frames show other players' names. These images stay on this PC only. Slows capture, so leave it off unless diagnosing.";
+pub(crate) const DEBUG_IMAGES_HELP: &str = "Writes Tab crops, the accepted and rejected scoreboard frames, and poll Victory/Defeat evidence frames (not every tick). The scoreboard frames show other players' names. These images stay on this PC only. Slows capture, so leave it off unless diagnosing.";
 
-fn diagnostics_card(app: &TrackerApp, _demo: bool) -> Element<'_, Message> {
+pub(crate) fn diagnostics_body(app: &TrackerApp, _demo: bool) -> Element<'_, Message> {
     let body = column![
         checkbox(app.settings.debug_ocr)
             .label("Save debug images from each capture")
@@ -1350,13 +1648,13 @@ fn diagnostics_card(app: &TrackerApp, _demo: bool) -> Element<'_, Message> {
         hint(DEBUG_IMAGES_HELP),
     ]
     .spacing(6);
-    settings_card("Diagnostics", body.into())
+    body.into()
 }
 
-fn data_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
+pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let running = app.daemon.running();
     let mut copy = column![hint(
-        "Compact rewrites the store and keeps one backup. Delete removes local matches only, not the website."
+        "Compact rewrites the store and keeps one backup. Delete removes local matches and the saved screen-share permission, not the website. The next screen share asks for permission again."
     ),]
     .spacing(6);
 
@@ -1370,7 +1668,7 @@ fn data_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     }
     if app.confirm_clear {
         copy = copy.push(
-            text("Really delete all local match history? This cannot be undone.")
+            text("Really delete all local match history? The screen-share permission is forgotten too. This cannot be undone.")
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(theme::DANGER),
@@ -1396,8 +1694,7 @@ fn data_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                     button(
                         text("Yes, delete everything")
                             .size(SIZE_META)
-                            .font(FONT_SEMIBOLD)
-                            .color(TEXT),
+                            .font(FONT_SEMIBOLD),
                     )
                     .padding(Padding::from([8, 16]))
                     .style(theme::danger_btn(true))
@@ -1425,7 +1722,7 @@ fn data_card(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     if show_actions {
         body = body.push(actions.wrap());
     }
-    settings_card("Stored data", body.into())
+    body.into()
 }
 
 /// A "text … button" row in a card that spans the pane: left-aligned and no
@@ -1442,7 +1739,7 @@ fn report_row() -> Element<'static, Message> {
         "Report a problem",
         action_row(
             row![
-                text("Crash, low FPS, or anything else. You see the report before it is sent.")
+                text(REPORT_HINT)
                     .size(SIZE_META)
                     .font(FONT_MEDIUM)
                     .color(TEXT_3)
@@ -1473,15 +1770,7 @@ fn uninstall_row() -> Element<'static, Message> {
                     .font(FONT_MEDIUM)
                     .color(TEXT_3)
                     .width(Fill),
-                button(
-                    text("Uninstall")
-                        .size(SIZE_META)
-                        .font(FONT_SEMIBOLD)
-                        .color(theme::DANGER),
-                )
-                .padding(Padding::from([8, 16]))
-                .style(theme::danger_btn(false))
-                .on_press(Message::OpenUninstall),
+                uninstall_button(Some(Message::OpenUninstall), Padding::from([8, 16])),
             ]
             .align_y(Alignment::Center)
             .spacing(GRID_GAP),
@@ -1525,25 +1814,6 @@ fn settings_card<'a>(title: &'static str, body: Element<'a, Message>) -> Element
     .into()
 }
 
-fn field_caption(label: &'static str) -> text::Text<'static> {
-    text(label)
-        .size(SIZE_META)
-        .font(FONT_SEMIBOLD)
-        .color(TEXT_2)
-}
-
-/// Help copy. Wraps at [`HELP_MEASURE`] even in a wider card.
-fn hint(copy: impl Into<String>) -> Element<'static, Message> {
-    container(
-        text(copy.into())
-            .size(SIZE_LABEL)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-    )
-    .max_width(HELP_MEASURE)
-    .into()
-}
-
 /// One or two compact fields. Each field's column is its share of the row
 /// ([`field_fill_portion`]); the input inside keeps its own cap, so it does
 /// not stretch across an ultrawide card. There is no trailing spacer: it
@@ -1576,6 +1846,7 @@ fn field_input<'a>(
     hint_copy: Option<&'static str>,
 ) -> Element<'a, Message> {
     let mut input = text_input(placeholder, value)
+        .id(crate::settings_rows::field_id(field))
         .padding(Padding::from([8, 10]))
         .size(SIZE_BODY)
         .style(theme::text_input_style)
@@ -1591,65 +1862,29 @@ fn field_input<'a>(
     if let Some(copy) = hint_copy {
         col = col.push(hint(copy));
     }
-    // No max width on the column: a row ignores it (see `field_fill_portion`).
+    // No max width on the column (a row ignores it; see `field_fill_portion`).
     // The input is capped above and the hint by `HELP_MEASURE`.
     col.width(Length::FillPortion(field_fill_portion(field)))
         .into()
 }
 
-fn output_chip(
-    label: impl Into<String>,
-    selected: bool,
-    msg: Message,
-) -> Element<'static, Message> {
-    widgets::filter_chip(label.into(), selected, msg)
-}
-
-fn action_btn(label: &'static str, primary: bool, msg: Message) -> Element<'static, Message> {
-    let label = text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT);
-    if primary {
-        button(label)
-            .padding(Padding::from([8, 16]))
-            .style(theme::chip(true))
-            .on_press(msg)
-            .into()
-    } else {
-        button(label)
-            .padding(Padding::from([8, 16]))
-            .style(theme::ghost_btn())
-            .on_press(msg)
-            .into()
-    }
-}
-
-fn checkbox_style(
-    _theme: &iced::Theme,
-    status: iced::widget::checkbox::Status,
-) -> iced::widget::checkbox::Style {
-    let selected = matches!(
-        status,
-        iced::widget::checkbox::Status::Active { is_checked: true }
-            | iced::widget::checkbox::Status::Hovered { is_checked: true }
-            | iced::widget::checkbox::Status::Disabled { is_checked: true }
-    );
-    iced::widget::checkbox::Style {
-        background: iced::Background::Color(if selected { theme::ACCENT } else { theme::BG }),
-        icon_color: TEXT,
-        border: iced::Border {
-            color: if selected {
-                theme::ACCENT
-            } else {
-                theme::BORDER
-            },
-            width: 1.0,
-            radius: theme::inner_radius(),
-        },
-        text_color: Some(TEXT),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    /// READ-1: the default new reader does not need the model, so a missing
+    /// model must not say the scoreboard cannot be read.
+    #[test]
+    fn a_missing_reading_model_does_not_claim_the_scoreboard_is_unreadable() {
+        let missing = super::reading_model_status(false);
+        assert!(!missing.contains("to read the scoreboard"), "{missing}");
+        assert!(missing.contains("less accurate"), "{missing}");
+        assert!(missing.ends_with('.'), "{missing}");
+        assert_eq!(
+            super::reading_model_status(true),
+            "Reading model is installed"
+        );
+        assert!(!super::READING_MODEL_HINT.contains("retrain"));
+    }
+
     #[test]
     fn debug_images_help_names_the_scoreboard_frames_and_where_they_stay() {
         // R2 on #244: the setting also saves unblanked scoreboard frames.
@@ -1677,6 +1912,7 @@ mod tests {
     fn empty_optional_fields_become_none() {
         let form = SettingsForm {
             capture_output: "  ".into(),
+            capture_route: CaptureRoute::Auto,
             player_name: String::new(),
             session_window_secs: "1800".into(),
             game_process_names: String::new(),
@@ -1737,19 +1973,6 @@ mod tests {
     }
 
     #[test]
-    fn process_names_split_comma_and_newline() {
-        assert_eq!(
-            parse_process_names("Overwatch.exe, wine"),
-            vec!["Overwatch.exe", "wine"]
-        );
-        assert_eq!(
-            parse_process_names("Overwatch.exe\nwine\n"),
-            vec!["Overwatch.exe", "wine"]
-        );
-        assert!(parse_process_names("  ,  \n").is_empty());
-    }
-
-    #[test]
     fn number_fallbacks_match_config_defaults() {
         assert_eq!(parse_u64("nope", 1800), 1800);
         assert_eq!(parse_u64(" 90 ", 4), 90);
@@ -1775,8 +1998,10 @@ mod tests {
         base.auto_detect = AutoDetectConfig {
             enabled: false,
             poll_interval_secs: Some(8),
+            poll_interval_ms: Some(750),
             cooldown_secs: 60,
         };
+        base.screencast_max_fps = Some(4);
         base.session_window_secs = 900;
         base.finished_game_close_secs = 240;
         base.game_process_names = vec!["Overwatch.exe".into()];
@@ -1795,6 +2020,8 @@ mod tests {
             Some("https://crew.example")
         );
         assert_eq!(out.auto_detect.poll_interval_secs, Some(8));
+        assert_eq!(out.auto_detect.poll_interval_ms, Some(750));
+        assert_eq!(out.screencast_max_fps, Some(4));
         assert_eq!(out.session_window_secs, 900);
         assert_eq!(out.finished_game_close_secs, 240);
         assert_eq!(out.game_process_names, vec!["Overwatch.exe"]);
@@ -1856,7 +2083,6 @@ mod tests {
     }
 
     // ---- Headless layout -------------------------------------------------
-    //
     // Iced's own layout pass on the real view pieces, with the software
     // renderer and the app fonts. No window is opened. None of these build a
     // `TrackerApp`, so no tray icon is made and no companion is started.
@@ -2381,6 +2607,26 @@ cooldown_secs = 60
         assert!(out.shadow_recognizer);
         let raw = toml::to_string_pretty(&out).unwrap();
         assert!(raw.contains("shadow_recognizer = true"), "{raw}");
+    }
+
+    #[test]
+    fn save_keeps_name_reader_off_from_the_file() {
+        let base: Config =
+            toml::from_str("data_dir = \"/tmp/sst-name-reader\"\nname_reader = false\n")
+                .expect("config with name_reader = false must parse");
+        assert!(!base.name_reader);
+        let form = SettingsForm::from_config_and_shadow(
+            &base,
+            Config::shadow_control(base.shadow_recognizer, None),
+        );
+        let out = form.to_config(&base);
+        assert!(
+            !out.name_reader,
+            "Settings has no control for it, so the file value stays"
+        );
+        let raw = toml::to_string_pretty(&out).unwrap();
+        assert!(raw.contains("name_reader = false"), "{raw}");
+        assert!(form.to_config(&Config::default()).name_reader);
     }
 
     #[test]
@@ -2967,7 +3213,399 @@ token = \"not-a-real-token\"
             blocked_total: 0,
             blocked: Vec::new(),
             leptess_created: 0,
+            share_open: false,
+            share_notice: String::new(),
+            ..OcrSwitchStatus::default()
         }
+    }
+
+    #[test]
+    fn kde_direct_renders_only_when_saved_or_chosen() {
+        for route in [
+            CaptureRoute::Auto,
+            CaptureRoute::Screencast,
+            CaptureRoute::Screenshot,
+        ] {
+            assert!(!render_wanted(route, false), "{route:?} at launch");
+            assert!(render_wanted(route, true), "{route:?} then the chip");
+        }
+        assert!(render_wanted(CaptureRoute::Kwin, false));
+        assert!(render_wanted(CaptureRoute::Kwin, true));
+        // Flipping the default-on constant makes automatic render too, and
+        // nothing else.
+        assert!(render_wanted_with(CaptureRoute::Auto, false, true));
+        assert!(!render_wanted_with(CaptureRoute::Auto, false, false));
+        assert!(!render_wanted_with(CaptureRoute::Screencast, false, true));
+        assert!(!render_wanted_with(CaptureRoute::Screenshot, false, true));
+    }
+
+    /// `app.rs` with whitespace removed.
+    fn squashed_app() -> String {
+        include_str!("app.rs").split_whitespace().collect()
+    }
+
+    // The app's three KDE direct checks (#433 review): launch and the
+    // recheck after a restart or a closed share decide on the saved route
+    // alone; only a click on the KDE direct chip adds a render.
+
+    #[test]
+    fn the_app_has_three_kde_direct_checks() {
+        assert_eq!(
+            squashed_app()
+                .matches("stat_tracker::capture::kwin_direct_status(")
+                .count(),
+            3,
+            "launch, chip click, recheck"
+        );
+    }
+
+    #[test]
+    fn the_launch_check_renders_only_for_the_saved_route() {
+        assert!(squashed_app().contains(
+            "kwin_direct_status(app.data_dir.clone(),settings::render_wanted(app.saved_config.capture_route,false),)"
+        ));
+    }
+
+    #[test]
+    fn the_recheck_renders_only_for_the_saved_route() {
+        assert!(squashed_app().contains(
+            "ifstd::mem::take(&mutself.kde_direct_recheck){tasks.push(Task::perform(stat_tracker::capture::kwin_direct_status(self.data_dir.clone(),settings::render_wanted(self.saved_config.capture_route,false),"
+        ));
+    }
+
+    #[test]
+    fn the_chip_click_check_renders_for_the_chip() {
+        let app = squashed_app();
+        assert!(app.contains(
+            "letchip_clicked=route==stat_tracker::config::CaptureRoute::Kwin;ifchip_clicked&&self.fixture.is_none(){"
+        ));
+        assert!(app.contains(
+            "kwin_direct_status(self.data_dir.clone(),settings::render_wanted(self.saved_config.capture_route,chip_clicked),)"
+        ));
+    }
+
+    #[test]
+    fn kde_direct_chip_shows_on_kde_or_when_saved() {
+        assert!(show_kde_direct("KDE", CaptureRoute::Auto));
+        assert!(show_kde_direct("plasma:KDE", CaptureRoute::Screencast));
+        assert!(!show_kde_direct("GNOME", CaptureRoute::Auto));
+        assert!(!show_kde_direct("niri", CaptureRoute::Screenshot));
+        assert!(show_kde_direct("niri", CaptureRoute::Kwin));
+    }
+
+    #[test]
+    fn session_kind_follows_the_tracker_rule() {
+        use SessionKind::*;
+        assert_eq!(SessionKind::from_env(Some("wayland"), false), Wayland);
+        assert_eq!(SessionKind::from_env(Some("Wayland"), true), Wayland);
+        assert_eq!(SessionKind::from_env(Some("x11"), false), X11);
+        assert_eq!(SessionKind::from_env(Some("X11"), false), X11);
+        assert_eq!(SessionKind::from_env(None, true), Wayland);
+        assert_eq!(SessionKind::from_env(Some("tty"), true), Wayland);
+        // Not known: x11 beside a stray WAYLAND_DISPLAY, or no evidence.
+        assert_eq!(SessionKind::from_env(Some("x11"), true), Unknown);
+        for kind in [None, Some("tty"), Some("unspecified")] {
+            assert_eq!(SessionKind::from_env(kind, false), Unknown, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn capture_chips_on_wayland_or_an_unknown_session_are_unchanged() {
+        use CaptureRoute::*;
+        for session in [SessionKind::Wayland, SessionKind::Unknown] {
+            assert_eq!(
+                capture_route_chips("GNOME", session, Auto),
+                vec![Auto, Screencast, Screenshot]
+            );
+            assert_eq!(
+                capture_route_chips("KDE", session, Screencast),
+                vec![Auto, Screencast, Screenshot, Kwin]
+            );
+            assert_eq!(
+                capture_route_chips("niri", session, Kwin),
+                vec![Auto, Screencast, Screenshot, Kwin]
+            );
+            assert!(capture_route_help(session).starts_with("Automatic uses the screen stream"));
+            assert!(capture_route_notes("i3", session, Auto, None, None).is_empty());
+            assert!(capture_route_notes("i3", session, Screencast, None, None).is_empty());
+        }
+        assert_eq!(capture_route_label(Auto), "Automatic");
+        assert_eq!(capture_route_label(Screencast), "Screen stream");
+        assert_eq!(capture_route_label(Screenshot), "Older screenshot");
+        assert_eq!(capture_route_label(Kwin), "KDE direct");
+    }
+
+    #[test]
+    fn capture_chips_on_x11_drop_the_wayland_only_methods() {
+        use CaptureRoute::*;
+        let x11 = SessionKind::X11;
+        // Plasma X11 included: KDE direct needs Wayland too. Older
+        // screenshot (the portal) runs on X11.
+        for desktop in ["KDE", "GNOME", "i3", ""] {
+            assert_eq!(
+                capture_route_chips(desktop, x11, Auto),
+                vec![Auto, Screenshot]
+            );
+            assert_eq!(
+                capture_route_chips(desktop, x11, Screenshot),
+                vec![Auto, Screenshot]
+            );
+        }
+        // A saved Wayland-only route stays visible so its warning has a chip.
+        assert_eq!(
+            capture_route_chips("GNOME", x11, Screencast),
+            vec![Auto, Screencast, Screenshot]
+        );
+        assert_eq!(
+            capture_route_chips("KDE", x11, Kwin),
+            vec![Auto, Screenshot, Kwin]
+        );
+        assert!(capture_route_help(x11).contains("X11"));
+        assert!(capture_route_help(x11).contains("Older screenshot"));
+        assert!(!capture_route_help(x11).contains("Screen stream"));
+    }
+
+    #[test]
+    fn capture_notes_on_x11() {
+        use stat_tracker::capture::KwinProbe;
+        let x11 = SessionKind::X11;
+        // Automatic: the Older screenshot note only, never KDE direct's.
+        let missing = KwinProbe::Unavailable("no KWin".into());
+        assert_eq!(
+            capture_route_notes("KDE", x11, CaptureRoute::Auto, Some(&missing), None),
+            vec![(X11_SCREENSHOT_NOTE.to_string(), NoteTone::Info)]
+        );
+        assert!(X11_SCREENSHOT_NOTE.contains("whole desktop"));
+        assert!(X11_SCREENSHOT_NOTE.contains("Automatic is recommended"));
+        // Older screenshot saved: no Wayland warning, its note is a warning.
+        let notes = capture_route_notes("i3", x11, CaptureRoute::Screenshot, None, None);
+        assert_eq!(
+            notes,
+            vec![(X11_SCREENSHOT_NOTE.to_string(), NoteTone::Warn)]
+        );
+        // GNOME X11 still flashes.
+        let notes = capture_route_notes("GNOME", x11, CaptureRoute::Auto, None, None);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[1].0, GNOME_SCREENSHOT_NOTE);
+        for (saved, label) in [
+            (CaptureRoute::Screencast, "Screen stream"),
+            (CaptureRoute::Kwin, "KDE direct"),
+        ] {
+            let notes = capture_route_notes("KDE", x11, saved, Some(&missing), None);
+            assert_eq!(notes.len(), 2, "{notes:?}");
+            assert_eq!(notes[0], (x11_route_warning(saved), NoteTone::Warn));
+            assert!(notes[0].0.starts_with(label), "{}", notes[0].0);
+            assert!(notes[0].0.contains("only on Wayland"));
+            assert!(notes[0].0.contains("uses Automatic"));
+            assert_eq!(notes[1], (X11_SCREENSHOT_NOTE.to_string(), NoteTone::Info));
+        }
+        // The tracker's notice about the same thing is not said twice; any
+        // other notice is.
+        let same = "the saved capture method, the screen stream, needs a Wayland session and this one is X11; automatic is used: using X11 instead";
+        let notes = capture_route_notes("i3", x11, CaptureRoute::Screencast, None, Some(same));
+        assert!(!notes.iter().any(|(n, _)| n.starts_with("Tracker:")));
+        let other = "X11 capture failed: no display";
+        let notes = capture_route_notes("i3", x11, CaptureRoute::Screencast, None, Some(other));
+        assert_eq!(notes.last().unwrap().0, format!("Tracker: {other}."));
+        let notes = capture_route_notes("i3", x11, CaptureRoute::Auto, None, Some(same));
+        assert!(notes.last().unwrap().0.starts_with("Tracker: the saved"));
+        // Kept when it says nothing else works: that is news.
+        let nothing = "the saved capture method, the screen stream, needs a Wayland session and this one is X11; automatic is used: no other capture method works here";
+        let notes = capture_route_notes("i3", x11, CaptureRoute::Screencast, None, Some(nothing));
+        assert_eq!(notes.last().unwrap().0, format!("Tracker: {nothing}."));
+    }
+
+    /// The portal notices end in a period already: one is kept, not two.
+    #[test]
+    fn a_tracker_notice_that_ends_a_sentence_gets_one_period() {
+        use stat_tracker::capture::{PORTAL_PROMPT_NOTICE, PORTAL_STALL_NOTICE};
+        for notice in [PORTAL_PROMPT_NOTICE, PORTAL_STALL_NOTICE] {
+            assert!(notice.ends_with('.'), "{notice}");
+            for session in [SessionKind::Wayland, SessionKind::X11] {
+                let notes = capture_route_notes(
+                    "KDE",
+                    session,
+                    CaptureRoute::Screenshot,
+                    None,
+                    Some(notice),
+                );
+                let line = &notes.last().unwrap().0;
+                assert_eq!(*line, format!("Tracker: {notice}"), "{session:?}");
+                assert!(!line.ends_with(".."), "{line}");
+            }
+        }
+        assert_eq!(
+            tracker_note("no capture method"),
+            "Tracker: no capture method."
+        );
+        assert_eq!(tracker_note("route. Stall.  "), "Tracker: route. Stall.");
+    }
+
+    #[test]
+    fn install_row_for_a_package_has_no_command_to_copy() {
+        use crate::uninstall::{PackageManager, PackageOwner};
+        let aur = PackageOwner {
+            manager: PackageManager::Pacman,
+            package: "scuffed-stat-tracker-bin".into(),
+        };
+        let row = install_row(
+            update::PackageProbe::Done(Some(&aur)),
+            Some("0.5.0"),
+            Some("0.5.0-rc.7"),
+        );
+        assert!(!row.copy);
+        assert!(!row.line.contains("curl"));
+        assert!(row.line.contains("paru -Syu"));
+        // A script install keeps the pinned command and its Copy button.
+        let row = install_row(
+            update::PackageProbe::Pending,
+            Some("0.5.0"),
+            Some("0.5.0-rc.7"),
+        );
+        assert!(!row.copy);
+        assert_eq!(row.line, update::PACKAGE_PROBE_PENDING);
+        let row = install_row(
+            update::PackageProbe::Done(None),
+            Some("0.5.0"),
+            Some("0.5.0-rc.7"),
+        );
+        assert!(row.copy);
+        assert_eq!(row.caption, "Install / update command");
+        assert_eq!(row.line, update::install_command_for(Some("0.5.0"), None));
+    }
+
+    #[test]
+    fn new_reader_switch_is_no_longer_called_alpha() {
+        assert_eq!(NEW_READER_LABEL, "New reader");
+        assert!(!NEW_READER_LABEL.contains("alpha"));
+    }
+
+    #[test]
+    fn capture_notes_warn_about_the_gnome_flash_and_a_missing_kde_direct() {
+        use stat_tracker::capture::KwinProbe;
+        // GNOME: the flash is always said, as a warning once chosen.
+        let notes = capture_route_notes(
+            "ubuntu:GNOME",
+            SessionKind::Wayland,
+            CaptureRoute::Auto,
+            None,
+            None,
+        );
+        assert_eq!(
+            notes,
+            vec![(GNOME_SCREENSHOT_NOTE.to_string(), NoteTone::Info)]
+        );
+        assert!(GNOME_SCREENSHOT_NOTE.contains("flashes the screen"));
+        assert!(GNOME_SCREENSHOT_NOTE.contains("sound"));
+        let chosen = capture_route_notes(
+            "GNOME",
+            SessionKind::Wayland,
+            CaptureRoute::Screenshot,
+            None,
+            None,
+        );
+        assert_eq!(chosen[0].1, NoteTone::Warn);
+        // Not on KDE.
+        assert!(
+            capture_route_notes(
+                "KDE",
+                SessionKind::Wayland,
+                CaptureRoute::Screenshot,
+                None,
+                None
+            )
+            .is_empty()
+        );
+        // KDE direct there: nothing to say. Not there: the reason.
+        assert!(
+            capture_route_notes(
+                "KDE",
+                SessionKind::Wayland,
+                CaptureRoute::Kwin,
+                Some(&KwinProbe::Available),
+                None
+            )
+            .is_empty()
+        );
+        let missing = KwinProbe::Unavailable("KWin refused the call".into());
+        let notes = capture_route_notes(
+            "KDE",
+            SessionKind::Wayland,
+            CaptureRoute::Auto,
+            Some(&missing),
+            None,
+        );
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].0.contains("KWin refused the call"));
+        assert_eq!(notes[0].1, NoteTone::Info);
+        let notes = capture_route_notes(
+            "KDE",
+            SessionKind::Wayland,
+            CaptureRoute::Kwin,
+            Some(&missing),
+            Some("KDE direct capture is not available (x); using screen stream instead"),
+        );
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().all(|(_, tone)| *tone == NoteTone::Warn));
+        assert!(notes[1].0.starts_with("Tracker: KDE direct"));
+        assert!(KDE_DIRECT_HELP.contains("no prompt or indicator"));
+        assert!(KDE_DIRECT_HELP.contains("never saved unless a debug option is on"));
+        // Not checked is said plainly, never as a warning, even when chosen.
+        let not_checked = KwinProbe::NotChecked("needs 6.8.1".into());
+        let notes = capture_route_notes(
+            "KDE",
+            SessionKind::Wayland,
+            CaptureRoute::Kwin,
+            Some(&not_checked),
+            None,
+        );
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].0.starts_with("KDE direct was not checked"));
+        assert!(!notes[0].0.contains("not available"));
+        assert_eq!(notes[0].1, NoteTone::Info);
+        let notes = capture_route_notes(
+            "KDE",
+            SessionKind::Wayland,
+            CaptureRoute::Kwin,
+            Some(&KwinProbe::NotProbed),
+            None,
+        );
+        assert_eq!(
+            notes,
+            vec![(KDE_DIRECT_NOT_CHECKED.to_string(), NoteTone::Info)]
+        );
+    }
+
+    #[test]
+    fn kde_direct_is_checked_again_after_a_restart_or_a_closed_share() {
+        // First sight of a running tracker, and a restart (new pid).
+        assert!(kde_direct_recheck_due((None, false), (Some(41), false)));
+        assert!(kde_direct_recheck_due((Some(41), false), (Some(42), false)));
+        // The share closed.
+        assert!(kde_direct_recheck_due((Some(41), true), (Some(41), false)));
+        // Nothing changed, the share opened, or the tracker stopped.
+        assert!(!kde_direct_recheck_due(
+            (Some(41), false),
+            (Some(41), false)
+        ));
+        assert!(!kde_direct_recheck_due((Some(41), false), (Some(41), true)));
+        assert!(!kde_direct_recheck_due((Some(41), false), (None, false)));
+        let mut status = switch_status(41, None, NO_MAPS);
+        status.share_open = true;
+        assert!(daemon_share_open(Some(&status), Some(41)));
+        assert!(!daemon_share_open(Some(&status), Some(42)));
+    }
+
+    #[test]
+    fn the_capture_notice_is_the_running_trackers_only() {
+        let mut status = switch_status(41, None, NO_MAPS);
+        assert_eq!(daemon_capture_notice(Some(&status), Some(41)), None);
+        status.capture_notice = "KDE direct capture is not available".into();
+        assert_eq!(
+            daemon_capture_notice(Some(&status), Some(41)).as_deref(),
+            Some("KDE direct capture is not available")
+        );
+        assert_eq!(daemon_capture_notice(Some(&status), Some(42)), None);
     }
 
     #[test]
@@ -2993,6 +3631,25 @@ token = \"not-a-real-token\"
         // off with every pack: nothing to show
         let fine = switch_status(41, None, ALL_PACKS);
         assert_eq!(daemon_ocr_notice(Some(&fine), Some(41)), None);
+    }
+
+    #[test]
+    fn a_declined_share_is_shown_for_the_running_tracker() {
+        let mut status = switch_status(41, None, ALL_PACKS);
+        status.share_notice =
+            "Screen share was declined: no captures until Overwatch is restarted".into();
+        assert_eq!(
+            daemon_share_notice(Some(&status), Some(41)).as_deref(),
+            Some(status.share_notice.as_str())
+        );
+        assert_eq!(daemon_share_notice(Some(&status), Some(42)), None);
+        assert_eq!(daemon_share_notice(Some(&status), None), None);
+        assert_ne!(
+            daemon_health_notice(Some(&status), Some(41)).as_deref(),
+            Some(status.share_notice.as_str())
+        );
+        status.share_notice.clear();
+        assert_eq!(daemon_share_notice(Some(&status), Some(41)), None);
     }
 
     /// Tracker health takes a hold, not a refusal: a tracker that refused

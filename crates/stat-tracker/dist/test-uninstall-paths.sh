@@ -4,6 +4,11 @@
 # nothing. An extra file next to an installed file must survive. Keep-data
 # leaves config.toml in place.
 set -euo pipefail
+# Never reach the real user manager. install.sh, uninstall.sh and
+# import-session-env.sh call `systemctl --user` through SCUFFED_SYSTEMCTL;
+# unset, a local run would stop and disable the developer's own tracker.
+# Checks that need a recording stand-in pass their own on the command.
+export SCUFFED_SYSTEMCTL=/bin/true
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
@@ -45,7 +50,9 @@ chmod +x "$FAKE_CTL"
 
 stage_pkg() {
     local pkg="$1"
-    mkdir -p "$pkg/bin" "$pkg/assets" "$pkg/lib/scuffed-stat-tracker/ocr"
+    mkdir -p "$pkg/bin" "$pkg/assets" "$pkg/lib/scuffed-stat-tracker/ocr" \
+        "$pkg/share/licenses/scuffed-stat-tracker"
+    printf 'license-fixture\n' > "$pkg/share/licenses/scuffed-stat-tracker/NOTICE.txt"
     printf '%s\n' '#!/bin/sh' 'echo scuffed-stat-tracker 0.0.0-test' > "$pkg/bin/scuffed-stat-tracker"
     printf '%s\n' '#!/bin/sh' 'echo stat-tracker-gui' > "$pkg/bin/stat-tracker-gui"
     chmod +x "$pkg/bin/scuffed-stat-tracker" "$pkg/bin/stat-tracker-gui"
@@ -84,7 +91,7 @@ assert_manifest_matches_list() {
                 covered=1
                 break
             fi
-            if [[ "$cat" == "libdir" && "$line" == "$path"/* ]]; then
+            if [[ "$cat" == "libdir" || "$cat" == "licenses" ]] && [[ "$line" == "$path"/* ]]; then
                 covered=1
                 break
             fi
@@ -137,6 +144,8 @@ assert_removed_install() {
     [[ ! -e "$prefix/bin/stat-tracker-gui" ]] || fail "GUI binary survived"
     [[ ! -e "$prefix/bin/scuffed-stat-tracker-uninstall" ]] || fail "uninstaller survived"
     [[ ! -e "$prefix/lib/scuffed-stat-tracker" ]] || fail "library directory survived"
+    [[ ! -e "$prefix/share/licenses/scuffed-stat-tracker/NOTICE.txt" ]] || fail "license file survived"
+    [[ ! -e "$prefix/share/licenses/scuffed-stat-tracker" ]] || fail "license tree survived"
     [[ ! -e "$home/.local/share/applications/scuffed-stat-tracker.desktop" ]] || fail "desktop entry survived"
     [[ ! -e "$home/.config/systemd/user/scuffed-stat-tracker.service" ]] || fail "systemd unit survived"
     [[ ! -e "$home/.config/systemd/user/scuffed-stat-tracker-session.service" ]] || fail "session unit survived"
@@ -283,11 +292,36 @@ env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     || fail "neighbor library was removed with the tesseract 4 leftover"
 pass "uninstall removes leftover libtesseract.so.4 that the manifest omitted"
 
+# SIGKILL cannot trap the installer's stage removal. Uninstall removes
+# that stage and the hidden previous binaries, and leaves other names.
+run_install "$HOME_DIR" "$PREFIX"
+mkdir -p "$PREFIX/lib/.scuffed-stat-tracker-smoke/bin"
+printf 'staged\n' > "$PREFIX/lib/.scuffed-stat-tracker-smoke/bin/scuffed-stat-tracker"
+printf 'held-daemon\n' > "$PREFIX/bin/.scuffed-stat-tracker.previous"
+printf 'held-gui\n' > "$PREFIX/bin/.stat-tracker-gui.previous"
+printf 'neighbor\n' > "$PREFIX/bin/neighbor-tool"
+printf 'keep\n' > "$PREFIX/lib/.keep-me"
+env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    bash "$UNINSTALL" --yes >/dev/null
+[[ ! -e "$PREFIX/lib/.scuffed-stat-tracker-smoke" ]] \
+    || fail "load-check stage survived uninstall"
+[[ ! -e "$PREFIX/bin/.scuffed-stat-tracker.previous" ]] \
+    || fail "previous daemon survived uninstall"
+[[ ! -e "$PREFIX/bin/.stat-tracker-gui.previous" ]] \
+    || fail "previous desktop app survived uninstall"
+[[ "$(cat "$PREFIX/bin/neighbor-tool")" == "neighbor" ]] \
+    || fail "neighbor next to a previous binary was removed"
+[[ "$(cat "$PREFIX/lib/.keep-me")" == "keep" ]] \
+    || fail "unrelated dotfile under lib was removed"
+pass "uninstall removes the load-check stage and the previous binaries"
+
 # No manifest: show the fixed list, remove those paths, leave the neighbor
 # and config.toml.
 run_install "$HOME_DIR" "$PREFIX"
 rm -f "$MANIFEST"
 printf 'neighbor\n' > "$PREFIX/bin/neighbor-tool"
+printf 'other-license\n' > "$PREFIX/share/licenses/other-pkg-LICENSE"
 printf 'sync_token = "secret-token"\n' > "$HOME_DIR/.config/scuffed-stat-tracker/config.toml"
 env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     SCUFFED_SYSTEMCTL="$FAKE_CTL" \
@@ -301,6 +335,10 @@ grep -q "$PREFIX/bin/stat-tracker-gui" "$TMP/fallback.err" \
     || fail "fallback removed the neighbor file"
 [[ -f "$HOME_DIR/.config/scuffed-stat-tracker/config.toml" ]] \
     || fail "fallback removed config.toml"
+[[ ! -e "$PREFIX/share/licenses/scuffed-stat-tracker" ]] \
+    || fail "fallback left the license tree"
+[[ "$(cat "$PREFIX/share/licenses/other-pkg-LICENSE")" == "other-license" ]] \
+    || fail "fallback removed an unrelated license file"
 pass "missing manifest shows the fixed list and leaves config.toml"
 
 # Ownership, not the path. A prefix whose path contains /usr/bin is still
@@ -460,6 +498,8 @@ for broad in ".config" "Documents" "Games"; do
     DATA="$HOME_DIR/$broad"
     mkdir -p "$DATA/stats.surrealkv" "$DATA/other-app" "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv"
     printf 'games\n' > "$DATA/stats.surrealkv/db"
+    mkdir -p "$DATA/stats.surrealkv.pre-timeline-20261029_101500"
+    printf 'games\n' > "$DATA/stats.surrealkv.pre-timeline-20261029_101500/db"
     printf 'stay\n' > "$DATA/keep-me.txt"
     printf 'other\n' > "$DATA/other-app/file"
     printf 'default\n' > "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv/db"
@@ -471,91 +511,148 @@ for broad in ".config" "Documents" "Games"; do
     [[ "$(cat "$DATA/keep-me.txt")" == "stay" ]] || fail "$broad neighbor was removed"
     [[ "$(cat "$DATA/other-app/file")" == "other" ]] || fail "$broad other app was removed"
     [[ ! -e "$DATA/stats.surrealkv" ]] || fail "$broad tracker database was left"
+    [[ ! -e "$DATA/stats.surrealkv.pre-timeline-20261029_101500" ]] \
+        || fail "$broad hero-timeline backup was left"
     [[ "$(cat "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv/db")" == "default" ]] \
         || fail "default saved games were removed while purging $broad"
     [[ -d "$PREFIX" ]] || fail "install folder was removed while purging $broad"
 done
 pass "purge uses data-dir.conf and leaves other files in broad folders"
 
-# The crops of the member's own name (private/own-name) go on every
-# uninstall, with the saved games kept. A neighbor in private/ stays, a
-# linked private folder is not followed, and --purge takes them too.
+# Private learned folders (private/own-name and private/hud-own-hero) go on
+# every uninstall, with the saved games kept. A neighbor in private/ stays,
+# a linked private folder is not followed, and --purge takes them too.
 DATA="$HOME_DIR/.local/share/scuffed-stat-tracker"
-SEED="$DATA/private/own-name"
+for spec in "own-name:seeds.json" "hud-own-hero:cache.json"; do
+    PRIV_NAME="${spec%%:*}"
+    PRIV_FILE="${spec#*:}"
+    SEED="$DATA/private/$PRIV_NAME"
+
+    run_install "$HOME_DIR" "$PREFIX"
+    plant_canaries "$HOME_DIR" "$PREFIX"
+    mkdir -p "$SEED"
+    printf 'seed\n' > "$SEED/$PRIV_FILE"
+    env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        bash "$UNINSTALL" --yes >/dev/null
+    [[ ! -e "$SEED" ]] || fail "$PRIV_NAME survived a keep-data uninstall"
+    [[ ! -e "$DATA/private" ]] || fail "the empty private folder was left after removing $PRIV_NAME"
+    assert_data_kept "$HOME_DIR"
+    assert_canaries "$HOME_DIR" "$PREFIX"
+
+    run_install "$HOME_DIR" "$PREFIX"
+    mkdir -p "$SEED"
+    printf 'seed\n' > "$SEED/$PRIV_FILE"
+    printf 'mine\n' > "$DATA/private/keep.txt"
+    env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        bash "$UNINSTALL" --yes >/dev/null
+    [[ ! -e "$SEED" ]] || fail "$PRIV_NAME survived next to another file"
+    [[ "$(cat "$DATA/private/keep.txt")" == "mine" ]] || fail "a neighbor in private/ was removed ($PRIV_NAME)"
+    assert_data_kept "$HOME_DIR"
+
+    rm -rf "$DATA/private" "$TMP/elsewhere"
+    mkdir -p "$TMP/elsewhere/$PRIV_NAME"
+    printf 'not ours\n' > "$TMP/elsewhere/$PRIV_NAME/$PRIV_FILE"
+    ln -s "$TMP/elsewhere" "$DATA/private"
+    run_install "$HOME_DIR" "$PREFIX"
+    env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        bash "$UNINSTALL" --yes >/dev/null 2>&1
+    [[ "$(cat "$TMP/elsewhere/$PRIV_NAME/$PRIV_FILE")" == "not ours" ]] \
+        || fail "$PRIV_NAME removal followed a linked private folder"
+    rm -f "$DATA/private"
+
+    run_install "$HOME_DIR" "$PREFIX"
+    plant_canaries "$HOME_DIR" "$PREFIX"
+    mkdir -p "$SEED"
+    printf 'seed\n' > "$SEED/$PRIV_FILE"
+    env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        bash "$UNINSTALL" --purge --yes >/dev/null
+    [[ ! -e "$DATA" ]] || fail "purge left the data dir with $PRIV_NAME in it"
+done
+
+# Both private folders present together are both removed on keep-data uninstall.
 run_install "$HOME_DIR" "$PREFIX"
 plant_canaries "$HOME_DIR" "$PREFIX"
-mkdir -p "$SEED"
-printf 'seed\n' > "$SEED/seeds.json"
+mkdir -p "$DATA/private/own-name" "$DATA/private/hud-own-hero"
+printf 'seed\n' > "$DATA/private/own-name/seeds.json"
+printf 'cache\n' > "$DATA/private/hud-own-hero/cache.json"
 env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     SCUFFED_SYSTEMCTL="$FAKE_CTL" \
     bash "$UNINSTALL" --yes >/dev/null
-[[ ! -e "$SEED" ]] || fail "own-name crops survived a keep-data uninstall"
-[[ ! -e "$DATA/private" ]] || fail "the empty private folder was left"
+[[ ! -e "$DATA/private/own-name" ]] || fail "own-name survived combined keep-data uninstall"
+[[ ! -e "$DATA/private/hud-own-hero" ]] || fail "hud-own-hero survived combined keep-data uninstall"
+[[ ! -e "$DATA/private" ]] || fail "empty private folder left after combined removal"
 assert_data_kept "$HOME_DIR"
 assert_canaries "$HOME_DIR" "$PREFIX"
+pass "private/own-name and private/hud-own-hero are removed on every uninstall"
 
-run_install "$HOME_DIR" "$PREFIX"
-mkdir -p "$SEED"
-printf 'seed\n' > "$SEED/seeds.json"
-printf 'mine\n' > "$DATA/private/keep.txt"
-env HOME="$HOME_DIR" PREFIX="$PREFIX" \
-    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
-    bash "$UNINSTALL" --yes >/dev/null
-[[ ! -e "$SEED" ]] || fail "own-name crops survived next to another file"
-[[ "$(cat "$DATA/private/keep.txt")" == "mine" ]] || fail "a neighbor in private/ was removed"
-assert_data_kept "$HOME_DIR"
+# The private-folder step deletes only inside the home and install folders,
+# and never through a link. A saved-games folder outside home (data-dir.conf),
+# or one that is itself a link, keeps both private folders and says so.
+for spec in "own-name:seeds.json" "hud-own-hero:cache.json"; do
+    PRIV_NAME="${spec%%:*}"
+    PRIV_FILE="${spec#*:}"
 
-rm -rf "$DATA/private"
-mkdir -p "$TMP/elsewhere/own-name"
-printf 'not ours\n' > "$TMP/elsewhere/own-name/seeds.json"
-ln -s "$TMP/elsewhere" "$DATA/private"
-run_install "$HOME_DIR" "$PREFIX"
-env HOME="$HOME_DIR" PREFIX="$PREFIX" \
-    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
-    bash "$UNINSTALL" --yes >/dev/null 2>&1
-[[ "$(cat "$TMP/elsewhere/own-name/seeds.json")" == "not ours" ]] \
-    || fail "own-name removal followed a linked private folder"
-rm -f "$DATA/private"
+    OUTSIDE="$TMP/outside-data-$PRIV_NAME"
+    run_install "$HOME_DIR" "$PREFIX"
+    mkdir -p "$OUTSIDE/private/$PRIV_NAME"
+    printf 'seed\n' > "$OUTSIDE/private/$PRIV_NAME/$PRIV_FILE"
+    write_dropin "$HOME_DIR" "$OUTSIDE"
+    out="$(env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        bash "$UNINSTALL" --yes 2>&1 >/dev/null)"
+    [[ "$(cat "$OUTSIDE/private/$PRIV_NAME/$PRIV_FILE")" == "seed" ]] \
+        || fail "$PRIV_NAME removal reached a folder outside home"
+    grep -q 'delete it by hand' <<< "$out" || fail "no hint for $PRIV_NAME left outside home"
 
-run_install "$HOME_DIR" "$PREFIX"
-plant_canaries "$HOME_DIR" "$PREFIX"
-mkdir -p "$SEED"
-printf 'seed\n' > "$SEED/seeds.json"
-env HOME="$HOME_DIR" PREFIX="$PREFIX" \
-    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
-    bash "$UNINSTALL" --purge --yes >/dev/null
-[[ ! -e "$DATA" ]] || fail "purge left the data dir with own-name crops in it"
-pass "own-name crops are removed on every uninstall"
+    REAL="$HOME_DIR/real-data-$PRIV_NAME"
+    LINKED="$HOME_DIR/linked-data-$PRIV_NAME"
+    run_install "$HOME_DIR" "$PREFIX"
+    mkdir -p "$REAL/private/$PRIV_NAME"
+    printf 'seed\n' > "$REAL/private/$PRIV_NAME/$PRIV_FILE"
+    ln -s "$REAL" "$LINKED"
+    write_dropin "$HOME_DIR" "$LINKED"
+    out="$(env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        bash "$UNINSTALL" --yes 2>&1 >/dev/null)"
+    [[ "$(cat "$REAL/private/$PRIV_NAME/$PRIV_FILE")" == "seed" ]] \
+        || fail "$PRIV_NAME removal went through a linked saved-games folder"
+    grep -q 'delete it by hand' <<< "$out" || fail "no hint for $PRIV_NAME behind a link"
+    rm -f "$LINKED" "$HOME_DIR/.config/systemd/user/scuffed-stat-tracker.service.d/data-dir.conf"
+done
+pass "private folders outside home or behind a link are left, with a hint"
 
-# The own-name step deletes only inside the home and install folders, and
-# never through a link. A saved-games folder outside home (data-dir.conf),
-# or one that is itself a link, keeps its crops and says so.
-OUTSIDE="$TMP/outside-data"
-run_install "$HOME_DIR" "$PREFIX"
-mkdir -p "$OUTSIDE/private/own-name"
-printf 'seed\n' > "$OUTSIDE/private/own-name/seeds.json"
-write_dropin "$HOME_DIR" "$OUTSIDE"
-out="$(env HOME="$HOME_DIR" PREFIX="$PREFIX" \
-    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
-    bash "$UNINSTALL" --yes 2>&1 >/dev/null)"
-[[ "$(cat "$OUTSIDE/private/own-name/seeds.json")" == "seed" ]] \
-    || fail "own-name removal reached a folder outside home"
-grep -q 'delete it by hand' <<< "$out" || fail "no hint for crops left outside home"
-
-REAL="$HOME_DIR/real-data"
-LINKED="$HOME_DIR/linked-data"
-run_install "$HOME_DIR" "$PREFIX"
-mkdir -p "$REAL/private/own-name"
-printf 'seed\n' > "$REAL/private/own-name/seeds.json"
-ln -s "$REAL" "$LINKED"
-write_dropin "$HOME_DIR" "$LINKED"
-out="$(env HOME="$HOME_DIR" PREFIX="$PREFIX" \
-    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
-    bash "$UNINSTALL" --yes 2>&1 >/dev/null)"
-[[ "$(cat "$REAL/private/own-name/seeds.json")" == "seed" ]] \
-    || fail "own-name removal went through a linked saved-games folder"
-grep -q 'delete it by hand' <<< "$out" || fail "no hint for crops behind a link"
-rm -f "$LINKED" "$HOME_DIR/.config/systemd/user/scuffed-stat-tracker.service.d/data-dir.conf"
-pass "own-name crops outside home or behind a link are left, with a hint"
+# install.sh and bootstrap.sh ignore SIGPIPE, so a lookup that stopped
+# reading at its match would leave the list writer on a closed pipe and
+# print "write error: Broken pipe". The writer here sends the match first,
+# waits, then writes the rest; every write must still land.
+DRAIN_OK="$TMP/drain-ok"
+rm -f "$DRAIN_OK"
+set +e
+drain_err="$(
+    bash -c '
+        trap "" PIPE
+        source "$1"
+        drain_ok="$2"
+        expanded_install_paths() {
+            printf "%s\n" "bin always /p/bin/scuffed-stat-tracker"
+            sleep 0.3
+            local i
+            for ((i = 0; i < 20; i++)); do
+                printf "%s\n" "data purge /h/.local/share/x$i" || exit 1
+            done
+            : > "$drain_ok"
+        }
+        install_path_named /h /p bin scuffed-stat-tracker
+    ' _ "$PATHS" "$DRAIN_OK" 2>&1
+)"
+set -e
+[[ "$drain_err" == "/p/bin/scuffed-stat-tracker" ]] \
+    || fail "lookup printed more than the path: $drain_err"
+[[ -f "$DRAIN_OK" ]] || fail "lookup stopped reading at its match"
+pass "path lookup reads the whole list (no broken pipe with SIGPIPE ignored)"
 
 echo "all uninstall path checks passed"
