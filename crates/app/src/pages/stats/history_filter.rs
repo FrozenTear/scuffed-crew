@@ -2,7 +2,8 @@
 //!
 //! Outcome, Role and Mode work on the rows already loaded for the current
 //! page. Queue is not one of them: it is a season filter on the request
-//! (`?queue=`), and its chips come from the season breakdown.
+//! (`?queue=`), shared with the page-level Queue select. History chips stay
+//! in sync with that select.
 
 use dioxus::prelude::*;
 

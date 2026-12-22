@@ -294,8 +294,8 @@ pub(super) fn my_matches_path(cursor: Option<&str>, queue: Option<BreakdownQueue
     path
 }
 
-pub(super) fn my_breakdown_path() -> &'static str {
-    "/api/stats/me/breakdown?group_by=queue,role"
+pub(super) fn my_breakdown_path(queue: Option<BreakdownQueue>) -> String {
+    super::queue_filter::with_queue("/api/stats/me/breakdown?group_by=queue,role", queue)
 }
 
 /// Status line for this section only. Empty on failure so the error card
@@ -765,8 +765,12 @@ mod tests {
             "/api/stats/me/matches?limit=25&queue=none"
         );
         assert_eq!(
-            my_breakdown_path(),
+            my_breakdown_path(None),
             "/api/stats/me/breakdown?group_by=queue,role"
+        );
+        assert_eq!(
+            my_breakdown_path(Some(BreakdownQueue::Role5v5)),
+            "/api/stats/me/breakdown?group_by=queue,role&queue=role_5v5"
         );
         assert_eq!(
             breakdown_status(true, false, 0, 0, false),

@@ -32,12 +32,18 @@ const SORT_CHIPS: [[&str; 2]; 3] = [
 
 /// What screen readers hear for the tab. Always rendered, only the text
 /// changes.
-fn heroes_status(loaded: Option<usize>, failed: bool, shown: usize) -> String {
+fn heroes_status(
+    loaded: Option<usize>,
+    failed: bool,
+    shown: usize,
+    queue_filtered: bool,
+) -> String {
     match loaded {
         // The failure card is an alert that says it; the status line stays
         // quiet so it is not announced twice.
         None if failed => String::new(),
         None => "Loading hero stats.".to_string(),
+        Some(0) if queue_filtered => super::queue_filter::EMPTY_QUEUE.to_string(),
         Some(0) => "No hero stats yet.".to_string(),
         Some(_) if shown == 0 => "No heroes match this role.".to_string(),
         Some(_) if shown == 1 => "Showing 1 hero.".to_string(),
@@ -46,17 +52,27 @@ fn heroes_status(loaded: Option<usize>, failed: bool, shown: usize) -> String {
 }
 
 /// "No hero stats yet", with the next step: connect the tracker.
+/// A queue filter that matches nothing names the queue instead.
 #[component]
-fn HeroesEmpty() -> Element {
-    rsx! {
-        EmptyCard {
-            title: "No hero stats yet",
-            message: "Hero results show up here after the tracker uploads your first games.",
-            actions: rsx! {
-                // The install steps are on this page, as the summary card's
-                // link says.
-                a { class: btn_class(true), href: "{super::TRACKER_ANCHOR}", "Set up the tracker" }
-            },
+fn HeroesEmpty(queue_filtered: bool) -> Element {
+    if queue_filtered {
+        rsx! {
+            EmptyCard {
+                title: "No games in this queue",
+                message: super::queue_filter::EMPTY_QUEUE,
+            }
+        }
+    } else {
+        rsx! {
+            EmptyCard {
+                title: "No hero stats yet",
+                message: "Hero results show up here after the tracker uploads your first games.",
+                actions: rsx! {
+                    // The install steps are on this page, as the summary card's
+                    // link says.
+                    a { class: btn_class(true), href: "{super::TRACKER_ANCHOR}", "Set up the tracker" }
+                },
+            }
         }
     }
 }
@@ -65,6 +81,7 @@ pub(super) fn heroes_tab(
     heroes: ApiResource<Vec<HeroStats>>,
     mut role_filter: Signal<&'static str>,
     mut sort_by: Signal<&'static str>,
+    queue_filtered: bool,
 ) -> Element {
     let failed = heroes.error.read().is_some();
     let data = heroes.data.read();
@@ -81,7 +98,7 @@ pub(super) fn heroes_tab(
         .unwrap_or_default();
     let hero_err = heroes.error.read().clone();
     let status = status_or_refusal(
-        heroes_status(list.map(Vec::len), failed, filtered.len()),
+        heroes_status(list.map(Vec::len), failed, filtered.len(), queue_filtered),
         "hero stats",
         hero_err.as_deref().filter(|_| list.is_none()),
     );
@@ -91,7 +108,7 @@ pub(super) fn heroes_tab(
             stats_load_error("hero stats", heroes.error.read().clone(), heroes.refresh)
         }
         None => rsx! { SkeletonBars { rows: 4 } },
-        Some(list) if list.is_empty() => rsx! { HeroesEmpty {} },
+        Some(list) if list.is_empty() => rsx! { HeroesEmpty { queue_filtered } },
         Some(_) => {
             // Under 3 games a hero folds into one "Other heroes" row.
             let (kept, folded) = fold_small(&filtered, |h| h.tally());
@@ -303,15 +320,26 @@ mod tests {
 
     #[test]
     fn status_line_names_every_state() {
-        assert_eq!(heroes_status(None, false, 0), "Loading hero stats.");
-        assert_eq!(heroes_status(None, true, 0), "", "the alert says it once");
-        assert_eq!(heroes_status(Some(0), false, 0), "No hero stats yet.");
+        assert_eq!(heroes_status(None, false, 0, false), "Loading hero stats.");
         assert_eq!(
-            heroes_status(Some(4), false, 0),
+            heroes_status(None, true, 0, false),
+            "",
+            "the alert says it once"
+        );
+        assert_eq!(
+            heroes_status(Some(0), false, 0, false),
+            "No hero stats yet."
+        );
+        assert_eq!(
+            heroes_status(Some(0), false, 0, true),
+            super::super::queue_filter::EMPTY_QUEUE
+        );
+        assert_eq!(
+            heroes_status(Some(4), false, 0, false),
             "No heroes match this role."
         );
-        assert_eq!(heroes_status(Some(4), false, 1), "Showing 1 hero.");
-        assert_eq!(heroes_status(Some(4), false, 3), "Showing 3 heroes.");
+        assert_eq!(heroes_status(Some(4), false, 1, false), "Showing 1 hero.");
+        assert_eq!(heroes_status(Some(4), false, 3, false), "Showing 3 heroes.");
     }
 
     #[test]
@@ -324,7 +352,7 @@ mod tests {
             ]));
             let role = use_signal(|| "All");
             let sort = use_signal(|| "matches");
-            heroes_tab(heroes, role, sort)
+            heroes_tab(heroes, role, sort, false)
         }
         let html = render(view);
         assert!(!html.contains("<h1") && !html.contains("<main"), "{html}");
@@ -379,7 +407,7 @@ mod tests {
             // `resource_of(None)` resolves to no rows: the fetch is still open.
             let role = use_signal(|| "All");
             let sort = use_signal(|| "matches");
-            heroes_tab(heroes, role, sort)
+            heroes_tab(heroes, role, sort, false)
         }
         let html = render(view);
         assert!(
