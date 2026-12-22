@@ -16,7 +16,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use dashmap::DashMap;
 use scuffed_site_server::rate_limit::TrustedProxyIpKeyExtractor;
 
-use crate::collab::{JoinError, RoomManager};
+use crate::collab::{JoinError, PersistError, RoomManager};
 use scuffed_site_server::state::AppState;
 use scuffed_types::strategy::{
     ClientMessage, CollabUserInfo, ServerMessage, Strategy, StrategyId, WsRequest, WsResponse,
@@ -367,6 +367,41 @@ fn busy_error() -> ServerMessage {
     }
 }
 
+/// Same client string as the strategy content HTTP save, in the socket
+/// `ServerMessage::Error` shape this handler already returns.
+fn save_error() -> ServerMessage {
+    ServerMessage::Error {
+        message: "Failed to save strategy content".into(),
+    }
+}
+
+/// Write first. Broadcast only when that write returns `Ok`.
+async fn persist_edit<F, Fut>(
+    state: &WsState,
+    room_id: &StrategyId,
+    connection_id: &str,
+    message: ServerMessage,
+    what: &str,
+    work: F,
+) -> Option<ServerMessage>
+where
+    F: FnOnce() -> Fut + Send,
+    Fut: std::future::Future<Output = scuffed_db::DbResult<()>> + Send,
+{
+    match state
+        .rooms
+        .persist_then_broadcast(room_id, connection_id, message, work)
+        .await
+    {
+        Ok(()) => None,
+        Err(PersistError::Busy) => Some(busy_error()),
+        Err(PersistError::Failed(e)) => {
+            tracing::error!("Failed to persist {what} for strategy {room_id}: {e}");
+            Some(save_error())
+        }
+    }
+}
+
 /// Gate for WebSocket edits. The caller must be signed in, an active org
 /// member who is not suspended, and the strategy owner. Viewing and joining
 /// stay open to whoever `can_access_strategy` allows.
@@ -509,38 +544,45 @@ async fn handle_message(
             let db = state.app.db.clone();
             let rid = room_id.clone();
             let elem = element.clone();
-            if !state.rooms.try_spawn_persist(room_id, move || async move {
-                // The cap check above races with persists still in flight.
-                // Re-check here: persists for one strategy run one at a time
-                // under its lock, so the stored count cannot pass the cap.
-                match db.get_strategy(&rid).await {
-                    Ok(Some(s)) if s.elements.len() < MAX_STRATEGY_ELEMENTS => {}
-                    Ok(Some(_)) => {
-                        tracing::warn!("Element cap reached for strategy {rid}; add not stored");
-                        return;
-                    }
-                    Ok(None) => return,
-                    Err(e) => {
-                        tracing::error!("Failed to load strategy {rid} before element add: {e}");
-                        return;
-                    }
-                }
-                if let Err(e) = db.add_strategy_element(&rid, &elem).await {
-                    tracing::error!("Failed to persist element add for strategy {rid}: {e}");
-                }
-            }) {
-                return Some(busy_error());
-            }
-
-            state.rooms.broadcast(
+            return persist_edit(
+                state,
                 room_id,
                 connection_id,
                 ServerMessage::ElementAdded {
                     by: u.id.clone(),
                     element,
                 },
-            );
-            None
+                "element add",
+                move || async move {
+                    // The cap check above races with other connections.
+                    // Re-check here: persists for one strategy run one at a time
+                    // under its lock, so the stored count cannot pass the cap.
+                    match db.get_strategy(&rid).await {
+                        Ok(Some(s)) if s.elements.len() < MAX_STRATEGY_ELEMENTS => {}
+                        Ok(Some(_)) => {
+                            tracing::warn!(
+                                "Element cap reached for strategy {rid}; add not stored"
+                            );
+                            return Err(scuffed_db::DbError::Conflict(format!(
+                                "A strategy can hold at most {MAX_STRATEGY_ELEMENTS} elements"
+                            )));
+                        }
+                        Ok(None) => {
+                            return Err(scuffed_db::DbError::NotFound(format!(
+                                "Strategy {rid} not found"
+                            )));
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                "Failed to load strategy {rid} before element add: {e}"
+                            );
+                            return Err(e);
+                        }
+                    }
+                    db.add_strategy_element(&rid, &elem).await
+                },
+            )
+            .await;
         }
 
         ClientMessage::ElementUpdate { id, changes } => {
@@ -559,24 +601,13 @@ async fn handle_message(
                 }
             };
 
-            // Load → patch → save under per-strategy lock (via try_spawn_persist)
+            // Load, patch, then save under the per-strategy lock. Broadcast
+            // only after that write returns Ok.
             let db = state.app.db.clone();
             let rid = room_id.clone();
             let patch = changes.clone();
-            if !state.rooms.try_spawn_persist(room_id, move || async move {
-                if let Ok(Some(strategy)) = db.get_strategy(&rid).await
-                    && let Some(mut elem) = strategy.elements.into_iter().find(|e| e.id == id)
-                {
-                    elem.apply_patch(&patch);
-                    if let Err(e) = db.update_strategy_element(&rid, id, &elem).await {
-                        tracing::error!("Failed to persist element update for strategy {rid}: {e}");
-                    }
-                }
-            }) {
-                return Some(busy_error());
-            }
-
-            state.rooms.broadcast(
+            return persist_edit(
+                state,
                 room_id,
                 connection_id,
                 ServerMessage::ElementUpdated {
@@ -584,8 +615,18 @@ async fn handle_message(
                     id,
                     changes,
                 },
-            );
-            None
+                "element update",
+                move || async move {
+                    if let Some(strategy) = db.get_strategy(&rid).await?
+                        && let Some(mut elem) = strategy.elements.into_iter().find(|e| e.id == id)
+                    {
+                        elem.apply_patch(&patch);
+                        db.update_strategy_element(&rid, id, &elem).await?;
+                    }
+                    Ok(())
+                },
+            )
+            .await;
         }
 
         ClientMessage::ElementDelete { id } => {
@@ -606,23 +647,18 @@ async fn handle_message(
 
             let db = state.app.db.clone();
             let rid = room_id.clone();
-            if !state.rooms.try_spawn_persist(room_id, move || async move {
-                if let Err(e) = db.delete_strategy_element(&rid, id).await {
-                    tracing::error!("Failed to persist element delete for strategy {rid}: {e}");
-                }
-            }) {
-                return Some(busy_error());
-            }
-
-            state.rooms.broadcast(
+            return persist_edit(
+                state,
                 room_id,
                 connection_id,
                 ServerMessage::ElementDeleted {
                     by: u.id.clone(),
                     id,
                 },
-            );
-            None
+                "element delete",
+                move || async move { db.delete_strategy_element(&rid, id).await },
+            )
+            .await;
         }
 
         ClientMessage::PhaseAdd { phase } => {
@@ -650,36 +686,39 @@ async fn handle_message(
             let db = state.app.db.clone();
             let rid = room_id.clone();
             let p = phase.clone();
-            if !state.rooms.try_spawn_persist(room_id, move || async move {
-                // Same re-check as element adds, under the per-strategy lock.
-                match db.get_strategy(&rid).await {
-                    Ok(Some(s)) if s.phases.len() < MAX_STRATEGY_PHASES => {}
-                    Ok(Some(_)) => {
-                        tracing::warn!("Phase cap reached for strategy {rid}; add not stored");
-                        return;
-                    }
-                    Ok(None) => return,
-                    Err(e) => {
-                        tracing::error!("Failed to load strategy {rid} before phase add: {e}");
-                        return;
-                    }
-                }
-                if let Err(e) = db.add_strategy_phase(&rid, &p).await {
-                    tracing::error!("Failed to persist phase add for strategy {rid}: {e}");
-                }
-            }) {
-                return Some(busy_error());
-            }
-
-            state.rooms.broadcast(
+            return persist_edit(
+                state,
                 room_id,
                 connection_id,
                 ServerMessage::PhaseAdded {
                     by: u.id.clone(),
                     phase,
                 },
-            );
-            None
+                "phase add",
+                move || async move {
+                    // Same re-check as element adds, under the per-strategy lock.
+                    match db.get_strategy(&rid).await {
+                        Ok(Some(s)) if s.phases.len() < MAX_STRATEGY_PHASES => {}
+                        Ok(Some(_)) => {
+                            tracing::warn!("Phase cap reached for strategy {rid}; add not stored");
+                            return Err(scuffed_db::DbError::Conflict(format!(
+                                "A strategy can hold at most {MAX_STRATEGY_PHASES} phases"
+                            )));
+                        }
+                        Ok(None) => {
+                            return Err(scuffed_db::DbError::NotFound(format!(
+                                "Strategy {rid} not found"
+                            )));
+                        }
+                        Err(e) => {
+                            tracing::error!("Failed to load strategy {rid} before phase add: {e}");
+                            return Err(e);
+                        }
+                    }
+                    db.add_strategy_phase(&rid, &p).await
+                },
+            )
+            .await;
         }
 
         ClientMessage::PhaseUpdate { id, changes } => {
@@ -701,20 +740,8 @@ async fn handle_message(
             let db = state.app.db.clone();
             let rid = room_id.clone();
             let patch = changes.clone();
-            if !state.rooms.try_spawn_persist(room_id, move || async move {
-                if let Ok(Some(strategy)) = db.get_strategy(&rid).await
-                    && let Some(mut phase) = strategy.phases.into_iter().find(|p| p.id == id)
-                {
-                    phase.apply_patch(&patch);
-                    if let Err(e) = db.update_strategy_phase(&rid, id, &phase).await {
-                        tracing::error!("Failed to persist phase update for strategy {rid}: {e}");
-                    }
-                }
-            }) {
-                return Some(busy_error());
-            }
-
-            state.rooms.broadcast(
+            return persist_edit(
+                state,
                 room_id,
                 connection_id,
                 ServerMessage::PhaseUpdated {
@@ -722,8 +749,18 @@ async fn handle_message(
                     id,
                     changes,
                 },
-            );
-            None
+                "phase update",
+                move || async move {
+                    if let Some(strategy) = db.get_strategy(&rid).await?
+                        && let Some(mut phase) = strategy.phases.into_iter().find(|p| p.id == id)
+                    {
+                        phase.apply_patch(&patch);
+                        db.update_strategy_phase(&rid, id, &phase).await?;
+                    }
+                    Ok(())
+                },
+            )
+            .await;
         }
 
         ClientMessage::PhaseDelete { id } => {
@@ -744,23 +781,18 @@ async fn handle_message(
 
             let db = state.app.db.clone();
             let rid = room_id.clone();
-            if !state.rooms.try_spawn_persist(room_id, move || async move {
-                if let Err(e) = db.delete_strategy_phase(&rid, id).await {
-                    tracing::error!("Failed to persist phase delete for strategy {rid}: {e}");
-                }
-            }) {
-                return Some(busy_error());
-            }
-
-            state.rooms.broadcast(
+            return persist_edit(
+                state,
                 room_id,
                 connection_id,
                 ServerMessage::PhaseDeleted {
                     by: u.id.clone(),
                     id,
                 },
-            );
-            None
+                "phase delete",
+                move || async move { db.delete_strategy_phase(&rid, id).await },
+            )
+            .await;
         }
 
         ClientMessage::CursorMove { position } => {
@@ -1442,13 +1474,11 @@ mod strategies_gate_tests {
     }
 
     /// F3: the element cap in `ws_edit_guard` is check-then-act. Adds that
-    /// pass it while earlier persists are still queued must not push the
-    /// stored strategy past the cap. The test holds the per-strategy lock so
-    /// every add passes the guard before any persist runs.
+    /// pass it while another persist holds the lock must not push the
+    /// stored strategy past the cap. Two connections race so both guards
+    /// observe the same stored count before either write runs.
     #[tokio::test]
     async fn ws_adds_queued_behind_the_lock_do_not_exceed_the_element_cap() {
-        use tokio_tungstenite::tungstenite::Message;
-
         let state = test_state().await;
         set_strategies_enabled(&state, true).await;
         let owner_id = seed_account(&state, "owner", "owner-token", true).await;
@@ -1475,42 +1505,89 @@ mod strategies_gate_tests {
             .expect("fill");
 
         let ws_state = test_ws_state(state.clone(), 8, 32, WS_JOIN_TIMEOUT);
-        let rooms = ws_state.rooms.clone();
-        let addr = serve_ws_state(ws_state).await;
-        let (mut socket, joined) =
-            connect_and_join(&state, addr, &id, Some("owner-token"), None).await;
-        assert_eq!(joined["type"], "room_joined", "{joined}");
+        let owner = CollabUserInfo {
+            id: owner_id.clone(),
+            username: "owner".into(),
+            avatar_url: None,
+        };
+        let (tx_a, _rx_a) = tokio::sync::mpsc::channel(8);
+        let (tx_b, _rx_b) = tokio::sync::mpsc::channel(8);
+        let evict_a = Arc::new(Notify::new());
+        let evict_b = Arc::new(Notify::new());
+        ws_state
+            .rooms
+            .join_room(
+                &id,
+                "a".into(),
+                owner.clone(),
+                tx_a.clone(),
+                evict_a.clone(),
+            )
+            .expect("join a");
+        ws_state
+            .rooms
+            .join_room(
+                &id,
+                "b".into(),
+                owner.clone(),
+                tx_b.clone(),
+                evict_b.clone(),
+            )
+            .expect("join b");
 
-        let lock = rooms.strategy_lock(&id);
+        let lock = ws_state.rooms.strategy_lock(&id);
         let held = lock.lock().await;
-        for _ in 0..3 {
-            let element = scuffed_types::strategy::StrategyElement::new(
-                scuffed_types::strategy::ElementType::PlayerMarker,
-                scuffed_types::strategy::Position::new(1.0, 1.0),
-            );
-            let payload =
-                serde_json::json!({ "type": "element_add", "element": element }).to_string();
-            socket
-                .send(Message::Text(payload.into()))
-                .await
-                .expect("send add");
-        }
-        // The pong proves all three adds passed the guard and were queued.
-        let ping = serde_json::json!({ "request_id": "p", "type": "ping" }).to_string();
-        socket
-            .send(Message::Text(ping.into()))
+
+        let element_a = scuffed_types::strategy::StrategyElement::new(
+            scuffed_types::strategy::ElementType::PlayerMarker,
+            scuffed_types::strategy::Position::new(1.0, 1.0),
+        );
+        let element_b = scuffed_types::strategy::StrategyElement::new(
+            scuffed_types::strategy::ElementType::PlayerMarker,
+            scuffed_types::strategy::Position::new(2.0, 2.0),
+        );
+        let state_a = ws_state.clone();
+        let state_b = ws_state.clone();
+        let id_a = id.clone();
+        let id_b = id.clone();
+        let owner_a = owner.clone();
+        let owner_b = owner.clone();
+        let add_a = tokio::spawn(async move {
+            let mut room = Some(id_a);
+            handle_message(
+                &state_a,
+                ClientMessage::ElementAdd { element: element_a },
+                &Some(owner_a),
+                "a",
+                &mut room,
+                tx_a,
+                &evict_a,
+            )
             .await
-            .expect("send ping");
-        let reply = next_json(&mut socket).await;
-        assert_eq!(reply["type"], "pong", "{reply}");
+        });
+        let add_b = tokio::spawn(async move {
+            let mut room = Some(id_b);
+            handle_message(
+                &state_b,
+                ClientMessage::ElementAdd { element: element_b },
+                &Some(owner_b),
+                "b",
+                &mut room,
+                tx_b,
+                &evict_b,
+            )
+            .await
+        });
+        // Both handlers should pass the guard and block on the held lock.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !add_a.is_finished() && !add_b.is_finished(),
+            "persist ran while the strategy lock was held"
+        );
         drop(held);
 
-        // Let the queued persists drain. The tokio mutex is FIFO, so taking it
-        // again after a pause waits for every persist queued before us.
-        for _ in 0..5 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            drop(lock.lock().await);
-        }
+        let _ = add_a.await.expect("add a");
+        let _ = add_b.await.expect("add b");
         let stored = state
             .db
             .get_strategy(&id)
@@ -1625,5 +1702,107 @@ mod strategies_gate_tests {
         let body = join_room(&state, addr, &id, Some("other-token"), None).await;
         assert_eq!(body["type"], "error", "{body}");
         assert_eq!(body["message"], "Access denied");
+    }
+
+    /// A rejected content write must not fan the edit out. The sender gets the
+    /// existing socket error shape; the peer channel stays empty.
+    #[tokio::test]
+    async fn failed_element_add_persist_does_not_broadcast() {
+        let app = test_state().await;
+        set_strategies_enabled(&app, true).await;
+        let owner_id = seed_account(&app, "owner", "owner-token", true).await;
+        let strategy_id = insert_private(&app, &owner_id).await;
+
+        // Reads used by the edit check still succeed. The next content UPDATE
+        // writes `name` and fails this ASSERT.
+        app.db
+            .client
+            .query(
+                "DEFINE FIELD OVERWRITE name ON strategy TYPE string \
+                 ASSERT $value = 'reject-writes'",
+            )
+            .await
+            .expect("define field")
+            .check()
+            .expect("schema assert");
+
+        let can_edit = app
+            .db
+            .can_edit_strategy(&strategy_id, &owner_id)
+            .await
+            .expect("edit check still reads");
+        assert!(can_edit, "owner can still edit before the rejected write");
+
+        let state = test_ws_state(app.clone(), 8, 32, WS_JOIN_TIMEOUT);
+        let (sender_tx, _sender_rx) = tokio::sync::mpsc::channel(8);
+        let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel(8);
+        let owner = CollabUserInfo {
+            id: owner_id.clone(),
+            username: "owner".into(),
+            avatar_url: None,
+        };
+        let sender_evict = Arc::new(Notify::new());
+        let peer_evict = Arc::new(Notify::new());
+        state
+            .rooms
+            .join_room(
+                &strategy_id,
+                "sender".into(),
+                owner.clone(),
+                sender_tx.clone(),
+                sender_evict.clone(),
+            )
+            .expect("sender join");
+        state
+            .rooms
+            .join_room(
+                &strategy_id,
+                "peer".into(),
+                owner.clone(),
+                peer_tx,
+                peer_evict,
+            )
+            .expect("peer join");
+        assert!(
+            peer_rx.try_recv().is_err(),
+            "peer should have no message before the edit"
+        );
+
+        let element = scuffed_types::strategy::StrategyElement::new(
+            scuffed_types::strategy::ElementType::PlayerMarker,
+            scuffed_types::strategy::Position::new(1.0, 2.0),
+        );
+        let mut room = Some(strategy_id.clone());
+        let reply = handle_message(
+            &state,
+            ClientMessage::ElementAdd { element },
+            &Some(owner),
+            "sender",
+            &mut room,
+            sender_tx,
+            &sender_evict,
+        )
+        .await;
+
+        match reply {
+            Some(ServerMessage::Error { message }) => {
+                assert_eq!(message, "Failed to save strategy content");
+            }
+            other => panic!("expected save error, got {other:?}"),
+        }
+        assert!(
+            peer_rx.try_recv().is_err(),
+            "failed persist must not broadcast to the peer"
+        );
+        let stored = app
+            .db
+            .get_strategy(&strategy_id)
+            .await
+            .expect("read strategy")
+            .expect("strategy remains");
+        assert!(
+            stored.elements.is_empty(),
+            "rejected write must not store the element"
+        );
     }
 }
