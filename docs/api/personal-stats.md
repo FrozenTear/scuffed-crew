@@ -102,7 +102,10 @@ or `none`. 5v5 and 6v6 are separate. The queue string is `rank.queue.value`,
 because `rank.queue` is stored as `{value, confidence}`. `unknown` means that
 string is present and is not one of the four known queues (the stored value
 `unknown` is this bucket). `none` means there is no `rank`, no `rank.queue`,
-or no string in `rank.queue.value`.
+or no string in `rank.queue.value`. The tracker sends Quick Play and Stadium
+values on `rank.queue` (`quick_play`, `quick_play_role_5v5`,
+`quick_play_open_5v5`, `quick_play_role_6v6`, `quick_play_open_6v6`,
+`stadium`, `stadium_comp`, `stadium_qp`) (#901).
 
 `role` is `Tank`, `Damage`, or `Support`. Those are the labels `/me/roles`
 returns, and the same words as `RankRole` for those three roles. `Open` is

@@ -252,8 +252,9 @@ pub struct Game {
     /// as `rank.queue` and `rank.role` (`sync::rank_slot`), derived from
     /// the stored title, team size and rank screen read, never stored.
     /// `None` when the upload sends no `rank` object (no Competitive
-    /// evidence, a title naming a mode that is not Competitive, or the
-    /// readers off). Group or compare ranks only within one slot
+    /// evidence, a title naming Arcade or Custom, or the readers off).
+    /// Quick Play and Stadium slots use their own queues and never mix
+    /// with Competitive slots (#901). Group or compare ranks only within one slot
     /// ([`crate::rank_queue::RankSlot::same_slot`], [`super::rank_slots::latest_rank_per_slot`]),
     /// so a 6v6 role queue rank never mixes with a 5v5 role queue or open
     /// queue rank.

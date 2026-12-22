@@ -93,6 +93,7 @@ async fn a_later_tab_requeues_the_game_with_the_decided_queue() {
         queued[0].team_size,
         None,
         None,
+        Some(queued[0].game_mode.as_str()),
     );
     assert_eq!(decided.value, RankQueue::Role5v5);
 }

@@ -510,11 +510,12 @@ pub enum RankRole {
 /// `role_5v5`, `open_5v5`, `role_6v6` and `open_6v6`. Quick Play and Stadium
 /// use the `#901` wires, including `quick_play` when the title names Quick
 /// Play or Unranked without a confident Role/Open and 5v5/6v6 split.
-/// `Unknown` means a game whose queue could not be read, and is also what
-/// any value this server does not know reads as, so a newer tracker never
-/// fails an upload. The server does not check `game_mode` against it, so a
-/// queue sent for another mode is stored as is. No value at all (an older
-/// tracker) stays `None`, never a guess.
+/// Arcade and Custom stay excluded: a confident title with the word ARCADE
+/// or CUSTOM sends no `rank` object. `Unknown` means a game whose queue
+/// could not be read, and is also what any value this server does not know
+/// reads as, so a newer tracker never fails an upload. The server does not
+/// check `game_mode` against it, so a queue sent for another mode is stored
+/// as is. No value at all (an older tracker) stays `None`, never a guess.
 ///
 /// Wire values are snake_case with an underscore before the team size
 /// (`role_6v6`); serde's `snake_case` alone would give `role6v6`.
@@ -618,6 +619,25 @@ impl RankQueue {
     /// split.
     pub const fn is_stadium(self) -> bool {
         matches!(self, Self::StadiumComp | Self::StadiumQp | Self::Stadium)
+    }
+
+    /// Open queue, Competitive or Quick Play: one rank whatever the role
+    /// line read, so a slot matches on the queue alone.
+    pub const fn is_open_queue(self) -> bool {
+        matches!(
+            self,
+            Self::Open5v5 | Self::Open6v6 | Self::QuickPlayOpen5v5 | Self::QuickPlayOpen6v6
+        )
+    }
+
+    /// A Competitive rank slot: the four Competitive queues, or `Unknown`
+    /// for a Competitive game whose queue could not be read. Quick Play
+    /// and Stadium queues are never Competitive slots.
+    pub const fn is_competitive_slot(self) -> bool {
+        matches!(
+            self,
+            Self::Role5v5 | Self::Open5v5 | Self::Role6v6 | Self::Open6v6 | Self::Unknown
+        )
     }
 }
 

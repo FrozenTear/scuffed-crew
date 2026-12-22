@@ -15,8 +15,8 @@ fn chateau_guillard_is_deathmatch_and_untracked() {
 
 #[test]
 fn maps_missing_from_the_ocr_table_canonicalize_with_their_mode() {
-    // Assault, Elimination, Capture the Flag, Payload Race, Workshop,
-    // and Stadium stay local. `tracked` is false for every one of them.
+    // Assault, Elimination, Capture the Flag, Payload Race and Workshop
+    // stay local. Stadium is tracked (#901).
     let cases = [
         ("Hanamura", "Hanamura", "Assault", false),
         ("HANAMURA", "Hanamura", "Assault", false),
@@ -41,32 +41,32 @@ fn maps_missing_from_the_ocr_table_canonicalize_with_their_mode() {
         ("Castillo", "Castillo", "Elimination", false),
         ("Necropolis", "Necropolis", "Elimination", false),
         ("Ayutthaya", "Ayutthaya", "Capture the Flag", false),
-        ("Arena Victoriae", "Arena Victoriae", "Stadium", false),
-        ("VICTORIAE", "Arena Victoriae", "Stadium", false),
-        ("Gogadoro", "Gogadoro", "Stadium", false),
+        ("Arena Victoriae", "Arena Victoriae", "Stadium", true),
+        ("VICTORIAE", "Arena Victoriae", "Stadium", true),
+        ("Gogadoro", "Gogadoro", "Stadium", true),
         (
             "Wuxing University - Water College",
             "Wuxing University - Water College",
             "Stadium",
-            false,
+            true,
         ),
         (
             "WUXING",
             "Wuxing University - Water College",
             "Stadium",
-            false,
+            true,
         ),
         (
             "WATER COLLEGE",
             "Wuxing University - Water College",
             "Stadium",
-            false,
+            true,
         ),
-        ("Place Lacroix", "Place Lacroix", "Stadium", false),
-        ("LACROIX", "Place Lacroix", "Stadium", false),
-        ("Redwood Dam", "Redwood Dam", "Stadium", false),
-        ("REDWOOD", "Redwood Dam", "Stadium", false),
-        ("Serenza", "Serenza", "Stadium", false),
+        ("Place Lacroix", "Place Lacroix", "Stadium", true),
+        ("LACROIX", "Place Lacroix", "Stadium", true),
+        ("Redwood Dam", "Redwood Dam", "Stadium", true),
+        ("REDWOOD", "Redwood Dam", "Stadium", true),
+        ("Serenza", "Serenza", "Stadium", true),
         ("Powder Keg Mine", "Powder Keg Mine", "Payload Race", false),
         ("POWDER KEG MINES", "Powder Keg Mine", "Payload Race", false),
         ("Thames District", "Thames District", "Payload Race", false),
@@ -106,10 +106,11 @@ fn maps_missing_from_the_ocr_table_canonicalize_with_their_mode() {
     assert!(!stats_row_is_tracked("Busan", "Practice"));
     assert!(stats_row_is_tracked("Busan", "Control"));
     assert!(stats_row_is_tracked("King's Row", "Hybrid"));
+    assert!(stats_row_is_tracked("Arena Victoriae", "Stadium"));
 }
 
 #[test]
-fn arcade_and_stadium_modes_stay_local() {
+fn arcade_modes_stay_local() {
     for (map, mode) in [
         ("Hanamura", "Assault"),
         ("Temple of Anubis", "Assault"),
@@ -119,8 +120,6 @@ fn arcade_and_stadium_modes_stay_local() {
         ("Powder Keg Mine", "Payload Race"),
         ("Thames District", "Payload Race"),
         ("Workshop Chamber", "Workshop"),
-        ("Arena Victoriae", "Stadium"),
-        ("Place Lacroix", "Stadium"),
         ("Château Guillard", "Deathmatch"),
         ("Practice Range", "Practice"),
     ] {

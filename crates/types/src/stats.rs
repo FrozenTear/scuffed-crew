@@ -321,6 +321,14 @@ pub enum MapName {
     // Clash
     Hanaoka,
     ThroneOfAnubis,
+
+    // Stadium
+    ArenaVictoriae,
+    Gogadoro,
+    WuxingUniversityWaterCollege,
+    PlaceLacroix,
+    RedwoodDam,
+    Serenza,
 }
 
 macro_rules! map_name_all {
@@ -375,6 +383,12 @@ impl MapName {
         Suravasa,
         Hanaoka,
         ThroneOfAnubis,
+        ArenaVictoriae,
+        Gogadoro,
+        WuxingUniversityWaterCollege,
+        PlaceLacroix,
+        RedwoodDam,
+        Serenza,
     }
 
     pub fn game_mode(&self) -> GameMode {
@@ -413,6 +427,13 @@ impl MapName {
             Self::Aatlis | Self::NewJunkCity | Self::Suravasa => GameMode::Flashpoint,
 
             Self::Hanaoka | Self::ThroneOfAnubis => GameMode::Clash,
+
+            Self::ArenaVictoriae
+            | Self::Gogadoro
+            | Self::WuxingUniversityWaterCollege
+            | Self::PlaceLacroix
+            | Self::RedwoodDam
+            | Self::Serenza => GameMode::Stadium,
         }
     }
 
@@ -451,6 +472,12 @@ impl MapName {
             Self::Suravasa => "Suravasa",
             Self::Hanaoka => "Hanaoka",
             Self::ThroneOfAnubis => "Throne of Anubis",
+            Self::ArenaVictoriae => "Arena Victoriae",
+            Self::Gogadoro => "Gogadoro",
+            Self::WuxingUniversityWaterCollege => "Wuxing University - Water College",
+            Self::PlaceLacroix => "Place Lacroix",
+            Self::RedwoodDam => "Redwood Dam",
+            Self::Serenza => "Serenza",
         }
     }
 
@@ -467,6 +494,7 @@ impl MapName {
                 GameMode::Clash => "Clash",
                 GameMode::PayloadRace => "Payload Race",
                 GameMode::Assault => "Assault",
+                GameMode::Stadium => "Stadium",
             },
             Err(()) => "Other",
         }
@@ -573,6 +601,15 @@ impl std::str::FromStr for MapName {
             "suravasa" => Ok(Self::Suravasa),
             "hanaoka" => Ok(Self::Hanaoka),
             "throne of anubis" | "throneofanubis" => Ok(Self::ThroneOfAnubis),
+            "arena victoriae" | "arenavictoriae" | "victoriae" => Ok(Self::ArenaVictoriae),
+            "gogadoro" => Ok(Self::Gogadoro),
+            "wuxing university water college"
+            | "wuxinguniversitywatercollege"
+            | "wuxing"
+            | "water college" => Ok(Self::WuxingUniversityWaterCollege),
+            "place lacroix" | "placelacroix" | "lacroix" => Ok(Self::PlaceLacroix),
+            "redwood dam" | "redwooddam" | "redwood" => Ok(Self::RedwoodDam),
+            "serenza" => Ok(Self::Serenza),
             _ => Err(()),
         }
     }

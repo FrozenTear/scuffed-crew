@@ -5,8 +5,9 @@
 /// Modes kept in the local store and never uploaded.
 ///
 /// Deathmatch and Practice were already local. Workshop, Elimination,
-/// Capture the Flag, Payload Race, Assault, and Stadium stay local too,
-/// until there is a decision on whether those games count.
+/// Capture the Flag, Payload Race and Assault stay local too, until there
+/// is a decision on whether those games count. Stadium is tracked (#901)
+/// and uploads with `rank.queue` `stadium_comp`, `stadium_qp` or `stadium`.
 const UNTRACKED_MODES: &[&str] = &[
     "Deathmatch",
     "Practice",
@@ -15,7 +16,6 @@ const UNTRACKED_MODES: &[&str] = &[
     "Capture the Flag",
     "Payload Race",
     "Assault",
-    "Stadium",
 ];
 
 /// True when `mode` is one of [`UNTRACKED_MODES`], ignoring ASCII case.
@@ -47,7 +47,6 @@ pub fn untracked_close_reason(name: &str) -> &'static str {
         Some("Capture the Flag") => "capture the flag: not tracked",
         Some("Payload Race") => "payload race: not tracked",
         Some("Assault") => "assault: not tracked",
-        Some("Stadium") => "stadium: not tracked",
         _ => "deathmatch: not tracked",
     }
 }

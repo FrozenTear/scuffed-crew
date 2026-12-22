@@ -316,10 +316,10 @@ fn map_chips_never_clip_silently() {
     let renderer = crate::games_bans_view::tests::headless();
     let maps = stat_tracker::parse::known_map_names();
     // Every catalogue map, a wider set than the Games list draws: only the
-    // maps `stat_tracker::parse::stats_row_is_tracked` keeps (33 today)
-    // reach the list. Wuxing University - Water College (Stadium) and
-    // Workshop Green Screen (Workshop), the longest names, are not among
-    // them. The name is shortened before any chip is left out, so at the
+    // maps `stat_tracker::parse::stats_row_is_tracked` keeps reach the
+    // list. Wuxing University - Water College (Stadium) is tracked (#901).
+    // Workshop Green Screen (Workshop), a long untracked name, is not.
+    // The name is shortened before any chip is left out, so at the
     // windows below no chip is left out, and names are shortened only at
     // 1100 (pinned below).
     assert!(maps.len() >= 54, "{}", maps.len());
@@ -353,13 +353,12 @@ fn map_chips_never_clip_silently() {
         problems.extend(n.bare);
     }
     // Chief's rule (24 Nov): no chip is left out where shortening the name
-    // to two letters and "…" makes room. At 1100 that shortens 73 names
-    // (with the sign or a queue chip) and leaves nothing out. It was 74
-    // while the chip showed the raw title ("COMPETITIVE: 6V6 OPEN QUEUE");
-    // the widest queue chip is now "Role queue, size unknown" (#654).
+    // to two letters and "…" makes room. At 1100 that shortens 74 names
+    // (with the sign or a queue chip) and leaves nothing out. The widest
+    // queue chip is now a Quick Play label (#901).
     let want: Vec<(f32, usize, usize)> = WINDOWS
         .iter()
-        .map(|&w| (w, 0, if w == 1100.0 { 73 } else { 0 }))
+        .map(|&w| (w, 0, if w == 1100.0 { 74 } else { 0 }))
         .collect();
     assert_eq!(pinned, want, "(window, chips left out, names shortened)");
     let listed: Vec<&str> = maps
@@ -372,9 +371,14 @@ fn map_chips_never_clip_silently() {
             )
         })
         .collect();
-    for m in ["Wuxing University - Water College", "Workshop Green Screen"] {
-        assert!(!listed.contains(&m), "{m} reaches the Games list");
-    }
+    assert!(
+        listed.contains(&"Wuxing University - Water College"),
+        "Stadium maps reach the Games list"
+    );
+    assert!(
+        !listed.contains(&"Workshop Green Screen"),
+        "Workshop Green Screen reaches the Games list"
+    );
     eprintln!(
         "{} catalogue maps, {} reach the Games list\n{}",
         maps.len(),
