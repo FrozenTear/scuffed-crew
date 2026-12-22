@@ -87,10 +87,12 @@ async fn test_state() -> AppState {
             redirect_base_url: "http://localhost:3000".into(),
             allowed_origins: vec!["http://localhost:3000".into()],
         },
+        auth_redirect_base: None,
         upload_dir: PathBuf::from("/tmp/scuffed-test-uploads"),
         reports_dir: PathBuf::from("/tmp/scuffed-test-reports"),
         reports_enabled: true,
         packs_dir: None,
+        hero_icons: scuffed_site_server::hero_icons::HeroIconStore::in_temp_dir(),
         notifier: None,
         nostr_challenge_key: *blake3::hash(b"token-check-challenge-key").as_bytes(),
         consumed_challenges: scuffed_site_server::challenge_store::ConsumedChallengeStore::new(),
@@ -209,6 +211,7 @@ fn assert_governor_rate_limit(headers: &axum::http::HeaderMap, body: &[u8]) {
         .unwrap_or_else(|_| panic!("Retry-After must be seconds, got {retry:?}"));
     assert!(secs >= 1, "Retry-After must be at least 1, got {secs}");
     let expected = serde_json::to_vec(&json!({
+        "code": "rate_limited",
         "error": "rate_limited",
         "retry_after": secs,
     }))
@@ -439,7 +442,15 @@ async fn upload_daemon_401_is_not_stored() {
         }
         let response = app
             .clone()
-            .oneshot(builder.body(Body::from("{}")).unwrap())
+            .oneshot(
+                builder
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [203, 0, 113, 77],
+                        9,
+                    ))))
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(

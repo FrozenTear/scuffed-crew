@@ -11,6 +11,7 @@ pub mod events;
 pub mod forum;
 pub mod game_accounts;
 pub mod games;
+pub mod hero_icons;
 pub mod matches;
 pub mod member_settings;
 pub mod members;
@@ -31,3 +32,6 @@ pub mod teams;
 pub mod tournaments;
 pub mod users;
 pub mod wiki;
+
+#[cfg(test)]
+mod write_errors_tests;

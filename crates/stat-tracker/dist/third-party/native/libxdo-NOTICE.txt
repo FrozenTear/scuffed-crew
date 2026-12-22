@@ -1,0 +1,9 @@
+libxdo.so.3, used by the GUI. Ubuntu 22.04 package of xdotool 3.20160805.1.
+License: BSD-3-Clause.
+
+xdotool-3.20160805.1-COPYRIGHT is the upstream COPYRIGHT at that tag
+(Copyright (c) 2007, 2008, 2009: Jordan Sissel).
+
+xdotool-ubuntu-copyright is the Ubuntu copyright file for
+xdotool 3.20160805.1-4. It names later contributors as well. The legal read
+checked that file against the binary we bundle and called it accurate.

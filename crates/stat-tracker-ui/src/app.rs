@@ -1,145 +1,35 @@
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
-use chrono::{DateTime, Utc};
-use gtk::gdk::prelude::MonitorExt;
-use iced::widget::image::Handle;
-use iced::widget::{column, container, responsive, row, stack};
-use iced::{Element, Fill, Length, Padding, Subscription, Task, window};
-use stat_tracker::capture::CaptureBackend;
-use stat_tracker::config::{Config, ShadowRecognizerControl};
-use stat_tracker::report::LogOnlyCategory;
-
 use crate::aggregate::GameFilter;
 use crate::capture::{self, PreviewShot};
 use crate::cli::{Cli, FixtureKind};
 use crate::daemon::{self, DaemonVerb, DaemonView};
 use crate::hotkey::{self, OverlayHotkey};
-use crate::model::{
-    EditField, EditForm, Game, Outcome, Role, RoleFilter, Screen, SeasonSel, local_hm,
-};
+use crate::model::{EditField, EditForm, Game, Outcome, Role, RoleFilter, Screen, SeasonSel};
 use crate::notes::{self, ShownRelease};
 use crate::overlay::{self, CompanionChild, OverlayHold};
 use crate::restart_prompt::{self, BinStamp, RestartNeed, RestartWatch};
 use crate::seasons::{self, SeasonCache};
 use crate::settings::{self, SettingsField, SettingsForm, SettingsToggle};
 use crate::snapshot::{self, games_from_snapshot};
-use crate::theme::{self, PAGE_PAD_X, PAGE_PAD_Y, SIDEBAR_WIDTH};
 use crate::tray::{self, TrayAction, TrayHandle};
 use crate::update::{self, UpdateInfo, UpdatePlan, UpdateProgress};
-use crate::widgets;
-
-/// Shown when the tracker service is already running.
-const SETTINGS_SAVED_RESTART: &str =
-    "Settings saved. Restart the tracker for changes to take effect.";
+use chrono::{DateTime, Utc};
+use iced::widget::image::Handle;
+use iced::{Element, Subscription, Task, window};
+use stat_tracker::capture::CaptureBackend;
+use stat_tracker::config::Config;
+use stat_tracker::report::LogOnlyCategory;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Save must not replace a config.toml that did not parse.
-const SETTINGS_SAVE_REFUSED: &str =
+pub(crate) const SETTINGS_SAVE_REFUSED: &str =
     "Could not read config.toml, so settings were not saved. Fix that file, then try again.";
-
-/// The file parsed, but it is not the snapshot this form was built from.
-const SETTINGS_RELOADED_FROM_DISK: &str = "\
-config.toml changed on disk. Settings reloaded from the file, please review and save again.";
-
 /// How long the unreadable-config toast stays up before it clears itself.
 const REFUSED_TOAST_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn toast_if_config_unreadable(unreadable: bool) -> Option<&'static str> {
     unreadable.then_some(SETTINGS_SAVE_REFUSED)
-}
-
-/// Every Save re-reads the file. `Err` means it still does not parse.
-fn reread_config_for_save(path: &std::path::Path) -> Result<Config, &'static str> {
-    Config::read_at(path).map_err(|_| SETTINGS_SAVE_REFUSED)
-}
-
-/// Result of pressing Save against the config file.
-#[derive(Debug, PartialEq)]
-enum SettingsFileSave {
-    /// The file does not parse. Nothing was written.
-    Unreadable,
-    /// The form was built while the file was unreadable, or the parsed file
-    /// differs from that snapshot. Nothing was written.
-    Reloaded(Config),
-    /// The on-disk parse matched the snapshot, and the form was written.
-    Saved(Config),
-}
-
-#[derive(Debug)]
-enum SettingsSaveError {
-    /// Sync URL or shortcut check failed. The file was not written.
-    Blocked(String),
-    /// The in-place write failed.
-    Write(String),
-}
-
-/// Re-read `path`, then either refuse, reload, or write the form in place.
-///
-/// A write happens only when the file parses as `snapshot`. The form's sync
-/// URL and shortcut checks run in `before_write`, after that match, so a
-/// reload is not blocked by the empty defaults a broken startup file leaves
-/// in the form. The write is `form.to_config(snapshot)` then [`Config::save_at`],
-/// which edits `shadow_recognizer` in place when that is the only change.
-fn save_settings_form(
-    path: &std::path::Path,
-    form_built_unreadable: bool,
-    snapshot: &Config,
-    form: &SettingsForm,
-    before_write: impl FnOnce() -> Result<(), String>,
-) -> Result<SettingsFileSave, SettingsSaveError> {
-    let fresh = match reread_config_for_save(path) {
-        Err(_) => return Ok(SettingsFileSave::Unreadable),
-        Ok(fresh) => fresh,
-    };
-    if form_built_unreadable || fresh != *snapshot {
-        return Ok(SettingsFileSave::Reloaded(fresh));
-    }
-    before_write().map_err(SettingsSaveError::Blocked)?;
-    let next = form.to_config(snapshot);
-    next.save_at(path)
-        .map_err(|err| SettingsSaveError::Write(err.to_string()))?;
-    Ok(SettingsFileSave::Saved(next))
-}
-
-/// Form fields from `fresh`, keeping the shortcut the member was editing.
-fn form_after_disk_reload(
-    previous: &SettingsForm,
-    fresh: &Config,
-    shadow: ShadowRecognizerControl,
-) -> SettingsForm {
-    let mut next = SettingsForm::from_config_and_shadow(fresh, shadow);
-    next.overlay_hotkey = previous.overlay_hotkey.clone();
-    next.overlay_hotkey_enabled = previous.overlay_hotkey_enabled;
-    next
-}
-
-/// True when `after` differs from `before` only in `update_channel`.
-///
-/// Only this app reads that key, so the save does not need a tracker restart.
-fn only_update_channel_changed(before: &Config, after: &Config) -> bool {
-    if before.update_channel == after.update_channel {
-        return false;
-    }
-    let mut same = before.clone();
-    same.update_channel.clone_from(&after.update_channel);
-    same == *after
-}
-
-/// True when the save changed the channel the update check uses, so it must
-/// run again on the new channel. `installed` matters: on an alpha install an
-/// unset channel is already prerelease, so writing `stable` is a switch.
-fn update_channel_switched(before: &Config, after: &Config, installed: Option<&str>) -> bool {
-    update::prerelease_updates_effective(&before.update_channel, installed)
-        != update::prerelease_updates_effective(&after.update_channel, installed)
-}
-
-fn toast_after_successful_save(daemon_up: bool) -> &'static str {
-    if daemon_up {
-        SETTINGS_SAVED_RESTART
-    } else {
-        "Settings saved"
-    }
 }
 
 /// Dismiss clears the toast, including the unreadable-config error.
@@ -148,14 +38,45 @@ fn toast_after_dismiss() -> Option<String> {
 }
 
 /// R2-1 on #241: true when this Tick should act on a quit request. While an
-/// in-app update runs, the installer's stdout and stderr are pipes to this
-/// process; quitting would close them and kill the installer with SIGPIPE
-/// on its next line, mid-install. So the request is not even polled then:
+/// in-app update runs, quitting would drop the update half way, with the
+/// tracker stopped and nothing left to start it again (GUI-2). So the
+/// request is not even polled then:
 /// it stays pending and fires on the first Tick after the update ends, if
 /// the replacing launch is still waiting. A launch that gave up removed the
 /// request and asked this GUI to show instead.
 fn quit_request_due(progress: &UpdateProgress, poll: impl FnOnce() -> bool) -> bool {
     !matches!(progress, UpdateProgress::Running) && poll()
+}
+
+/// GUI-2: tray Quit, or closing the window with no tray, while an in-app
+/// update runs. Exiting then dropped the update half way: the tracker was
+/// stopped and nothing started it again. The quit waits for the update.
+#[derive(Debug, Default)]
+struct QuitGate {
+    deferred: bool,
+}
+
+impl QuitGate {
+    /// True: exit now. False: the quit runs when the update finishes. An
+    /// update that is still waiting for the open game has stopped nothing
+    /// yet, so it is cancelled and the app exits at once (F4 on #425).
+    fn request(&mut self, progress: &UpdateProgress, update: &update::UpdateGate) -> bool {
+        if !matches!(progress, UpdateProgress::Running) || update.cancel_waiting() {
+            return true;
+        }
+        self.deferred = true;
+        false
+    }
+
+    /// The player showed the window again: they no longer want to quit.
+    fn cancel(&mut self) {
+        self.deferred = false;
+    }
+
+    /// The update ended. True: run the quit that waited for it.
+    fn update_finished(&mut self) -> bool {
+        std::mem::take(&mut self.deferred)
+    }
 }
 
 /// A toast that is not the training prompt. Replacing the text drops the
@@ -208,23 +129,28 @@ pub enum Message {
     ResolveSegment {
         session_id: String,
         segment: u32,
-        confirm: bool,
+        step: crate::commands::SegmentStep,
     },
     RetryUpload(String),
+    RetryRejectedUploads,
     SettingsText(SettingsField, String),
     SettingsToggle(SettingsToggle, bool),
     SelectOutput(Option<String>),
+    SelectCaptureRoute(stat_tracker::config::CaptureRoute),
     SaveSettings,
     Daemon(DaemonVerb),
     DaemonDone(Result<String, String>),
+    /// The top bar's status pill, its menu and confirm ([`crate::status_pill`]).
+    Pill(crate::status_pill::Msg),
     ToggleAutostart,
     AutostartReady(bool),
     BackendReady(CaptureBackend),
+    /// KDE direct's probe, `None` off KDE.
+    KdeDirectReady(Option<stat_tracker::capture::KwinProbe>),
     OutputsReady(Vec<String>),
     CaptureNow,
     CaptureReady(Result<PreviewShot, String>),
     InstallModel,
-    RebuildModel,
     ModelReady(Result<String, String>),
     /// The reader packs in the data dir, looked at off the UI thread.
     /// `turn_off` is a click that asked to turn classic OCR off and waits
@@ -241,8 +167,14 @@ pub enum Message {
     ClearData,
     ClearReady(Result<String, String>),
     UpdateChecked(Option<UpdateInfo>),
+    /// The periodic re-check (GUI-7). Applied only when it offers a
+    /// different version, so a network blip does not hide the banner.
+    UpdateRechecked(Option<UpdateInfo>),
     OpenUpdate(String),
     CopyUpdateCmd,
+    /// Which package, if any, owns the running binary. Probed once at
+    /// start (it runs `pacman -Qo` / `dpkg -S`).
+    PackageOwnerProbed(Option<crate::uninstall::PackageOwner>),
     OpenUninstall,
     DismissUninstall,
     ToggleUninstallData(bool),
@@ -253,6 +185,10 @@ pub enum Message {
     UpdateFinished(Result<String, String>),
     /// "Restart now" after an update: start the new binary, then quit.
     RestartGui,
+    /// Tracker restart finished (or was skipped). Then start the new window.
+    RestartGuiReady(Result<String, String>),
+    /// `systemctl show` finished off the UI thread.
+    ServiceInstallRefreshed(bool),
     /// The installed GUI's `--build-id` output (G3), for the binary as
     /// stamped when the probe started.
     GuiBuildProbed {
@@ -263,8 +199,11 @@ pub enum Message {
     RestartLater,
     WindowOpened(window::Id),
     WindowClosed(window::Id),
+    /// The window's close button: the leave confirm may hold it (#776).
+    WindowCloseRequested(window::Id),
     Tray(TrayAction),
     ToggleOverlay,
+    CompanionPage(crate::companion_keys::PageCmd),
     OpenAbout,
     DismissNotes,
     DismissToast,
@@ -277,9 +216,21 @@ pub enum Message {
     ShowOlderReleases(notes::NotesSurface),
     Setup(crate::setup_guide::SetupMessage),
     Report(crate::report::ReportMessage),
+    /// A message from the 0.6 Settings page ([`crate::settings_update`]).
+    SettingsPage(crate::settings_update::Msg),
+    /// A message from the 0.6 top bar ([`crate::nav::update`]).
+    Nav(crate::nav::Msg),
+    /// Games tab controls (grouping, time sort, compact rows, filters).
+    Games(crate::games_table::Msg),
+    /// A message from the 0.6 Overview ([`crate::overview_page::update`]).
+    OverviewPage(crate::overview_page::Msg),
+    /// A message from the 0.6 Heroes page ([`crate::heroes_page::update`]).
+    HeroesPage(crate::heroes_page::Msg),
+    /// A message from the 0.6 Maps and Seasons tabs ([`crate::tab_bits::update`]).
+    Pages(crate::tab_bits::PageMsg),
 }
 
-struct NotesDialog {
+pub(crate) struct NotesDialog {
     subtitle: String,
     sections: Vec<ShownRelease>,
     /// Installed version written when this dialog closes. Set for the
@@ -325,7 +276,7 @@ pub(crate) fn tray_show_op(window_id: Option<window::Id>) -> TrayWindowOp {
 }
 
 pub fn window_settings() -> window::Settings {
-    let fit = match current_display_size() {
+    let fit = match crate::layout::current_display_size() {
         Some((width, height)) => crate::layout::fit_window(width, height),
         None => crate::layout::fit_window(0.0, 0.0),
     };
@@ -335,24 +286,11 @@ pub fn window_settings() -> window::Settings {
             crate::layout::WINDOW_MIN_W.min(fit.width),
             crate::layout::WINDOW_MIN_H.min(fit.height),
         )),
+        // The close button asks first while Settings has unsaved text
+        // and there is no tray (`Message::WindowCloseRequested`).
+        exit_on_close_request: false,
         ..window::Settings::default()
     }
-}
-
-/// Primary monitor size in px, when GTK has a display.
-fn current_display_size() -> Option<(f32, f32)> {
-    if !gtk::is_initialized() {
-        return None;
-    }
-    let display = gtk::gdk::Display::default()?;
-    let monitor = display.primary_monitor().or_else(|| display.monitor(0))?;
-    let rect = monitor.geometry();
-    let width = rect.width();
-    let height = rect.height();
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    Some((width as f32, height as f32))
 }
 
 fn live_game_session_now(
@@ -371,6 +309,8 @@ fn live_game_session_now(
 pub struct TrackerApp {
     pub data_dir: PathBuf,
     pub fixture: Option<FixtureKind>,
+    /// Test override for host CLI and environment. `None` reads this process.
+    pub(crate) outside_env: Option<crate::settings_env::OutsideEnv>,
     pub games: Vec<Game>,
     pub seasons: SeasonCache,
     pub season: SeasonSel,
@@ -386,27 +326,60 @@ pub struct TrackerApp {
     pub filter_hero: Option<String>,
     pub filter_map: Option<String>,
     pub filter_outcome: Option<Outcome>,
+    /// Games shows only games that need a look (the top bar chip).
+    pub needs_look_filter: bool,
+    /// The 0.6 Overview's own state ([`crate::overview_page`]).
+    pub overview_page: crate::overview_page::OverviewPage,
+    /// The 0.6 Heroes page's sort, view and fold ([`crate::heroes_page`]).
+    pub heroes_page: crate::heroes_page::HeroesPage,
+    /// The 0.6 Maps tab's sort and Show row ([`crate::maps_tab`]).
+    pub maps_ui: crate::maps_tab::MapsUi,
     pub toast: Option<String>,
     /// Optional press on the toast. Cleared only when this toast is replaced.
-    toast_action: Option<Message>,
+    pub(crate) toast_action: Option<Message>,
     /// Sessions whose report kit was present the last time games were loaded.
     pub sessions_with_kit: HashSet<String>,
     /// When the unreadable-config toast was shown. Cleared with the toast.
-    toast_shown_at: Option<SystemTime>,
+    pub(crate) toast_shown_at: Option<SystemTime>,
     pub settings: SettingsForm,
+    /// config.toml with the CLI / env overlay on top: what Settings shows
+    /// and the app acts on.
     pub saved_config: Config,
+    /// config.toml as written: what saves compare against and build on.
+    pub(crate) saved_file: Config,
     /// The on-disk config.toml did not parse. Save must not overwrite it.
-    config_unreadable: bool,
+    pub(crate) config_unreadable: bool,
     pub daemon: DaemonView,
     pub daemon_busy: bool,
+    /// The status pill's verb in flight, error, menu and confirm.
+    pub(crate) pill: crate::status_pill::PillState,
     pub outputs: Vec<String>,
     pub backend: Option<CaptureBackend>,
+    /// `XDG_CURRENT_DESKTOP`, read once.
+    pub desktop: String,
+    /// The session as the tracker sees it, read once. On a known X11
+    /// session Settings does not offer the Wayland-only capture methods.
+    pub session: settings::SessionKind,
+    /// KDE direct on this desktop: `None` off KDE or until it is known.
+    pub kde_direct: Option<stat_tracker::capture::KwinProbe>,
+    /// The running tracker's pid and whether its share was open, at the
+    /// last tick: a restart or a share that closed checks KDE direct again.
+    kde_direct_seen: (Option<u32>, bool),
+    kde_direct_recheck: bool,
     pub capturing: bool,
     pub preview: Option<(Handle, String)>,
     pub preview_error: Option<String>,
     pub update: Option<UpdateInfo>,
     pub update_progress: UpdateProgress,
     pub update_plan: UpdatePlan,
+    /// The package that owns the running binary, once probed. A package
+    /// install is told to update with its package manager, never given the
+    /// curl installer (S5-UP-2). `None` until probed, and for a script
+    /// install.
+    pub package_owner: Option<crate::uninstall::PackageOwner>,
+    /// The package probe has answered (or timed out). Until then the
+    /// update plan is never Ready. Fixture runs do not probe.
+    package_probed: bool,
     /// Notes for the offered update, drawn inside the update prompt.
     pub update_notes: Vec<ShownRelease>,
     update_open_details: HashSet<String>,
@@ -414,12 +387,12 @@ pub struct TrackerApp {
     pub update_notes_expanded: bool,
     dialog_open_details: HashSet<String>,
     dialog_show_older: bool,
-    notes_dialog: Option<NotesDialog>,
+    pub(crate) notes_dialog: Option<NotesDialog>,
     notes_seen: NotesSeen,
-    uninstall_dialog: Option<crate::uninstall::UninstallDialog>,
-    uninstall_busy: bool,
+    pub(crate) uninstall_dialog: Option<crate::uninstall::UninstallDialog>,
+    pub(crate) uninstall_busy: bool,
     /// Report a problem dialog, or the crash prompt shown at start.
-    report: Option<crate::report::ReportUi>,
+    pub(crate) report: Option<crate::report::ReportUi>,
     /// Resolved once at startup so Settings can pin a tag without spawning
     /// the daemon on every frame.
     pub installed_version: Option<String>,
@@ -430,48 +403,63 @@ pub struct TrackerApp {
     /// the classic OCR switch.
     pub ocr_switch: settings::OcrSwitchView,
     pub vacuum_busy: bool,
-    snapshot_mtime: Option<SystemTime>,
+    pub(crate) snapshot_mtime: Option<SystemTime>,
+    /// Parse error for `live_snapshot.json` when the file is present.
+    /// `None` when it is missing or valid.
+    pub(crate) snapshot_error: Option<String>,
+    /// The game-list error already logged, so a repeat poll stays quiet.
+    snapshot_warn_logged: Option<String>,
     seasons_url: Option<String>,
     last_seasons_attempt: Option<DateTime<Utc>>,
+    /// Last update check started (GUI-7). `None` in fixture mode.
+    pub(crate) last_update_check: Option<std::time::Instant>,
+    quit_gate: QuitGate,
+    /// The running update's gate: `update::LIVE_GATE`, or a test's own.
+    update_gate: &'static update::UpdateGate,
     window_id: Option<window::Id>,
     tick_count: u64,
-    tray: Option<TrayHandle>,
+    pub(crate) tray: Option<TrayHandle>,
     pub overlay_hold: OverlayHold,
-    overlay_child: Option<CompanionChild>,
+    pub(crate) overlay_child: Option<CompanionChild>,
     overlay_spawn_blocked: bool,
     pub game_running: bool,
+    process_check: overlay::ProcessCheck,
     /// Open session shown as the Games in-progress card. `None` once it closes.
     pub live_game_session: Option<String>,
     pub overlay_hotkey: OverlayHotkey,
     companion_toggle_mtime: Option<SystemTime>,
+    pub page_keys: crate::companion_keys::PageKeys,
+    pub(crate) page_triggers: crate::companion_keys::TriggerMtimes,
     pub setup: crate::setup_guide::GuideUi,
     /// This process's path at launch, for [`TrackerApp::restart_target`].
     own_exe: PathBuf,
     /// Watches the installed GUI binary for a changed build (G3).
     restart_watch: RestartWatch,
+    /// Puts text on the system clipboard ([`crate::clipboard::copy_text`]).
+    /// Tests swap it so they never reach the real clipboard.
+    copy_text: fn(&str) -> Result<crate::clipboard::ClipboardBackend, String>,
+    /// Top tabs (0.6 default) or the 0.5 sidebar, from `SCUFFED_TRACKER_LAYOUT`.
+    pub nav_style: crate::nav::NavStyle,
+    /// Games tab view state (0.6 top tabs).
+    pub games_tab: crate::games_rows::GamesTab,
+    /// The 0.6 Settings page's own state.
+    pub(crate) page_state: crate::settings_update::PageState,
 }
 
 impl TrackerApp {
     pub fn new(cli: Cli) -> (Self, Task<Message>) {
-        let snap = if let Some(kind) = cli.fixture {
-            snapshot::install_fixture(&cli.data_dir, kind).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "fixture install failed");
-                snapshot::load_snapshot(&cli.data_dir)
-            })
-        } else {
-            snapshot::load_snapshot(&cli.data_dir)
-        };
-        let games = games_from_snapshot(&snap);
+        let (snapshot_mtime, loaded) = snapshot::open_games(&cli.data_dir, cli.fixture);
+        let games = games_from_snapshot(&loaded.snapshot);
         let mut seasons = seasons::load_cache(&cli.data_dir);
         if seasons.seasons.is_empty()
-            && cli.fixture == Some(FixtureKind::Sample)
-            && let Ok(list) = serde_json::from_str(crate::fixtures::sample_seasons_json())
+            && let Some(json) = cli.fixture.and_then(crate::fixtures::seasons_json)
+            && let Ok(list) = serde_json::from_str(json)
         {
             seasons.seasons = list;
         }
         let persisted = seasons::load_ui_state(&cli.data_dir);
         let season = seasons::resolve_selection(persisted, &seasons.seasons);
-        let clock = fixture_clock(cli.fixture, &games);
+        let clock = crate::fixtures::clock(cli.fixture, &games);
         let seasons_url = cli.seasons_url.clone();
         let now = Utc::now();
         let (fetch, last_seasons_attempt) =
@@ -487,21 +475,17 @@ impl TrackerApp {
                 (Task::none(), None)
             };
 
-        let snapshot_mtime = snapshot::snapshot_mtime(&cli.data_dir);
-        let live_status = live_status_for(&games);
+        let live_status = crate::tracker_status::classic_live_status(&games);
         let config_existed = Config::config_path()
             .map(|path| path.exists())
             .unwrap_or(false);
-        let (saved_config, config_unreadable) = match Config::load() {
-            Ok(config) => (config, false),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "config.toml did not parse; Settings will not overwrite it"
-                );
-                (Config::default(), true)
-            }
-        };
+        // Shown: the file with the env overlay. Saved against: the file as
+        // written (`settings_env`).
+        let crate::settings_env::Loaded {
+            file: saved_file,
+            shown: saved_config,
+            unreadable: config_unreadable,
+        } = crate::settings_env::load(Config::config_path().ok().as_deref(), cli.fixture.is_some());
         let health_status = health_status_for(
             &cli.data_dir,
             &games,
@@ -509,8 +493,10 @@ impl TrackerApp {
                 .sync
                 .as_ref()
                 .map(|s| (s.server_url.as_str(), s.token.as_str())),
+            loaded.unreadable.is_some(),
         );
         let overlay_hotkey = seasons::load_overlay_hotkey(&cli.data_dir);
+        let page_keys = crate::companion_keys::load_page_keys(&cli.data_dir);
         let installed_version = update::current_version();
         let mut notes_seen = NotesSeen::default();
         let notes_dialog = match notes_dialog_for(&cli.data_dir, installed_version.as_deref(), None)
@@ -528,15 +514,12 @@ impl TrackerApp {
             .with_installed_version(&saved_config, installed_version.as_deref());
         settings.overlay_hotkey = overlay_hotkey.bind.clone();
         settings.overlay_hotkey_enabled = overlay_hotkey.enabled;
-        let daemon = DaemonView {
-            pid: daemon::daemon_running(&cli.data_dir),
-            service_installed: daemon::service_file_installed(),
-            autostart: false,
-        };
+        let daemon = daemon::initial_view(&cli.data_dir);
         let live = cli.fixture.is_none();
         let (window_id, open) = window::open(window_settings());
+        let mut process_check = overlay::ProcessCheck::new(&saved_config.game_process_names);
         let process_running =
-            cli.fixture.is_some() || overlay::process_is_running(&saved_config.game_process_names);
+            cli.fixture.is_some() || process_check.is_running(&saved_config.game_process_names);
         let session_key = overlay::resolve_live_session_key(
             &cli.data_dir,
             cli.fixture.is_some(),
@@ -584,7 +567,14 @@ impl TrackerApp {
             &saved_config,
             installed_version.as_deref(),
         );
+        let page_state = crate::settings_update::PageState::new(
+            saved_config.clone(),
+            daemon.pid,
+            seasons::load_companion_during_games(&cli.data_dir),
+        )
+        .with_unknown_baseline(config_unreadable);
         let mut app = Self {
+            outside_env: crate::settings_env::OutsideEnv::for_build(),
             live_status,
             health_status,
             data_dir: cli.data_dir,
@@ -602,23 +592,36 @@ impl TrackerApp {
             filter_hero: None,
             filter_map: None,
             filter_outcome: None,
+            needs_look_filter: false,
+            overview_page: Default::default(),
+            heroes_page: Default::default(),
+            maps_ui: Default::default(),
             toast: None,
             toast_action: None,
             sessions_with_kit: HashSet::new(),
             toast_shown_at: None,
             settings,
             saved_config,
+            saved_file,
             config_unreadable,
             daemon,
             daemon_busy: false,
+            pill: Default::default(),
             outputs: Vec::new(),
             backend: None,
+            desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+            session: settings::session_from_env(),
+            kde_direct: None,
+            kde_direct_seen: (None, false),
+            kde_direct_recheck: false,
             capturing: false,
             preview: None,
             preview_error: None,
             update: None,
             installed_version,
             update_progress: UpdateProgress::Idle,
+            package_owner: None,
+            package_probed: cli.fixture.is_some(),
             update_plan: UpdatePlan::Blocked {
                 reason: String::new(),
                 hint: String::new(),
@@ -636,31 +639,53 @@ impl TrackerApp {
             report: None,
             confirm_clear: false,
             tessdata_busy: false,
-            tessdata_installed: capture::tessdata_installed(),
+            tessdata_installed: cli.fixture.is_some() || capture::tessdata_installed(),
             ocr_switch: settings::OcrSwitchView::default(),
             vacuum_busy: false,
             snapshot_mtime,
+            snapshot_error: loaded.unreadable.clone(),
+            snapshot_warn_logged: None,
             seasons_url,
             last_seasons_attempt,
+            last_update_check: None,
+            quit_gate: QuitGate::default(),
+            update_gate: &update::LIVE_GATE,
             window_id: Some(window_id),
             tick_count: 0,
-            tray: tray::try_create(),
+            // Unit tests build several apps on parallel threads, and GTK's
+            // tray is not thread-safe (SIGSEGV). Tests never need it.
+            tray: if cfg!(test) { None } else { tray::try_create() },
             overlay_hold,
             overlay_child: None,
             overlay_spawn_blocked: false,
             game_running,
+            process_check,
             live_game_session,
             overlay_hotkey,
             companion_toggle_mtime: None,
+            page_keys,
+            page_triggers: crate::companion_keys::TriggerMtimes::default(),
             setup,
             own_exe,
             restart_watch,
+            copy_text: crate::clipboard::copy_text,
+            // Tests start on the 0.6 layout whatever the shell exports.
+            nav_style: if cfg!(test) {
+                crate::nav::NavStyle::TopTabs
+            } else {
+                crate::nav::NavStyle::from_env()
+            },
+            page_state,
+            games_tab: Default::default(),
         };
+        snapshot::log_unreadable_once(&mut app.snapshot_warn_logged, app.snapshot_error.as_deref());
+        app.refresh_token_rejected();
         app.refresh_kit_sessions();
 
+        let want_overlay = app.overlay_showing();
         if let Some(err) = overlay::reconcile_companion(
             &mut app.overlay_child,
-            overlay::overlay_visible(&app.overlay_hold, app.game_running),
+            want_overlay,
             &app.data_dir,
             app.fixture,
             &mut app.overlay_spawn_blocked,
@@ -678,20 +703,50 @@ impl TrackerApp {
         let mut tasks = vec![fetch, open.map(Message::WindowOpened)];
         if live {
             tasks.push(check_reader_packs(app.data_dir.clone(), false));
+            stat_tracker::capture::set_prefs(stat_tracker::capture::CapturePrefs::from_config(
+                app.data_dir.clone(),
+                &app.saved_config,
+            ));
+            tasks.push(Task::perform(
+                daemon::refresh_service_cache(),
+                Message::ServiceInstallRefreshed,
+            ));
             tasks.push(Task::perform(
                 stat_tracker::capture::detect_backend(),
                 Message::BackendReady,
             ));
+            // A 1x1 KWin render only when KDE direct is the saved route;
+            // otherwise the version read alone, which renders nothing.
             tasks.push(Task::perform(
-                update::check_for_update(),
-                Message::UpdateChecked,
+                stat_tracker::capture::kwin_direct_status(
+                    app.data_dir.clone(),
+                    settings::render_wanted(app.saved_config.capture_route, false),
+                ),
+                Message::KdeDirectReady,
             ));
+            tasks.push(Task::perform(
+                probe_own_package_owner(),
+                Message::PackageOwnerProbed,
+            ));
+            tasks.push(Task::perform(crate::update_check::check(), |found| {
+                Message::SettingsPage(crate::settings_update::Msg::UpdatesChecked(found))
+            }));
+            app.last_update_check = Some(std::time::Instant::now());
             tasks.push(Task::perform(
                 daemon::systemd_enabled(),
                 Message::AutostartReady,
             ));
         }
         (app, Task::batch(tasks))
+    }
+
+    /// What the update plan knows about the package that owns this binary.
+    pub fn package_probe(&self) -> update::PackageProbe<'_> {
+        if self.package_probed {
+            update::PackageProbe::Done(self.package_owner.as_ref())
+        } else {
+            update::PackageProbe::Pending
+        }
     }
 
     pub fn title(&self, _window: window::Id) -> String {
@@ -702,22 +757,18 @@ impl TrackerApp {
         let mut subs = vec![
             iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
             window::close_events().map(Message::WindowClosed),
+            window::close_requests().map(Message::WindowCloseRequested),
         ];
-        if self.overlay_hotkey.enabled
-            && let Ok(bind) = hotkey::parse_bind(&self.overlay_hotkey.bind)
-        {
-            subs.push(hotkey::subscription(bind));
-        }
-        if self.report.is_some() {
-            subs.push(iced::event::listen_with(report_dialog_escape));
-        } else if self.uninstall_dialog.is_some() {
-            subs.push(iced::event::listen_with(uninstall_dialog_escape));
-        } else if self.setup.open {
+        subs.extend(crate::companion_keys::hotkey_subscriptions(self));
+        // Dialogs take Esc themselves; no page key listener while one is open.
+        let top = crate::chrome::top_dialog(self);
+        let page = top.is_none();
+        if top == Some(crate::chrome::TopDialog::Guide) {
             subs.push(iced::event::listen_with(setup_guide_keys));
-        } else if self.notes_dialog.is_some() {
-            subs.push(iced::event::listen_with(notes_dialog_escape));
+        } else if page {
+            crate::heroes_teammates::listen_page_keys(self, &mut subs);
         }
-        Subscription::batch(subs)
+        crate::nav::with_clear_on_pointer(self, subs)
     }
 
     pub fn season_window(&self) -> Option<crate::aggregate::SeasonWindow> {
@@ -728,14 +779,17 @@ impl TrackerApp {
         GameFilter::from_header(self.season_window(), self.roles)
     }
 
+    /// The Companion shows now ([`crate::companion_gate`]).
     pub fn overlay_showing(&self) -> bool {
-        overlay::overlay_visible(&self.overlay_hold, self.game_running)
+        self.companion_enabled() && overlay::overlay_visible(&self.overlay_hold, self.game_running)
     }
 
-    fn apply_overlay_policy(&mut self) {
+    fn apply_overlay_policy(&mut self) -> Option<String> {
         let now = Utc::now();
         let process_running = self.fixture.is_some()
-            || overlay::process_is_running(&self.saved_config.game_process_names);
+            || self
+                .process_check
+                .is_running(&self.saved_config.game_process_names);
         let key = overlay::resolve_live_session_key(
             &self.data_dir,
             self.fixture.is_some(),
@@ -760,6 +814,7 @@ impl TrackerApp {
             }
         }
         self.game_running = key.is_some();
+        key
     }
 
     pub fn games_filter(&self) -> GameFilter {
@@ -773,34 +828,41 @@ impl TrackerApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_body(message);
+        crate::heroes_teammates::reconcile_panel(self);
+        task
+    }
+
+    fn update_body(&mut self, message: Message) -> Task<Message> {
+        crate::games_table::before_message(self, &message);
+        if let Some(task) = crate::settings_bar::intercept(self, &message) {
+            return task;
+        }
         match message {
             Message::Tick => self.on_tick(),
             Message::Navigate(screen) => {
                 self.screen = screen;
                 if screen != Screen::Games {
-                    self.expanded = None;
-                    self.editing = false;
-                    self.confirm_delete = None;
+                    crate::games_table::leave(self);
                 }
                 if screen != Screen::Settings {
                     self.confirm_clear = false;
+                    self.page_state.left_page();
                 }
-                if screen == Screen::Settings
-                    && let Some(backend) = self.backend
-                {
-                    return Task::perform(capture::list_outputs(backend), Message::OutputsReady);
+                if screen == Screen::Settings {
+                    return crate::settings_open::on_open(self);
                 }
                 Task::none()
             }
             Message::SelectSeason(sel) => {
                 self.season = sel;
-                if let Err(e) = seasons::save_ui_state(&self.data_dir, &self.season) {
-                    tracing::warn!(error = %e, "failed to write ui_state.json");
-                }
+                seasons::persist_selection(&self.data_dir, &self.season);
+                crate::heroes_teammates::reconcile_panel(self);
                 Task::none()
             }
             Message::ToggleRole(role) => {
                 self.roles = self.roles.toggle(role);
+                crate::heroes_teammates::reconcile_panel(self);
                 Task::none()
             }
             Message::SeasonsFetched(result) => {
@@ -828,15 +890,13 @@ impl TrackerApp {
                             .is_some_and(|id| !self.seasons.seasons.iter().any(|s| s.id == id))
                         {
                             self.season = seasons::default_selection(&self.seasons.seasons);
-                            if let Err(e) = seasons::save_ui_state(&self.data_dir, &self.season) {
-                                tracing::warn!(error = %e, "failed to write ui_state.json");
-                            }
+                            seasons::persist_selection(&self.data_dir, &self.season);
                         }
-                        self.health_status = self.health_now();
+                        self.refresh_health();
                     }
                     Err(e) => {
                         tracing::info!(error = %e, "seasons fetch failed; using cache");
-                        self.health_status = self.health_now();
+                        self.refresh_health();
                     }
                 }
                 Task::none()
@@ -908,12 +968,14 @@ impl TrackerApp {
                 Task::none()
             }
             Message::ToggleEdit => {
+                // Enter over the form must not open the delete strip.
+                crate::games_table::clear_focus(self);
                 if self.editing {
                     self.editing = false;
                 } else if let Some(sid) = &self.expanded
                     && let Some(g) = self.games.iter().find(|g| &g.session_id == sid)
                 {
-                    self.edit = EditForm::from_game(g);
+                    self.edit = crate::games_picker::edit_form(&mut self.games_tab, g);
                     self.editing = true;
                 }
                 Task::none()
@@ -928,19 +990,19 @@ impl TrackerApp {
                     self.games
                         .iter()
                         .find(|g| &g.session_id == sid)
-                        .map(|g| crate::commands::save_edit(&self.data_dir, g, &self.edit))
+                        .map(|g| crate::commands::save_edit_for(self, g, &self.edit))
                 });
                 if let Some(sid) = sid {
-                    match saved {
-                        Some(Ok(())) => {
-                            self.replace_toast("Stats corrected");
-                            self.arm_training_toast(&sid, crate::report::GameCategory::WrongStats);
+                    match &saved {
+                        Some(Ok(saved)) => {
+                            crate::commands::show_saved(self, &sid, saved);
+                            self.refresh_game(&sid);
                         }
-                        Some(Err(e)) => self.replace_toast(e),
-                        None => {}
+                        Some(Err(e)) => self.replace_toast(e.clone()),
+                        None => self.replace_toast(crate::commands::GAME_GONE),
                     }
                 }
-                self.editing = false;
+                self.editing = matches!(saved, Some(Err(_)));
                 Task::none()
             }
             Message::PickMap { session_id, map } => {
@@ -975,25 +1037,28 @@ impl TrackerApp {
                 );
                 Task::none()
             }
+            Message::RetryRejectedUploads => {
+                self.replace_toast(
+                    match crate::commands::retry_rejected_uploads(&self.data_dir) {
+                        Ok(()) => "Rejected uploads queued again".into(),
+                        Err(e) => format!("Could not retry uploads: {e}"),
+                    },
+                );
+                Task::none()
+            }
             Message::ResolveSegment {
                 session_id,
                 segment,
-                confirm,
+                step,
             } => {
                 self.replace_toast(
                     match crate::commands::resolve_segment(
                         &self.data_dir,
                         &session_id,
                         segment,
-                        confirm,
+                        step,
                     ) {
-                        Ok(()) => {
-                            if confirm {
-                                "Hero swap confirmed".into()
-                            } else {
-                                "Hero swap dismissed".into()
-                            }
-                        }
+                        Ok(()) => step.toast().into(),
                         Err(e) => format!("Could not update hero swap: {e}"),
                     },
                 );
@@ -1006,6 +1071,12 @@ impl TrackerApp {
             Message::SettingsToggle(SettingsToggle::ClassicOcr, want_classic) => {
                 self.toggle_classic_ocr(want_classic)
             }
+            Message::SettingsPage(msg) => crate::settings_update::update(self, msg),
+            Message::Nav(msg) => crate::nav::update(self, msg),
+            Message::Games(msg) => crate::games_table::update(self, msg),
+            Message::OverviewPage(msg) => crate::overview_page::update(self, msg),
+            Message::HeroesPage(msg) => crate::heroes_page::update(self, msg),
+            Message::Pages(msg) => crate::tab_bits::update(self, msg),
             Message::SettingsToggle(toggle, value) => {
                 self.settings.set_toggle(toggle, value);
                 Task::none()
@@ -1041,146 +1112,31 @@ impl TrackerApp {
                 self.settings.capture_output = name.unwrap_or_default();
                 Task::none()
             }
-            Message::SaveSettings => {
-                if self.fixture.is_some() {
-                    return Task::none();
-                }
-                let config_path = match Config::config_path() {
-                    Ok(path) => path,
-                    Err(_) => {
-                        self.config_unreadable = true;
-                        self.show_refused_toast();
-                        return Task::none();
-                    }
-                };
-                let sync_url = self.settings.sync_url.clone();
-                let saved_ocr = self.saved_config.ocr;
-                let form_classic_ocr = self.settings.classic_ocr;
-                let known_packs = self.ocr_switch.packs;
-                let hotkey_enabled = self.settings.overlay_hotkey_enabled;
-                let hotkey_bind = self.settings.overlay_hotkey.clone();
-                let mut stored_hotkey = None;
-                let outcome = save_settings_form(
-                    &config_path,
-                    self.config_unreadable,
-                    &self.saved_config,
-                    &self.settings,
-                    || {
-                        // Block the whole save. Writing the form would either store
-                        // the cleartext URL or drop the sync block; the file on disk
-                        // stays as it is until the URL is https, loopback http, or blank.
-                        // This runs only after the file matches the form's snapshot, so
-                        // a reload of a fixed file is not stopped by the default URL.
-                        if let Some(problem) = settings::sync_url_problem(&sync_url) {
-                            return Err(problem.to_string());
-                        }
-                        // Turning classic OCR off needs a tracker version
-                        // that can, and the reader packs. The click looked;
-                        // the save checks what that look found. The tracker
-                        // itself decides again when it starts.
-                        if let Some(reason) = settings::ocr_save_problem(
-                            saved_ocr,
-                            form_classic_ocr,
-                            known_packs.as_ref(),
-                            &stat_tracker::ocr_switch::Read::needing_ocr(),
-                        ) {
-                            return Err(reason);
-                        }
-                        let hotkey = OverlayHotkey::normalized(hotkey_enabled, &hotkey_bind);
-                        stored_hotkey = Some(hotkey.validate_for_save()?);
-                        Ok(())
-                    },
-                );
-                match outcome {
-                    Ok(SettingsFileSave::Unreadable) => {
-                        self.config_unreadable = true;
-                        self.show_refused_toast();
-                    }
-                    Ok(SettingsFileSave::Reloaded(fresh)) => {
-                        self.settings = form_after_disk_reload(
-                            &self.settings,
-                            &fresh,
-                            fresh.shadow_recognizer_control(),
-                        )
-                        .with_installed_version(&fresh, self.installed_version.as_deref());
-                        self.saved_config = fresh;
-                        self.config_unreadable = false;
-                        self.health_status = self.health_now();
-                        self.replace_toast(SETTINGS_RELOADED_FROM_DISK.to_string());
-                        self.toast_shown_at = None;
-                    }
-                    Ok(SettingsFileSave::Saved(config)) => {
-                        let Some(hotkey) = stored_hotkey else {
-                            self.replace_toast(
-                                "Could not save settings: shortcut was not checked".to_string(),
-                            );
-                            return Task::none();
-                        };
-                        if let Err(e) = seasons::save_overlay_hotkey(&self.data_dir, &hotkey) {
-                            self.replace_toast(format!("Could not save companion shortcut: {e}"));
-                            return Task::none();
-                        }
-                        let daemon_up = daemon::is_daemon_running(&self.data_dir);
-                        let gui_only = only_update_channel_changed(&self.saved_config, &config);
-                        let recheck = update_channel_switched(
-                            &self.saved_config,
-                            &config,
-                            self.installed_version.as_deref(),
-                        );
-                        self.saved_config = config;
-                        self.config_unreadable = false;
-                        self.health_status = self.health_now();
-                        self.overlay_hotkey = hotkey;
-                        self.settings = SettingsForm::from_config(&self.saved_config)
-                            .with_installed_version(
-                                &self.saved_config,
-                                self.installed_version.as_deref(),
-                            );
-                        self.settings.overlay_hotkey = self.overlay_hotkey.bind.clone();
-                        self.settings.overlay_hotkey_enabled = self.overlay_hotkey.enabled;
-                        self.replace_toast(toast_after_successful_save(daemon_up && !gui_only));
-                        self.toast_shown_at = None;
-                        if recheck {
-                            // `check_for_update` reads the channel from config.toml,
-                            // which now holds the new value.
-                            return Task::perform(
-                                update::check_for_update(),
-                                Message::UpdateChecked,
-                            );
-                        }
-                    }
-                    Err(SettingsSaveError::Blocked(message)) => {
-                        self.replace_toast(message);
-                    }
-                    Err(SettingsSaveError::Write(message)) => {
-                        self.replace_toast(format!("Could not save settings: {message}"));
-                    }
+            Message::SelectCaptureRoute(route) => {
+                self.settings.capture_route = route;
+                // Choosing KDE direct checks it (a 1x1 KWin render, not
+                // beside the tracker's share before Plasma 6.8.1).
+                let chip_clicked = route == stat_tracker::config::CaptureRoute::Kwin;
+                if chip_clicked && self.fixture.is_none() {
+                    return Task::perform(
+                        stat_tracker::capture::kwin_direct_status(
+                            self.data_dir.clone(),
+                            settings::render_wanted(self.saved_config.capture_route, chip_clicked),
+                        ),
+                        Message::KdeDirectReady,
+                    );
                 }
                 Task::none()
             }
-            Message::Daemon(verb) => {
-                if self.fixture.is_some() || self.daemon_busy {
-                    return Task::none();
-                }
-                self.daemon_busy = true;
-                let data_dir = self.data_dir.clone();
-                let installed = self.daemon.service_installed;
-                Task::perform(
-                    daemon::run_verb(data_dir, verb, installed),
-                    Message::DaemonDone,
-                )
+            Message::SaveSettings => {
+                self.save_settings(crate::settings_save::SaveFrom::Classic, None)
             }
-            Message::DaemonDone(result) => {
-                self.daemon_busy = false;
-                self.replace_toast(match result {
-                    Ok(m) => m,
-                    Err(e) => e,
-                });
-                self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
-                Task::perform(daemon::systemd_enabled(), Message::AutostartReady)
-            }
+            Message::Daemon(verb) => crate::status_pill::request(self, verb),
+            Message::DaemonDone(result) => crate::status_pill::done(self, result),
+            Message::Pill(msg) => crate::status_pill::update(self, msg),
             Message::ToggleAutostart => {
-                if self.fixture.is_some() || !self.daemon.service_installed {
+                // Its own busy mark: the pill names no verb, none starts.
+                if self.fixture.is_some() || self.daemon_busy || !self.daemon.service_installed {
                     return Task::none();
                 }
                 self.daemon_busy = true;
@@ -1197,6 +1153,10 @@ impl TrackerApp {
                 self.backend = Some(backend);
                 Task::perform(capture::list_outputs(backend), Message::OutputsReady)
             }
+            Message::KdeDirectReady(probe) => {
+                self.kde_direct = probe;
+                Task::none()
+            }
             Message::OutputsReady(outputs) => {
                 self.outputs = outputs;
                 Task::none()
@@ -1212,7 +1172,11 @@ impl TrackerApp {
                 self.capturing = true;
                 self.preview_error = None;
                 let output = settings::nonempty(&self.settings.capture_output);
-                Task::perform(capture::capture_now(backend, output), Message::CaptureReady)
+                let data_dir = self.data_dir.clone();
+                Task::perform(
+                    capture::capture_now(backend, output, data_dir),
+                    Message::CaptureReady,
+                )
             }
             Message::CaptureReady(result) => {
                 self.capturing = false;
@@ -1233,14 +1197,10 @@ impl TrackerApp {
                     return Task::none();
                 }
                 self.tessdata_busy = true;
-                Task::perform(capture::install_reading_model(), Message::ModelReady)
-            }
-            Message::RebuildModel => {
-                if self.fixture.is_some() || self.tessdata_busy {
-                    return Task::none();
-                }
-                self.tessdata_busy = true;
-                Task::perform(capture::rebuild_reading_model(), Message::ModelReady)
+                Task::perform(
+                    capture::install_reading_model(update::default_install_prefix()),
+                    Message::ModelReady,
+                )
             }
             Message::ModelReady(result) => {
                 self.tessdata_busy = false;
@@ -1267,7 +1227,7 @@ impl TrackerApp {
                     Ok(m) => m,
                     Err(e) => e,
                 });
-                Task::none()
+                crate::settings_open::resize(self)
             }
             Message::ConfirmClear => {
                 self.confirm_clear = !self.confirm_clear;
@@ -1291,9 +1251,9 @@ impl TrackerApp {
                 });
                 if ok {
                     self.games.clear();
-                    self.health_status = self.health_now();
+                    self.refresh_health();
                 }
-                Task::none()
+                crate::settings_open::resize(self)
             }
             Message::UpdateChecked(info) => {
                 self.update_open_details.clear();
@@ -1321,7 +1281,7 @@ impl TrackerApp {
                     .unwrap_or_default();
                 self.update_plan = info
                     .as_ref()
-                    .map(|i| update::evaluate_plan(&i.latest))
+                    .map(|i| update::evaluate_plan_for(&i.latest, self.package_probe()))
                     .unwrap_or_else(|| UpdatePlan::Blocked {
                         reason: String::new(),
                         hint: String::new(),
@@ -1329,13 +1289,23 @@ impl TrackerApp {
                 self.update = info;
                 Task::none()
             }
+            Message::UpdateRechecked(info) => {
+                if !update::recheck_applies(self.update.as_ref(), info.as_ref()) {
+                    return Task::none();
+                }
+                if matches!(self.update_progress, UpdateProgress::Failed(_)) {
+                    // The old error was about the version this replaces.
+                    self.update_progress = UpdateProgress::Idle;
+                }
+                self.update(Message::UpdateChecked(info))
+            }
             Message::OpenAbout => {
                 let remember = self.notes_dialog.as_ref().and_then(|d| d.remember.clone());
                 self.dialog_open_details.clear();
                 self.dialog_show_older = false;
                 self.notes_dialog = Some(NotesDialog {
                     subtitle:
-                        "Release notes bundled with this app. Install steps stay on the GitHub page."
+                        "Release notes bundled with this app. Install steps stay on the GitHub page. Open-source licenses, including SurrealDB's Business Source License 1.1, are in share/licenses/scuffed-stat-tracker."
                             .into(),
                     sections: notes::render(notes::all_notes(notes::BUNDLED_CHANGELOG)),
                     remember,
@@ -1393,6 +1363,10 @@ impl TrackerApp {
                 Task::none()
             }
             Message::OpenUninstall => {
+                if self.fixture.is_some() {
+                    self.replace_toast(crate::settings_update::DEMO_REFUSED);
+                    return Task::none();
+                }
                 let exe = std::env::current_exe().unwrap_or_default();
                 let Some(home) =
                     dirs::home_dir().filter(|home| crate::uninstall::home_is_usable(home))
@@ -1431,6 +1405,10 @@ impl TrackerApp {
                 Task::none()
             }
             Message::ConfirmUninstall => {
+                if self.fixture.is_some() {
+                    self.uninstall_dialog = None;
+                    return Task::none();
+                }
                 let Some(crate::uninstall::UninstallDialog::Confirm {
                     home,
                     prefix,
@@ -1484,7 +1462,7 @@ impl TrackerApp {
                     }) => command.clone(),
                     _ => return Task::none(),
                 };
-                match crate::clipboard::copy_text(&command) {
+                match (self.copy_text)(&command) {
                     Ok(backend) => {
                         self.replace_toast(format!(
                             "Copied the uninstall command via {}.",
@@ -1502,12 +1480,31 @@ impl TrackerApp {
                     }
                 }
             }
+            Message::PackageOwnerProbed(owner) => {
+                if let Some(owner) = &owner {
+                    tracing::info!(package = %owner.package, "the running app is package-owned: updates go through the package manager");
+                }
+                self.package_owner = owner;
+                self.package_probed = true;
+                if let Some(info) = &self.update
+                    && !matches!(self.update_progress, UpdateProgress::Running)
+                {
+                    self.update_plan =
+                        update::evaluate_plan_for(&info.latest, self.package_probe());
+                }
+                Task::none()
+            }
             Message::CopyUpdateCmd => {
+                // Package installs show no command (S5-UP-2), and none is
+                // shown before the package probe answers.
+                if self.package_probe() != update::PackageProbe::Done(None) {
+                    return Task::none();
+                }
                 let cmd = update::install_command_for(
                     self.update.as_ref().map(|i| i.latest.as_str()),
                     self.installed_version.as_deref(),
                 );
-                match crate::clipboard::copy_text(&cmd) {
+                match (self.copy_text)(&cmd) {
                     Ok(backend) => {
                         self.replace_toast(format!(
                             "Copied install command via {}",
@@ -1530,7 +1527,7 @@ impl TrackerApp {
                 let Some(info) = self.update.clone() else {
                     return Task::none();
                 };
-                let plan = update::evaluate_plan(&info.latest);
+                let plan = update::evaluate_plan_for(&info.latest, self.package_probe());
                 self.update_plan = plan.clone();
                 if let UpdatePlan::Blocked { reason, hint } = &plan {
                     let msg = format!("{reason} {hint}");
@@ -1541,12 +1538,16 @@ impl TrackerApp {
                 self.update_progress = UpdateProgress::Running;
                 self.restart_watch.on_update_started();
                 Task::perform(
-                    update::run_in_app_update(update::UpdateRunRequest {
-                        latest: info.latest,
-                        data_dir: self.data_dir.clone(),
-                        stop_daemon: self.daemon.running(),
-                        service_installed: self.daemon.service_installed,
-                    }),
+                    update::run_in_app_update(
+                        update::UpdateRunRequest {
+                            latest: info.latest,
+                            data_dir: self.data_dir.clone(),
+                            stop_daemon: self.daemon.running(),
+                            service_installed: self.daemon.service_installed,
+                            package: self.package_owner.clone(),
+                        },
+                        self.update_gate,
+                    ),
                     Message::UpdateFinished,
                 )
             }
@@ -1562,6 +1563,12 @@ impl TrackerApp {
                     }
                 }
                 self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
+                self.page_state
+                    .observe_tracker(self.daemon.pid, &self.saved_config);
+                if self.quit_gate.update_finished() {
+                    tracing::info!("update finished: running the quit that waited for it");
+                    return self.exit_now();
+                }
                 Task::none()
             }
             Message::GuiBuildProbed { stamp, result } => {
@@ -1575,6 +1582,56 @@ impl TrackerApp {
                 Task::none()
             }
             Message::RestartGui => {
+                let data_dir = self.data_dir.clone();
+                let installed = self.daemon.service_installed;
+                let pid = self.daemon.pid;
+                let game_open = stat_tracker::replace::game_file_in_progress(&data_dir);
+                let binary_replaced = pid.is_some_and(|pid| {
+                    stat_tracker::replace::pid_binary_replaced(pid).unwrap_or(false)
+                });
+                if stat_tracker::replace::plan_restart_gui(game_open, binary_replaced)
+                    == stat_tracker::replace::RestartGuiPlan::Wait
+                {
+                    self.replace_toast(
+                        "Waiting until this game is saved before restarting".to_string(),
+                    );
+                }
+                self.daemon_busy = true;
+                Task::perform(
+                    async move {
+                        let started = std::time::Instant::now();
+                        while stat_tracker::replace::game_file_in_progress(&data_dir)
+                            && !stat_tracker::replace::game_wait_should_stop(
+                                started.elapsed(),
+                                stat_tracker::replace::GAME_WAIT_MAX,
+                            )
+                        {
+                            tokio::time::sleep(stat_tracker::replace::GAME_WAIT_STEP).await;
+                        }
+                        let stale = pid.is_some_and(|pid| {
+                            stat_tracker::replace::pid_binary_replaced(pid).unwrap_or(false)
+                        });
+                        if stale {
+                            daemon::run_verb(data_dir, DaemonVerb::Restart, installed).await
+                        } else {
+                            Ok(String::new())
+                        }
+                    },
+                    Message::RestartGuiReady,
+                )
+            }
+            Message::ServiceInstallRefreshed(installed) => {
+                self.daemon.service_installed = installed;
+                Task::none()
+            }
+            Message::RestartGuiReady(result) => {
+                self.daemon_busy = false;
+                if let Err(err) = result {
+                    self.replace_toast(format!(
+                        "Could not restart the tracker ({err}). Quit Stat Tracker and start it again."
+                    ));
+                    return Task::none();
+                }
                 match crate::instance::spawn_replacement(Some(&self.restart_prefix())) {
                     Ok(()) => self.apply_tray(TrayAction::Quit),
                     Err(e) => {
@@ -1593,16 +1650,23 @@ impl TrackerApp {
                 if self.window_id == Some(id) {
                     self.window_id = None;
                 }
-                // No tray and no window: nothing can restore us, exit.
-                if self.window_id.is_none() && self.tray.is_none() {
-                    overlay::stop_companion(&mut self.overlay_child, &self.data_dir);
-                    iced::exit()
+                // No tray and no window: nothing can restore us, exit. During
+                // an update the exit waits for it (GUI-2).
+                if self.window_id.is_none()
+                    && self.tray.is_none()
+                    && self
+                        .quit_gate
+                        .request(&self.update_progress, self.update_gate)
+                {
+                    self.exit_now()
                 } else {
                     Task::none()
                 }
             }
+            Message::WindowCloseRequested(id) => window::close(id),
             Message::Tray(action) => self.apply_tray(action),
             Message::ToggleOverlay => self.toggle_overlay(),
+            Message::CompanionPage(cmd) => self.apply_companion_page(cmd),
             Message::Setup(message) => self.on_setup(message),
             Message::Report(message) => self.on_report(message),
         }
@@ -1615,7 +1679,7 @@ impl TrackerApp {
         }
     }
 
-    fn replace_toast(&mut self, text: impl Into<String>) {
+    pub(crate) fn replace_toast(&mut self, text: impl Into<String>) {
         show_plain_toast(&mut self.toast, &mut self.toast_action, text.into());
     }
 
@@ -1688,7 +1752,7 @@ impl TrackerApp {
         ))
     }
 
-    fn refresh_kit_sessions(&mut self) {
+    pub(crate) fn refresh_kit_sessions(&mut self) {
         self.sessions_with_kit = self
             .games
             .iter()
@@ -1697,52 +1761,13 @@ impl TrackerApp {
             .collect();
     }
 
-    fn game_choices(&self) -> Vec<crate::report::GameChoice> {
-        // Kit sessions stay listed. The newest games without a kit are capped
-        // so a long history is not a column of disabled chips.
-        const RECENT_WITHOUT_KIT: usize = 8;
-        let mut without_kit = 0;
-        let mut choices = Vec::new();
-        for game in &self.games {
-            // Every stored game can be reported: without a saved picture
-            // the report carries the stored values and the session id.
-            let has_picture = self.sessions_with_kit.contains(&game.session_id);
-            let has_kit = true;
-            if !has_picture {
-                if without_kit == RECENT_WITHOUT_KIT {
-                    continue;
-                }
-                without_kit += 1;
-            }
-            choices.push(crate::report::GameChoice {
-                session_id: game.session_id.clone(),
-                label: format!(
-                    "{} · {} · {} {}{}",
-                    game.display_hero(),
-                    game.display_map(),
-                    game.played_at
-                        .with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d"),
-                    local_hm(game.played_at),
-                    if has_picture {
-                        ""
-                    } else {
-                        " · no picture saved"
-                    }
-                ),
-                has_kit,
-            });
-        }
-        choices
-    }
-
-    fn arm_training_toast(&mut self, session_id: &str, category: crate::report::GameCategory) {
-        if !self.games.iter().any(|g| g.session_id == session_id) {
+    pub(crate) fn arm_training_toast(&mut self, sid: &str, category: crate::report::GameCategory) {
+        if !self.games.iter().any(|g| g.session_id == sid) {
             self.toast_action = None;
             return;
         }
         self.toast_action = Some(Message::Report(crate::report::ReportMessage::OpenGame {
-            session_id: Some(session_id.to_string()),
+            session_id: Some(sid.to_string()),
             category: Some(category),
             training: true,
             choices: Vec::new(),
@@ -1791,14 +1816,7 @@ impl TrackerApp {
                 category,
             } => {
                 dialog.building = Some(generation);
-                let req = crate::report::GameBuildRequest {
-                    config,
-                    session_id,
-                    category,
-                    text: dialog.text.clone(),
-                    training: dialog.training,
-                    capture_backend,
-                };
+                let req = dialog.game_build_request(config, session_id, category, capture_backend);
                 Task::perform(crate::report::build_game(req), move |result| {
                     Message::Report(crate::report::ReportMessage::Built(generation, result))
                 })
@@ -1857,7 +1875,7 @@ impl TrackerApp {
                 dialog.game_session = session_id;
                 dialog.training = training;
                 dialog.game_choices = if choices.is_empty() {
-                    self.game_choices()
+                    self.game_choices(dialog.game_session.as_deref())
                 } else {
                     choices
                 };
@@ -1898,7 +1916,10 @@ impl TrackerApp {
                 self.rebuild_report()
             }
             ReportMessage::GameCategory(category) => {
-                let choices = self.game_choices();
+                let selected = self
+                    .report_dialog_mut()
+                    .and_then(|d| d.game_session.clone());
+                let choices = self.game_choices(selected.as_deref());
                 let Some(dialog) = self.report_dialog_mut() else {
                     return Task::none();
                 };
@@ -1923,11 +1944,14 @@ impl TrackerApp {
                 }
                 Task::none()
             }
-            ReportMessage::Training(on) => {
+            ReportMessage::Training(on) | ReportMessage::RankIncluded(on) => {
                 let Some(d) = self.report_dialog_mut() else {
                     return Task::none();
                 };
-                d.training = on;
+                match message {
+                    ReportMessage::Training(_) => d.training = on,
+                    _ => d.rank_included = on,
+                }
                 self.rebuild_report()
             }
             ReportMessage::Text(value) => {
@@ -1999,7 +2023,7 @@ impl TrackerApp {
                         d.built = None;
                         d.show_log = false;
                         if let Some(sid) = d.game_session.clone().filter(|_| d.is_game()) {
-                            stat_tracker::report::kit::remove(&data_dir, &sid);
+                            stat_tracker::report::kit::remove_sent(&data_dir, &sid);
                         }
                     }
                     d.send = SendState::Done(outcome);
@@ -2148,6 +2172,24 @@ impl TrackerApp {
                 }
                 Task::none()
             }
+            Step::CopyCode => {
+                let Some(code) = self.setup.code_to_copy() else {
+                    return Task::none();
+                };
+                match (self.copy_text)(&code) {
+                    Ok(_) => {
+                        self.setup
+                            .code_copied("Copied. Paste it on the site.".to_string());
+                        Task::none()
+                    }
+                    Err(e) => {
+                        self.setup.code_copied(format!(
+                            "Copied with the app clipboard. If paste is empty, {e}"
+                        ));
+                        iced::clipboard::write(code)
+                    }
+                }
+            }
             Step::DownloadPack => {
                 let Some(sync) = self.saved_config.sync.clone().filter(|sync| {
                     !sync.token.trim().is_empty() && !sync.server_url.trim().is_empty()
@@ -2192,8 +2234,8 @@ impl TrackerApp {
         }
         let backend = match capture::backend_ready(self.backend) {
             Ok(backend) => backend,
-            Err(_) => {
-                let message = crate::setup_guide::CAPTURE_FAILED.to_string();
+            Err(e) => {
+                let message = crate::setup_guide::capture_failed_with(&e);
                 if tab {
                     self.setup.tab_ready(Err(message));
                 } else {
@@ -2203,8 +2245,9 @@ impl TrackerApp {
             }
         };
         let output = settings::nonempty(&self.settings.capture_output);
+        let data_dir = self.data_dir.clone();
         Task::perform(
-            crate::setup_guide::capture_test_frame(backend, output),
+            crate::setup_guide::capture_test_frame(backend, output, data_dir),
             move |result| {
                 if tab {
                     Message::Setup(crate::setup_guide::SetupMessage::TabReady(result))
@@ -2232,16 +2275,19 @@ impl TrackerApp {
         };
         match Config::apply_setup_patch(&path, &patch) {
             Ok(fresh) => {
+                let shown = self.shown_for(&fresh, &path);
                 if patch.setup_completed.is_some() {
+                    self.saved_file.setup_completed = fresh.setup_completed;
                     self.saved_config.setup_completed = fresh.setup_completed;
                 }
                 if patch.sync.is_some() {
-                    self.saved_config.sync = fresh.sync.clone();
-                    if let Some(sync) = &fresh.sync {
+                    self.saved_file.sync.clone_from(&fresh.sync);
+                    self.saved_config.sync = shown.sync;
+                    if let Some(sync) = &self.saved_config.sync {
                         self.settings.sync_url = sync.server_url.clone();
                         self.settings.sync_token = sync.token.clone();
                     }
-                    self.health_status = self.health_now();
+                    self.refresh_health();
                 }
             }
             Err(_) => {
@@ -2250,7 +2296,7 @@ impl TrackerApp {
         }
     }
 
-    fn show_refused_toast(&mut self) {
+    pub(crate) fn show_refused_toast(&mut self) {
         self.replace_toast(
             toast_if_config_unreadable(true)
                 .unwrap_or(SETTINGS_SAVE_REFUSED)
@@ -2286,20 +2332,47 @@ impl TrackerApp {
         Task::batch([report, self.tick_rest()])
     }
 
+    /// Show the Edit just queued on game `sid` now, as the next reload
+    /// will ([`snapshot::load_snapshot`] overlays the queued commands). The
+    /// card and the next Edit form then start from the corrected values,
+    /// so a second save before the tracker rewrites `live_snapshot.json`
+    /// (or with it stopped) re-sends no stale read.
+    fn refresh_game(&mut self, sid: &str) {
+        let snap = snapshot::load_snapshot(&self.data_dir);
+        if let Some(fresh) = games_from_snapshot(&snap)
+            .into_iter()
+            .find(|g| g.session_id == sid)
+            && let Some(g) = self.games.iter_mut().find(|g| g.session_id == sid)
+        {
+            *g = fresh;
+        }
+    }
+
+    /// Re-read the game list. A parse error is logged once until a later
+    /// read succeeds.
+    pub(crate) fn reload_games(&mut self) {
+        let loaded = snapshot::load_with_status(&self.data_dir);
+        snapshot::log_unreadable_once(&mut self.snapshot_warn_logged, loaded.unreadable.as_deref());
+        self.snapshot_error = loaded.unreadable;
+        self.games = self.games_tab.games_from(&loaded.snapshot);
+        self.refresh_kit_sessions();
+        self.live_status = crate::tracker_status::classic_live_status(&self.games);
+        self.refresh_health();
+    }
+
     fn tick_rest(&mut self) -> Task<Message> {
         self.expire_refused_toast();
         if self.fixture.is_none() {
             let mtime = snapshot::snapshot_mtime(&self.data_dir);
             if mtime != self.snapshot_mtime {
                 self.snapshot_mtime = mtime;
-                let snap = snapshot::load_snapshot(&self.data_dir);
-                self.games = games_from_snapshot(&snap);
-                self.refresh_kit_sessions();
-                self.live_status = live_status_for(&self.games);
-                self.health_status = self.health_now();
+                self.reload_games();
                 self.clock = Utc::now();
             }
             self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
+            self.page_state
+                .observe_tracker(self.daemon.pid, &self.saved_config);
+            self.refresh_token_rejected();
             let status = stat_tracker::ocr_switch::read_status(&self.data_dir);
             self.ocr_switch.daemon_off =
                 settings::daemon_runs_ocr_off(status.as_ref(), self.daemon.pid);
@@ -2307,15 +2380,28 @@ impl TrackerApp {
             let health = settings::daemon_health_notice(status.as_ref(), self.daemon.pid);
             if health != self.ocr_switch.health_notice {
                 self.ocr_switch.health_notice = health;
-                self.health_status = self.health_now();
+                self.refresh_health();
+            }
+            // The capture route and keyboard notices, and the debounced focus.
+            self.observe_capture_and_focus(status.as_ref(), std::time::Instant::now());
+            let seen = (
+                self.daemon.pid,
+                settings::daemon_share_open(status.as_ref(), self.daemon.pid),
+            );
+            if settings::kde_direct_recheck_due(self.kde_direct_seen, seen) {
+                self.kde_direct_recheck = true;
+            }
+            self.kde_direct_seen = seen;
+            let share = settings::daemon_share_notice(status.as_ref(), self.daemon.pid);
+            if share != self.ocr_switch.share_notice {
+                self.ocr_switch.share_notice = share;
+                self.refresh_health();
             }
         }
 
         tray::pump_gtk();
-        if let Some(handle) = &self.tray
-            && let Some(action) = tray::poll(handle)
-        {
-            return self.apply_tray(action);
+        if let Some(action) = tray::poll_app(self.tray.as_ref()) {
+            return self.update(Message::Tray(action));
         }
 
         if quit_request_due(&self.update_progress, || {
@@ -2325,12 +2411,13 @@ impl TrackerApp {
             return self.apply_tray(TrayAction::Quit);
         }
         if crate::instance::consume_show(&self.data_dir) {
-            return self.show_window();
+            return self.on_show_request();
         }
 
         if hotkey::consume_toggle(&self.data_dir, &mut self.companion_toggle_mtime) {
             return self.toggle_overlay();
         }
+        self.tick_companion_pages();
 
         self.apply_overlay_policy();
         let want_overlay = self.overlay_showing();
@@ -2348,6 +2435,15 @@ impl TrackerApp {
         if let Some(probe) = self.watch_installed_gui() {
             tasks.push(probe);
         }
+        if std::mem::take(&mut self.kde_direct_recheck) {
+            tasks.push(Task::perform(
+                stat_tracker::capture::kwin_direct_status(
+                    self.data_dir.clone(),
+                    settings::render_wanted(self.saved_config.capture_route, false),
+                ),
+                Message::KdeDirectReady,
+            ));
+        }
         if let Some((url, code)) = self.setup.poll_request_if_due(std::time::Instant::now()) {
             tasks.push(Task::perform(
                 crate::setup_guide::poll_link(url, code),
@@ -2360,6 +2456,23 @@ impl TrackerApp {
             tasks.push(Task::perform(
                 daemon::systemd_enabled(),
                 Message::AutostartReady,
+            ));
+            tasks.push(Task::perform(
+                daemon::refresh_service_cache(),
+                Message::ServiceInstallRefreshed,
+            ));
+        }
+
+        if update::update_recheck_due(
+            self.fixture.is_none(),
+            &self.update_progress,
+            self.last_update_check,
+            std::time::Instant::now(),
+        ) {
+            self.last_update_check = Some(std::time::Instant::now());
+            tasks.push(Task::perform(
+                update::check_for_update(),
+                Message::UpdateRechecked,
             ));
         }
 
@@ -2391,30 +2504,46 @@ impl TrackerApp {
     fn apply_tray(&mut self, action: TrayAction) -> Task<Message> {
         match action {
             TrayAction::Quit => {
-                overlay::stop_companion(&mut self.overlay_child, &self.data_dir);
-                iced::exit()
+                if self
+                    .quit_gate
+                    .request(&self.update_progress, self.update_gate)
+                {
+                    self.exit_now()
+                } else {
+                    tracing::info!("quit waits for the update in progress");
+                    self.hide_window()
+                }
             }
-            TrayAction::Show => self.show_window(),
+            TrayAction::Show => self.on_show_request(),
             TrayAction::Hide => self.hide_window(),
             TrayAction::ToggleOverlay => self.toggle_overlay(),
         }
     }
 
+    /// Tray Show, or a relaunch asking this app to show. The player wants
+    /// the app, so a quit waiting for the update is dropped (F3 on #425).
+    fn on_show_request(&mut self) -> Task<Message> {
+        self.quit_gate.cancel();
+        self.show_window()
+    }
+
+    fn exit_now(&mut self) -> Task<Message> {
+        overlay::stop_companion(&mut self.overlay_child, &self.data_dir);
+        iced::exit()
+    }
+
     fn toggle_overlay(&mut self) -> Task<Message> {
-        self.apply_overlay_policy();
-        let key = overlay::live_session_key(
-            &self.data_dir,
-            &self.saved_config.game_process_names,
-            self.fixture.is_some(),
-            self.saved_config.session_window_secs,
-        );
+        if !self.companion_enabled() {
+            self.replace_toast(crate::companion_gate::OFF_TOAST);
+            return Task::none();
+        }
+        let key = self.apply_overlay_policy();
         self.overlay_hold = overlay::toggle_hold(self.overlay_hold.clone(), key.as_deref());
         if let Err(e) =
             seasons::save_overlay_hidden_key(&self.data_dir, self.overlay_hold.persisted_key())
         {
             tracing::warn!(error = %e, "failed to persist overlay hold");
         }
-        self.game_running = key.is_some();
         let want_overlay = self.overlay_showing();
         if let Some(err) = overlay::reconcile_companion(
             &mut self.overlay_child,
@@ -2451,129 +2580,21 @@ impl TrackerApp {
     }
 
     pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
-        let header = widgets::app_header(self);
-        let nav = widgets::sidebar(self.screen);
-        let settings_screen = self.screen == Screen::Settings;
+        crate::chrome::window(self)
+    }
 
-        // Sidebar is a fixed width. The remaining pane flexes with the window
-        // (rev 3). Header chips live in that pane. Column counts come from
-        // `responsive`. Settings keeps the header and scrolls the form in the
-        // leftover height. Other screens scroll the whole pane.
-        let mut content = column![header]
-            .spacing(16)
-            .width(Fill)
-            .height(if settings_screen {
-                Fill
-            } else {
-                Length::Shrink
-            });
-        if let Some(t) = &self.toast {
-            content = content.push(widgets::toast_bar(t, self.toast_action.clone()));
-        }
-        if self.restart_bar_visible() {
-            content = content.push(restart_prompt::bar());
-        }
-        content = content.push(
-            responsive(|size| match self.screen {
-                Screen::Overview => crate::overview::view(self, size.width),
-                Screen::Games => crate::games::view(self, size.width),
-                Screen::Heroes => crate::heroes::view(self, size.width),
-                Screen::Maps => crate::maps::view(self, size.width),
-                Screen::Seasons => crate::seasons::view(self, size.width),
-                Screen::Settings => crate::settings::view(self, size.width),
-            })
-            .width(Fill)
-            .height(if settings_screen {
-                Fill
-            } else {
-                Length::Shrink
-            }),
-        );
+    /// What's new, while it is open. `notes::dialog` has the backdrop and is
+    /// opaque, so a press on it does not reach Update now underneath.
+    pub(crate) fn notes_layer(&self) -> Option<Element<'_, Message>> {
+        let dialog = self.notes_dialog.as_ref()?;
+        let ui = self.dialog_notes_ui();
+        Some(notes::dialog(&dialog.subtitle, &dialog.sections, ui))
+    }
 
-        let main = container(content)
-            .width(Fill)
-            .height(if settings_screen {
-                Fill
-            } else {
-                Length::Shrink
-            })
-            .padding(Padding {
-                top: PAGE_PAD_Y,
-                bottom: PAGE_PAD_Y,
-                left: PAGE_PAD_X,
-                right: PAGE_PAD_X,
-            });
-
-        let page_body: Element<'_, Message> = if settings_screen {
-            container(main).width(Fill).height(Fill).into()
-        } else {
-            iced::widget::scrollable(main)
-                .width(Fill)
-                .height(Fill)
-                .into()
-        };
-
-        let chrome = row![
-            container(nav)
-                .width(SIDEBAR_WIDTH)
-                .height(Fill)
-                .padding(Padding {
-                    top: PAGE_PAD_Y,
-                    bottom: PAGE_PAD_Y,
-                    left: PAGE_PAD_X,
-                    right: 8.0,
-                }),
-            page_body,
-        ]
-        .spacing(0)
-        .width(Fill)
-        .height(Fill);
-
-        let page = container(chrome)
-            .width(Fill)
-            .height(Fill)
-            .style(theme::page_background);
-
-        let with_notes = if let Some(dialog) = &self.notes_dialog {
-            // `notes::dialog` includes the backdrop and is opaque, so a press
-            // on the scrim or the card does not reach Update now underneath.
-            stack![
-                page,
-                notes::dialog(&dialog.subtitle, &dialog.sections, self.dialog_notes_ui())
-            ]
-            .width(Fill)
-            .height(Fill)
-            .into()
-        } else {
-            page.into()
-        };
-        let with_guide = if self.setup.open {
-            stack![with_notes, crate::setup_guide::view(&self.setup)]
-                .width(Fill)
-                .height(Fill)
-                .into()
-        } else {
-            with_notes
-        };
-        let with_uninstall = if let Some(dialog) = &self.uninstall_dialog {
-            stack![
-                with_guide,
-                crate::uninstall::view(dialog, self.uninstall_busy)
-            ]
-            .width(Fill)
-            .height(Fill)
-            .into()
-        } else {
-            with_guide
-        };
-        if let Some(report) = &self.report {
-            stack![with_uninstall, crate::report::view(report)]
-                .width(Fill)
-                .height(Fill)
-                .into()
-        } else {
-            with_uninstall
-        }
+    /// Lets a test put in its own restart watch.
+    #[cfg(test)]
+    pub(crate) fn set_restart_watch(&mut self, watch: RestartWatch) {
+        self.restart_watch = watch;
     }
 
     pub fn update_notes_ui(&self) -> notes::NotesUi<'_> {
@@ -2606,8 +2627,19 @@ impl TrackerApp {
         hero_pack_hint(self.sync_on(), self.ocr_switch.packs.as_ref())
     }
 
-    fn health_now(&self) -> String {
-        health_with_ocr_notice(
+    /// `live_snapshot.json` is present and could not be parsed.
+    pub(crate) fn games_list_unreadable(&self) -> bool {
+        self.snapshot_error.is_some()
+    }
+
+    pub(crate) fn health_now(&self) -> String {
+        [
+            self.ocr_switch.health_notice.as_deref(),
+            self.ocr_switch.share_notice.as_deref(),
+            self.ocr_switch.capture_notice.as_deref(),
+        ]
+        .into_iter()
+        .fold(
             health_status_for(
                 &self.data_dir,
                 &self.games,
@@ -2615,18 +2647,15 @@ impl TrackerApp {
                     .sync
                     .as_ref()
                     .map(|s| (s.server_url.as_str(), s.token.as_str())),
+                self.games_list_unreadable(),
             ),
-            self.ocr_switch.health_notice.as_deref(),
+            health_with_ocr_notice,
         )
     }
 
-    /// A click on "Use classic OCR (Tesseract)". Turning it on is at once.
-    /// Turning it off first looks at the reader packs in the tracker's data
-    /// dir, off the UI thread: the box changes when that look comes back
-    /// ([`Message::ReaderPacksChecked`]). With a pack missing, or a tracker
-    /// version that cannot yet, the box stays ticked and the reason is shown
-    /// next to it.
-    fn toggle_classic_ocr(&mut self, want_classic: bool) -> Task<Message> {
+    /// A click on "Use classic OCR (Tesseract)". On is immediate. Off checks
+    /// packs off the UI thread and stays ticked when a pack is missing.
+    pub(crate) fn toggle_classic_ocr(&mut self, want_classic: bool) -> Task<Message> {
         if self.fixture.is_some() {
             // Demo mode saves nothing and has no packs to look at.
             self.settings.classic_ocr = want_classic;
@@ -2645,115 +2674,55 @@ impl TrackerApp {
 /// carries a waiting click on the classic OCR switch.
 fn check_reader_packs(data_dir: PathBuf, turn_off: bool) -> Task<Message> {
     Task::perform(
-        async move { stat_tracker::ocr_switch::PackReadiness::on_disk(&data_dir) },
+        async move { stat_tracker::ocr_switch::pack_readiness_on_disk(&data_dir) },
         move |packs| Message::ReaderPacksChecked { packs, turn_off },
     )
 }
 
-/// Shown under Tracker health when no hero pack is installed and site sync
-/// is off: the hero pack comes from the site, so heroes read as unknown.
-pub const HERO_PACK_SYNC_HINT: &str = "Hero names need site sync. Your stats still track normally.";
+pub use crate::hero_pack_hint::hero_pack_hint;
+pub use crate::tracker_status::sync_on_for;
 
-/// Site sync is set up in `config`: a URL and a token, neither blank.
-pub fn sync_on_for(config: &Config) -> bool {
-    config
-        .sync
-        .as_ref()
-        .is_some_and(|s| !s.server_url.trim().is_empty() && !s.token.trim().is_empty())
-}
+#[cfg(test)]
+pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};
+pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
 
-/// [`HERO_PACK_SYNC_HINT`] when site sync is off and the last pack check
-/// found no hero pack. `None` before the first check (and in demo mode,
-/// which never checks), and whenever sync is on: with sync on the tracker
-/// downloads the pack itself.
-pub fn hero_pack_hint(
-    sync_on: bool,
-    packs: Option<&stat_tracker::ocr_switch::PackReadiness>,
-) -> Option<&'static str> {
-    match packs {
-        Some(p) if !sync_on && !p.heroes => Some(HERO_PACK_SYNC_HINT),
-        _ => None,
-    }
-}
-
-const HEALTH_READY: &str = "Ready";
-const HEALTH_WAITING: &str = "Waiting for a capture";
-
-/// Tracker health with the tracker's classic OCR notice: it runs with OCR
-/// off and holds reads for a missing reader pack, or a read was stopped. A
-/// refused off is not in it (`settings::daemon_health_notice`). The notice
-/// takes the place of the two idle lines and follows a sync problem.
-fn health_with_ocr_notice(base: String, notice: Option<&str>) -> String {
-    match notice {
-        None => base,
-        Some(notice) if base == HEALTH_READY || base == HEALTH_WAITING => notice.to_string(),
-        Some(notice) => format!("{base} {notice}"),
-    }
-}
-
-fn fixture_clock(fixture: Option<FixtureKind>, games: &[Game]) -> DateTime<Utc> {
-    if fixture == Some(FixtureKind::Sample) {
-        games.first().map(|g| g.played_at).unwrap_or_else(Utc::now)
-    } else {
-        Utc::now()
-    }
-}
-
-fn live_status_for(games: &[Game]) -> String {
-    if let Some(g) = games.first() {
-        format!("Last game {}", crate::model::local_hm(g.played_at))
-    } else {
-        "Waiting for a capture".into()
-    }
-}
-
-fn report_dialog_escape(
-    event: iced::Event,
-    _status: iced::event::Status,
-    _window: window::Id,
-) -> Option<Message> {
-    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) = event else {
-        return None;
-    };
-    notes::escape_closes_notes(&key).then_some(Message::Report(crate::report::ReportMessage::Close))
-}
-
-fn uninstall_dialog_escape(
-    event: iced::Event,
-    _status: iced::event::Status,
-    _window: window::Id,
-) -> Option<Message> {
-    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) = event else {
-        return None;
-    };
-    notes::escape_closes_notes(&key).then_some(Message::DismissUninstall)
-}
-
+/// A dead pid is not a running tracker. Uninstall can continue.
 async fn uninstall_from_app(
     req: crate::uninstall::UninstallRequest,
 ) -> Result<crate::uninstall::UninstallReport, String> {
     match daemon::stop_daemon(&req.data_dir).await {
         Ok(()) => {}
-        Err(err) if err == "Tracker is not running" => {}
+        Err(err) if err.allows_restart() => {}
         Err(_) => {
             return Err("Could not stop the tracker. Nothing was removed.".into());
         }
     }
-    if daemon::daemon_running(&req.data_dir).is_some() {
-        return Err("The tracker is still running. Nothing was removed.".into());
-    }
     crate::uninstall::apply(&req)
 }
 
-fn notes_dialog_escape(
-    event: iced::Event,
-    _status: iced::event::Status,
-    _window: window::Id,
-) -> Option<Message> {
-    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) = event else {
-        return None;
-    };
-    foreground_key_message(false, true, &key)
+/// How long the package probe may take before the app treats the binary
+/// as a script install (today's behaviour).
+const PACKAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The package that owns the running binary, off the UI thread: the probe
+/// runs `pacman -Qo` and `dpkg -S`. After a package update replaced the
+/// binary, `/proc/self/exe` ends in ` (deleted)`; the path without it is
+/// the one the package owns. A probe slower than
+/// [`PACKAGE_PROBE_TIMEOUT`] counts as no package.
+async fn probe_own_package_owner() -> Option<crate::uninstall::PackageOwner> {
+    let exe = std::env::current_exe().ok()?;
+    let exe = crate::instance::relaunch_path(&exe);
+    let probe = tokio::task::spawn_blocking(move || crate::uninstall::probe_package_owner(&exe));
+    match tokio::time::timeout(PACKAGE_PROBE_TIMEOUT, probe).await {
+        Ok(owner) => owner.ok().flatten(),
+        Err(_) => {
+            tracing::warn!(
+                timeout_secs = PACKAGE_PROBE_TIMEOUT.as_secs(),
+                "the package manager did not answer; treating this as a script install"
+            );
+            None
+        }
+    }
 }
 
 fn setup_guide_keys(
@@ -2826,15 +2795,12 @@ fn notes_dialog_for(
 }
 
 /// Mark this version seen for the rest of the process, then try the file.
-/// A write error is logged once, and the in-memory flag still suppresses
-/// the dialog if launch notes are decided again this session.
 fn remember_installed(seen: &mut NotesSeen, data_dir: &std::path::Path, version: &str) {
     seen.version = Some(version.to_string());
     if let Err(error) = seasons::save_last_seen_version(data_dir, version) {
         log_seen_write_error(seen, &error);
     }
 }
-
 fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
     if seen.write_error_logged {
         return;
@@ -2842,596 +2808,6 @@ fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
     tracing::warn!(error = %error, "failed to remember installed version");
     seen.write_error_logged = true;
 }
-
-fn health_status_for(
-    data_dir: &std::path::Path,
-    games: &[Game],
-    sync: Option<(&str, &str)>,
-) -> String {
-    if let Some((url, token)) = sync {
-        let url = url.trim();
-        if !url.is_empty()
-            && let Err(e) = stat_tracker::config::validate_sync_server_url(url)
-        {
-            return format!("Sync paused: {}", e.message());
-        }
-        if !url.is_empty() && stat_tracker::sync::auth_pause_matches(data_dir, url, token) {
-            return stat_tracker::sync::SYNC_TOKEN_REJECTED_STATUS.to_string();
-        }
-    }
-    if data_dir.join("live_snapshot.json").exists() || !games.is_empty() {
-        HEALTH_READY.into()
-    } else {
-        HEALTH_WAITING.into()
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::{TrayWindowOp, tray_hide_op, tray_show_op};
-    use iced::window;
-    use stat_tracker::config::Config;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    #[test]
-    fn setup_guide_keys_do_not_dismiss_notes_underneath() {
-        use iced::keyboard::Key;
-        use iced::keyboard::key::Named;
-
-        let escape = Key::Named(Named::Escape);
-        let enter = Key::Named(Named::Enter);
-        match super::foreground_key_message(true, true, &escape) {
-            Some(super::Message::Setup(crate::setup_guide::SetupMessage::Skip)) => {}
-            other => panic!("escape should skip the guide, got {other:?}"),
-        }
-        match super::guide_shortcut(iced::event::Status::Captured, true, true, &escape) {
-            None => {}
-            other => panic!("a focused text input keeps escape, got {other:?}"),
-        }
-        match super::guide_shortcut(iced::event::Status::Captured, true, true, &enter) {
-            None => {}
-            other => panic!("a focused text input keeps enter, got {other:?}"),
-        }
-        match super::guide_shortcut(iced::event::Status::Ignored, true, true, &enter) {
-            Some(super::Message::Setup(crate::setup_guide::SetupMessage::Next)) => {}
-            other => panic!("enter should continue the guide, got {other:?}"),
-        }
-        match super::foreground_key_message(true, true, &enter) {
-            Some(super::Message::Setup(crate::setup_guide::SetupMessage::Next)) => {}
-            other => panic!("enter should continue the guide, got {other:?}"),
-        }
-        match super::foreground_key_message(false, true, &escape) {
-            Some(super::Message::DismissNotes) => {}
-            other => panic!("escape should close notes when the guide is closed, got {other:?}"),
-        }
-        assert!(super::foreground_key_message(false, true, &enter).is_none());
-    }
-
-    #[test]
-    fn save_toasts_have_no_em_or_en_dash() {
-        for copy in [
-            super::SETTINGS_SAVED_RESTART,
-            super::SETTINGS_SAVE_REFUSED,
-            super::SETTINGS_RELOADED_FROM_DISK,
-            "Settings saved",
-        ] {
-            assert!(!copy.contains('—'), "{copy}");
-            assert!(!copy.contains('–'), "{copy}");
-        }
-        assert_eq!(
-            super::toast_if_config_unreadable(true),
-            Some(super::SETTINGS_SAVE_REFUSED)
-        );
-        assert!(super::SETTINGS_SAVE_REFUSED.contains("not saved"));
-        assert!(super::toast_if_config_unreadable(false).is_none());
-        assert!(super::SETTINGS_SAVED_RESTART.contains("Restart the tracker"));
-    }
-
-    #[test]
-    fn alpha_updates_save_rechecks_and_needs_no_tracker_restart() {
-        use crate::settings::{SettingsForm, SettingsToggle};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let raw = "\
-# keep this comment
-data_dir = \"/tmp/sst-alpha-save\"
-player_name = \"FrozenTear\"
-";
-        std::fs::write(&path, raw).expect("seed");
-        let snapshot = Config::parse_file_contents(raw).expect("parse");
-        let mut form = SettingsForm::from_config_and_shadow(
-            &snapshot,
-            Config::shadow_control(snapshot.shadow_recognizer, None),
-        );
-        form.set_toggle(SettingsToggle::PrereleaseUpdates, true);
-        let saved = super::save_settings_form(&path, false, &snapshot, &form, || Ok(()))
-            .expect("save writes");
-        let super::SettingsFileSave::Saved(written) = saved else {
-            panic!("expected a write, got {saved:?}");
-        };
-        let on_disk = std::fs::read_to_string(&path).expect("file");
-        assert!(on_disk.contains("# keep this comment"), "{on_disk}");
-        assert!(
-            on_disk.contains("update_channel = \"prerelease\""),
-            "{on_disk}"
-        );
-        assert!(
-            Config::parse_file_contents(&on_disk)
-                .expect("reparse")
-                .wants_prerelease_updates(),
-            "the next update check reads prerelease from disk"
-        );
-        assert!(super::update_channel_switched(&snapshot, &written, None));
-        assert!(super::only_update_channel_changed(&snapshot, &written));
-        assert_eq!(super::toast_after_successful_save(false), "Settings saved");
-
-        let mut other = written.clone();
-        other.debug_ocr = !other.debug_ocr;
-        assert!(!super::only_update_channel_changed(&written, &other));
-        assert!(!super::update_channel_switched(&written, &other, None));
-        assert!(!super::only_update_channel_changed(&written, &written));
-
-        let mut respelled = written.clone();
-        respelled.update_channel = "PRERELEASE".into();
-        assert!(!super::update_channel_switched(&written, &respelled, None));
-
-        // On an alpha install an unset channel is already prerelease, so
-        // writing `stable` switches and writing `prerelease` does not.
-        let alpha = Some("0.5.0-alpha.3");
-        let mut stable = snapshot.clone();
-        stable.update_channel = "stable".into();
-        assert!(super::update_channel_switched(&snapshot, &stable, alpha));
-        assert!(!super::update_channel_switched(&snapshot, &written, alpha));
-    }
-
-    #[test]
-    fn save_reloads_a_fixed_or_hand_edited_config_instead_of_overwriting_it() {
-        use crate::settings::{SettingsForm, SettingsToggle};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let broken = "\
-this is not toml
-token = \"secret-token-must-stay\"
-";
-        std::fs::write(&path, broken).expect("seed broken file");
-
-        // Startup: the file did not parse, so the form is defaults.
-        let mut snapshot = Config::default();
-        let mut form = SettingsForm::from_config_and_shadow(
-            &snapshot,
-            Config::shadow_control(snapshot.shadow_recognizer, None),
-        );
-        let mut form_built_unreadable = true;
-        assert!(form.player_name.is_empty());
-        assert!(form.sync_token.is_empty());
-
-        let mut checked_before_reload = false;
-        let refused =
-            super::save_settings_form(&path, form_built_unreadable, &snapshot, &form, || {
-                checked_before_reload = true;
-                Ok(())
-            })
-            .expect("refuse is not a write error");
-        assert!(!checked_before_reload);
-        assert_eq!(refused, super::SettingsFileSave::Unreadable);
-        assert_eq!(std::fs::read_to_string(&path).expect("unchanged"), broken);
-
-        let fixed = "\
-# scoreboard name
-data_dir = \"/tmp/sst-fixed-on-disk\"
-player_name = \"FrozenTear\"
-session_window_secs = 1800
-finished_game_close_secs = 180
-game_process_names = [\"Overwatch.exe\"]
-debug_ocr = false
-
-[auto_detect]
-enabled = true
-poll_interval_secs = 4
-cooldown_secs = 120
-
-[sync]
-server_url = \"https://crew.example\"
-token = \"secret-token-must-stay\"
-";
-        std::fs::write(&path, fixed).expect("fix the file");
-
-        // (a) First Save reloads the fixed file and does not write the defaults.
-        let mut checked_before_reload = false;
-        let reloaded =
-            super::save_settings_form(&path, form_built_unreadable, &snapshot, &form, || {
-                checked_before_reload = true;
-                Err("sync check must not run before a reload".into())
-            })
-            .expect("reload is not a write error");
-        assert!(!checked_before_reload);
-        let super::SettingsFileSave::Reloaded(fresh) = reloaded else {
-            panic!("first save after the fix must reload, got {reloaded:?}");
-        };
-        assert_eq!(std::fs::read_to_string(&path).expect("file"), fixed);
-        form = super::form_after_disk_reload(
-            &form,
-            &fresh,
-            Config::shadow_control(fresh.shadow_recognizer, None),
-        );
-        snapshot = fresh;
-        form_built_unreadable = false;
-        assert_eq!(form.player_name, "FrozenTear");
-        assert_eq!(form.sync_token, "secret-token-must-stay");
-        assert_eq!(form.sync_url, "https://crew.example");
-        assert!(!snapshot.shadow_recognizer);
-
-        // Second Save, after the member toggles the reader, writes only that key.
-        form.set_toggle(SettingsToggle::ShadowRecognizer, true);
-        let saved =
-            super::save_settings_form(&path, form_built_unreadable, &snapshot, &form, || Ok(()))
-                .expect("second save writes");
-        let super::SettingsFileSave::Saved(written) = saved else {
-            panic!("second save must write the toggle, got {saved:?}");
-        };
-        assert!(written.shadow_recognizer);
-        let text = std::fs::read_to_string(&path).expect("saved");
-        let loaded = Config::read_at(&path).expect("load after save");
-        assert!(loaded.shadow_recognizer);
-        assert_eq!(
-            loaded.player_name.as_deref(),
-            Some("FrozenTear"),
-            "the reloaded name must survive the toggle write"
-        );
-        assert_eq!(
-            loaded.sync.as_ref().map(|sync| sync.token.as_str()),
-            Some("secret-token-must-stay")
-        );
-        let header = text.find("[auto_detect]").expect("tables");
-        assert_eq!(
-            &text[header..],
-            &fixed[fixed.find("[auto_detect]").expect("tables")..]
-        );
-        assert_eq!(text[..header].matches("shadow_recognizer").count(), 1);
-        assert!(text[..header].contains("shadow_recognizer = true"));
-        assert!(text.contains("# scoreboard name"));
-        assert!(text.contains("player_name = \"FrozenTear\""));
-
-        // (b) A hand edit while the form is open is reloaded, not overwritten.
-        let hand_edited = fixed.replace(
-            "player_name = \"FrozenTear\"",
-            "player_name = \"the other account\"",
-        );
-        let hand_edited = hand_edited.replace(
-            "token = \"secret-token-must-stay\"",
-            "token = \"token-edited-on-disk\"",
-        );
-        std::fs::write(&path, &hand_edited).expect("hand edit");
-        form.set_toggle(SettingsToggle::ShadowRecognizer, false);
-        let outcome =
-            super::save_settings_form(&path, form_built_unreadable, &snapshot, &form, || {
-                Err("must not write over a hand edit".into())
-            })
-            .expect("hand edit reloads");
-        let super::SettingsFileSave::Reloaded(fresh) = outcome else {
-            panic!("a hand edit must reload, got {outcome:?}");
-        };
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("hand edit kept"),
-            hand_edited
-        );
-        form = super::form_after_disk_reload(
-            &form,
-            &fresh,
-            Config::shadow_control(fresh.shadow_recognizer, None),
-        );
-        assert_eq!(form.player_name, "the other account");
-        assert_eq!(form.sync_token, "token-edited-on-disk");
-        assert!(!form.sync_token.is_empty());
-
-        // The startup flag reloads even when the parsed values already match.
-        let defaults_path = dir.path().join("defaults.toml");
-        let defaults = Config::default();
-        let defaults_text = toml::to_string_pretty(&defaults).expect("pretty");
-        std::fs::write(&defaults_path, &defaults_text).expect("write defaults");
-        let round_trip = Config::read_at(&defaults_path).expect("read defaults");
-        assert_eq!(round_trip, defaults);
-        let defaults_form = SettingsForm::from_config_and_shadow(
-            &defaults,
-            Config::shadow_control(defaults.shadow_recognizer, None),
-        );
-        let mut dirty = defaults_form;
-        dirty.set_toggle(SettingsToggle::ShadowRecognizer, true);
-        let flagged = super::save_settings_form(&defaults_path, true, &defaults, &dirty, || {
-            Err("must not write while the form was built unreadable".into())
-        })
-        .expect("flagged reload");
-        assert!(matches!(flagged, super::SettingsFileSave::Reloaded(_)));
-        assert_eq!(
-            std::fs::read_to_string(&defaults_path).expect("defaults"),
-            defaults_text
-        );
-    }
-
-    #[test]
-    fn refused_toast_clears_on_dismiss_or_timeout() {
-        let refused = super::SETTINGS_SAVE_REFUSED;
-        assert!(super::toast_after_dismiss().is_none());
-        let shown = std::time::SystemTime::UNIX_EPOCH;
-        let almost = shown + super::REFUSED_TOAST_TIMEOUT - std::time::Duration::from_secs(1);
-        let due = shown + super::REFUSED_TOAST_TIMEOUT;
-        assert!(!super::refused_toast_expired(
-            Some(refused),
-            Some(shown),
-            almost
-        ));
-        assert!(super::refused_toast_expired(
-            Some(refused),
-            Some(shown),
-            due
-        ));
-        assert_ne!(super::toast_after_successful_save(true), refused);
-    }
-
-    #[test]
-    fn a_later_toast_drops_the_training_action() {
-        let mut toast = Some("Outcome set to Victory".into());
-        let mut action = Some(super::Message::DismissToast);
-        super::show_plain_toast(&mut toast, &mut action, "The overlay did not start.".into());
-        assert_eq!(toast.as_deref(), Some("The overlay did not start."));
-        assert!(action.is_none());
-    }
-
-    #[test]
-    fn background_messages_keep_the_training_action() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cli = crate::cli::Cli {
-            data_dir: tmp.path().to_path_buf(),
-            fixture: Some(crate::cli::FixtureKind::Empty),
-            seasons_url: None,
-            companion: false,
-            help: false,
-            version: false,
-            replace: false,
-        };
-        let (mut app, _open) = super::TrackerApp::new(cli);
-        app.toast = Some("Outcome set to Victory".into());
-        app.toast_action = Some(super::Message::DismissToast);
-        let _ = app.update(super::Message::AutostartReady(true));
-        let _ = app.update(super::Message::SeasonsFetched(Ok(Vec::new())));
-        let _ = app.update(super::Message::Setup(
-            crate::setup_guide::SetupMessage::PollReady(Err("down".into())),
-        ));
-        assert_eq!(app.toast.as_deref(), Some("Outcome set to Victory"));
-        assert!(app.toast_action.is_some());
-        let _ = app.update(super::Message::DaemonDone(Ok("restarted".into())));
-        assert_eq!(app.toast.as_deref(), Some("restarted"));
-        assert!(app.toast_action.is_none());
-    }
-
-    #[test]
-    fn a_running_update_leaves_the_quit_request_unpolled() {
-        use crate::update::UpdateProgress;
-        let polled = std::cell::Cell::new(0);
-        let poll = || {
-            polled.set(polled.get() + 1);
-            true
-        };
-        assert!(!super::quit_request_due(&UpdateProgress::Running, poll));
-        assert_eq!(
-            polled.get(),
-            0,
-            "a running update must not consume the request"
-        );
-        for done in [
-            UpdateProgress::Idle,
-            UpdateProgress::Succeeded("ok".into()),
-            UpdateProgress::Failed("no".into()),
-        ] {
-            assert!(super::quit_request_due(&done, poll), "{done:?}");
-        }
-        assert_eq!(polled.get(), 3);
-        assert!(!super::quit_request_due(&UpdateProgress::Idle, || false));
-    }
-
-    #[test]
-    fn hide_closes_the_open_window_and_is_noop_when_already_hidden() {
-        let id = window::Id::unique();
-        assert_eq!(tray_hide_op(Some(id)), Some(TrayWindowOp::Close(id)));
-        assert_eq!(tray_hide_op(None), None);
-    }
-
-    struct WarnCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-    impl<S> tracing_subscriber::Layer<S> for WarnCount
-    where
-        S: tracing::Subscriber,
-    {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if *event.metadata().level() == tracing::Level::WARN {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
-    }
-
-    fn shown_launch(
-        dir: &std::path::Path,
-        installed: Option<&str>,
-        seen_memory: Option<&str>,
-    ) -> Option<super::NotesDialog> {
-        match super::notes_dialog_for(dir, installed, seen_memory) {
-            super::LaunchNotes::Show(dialog) => Some(dialog),
-            super::LaunchNotes::Quiet { .. } => None,
-        }
-    }
-
-    #[test]
-    fn launch_notes_follow_the_stored_version() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let first = shown_launch(dir.path(), Some("0.4.23"), None).expect("first run");
-        assert_eq!(first.remember.as_deref(), Some("0.4.23"));
-        assert_eq!(first.sections[0].version, "0.4.23");
-        assert!(first.sections[0].summary.contains("private log"));
-
-        super::seasons::save_last_seen_version(dir.path(), "0.4.23").expect("save");
-        assert!(shown_launch(dir.path(), Some("0.4.23"), None).is_none());
-
-        super::seasons::save_last_seen_version(dir.path(), "0.4.19").expect("older");
-        let upgraded = shown_launch(dir.path(), Some("0.4.23"), None).expect("upgrade");
-        let versions: Vec<_> = upgraded
-            .sections
-            .iter()
-            .map(|section| section.version.as_str())
-            .collect();
-        assert_eq!(versions, ["0.4.23", "0.4.22", "0.4.21", "0.4.20"]);
-
-        super::seasons::save_last_seen_version(dir.path(), "0.4.23").expect("newer");
-        let downgraded = shown_launch(dir.path(), Some("0.4.20"), None).expect("downgrade");
-        assert_eq!(downgraded.sections.len(), 1);
-        assert_eq!(downgraded.sections[0].version, "0.4.20");
-    }
-
-    #[test]
-    fn failed_ui_state_write_keeps_the_version_seen_for_the_session() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let blocker = dir.path().join("not-a-directory");
-        std::fs::write(&blocker, b"x").expect("blocker file");
-
-        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry().with(WarnCount(count.clone()));
-        tracing::subscriber::with_default(subscriber, || {
-            let mut seen = super::NotesSeen::default();
-            super::remember_installed(&mut seen, &blocker, "0.4.23");
-            assert_eq!(seen.version.as_deref(), Some("0.4.23"));
-            assert!(seen.write_error_logged);
-            assert!(shown_launch(&blocker, Some("0.4.23"), seen.version.as_deref()).is_none());
-            super::remember_installed(&mut seen, &blocker, "0.4.23");
-            assert!(seen.write_error_logged);
-        });
-        assert_eq!(
-            count.load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "a failed ui_state write is logged once per session"
-        );
-
-        let fresh = tempfile::tempdir().expect("tempdir");
-        assert!(shown_launch(fresh.path(), Some("0.4.23"), Some("0.4.23")).is_none());
-    }
-
-    #[test]
-    fn show_opens_when_hidden_and_focuses_when_visible() {
-        let id = window::Id::unique();
-        assert_eq!(tray_show_op(None), TrayWindowOp::Open);
-        assert_eq!(tray_show_op(Some(id)), TrayWindowOp::Focus(id));
-    }
-
-    #[test]
-    fn hero_pack_hint_shows_only_without_sync_and_without_a_hero_pack() {
-        use stat_tracker::ocr_switch::PackReadiness;
-        let none = PackReadiness::default();
-        let heroes = PackReadiness {
-            heroes: true,
-            ..PackReadiness::default()
-        };
-        assert_eq!(
-            super::hero_pack_hint(false, Some(&none)),
-            Some(super::HERO_PACK_SYNC_HINT)
-        );
-        assert_eq!(super::hero_pack_hint(true, Some(&none)), None, "sync on");
-        assert_eq!(
-            super::hero_pack_hint(false, Some(&heroes)),
-            None,
-            "pack there"
-        );
-        assert_eq!(super::hero_pack_hint(true, Some(&heroes)), None);
-        assert_eq!(super::hero_pack_hint(false, None), None, "not checked yet");
-        assert_eq!(
-            super::HERO_PACK_SYNC_HINT,
-            "Hero names need site sync. Your stats still track normally."
-        );
-        assert!(!super::HERO_PACK_SYNC_HINT.contains('\u{2014}'));
-    }
-
-    #[test]
-    fn sync_counts_as_on_only_with_a_url_and_a_token() {
-        use stat_tracker::config::SyncConfig;
-        let with = |url: &str, token: &str| Config {
-            sync: Some(SyncConfig {
-                server_url: url.into(),
-                token: token.into(),
-            }),
-            ..Config::default()
-        };
-        assert!(!super::sync_on_for(&Config::default()));
-        assert!(!super::sync_on_for(&with("", "tok")));
-        assert!(!super::sync_on_for(&with("https://crew.example", "  ")));
-        assert!(super::sync_on_for(&with("https://crew.example", "tok")));
-    }
-
-    #[test]
-    fn the_classic_ocr_notice_replaces_an_idle_health_line_and_follows_a_sync_problem() {
-        let notice = "Reading on hold: the maps-v1 reader pack is not installed.";
-        for idle in [super::HEALTH_READY, super::HEALTH_WAITING] {
-            assert_eq!(super::health_with_ocr_notice(idle.into(), None), idle);
-            assert_eq!(
-                super::health_with_ocr_notice(idle.into(), Some(notice)),
-                notice
-            );
-        }
-        let paused = "Sync paused: Website URL must use https.";
-        assert_eq!(super::health_with_ocr_notice(paused.into(), None), paused);
-        assert_eq!(
-            super::health_with_ocr_notice(paused.into(), Some(notice)),
-            format!("{paused} {notice}")
-        );
-    }
-
-    #[test]
-    fn health_names_an_insecure_saved_sync_url() {
-        let dir = std::env::temp_dir().join(format!("sst-health-m20-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("live_snapshot.json"), b"{}").unwrap();
-        let paused = super::health_status_for(&dir, &[], Some(("http://example.com", "tok")));
-        assert!(
-            paused.starts_with("Sync paused:"),
-            "existing cleartext config must be visible in tracker health, got {paused}"
-        );
-        assert!(!paused.contains('—'), "{paused}");
-        assert!(!paused.contains('–'), "{paused}");
-        assert!(paused.contains("https"), "{paused}");
-        assert_eq!(
-            super::health_status_for(&dir, &[], Some(("https://crew.example", "tok"))),
-            "Ready"
-        );
-        assert_eq!(
-            super::health_status_for(&dir, &[], Some(("http://127.0.0.1:3030", "tok"))),
-            "Ready"
-        );
-        assert_eq!(
-            super::health_status_for(&dir, &[], Some(("http://localhost", "tok"))),
-            "Ready"
-        );
-        assert_eq!(
-            super::health_status_for(&dir, &[], Some(("http://[::1]", "tok"))),
-            "Ready"
-        );
-        stat_tracker::sync::write_auth_pause(&dir, "https://crew.example", "old-token").unwrap();
-        let rejected =
-            super::health_status_for(&dir, &[], Some(("https://crew.example", "old-token")));
-        assert_eq!(rejected, stat_tracker::sync::SYNC_TOKEN_REJECTED_STATUS);
-        assert!(rejected.contains("Sync token rejected"), "{rejected}");
-        assert!(rejected.contains("Settings"), "{rejected}");
-        assert_eq!(
-            super::health_status_for(&dir, &[], Some(("https://crew.example", "new-token"))),
-            "Ready",
-            "a changed token clears the rejected state"
-        );
-        assert_eq!(
-            super::health_status_for(&dir, &[], Some(("https://other.example", "old-token"))),
-            "Ready",
-            "a changed URL clears the rejected state"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "app_tests.rs"]
+mod tests;

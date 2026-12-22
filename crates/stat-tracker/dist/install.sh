@@ -12,6 +12,7 @@
 #   assets/scuffed-stat-tracker.desktop
 #   assets/scuffed-stat-tracker.service
 #   assets/scuffed-stat-tracker-session.service
+#   share/licenses/scuffed-stat-tracker/  (third-party license texts)
 #   import-session-env.sh   (reads compositor environ; installed under PREFIX)
 #   systemd-unit.sh         (sourced; rewrites ExecStart to $PREFIX/bin)
 #   install-paths.sh        (sourced; the only list of install paths)
@@ -22,6 +23,10 @@
 #   ./install.sh
 #   PREFIX=$HOME/.local ./install.sh
 set -euo pipefail
+# The in-app updater runs bootstrap.sh, and so this script, on pipes. If the
+# app exits mid-install (tray Quit), a write to its closed pipe must not kill
+# the install, so SIGPIPE is ignored and every log write ignores a failure.
+trap '' PIPE
 
 PKG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=install-paths.sh
@@ -41,10 +46,127 @@ NC='\033[0m'
 # All logging goes to stderr; stdout is reserved for any machine-parseable
 # output. Mirrors the bootstrap.sh fix (3cd2c0c): a log line on stdout there
 # shifted a mapfile parse and broke the release fetch. error() was already on
-# stderr - info()/warn() now match it.
-info()  { echo -e "${GRN}[install]${NC} $*" >&2; }
-warn()  { echo -e "${YLW}[ warn ]${NC} $*" >&2; }
-error() { echo -e "${RED}[error ]${NC} $*" >&2; }
+# stderr - info()/warn() now match it. A failed write (stderr closed by an
+# app that quit) is not fatal.
+info()  { echo -e "${GRN}[install]${NC} $*" >&2 || true; }
+warn()  { echo -e "${YLW}[ warn ]${NC} $*" >&2 || true; }
+error() { echo -e "${RED}[error ]${NC} $*" >&2 || true; }
+
+# Sonames the dynamic loader cannot resolve, one per line.
+# ldd prints "libssl.so.3 => not found": the soname is the first field.
+# A resolved line ("libc.so.6 => /usr/lib/libc.so.6") is not missing, so
+# this does not name a library that is present and does not print "not".
+# When ldd cannot say (it is missing, or the file is not a dynamic
+# executable), the loader line is used instead:
+# "error while loading shared libraries: libssl.so.3: cannot open ...".
+# LD_LIBRARY_PATH and LD_PRELOAD are cleared so a library the unit will
+# not have cannot hide a miss.
+missing_sonames() {
+    local bin="$1" loader_err="$2"
+    local line soname
+    local -a names=()
+    if command -v ldd >/dev/null 2>&1; then
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && names+=("$line")
+        done < <(env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "$bin" 2>/dev/null | awk '
+            $2 == "=>" && $3 == "not" && $4 == "found" && $1 ~ /^lib.+\.so/ { print $1 }
+        ' || true)
+    fi
+    if [[ ${#names[@]} -eq 0 && -n "$loader_err" ]]; then
+        soname="$(printf '%s\n' "$loader_err" | sed -n 's/.*error while loading shared libraries: \([^:]*\):.*/\1/p' || true)"
+        soname="${soname%%$'\n'*}"
+        if [[ "$soname" == lib*.so* ]]; then
+            names+=("$soname")
+        fi
+    fi
+    if [[ ${#names[@]} -gt 0 ]]; then
+        printf '%s\n' "${names[@]}"
+    fi
+}
+
+# --version, with the loader environment the unit will have. Combined
+# stdout and stderr are printed. No temp file: mktemp follows TMPDIR, and
+# a missing TMPDIR must not turn a working binary into a failed check.
+# `timeout` caps a hang. A value that is not a positive number of seconds
+# is ignored, so a bad SCUFFED_SMOKE_TIMEOUT cannot refuse a working build.
+# -k 5 sends KILL if the binary ignores the first signal.
+smoke_timeout_secs() {
+    local raw="${SCUFFED_SMOKE_TIMEOUT:-30}"
+    if [[ "$raw" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s' "$raw"
+    else
+        printf '30'
+    fi
+}
+run_smoke_version() {
+    local bin="$1" limit
+    limit="$(smoke_timeout_secs)"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 5 --foreground "$limit" env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
+    else
+        env -u LD_LIBRARY_PATH -u LD_PRELOAD "$bin" --version 2>&1
+    fi
+}
+
+# Failure text. A named missing soname is the last line, because the
+# in-app updater shows only that line, and only that case asks for a
+# library. Any other status (the file cannot be executed, a hang, a
+# crash, a symbol version) says the binary could not be started and
+# gives the status. Loader text is printed with printf, not echo -e.
+report_load_failure() {
+    local bin="$1" err="$2" headline="$3" status="$4"
+    local line
+    local -a missing=()
+    error "$headline"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && missing+=("$line")
+    done < <(missing_sonames "$bin" "$err")
+    # 125 and 126 are handled before this function. A status that reaches
+    # here with a named soname is a library the player can install.
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        error "Install the package that provides ${missing[*]}, then run the update again."
+        error "Missing libraries: ${missing[*]}"
+        return 0
+    fi
+    error "The binary could not be started (status $status)."
+    if [[ -n "$err" ]]; then
+        printf '%s\n' "$err" >&2 || true
+    else
+        error "The binary printed nothing."
+    fi
+}
+
+# Run `bin --version`. On success print "$label binary runs (...)".
+# On failure print "$headline" and the missing sonames, and return 1.
+# Does not set SMOKE_OK: the caller does that only after the installed
+# copy has loaded, which is what a later restart is allowed to start.
+smoke_check_one() {
+    local bin="$1" label="$2" headline="$3"
+    local out status
+    out="$(run_smoke_version "$bin")" && status=0 || status=$?
+    if [[ "$status" -eq 0 ]]; then
+        info "$label binary runs ($out)"
+        return 0
+    fi
+    # 124 is timeout's own status. 137 is timeout -k sending KILL when the
+    # binary ignores the first signal. Both are the time cap.
+    if [[ "$status" -eq 124 || "$status" -eq 137 ]]; then
+        error "$headline"
+        error "The binary could not be started (status $status)."
+        error "The load check timed out after $(smoke_timeout_secs)s."
+        return 1
+    fi
+    if [[ "$status" -eq 125 || "$status" -eq 126 || "$status" -ge 128 ]]; then
+        error "$headline"
+        error "The binary could not be started (status $status)."
+        if [[ -n "$out" ]]; then
+            printf '%s\n' "$out" >&2 || true
+        fi
+        return 1
+    fi
+    report_load_failure "$bin" "$out" "$headline" "$status"
+    return 1
+}
 
 # Destinations come from install-paths.sh so uninstall cannot drift.
 _path_or_die() {
@@ -153,6 +275,9 @@ refresh_desktop_database() {
 # install (default, unchanged). bootstrap.sh passes this through.
 SKIP_INTEGRATION="${SKIP_INTEGRATION:-}"
 INSTALLED_UNITS=0
+# Set to 1 only after the installed daemon actually runs. Stays 0 when the
+# smoke check fails, so a later restart cannot proceed on a bad binary.
+SMOKE_OK=0
 
 # Every file this script installs is recorded here and written to
 # $PREFIX/share/scuffed-stat-tracker/install-manifest.txt so uninstall.sh can
@@ -209,7 +334,7 @@ if ! groups 2>/dev/null | grep -qw input; then
     warn "Then log out of the desktop session and log back in."
     warn "A new terminal is not enough: open sessions keep the old groups."
     warn "Continuing anyway. You can fix this later."
-    echo >&2
+    echo >&2 || true
 fi
 
 # eng.traineddata locations across distros (daemon probes these at runtime too).
@@ -259,30 +384,14 @@ else
     warn "  Fedora:  sudo dnf install tesseract-langpack-eng"
     warn "  Paths:   /usr/share/tessdata, /usr/share/tesseract-ocr/*/tessdata,"
     warn "           /usr/share/tesseract/tessdata, or TESSDATA_PREFIX"
-    echo >&2
+    echo >&2 || true
 fi
 
-# ── Install binaries ──────────────────────────────────────────────────────────
-
-mkdir -p "$BIN_DIR"
-atomic_install "$DAEMON_BIN" "$BIN_DIR/scuffed-stat-tracker" 755
-atomic_install "$GUI_BIN" "$BIN_DIR/stat-tracker-gui" 755
-MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker" "$BIN_DIR/stat-tracker-gui")
-info "Installed binaries → $BIN_DIR"
-
-if [[ -f "$PKG_ROOT/uninstall.sh" ]]; then
-    atomic_install "$PKG_ROOT/uninstall.sh" "$BIN_DIR/scuffed-stat-tracker-uninstall" 755
-    MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker-uninstall")
-    info "Installed uninstaller → $BIN_DIR/scuffed-stat-tracker-uninstall"
-fi
-
-# The installed uninstaller sources this from lib/scuffed-stat-tracker
-# when it is not sitting next to the script (the $PREFIX/bin copy).
-if [[ -f "$PKG_ROOT/install-paths.sh" ]]; then
-    LIST_DEST="$(_path_or_die list install-paths.sh)"
-    atomic_install "$PKG_ROOT/install-paths.sh" "$LIST_DEST" 644
-    MANIFEST_ENTRIES+=("$LIST_DEST")
-fi
+# ── Install bundled libs, then binaries ───────────────────────────────────────
+# The libs go first. An install cut off part way (the app that ran it quit,
+# a crash) must never leave a new daemon or GUI next to the old libs it was
+# not built against. Old libs this tarball replaces are removed only after
+# the new binaries are in place.
 
 # Bundled native libs (portable releases). Never dump into $PREFIX/lib itself:
 # v0.4.0 put Ubuntu 22.04 libcrypto.so.3 there, and both binaries' RUNPATH
@@ -319,6 +428,117 @@ install_bundled_tree() {
     INSTALLED_LIB_COUNT=$count
 }
 
+# Before any live file is replaced. The check runs a copy staged under
+# LIB_DIR, on the install filesystem, not the package tree. Updates extract
+# under TMPDIR, and a noexec /tmp makes execve of that copy fail with
+# EACCES (status 126) even when the binary can load. The staged tree keeps
+# bin/ next to lib/scuffed-stat-tracker so $ORIGIN still resolves, and it
+# skips bundled OpenSSL the way the install does. cp follows a symlink,
+# so a package binary that is a link is copied as the file it names.
+# The stage is removed on every way out, including a signal or a failed
+# copy, so a cancelled install does not leave a second copy of the
+# binaries and libs. SIGKILL cannot be caught; uninstall removes it.
+SMOKE_STAGE="$LIB_DIR/.scuffed-stat-tracker-smoke"
+remove_smoke_stage() { rm -rf -- "$SMOKE_STAGE"; }
+trap remove_smoke_stage EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+rm -rf -- "$SMOKE_STAGE"
+mkdir -p "$SMOKE_STAGE/bin" \
+    "$SMOKE_STAGE/lib/scuffed-stat-tracker/ocr" \
+    "$SMOKE_STAGE/lib/scuffed-stat-tracker/gui"
+cp -f -- "$DAEMON_BIN" "$SMOKE_STAGE/bin/scuffed-stat-tracker"
+cp -f -- "$GUI_BIN" "$SMOKE_STAGE/bin/stat-tracker-gui"
+chmod 755 "$SMOKE_STAGE/bin/scuffed-stat-tracker" "$SMOKE_STAGE/bin/stat-tracker-gui"
+if [[ -d "$PKG_ROOT/lib/scuffed-stat-tracker" ]]; then
+    while IFS= read -r -d '' f; do
+        base="$(basename "$f")"
+        if is_openssl_lib "$base"; then
+            continue
+        fi
+        rel="${f#"$PKG_ROOT/lib/scuffed-stat-tracker"/}"
+        mkdir -p "$SMOKE_STAGE/lib/scuffed-stat-tracker/$(dirname -- "$rel")"
+        cp -a -- "$f" "$SMOKE_STAGE/lib/scuffed-stat-tracker/$rel"
+    done < <(find "$PKG_ROOT/lib/scuffed-stat-tracker" -type f -print0)
+elif [[ -d "$PKG_ROOT/lib" ]] && compgen -G "$PKG_ROOT/lib/*" >/dev/null; then
+    for f in "$PKG_ROOT/lib"/*; do
+        [[ -f "$f" ]] || continue
+        base="$(basename "$f")"
+        if is_openssl_lib "$base"; then
+            continue
+        fi
+        cp -a -- "$f" "$SMOKE_STAGE/lib/scuffed-stat-tracker/ocr/$base"
+    done
+fi
+smoke_failed=0
+if ! smoke_check_one "$SMOKE_STAGE/bin/scuffed-stat-tracker" "daemon" \
+    "This tracker cannot load, so nothing already installed was replaced."; then
+    smoke_failed=1
+elif ! smoke_check_one "$SMOKE_STAGE/bin/stat-tracker-gui" "desktop app" \
+    "The desktop app cannot load, so nothing already installed was replaced."; then
+    smoke_failed=1
+fi
+remove_smoke_stage
+trap - EXIT HUP INT TERM
+if [[ "$smoke_failed" -ne 0 ]]; then
+    exit 1
+fi
+
+# Save the installed binaries before any library from this tarball is
+# written. A hard link keeps the inode, so a running tracker does not
+# treat the restored file as a new binary. cp -a is the fallback when
+# the link cannot be made. Uninstall removes a hold a kill left behind.
+mkdir -p "$BIN_DIR"
+DAEMON_HOLD="$BIN_DIR/.scuffed-stat-tracker.previous"
+GUI_HOLD="$BIN_DIR/.stat-tracker-gui.previous"
+copy_aside() {
+    local src="$1" dest="$2"
+    rm -f -- "$dest"
+    if [[ -f "$src" && ! -L "$src" ]]; then
+        ln -- "$src" "$dest" 2>/dev/null && return 0
+        cp -a -- "$src" "$dest"
+        return
+    fi
+    if [[ -e "$src" || -L "$src" ]]; then
+        cp -a -- "$src" "$dest"
+    fi
+}
+put_back() {
+    local live="$1" held="$2"
+    if [[ -e "$held" || -L "$held" ]]; then
+        mv -f -- "$held" "$live"
+    else
+        rm -f -- "$live"
+    fi
+}
+note_if_previous_cannot_load() {
+    local restored="$BIN_DIR/scuffed-stat-tracker" out status
+    [[ -f "$restored" ]] || return 0
+    out="$(run_smoke_version "$restored")" && status=0 || status=$?
+    if [[ "$status" -ne 0 ]]; then
+        error "The previous tracker cannot load either (status $status). Reinstall the previous version."
+        if [[ -n "$out" ]]; then
+            printf '%s\n' "$out" >&2 || true
+        fi
+    fi
+}
+if ! copy_aside "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" \
+    || ! copy_aside "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"; then
+    rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
+    error "Could not save the installed binaries before replacing them, so they were left as they are."
+    exit 1
+fi
+if [[ -e "$DAEMON_HOLD" && -e "$GUI_HOLD" ]]; then
+    restore_note="The previous copies were put back."
+elif [[ -e "$DAEMON_HOLD" ]]; then
+    restore_note="The previous tracker was put back. The new desktop app was removed."
+elif [[ -e "$GUI_HOLD" ]]; then
+    restore_note="The previous desktop app was put back. The new tracker was removed."
+else
+    restore_note="The new copy was removed."
+fi
+
 BUNDLE_SRC="$PKG_ROOT/lib/scuffed-stat-tracker"
 BUNDLE_DEST="$LIB_DIR/scuffed-stat-tracker"
 if [[ -d "$BUNDLE_SRC" ]]; then
@@ -344,6 +564,57 @@ elif [[ -d "$PKG_ROOT/lib" ]] && compgen -G "$PKG_ROOT/lib/*" >/dev/null; then
         count=$((count + 1))
     done
     info "Installed $count bundled libs → $BUNDLE_DEST/ocr"
+fi
+
+atomic_install "$DAEMON_BIN" "$BIN_DIR/scuffed-stat-tracker" 755
+atomic_install "$GUI_BIN" "$BIN_DIR/stat-tracker-gui" 755
+if ! smoke_check_one "$BIN_DIR/scuffed-stat-tracker" "daemon" \
+    "The installed tracker cannot load. $restore_note"; then
+    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
+    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    note_if_previous_cannot_load
+    exit 1
+fi
+if ! smoke_check_one "$BIN_DIR/stat-tracker-gui" "desktop app" \
+    "The installed app cannot load. $restore_note"; then
+    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
+    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    note_if_previous_cannot_load
+    exit 1
+fi
+rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
+SMOKE_OK=1
+MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker" "$BIN_DIR/stat-tracker-gui")
+info "Installed binaries → $BIN_DIR"
+
+if [[ -f "$PKG_ROOT/uninstall.sh" ]]; then
+    atomic_install "$PKG_ROOT/uninstall.sh" "$BIN_DIR/scuffed-stat-tracker-uninstall" 755
+    MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker-uninstall")
+    info "Installed uninstaller → $BIN_DIR/scuffed-stat-tracker-uninstall"
+fi
+
+# The installed uninstaller sources this from lib/scuffed-stat-tracker
+# when it is not sitting next to the script (the $PREFIX/bin copy).
+if [[ -f "$PKG_ROOT/install-paths.sh" ]]; then
+    LIST_DEST="$(_path_or_die list install-paths.sh)"
+    atomic_install "$PKG_ROOT/install-paths.sh" "$LIST_DEST" 644
+    MANIFEST_ENTRIES+=("$LIST_DEST")
+fi
+
+# License texts. The tarball path is the directory uninstall removes files
+# from, via the manifest. A tree with no license dir (an older tarball) is
+# left unchanged.
+LICENSE_SRC="$PKG_ROOT/share/licenses/scuffed-stat-tracker"
+if [[ -d "$LICENSE_SRC" ]]; then
+    LICENSE_DEST="$(_path_or_die licenses scuffed-stat-tracker)"
+    while IFS= read -r -d '' f; do
+        rel="${f#"$LICENSE_SRC"/}"
+        dest_file="$LICENSE_DEST/$rel"
+        mkdir -p "$(dirname "$dest_file")"
+        atomic_install "$f" "$dest_file" 644
+        MANIFEST_ENTRIES+=("$dest_file")
+    done < <(find "$LICENSE_SRC" -type f -print0)
+    info "Installed license texts → $LICENSE_DEST"
 fi
 
 # Upgrade cleanup: v0.4.0 wrote sonames into $PREFIX/lib (the GUI RUNPATH).
@@ -484,7 +755,9 @@ else
         warn "session environment was not imported; the oneshot retries when the daemon starts"
     fi
     # After the session import, so a restarted daemon starts with it.
-    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN")" == restarted ]]; then
+    # Reaching here means both load checks passed (SMOKE_OK=1). The
+    # helper skips the restart when that argument is not 1.
+    if [[ "$(restart_running_daemon "$SYSTEMCTL_BIN" "$SMOKE_OK")" == restarted ]]; then
         info "Restarted the running tracker service on the new version (a game in progress is not kept)"
     fi
     info "Installed systemd service → $SYSTEMD_DIR (this installer does not enable or disable it)"
@@ -515,12 +788,9 @@ mv "$MANIFEST.tmp" "$MANIFEST"
 info "Wrote install manifest → $MANIFEST"
 
 # ── Smoke check ───────────────────────────────────────────────────────────────
-
-if ! "$BIN_DIR/scuffed-stat-tracker" --version >/dev/null 2>&1; then
-    warn "daemon --version failed. Missing host libs (display stack/evdev) or bundled OCR libs not at \$ORIGIN/../lib/scuffed-stat-tracker/ocr?"
-else
-    info "daemon binary runs ($("$BIN_DIR/scuffed-stat-tracker" --version))"
-fi
+# The package copy was checked before anything was replaced, and the
+# installed copy was checked before this point. SMOKE_OK is 1 here.
+# start_enabled_daemon reads it and will not start a binary that did not load.
 
 # Optional tray (Hide-to-tray). Missing is fine - the Iced window still starts.
 appindicator_found=0
@@ -548,6 +818,38 @@ if [[ "$appindicator_found" -eq 0 ]]; then
     warn "AerynOS may not ship this package; the window still works."
 fi
 
+# ── Autostart ─────────────────────────────────────────────────────────────────
+# The in-app updater stops the tracker before it installs and starts it again
+# when the install ends. If the app quit during the install, start it here,
+# but only when the stop came from this update (see start_enabled_daemon).
+# bootstrap.sh exports STAT_TRACKER_BOOTSTRAP_STARTED; a plain ./install.sh
+# run has none and never starts the unit. The app (rc.8 on) sets
+# STAT_TRACKER_KEEP_STOPPED=1 when the tracker was not running as the update
+# began: the player stopped it, so it stays stopped.
+if [[ "$INSTALLED_UNITS" -eq 1 ]]; then
+    case "$(start_enabled_daemon "$SYSTEMCTL_BIN" "${STAT_TRACKER_BOOTSTRAP_STARTED:-}" "$SMOKE_OK" \
+        "${STAT_TRACKER_KEEP_STOPPED:-}")" in
+        started)
+            info "Starting the tracker service again (this update had stopped it)"
+            ;;
+        failed)
+            warn "Autostart is on, but the tracker service did not start."
+            warn "Start it from the app, or run: systemctl --user start $UNIT"
+            ;;
+        skip-smoke)
+            # The load checks exit before this when a binary cannot load.
+            # start_enabled_daemon still returns this word if SMOKE_OK is not 1.
+            info "The tracker service is stopped. Not starting it: the daemon --version check failed."
+            ;;
+        skip-kept-stopped)
+            info "The tracker service is stopped. Not starting it: it was not running when the update began."
+            ;;
+        skip-*)
+            info "The tracker service is stopped. Start it from the app when you want it."
+            ;;
+    esac
+fi
+
 # ── Done ──────────────────────────────────────────────────────────────────────
 # Human-facing summary to stderr too - stdout stays reserved for machine output
 # (there is none), so an output-parsing caller never sees install chatter.
@@ -564,7 +866,8 @@ fi
     echo "  Autostart (systemd) starts the daemon automatically on login."
     if [[ "$INSTALLED_UNITS" -eq 1 ]]; then
         echo "  The user unit loads ~/.config/scuffed-stat-tracker/session.env"
-        echo "  (WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE)."
+        echo "  (WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE,"
+        echo "  KDE_SESSION_VERSION)."
         echo "  On Sway/Hyprland those are read from the compositor each start."
         echo "  If you installed with no graphical session, start the daemon"
         echo "  again after login. The oneshot retries. See the README if"
@@ -583,4 +886,4 @@ fi
     echo
     echo "  Source rebuilds (dev): crates/stat-tracker/install.sh (requires cargo)."
     echo
-} >&2
+} >&2 || true

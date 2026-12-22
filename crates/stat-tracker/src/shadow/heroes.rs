@@ -13,8 +13,10 @@
 //!   colour and compared with each template by zero-mean normalised
 //!   correlation over the template's foreground mask (team-colour background
 //!   removed when the template was cut), with small shifts and scales 1.0
-//!   and 0.9. A coarse pass at the centre picks the closest classes, then
-//!   only those get the full shift search.
+//!   and 0.9. A box that runs past the bottom of the crop keeps that square's
+//!   scale: the missing rows stay out of the mask instead of stretching the
+//!   visible strip. A coarse pass at the centre picks the closest classes,
+//!   then only those get the full shift search.
 //! * Classes: one per hero, plus `?placeholder`, `skull` and `empty`, which
 //!   are never a hero.
 //! * Gate: a read is accepted when its score is at least [`MIN_SCORE`] and it
@@ -46,20 +48,19 @@ use serde::Serialize;
 /// Identifies this recognizer's output in the log. Bump on any change that
 /// can move a read, score or suspect flag. `hero-v1.1`: [`MIN_SCORE`] 0.65.
 /// `hero-v1.2`: a clipped 5v5 board read without the wider re-crop is
-/// flagged ([`clipped_5v5`]).
-pub const HERO_RECOGNIZER_ID: &str = "hero-v1.2";
+/// flagged ([`clipped_5v5`]). `hero-v1.3`: a portrait cut off by the bottom
+/// of the crop keeps the full square's scale. The missing rows stay out of
+/// the correlation instead of being stretched up to 40 px.
+pub const HERO_RECOGNIZER_ID: &str = "hero-v1.3";
 /// Minimum correlation for an accepted read. 0.65 since alpha.7: half-portrait
 /// patches from a clipped 5v5 board scored 0.60 to 0.64 with a 0.14 to 0.17
 /// lead and passed the old 0.55 gate as the wrong hero.
 pub const MIN_SCORE: f32 = 0.65;
 /// Minimum lead over the best other class for an accepted read.
 pub const MIN_LEAD: f32 = 0.10;
-/// Template directory under the data dir (heroes-v1).
-pub const TEMPLATE_SUBDIR: &str = "templates/heroes";
-/// heroes-v2 pack directory under the data dir (1440p-scale cuts).
-pub const TEMPLATE_SUBDIR_V2: &str = "templates/heroes-v2";
-/// heroes-v2-1080 pack directory under the data dir (1080p-scale cuts).
-pub const TEMPLATE_SUBDIR_V2_1080: &str = "templates/heroes-v2-1080";
+// The pack folders live with the pack layout (0.6 lane D V4), so pack sync
+// does not reach into the reader. Re-exported at their old paths.
+pub use crate::packs::layout::{TEMPLATE_SUBDIR, TEMPLATE_SUBDIR_V2, TEMPLATE_SUBDIR_V2_1080};
 /// Scoreboard crops at most this many px high use the 1080 set: about
 /// halfway between the 1080p crop (756 px) and the 1440p crop (1007 px).
 pub const MAX_1080_CROP_H: u32 = 881;
@@ -348,289 +349,17 @@ pub fn portrait_box(
 }
 
 // ---------------------------------------------------------------- pixels
+//
+// The kernels live in `heroes_match` so this file stays under its size cap.
+// A portrait box past the bottom of the crop keeps the full square's scale
+// there: the missing rows drop out of the correlation instead of stretching
+// the visible strip up to 40 px.
 
-/// Planar colour patch with a foreground mask.
-#[derive(Debug, Clone)]
-struct Patch {
-    n: usize,
-    /// `[channel][y * n + x]`
-    c: [Vec<f32>; 3],
-    mask: Vec<f32>,
-}
-
-/// Area-average resize weights (OpenCV INTER_AREA for shrinking).
-fn area_weights(src: usize, dst: usize) -> Vec<Vec<(usize, f32)>> {
-    let scale = src as f64 / dst as f64;
-    (0..dst)
-        .map(|o| {
-            let (s0, s1) = (o as f64 * scale, (o + 1) as f64 * scale);
-            let mut v = Vec::new();
-            let mut i = s0.floor() as usize;
-            while (i as f64) < s1 && i < src {
-                let lo = s0.max(i as f64);
-                let hi = s1.min((i + 1) as f64);
-                if hi > lo {
-                    v.push((i, ((hi - lo) / scale) as f32));
-                }
-                i += 1;
-            }
-            v
-        })
-        .collect()
-}
-
-/// Resize a `sw x sh` plane to `n x n` with area weights.
-fn resize_plane(src: &[f32], sw: usize, sh: usize, n: usize) -> Vec<f32> {
-    let wx = area_weights(sw, n);
-    let wy = area_weights(sh, n);
-    let mut tmp = vec![0f32; n * sh];
-    for y in 0..sh {
-        let row = &src[y * sw..(y + 1) * sw];
-        for (ox, ws) in wx.iter().enumerate() {
-            tmp[y * n + ox] = ws.iter().map(|&(i, w)| row[i] * w).sum();
-        }
-    }
-    let mut out = vec![0f32; n * n];
-    for (oy, ws) in wy.iter().enumerate() {
-        for ox in 0..n {
-            out[oy * n + ox] = ws.iter().map(|&(i, w)| tmp[i * n + ox] * w).sum();
-        }
-    }
-    out
-}
-
-/// Cut `(x0, y0, x1, y1)`, drop the margin, resize to 40x40. `px(x, y)`
-/// returns `[r, g, b, alpha]` with alpha in 0..=1. Channel order is B, G, R
-/// like the prototype (the score does not care).
-fn prep_with(
-    (iw, ih): (usize, usize),
-    bx: (usize, usize, usize, usize),
-    px: impl Fn(usize, usize) -> [f32; 4],
-) -> Option<Patch> {
-    let (x0, y0, x1, y1) = bx;
-    // The last row can run past a scoreboard crop's bottom edge: read the
-    // visible part (as the prototype did) when at most 20% is cut off.
-    let full_h = y1.checked_sub(y0)?;
-    let y1 = y1.min(ih);
-    let (w, h) = (x1.checked_sub(x0)?, y1.checked_sub(y0)?);
-    if w < 8 || h < 8 || x1 > iw || h * 5 < full_h * 4 {
-        return None;
-    }
-    let m = (w.min(h) as f64 * MARGIN).round() as usize;
-    let (cw, ch) = (w - 2 * m, h - 2 * m);
-    let mut planes: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::with_capacity(cw * ch));
-    for y in y0 + m..y0 + m + ch {
-        for x in x0 + m..x0 + m + cw {
-            let p = px(x, y);
-            planes[0].push(p[2]);
-            planes[1].push(p[1]);
-            planes[2].push(p[0]);
-            planes[3].push(p[3]);
-        }
-    }
-    let c = std::array::from_fn(|k| resize_plane(&planes[k], cw, ch, N));
-    let mask = resize_plane(&planes[3], cw, ch, N);
-    Some(Patch { n: N, c, mask })
-}
-
-/// Template image (alpha is the foreground mask when present).
-fn prep_rgba(img: &RgbaImage, use_alpha: bool) -> Option<Patch> {
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    prep_with((w, h), (0, 0, w, h), |x, y| {
-        let p = img.get_pixel(x as u32, y as u32).0;
-        let a = if use_alpha { p[3] as f32 / 255.0 } else { 1.0 };
-        [p[0] as f32, p[1] as f32, p[2] as f32, a]
-    })
-}
-
-/// Query crop from the board.
-fn prep_view(img: View<'_>, bx: (usize, usize, usize, usize)) -> Option<Patch> {
-    prep_with((img.w, img.h), bx, |x, y| {
-        let [r, g, b] = img.px(x, y);
-        [r as f32, g as f32, b as f32, 1.0]
-    })
-}
-
-fn rescale(p: &Patch, k: usize) -> Patch {
-    if k == p.n {
-        return p.clone();
-    }
-    Patch {
-        n: k,
-        c: std::array::from_fn(|i| resize_plane(&p.c[i], p.n, p.n, k)),
-        mask: resize_plane(&p.mask, p.n, p.n, k),
-    }
-}
-
-/// A kernel at full size (40 px, shift search) and half size (20 px, the
-/// centre-only ranking pass, a quarter of the work).
-#[derive(Debug, Clone)]
-struct KernelPair {
-    full: Kernel,
-    small: Kernel,
-}
-
-impl KernelPair {
-    fn new(p: &Patch, small: &Patch, scale: f64) -> Self {
-        Self {
-            full: Kernel::new(p, scale),
-            small: Kernel::new(small, scale),
-        }
-    }
-}
-
-/// One template at one scale, ready for correlation. Dense `side x side`
-/// arrays with the mask as 0/1 weights, so the inner loops vectorise.
-#[derive(Debug, Clone)]
-struct Kernel {
-    side: usize,
-    /// Foreground pixel count.
-    n: f32,
-    /// 1.0 on the foreground, 0.0 elsewhere.
-    w: Vec<f32>,
-    /// Zero-mean template values per channel, 0.0 off the foreground.
-    dev: [Vec<f32>; 3],
-    norm: f32,
-}
-
-impl Kernel {
-    fn new(p: &Patch, scale: f64) -> Self {
-        let k = (p.n as f64 * scale).round() as usize;
-        let t = rescale(p, k);
-        let side = (k as f64 * 0.8) as usize;
-        let o = (k - side) / 2;
-        let at = |y: usize, x: usize| (y + o) * k + x + o;
-        let mut w: Vec<f32> = (0..side * side)
-            .map(|i| f32::from(t.mask[at(i / side, i % side)] > 0.5))
-            .collect();
-        if w.iter().sum::<f32>() < MIN_MASK_PX as f32 {
-            w.fill(1.0);
-        }
-        let n = w.iter().sum::<f32>();
-        let mut norm = 0f32;
-        let dev = std::array::from_fn(|ch| {
-            let vals: Vec<f32> = (0..side * side)
-                .map(|i| t.c[ch][at(i / side, i % side)])
-                .collect();
-            let mean = vals.iter().zip(&w).map(|(v, m)| v * m).sum::<f32>() / n;
-            let d: Vec<f32> = vals.iter().zip(&w).map(|(v, m)| (v - mean) * m).collect();
-            norm += d.iter().map(|a| a * a).sum::<f32>();
-            d
-        });
-        Self {
-            side,
-            n,
-            w,
-            dev,
-            norm,
-        }
-    }
-
-    /// Correlation at window offset `(dy, dx)` in the query. Sums run in
-    /// [`LANES`] independent lanes so the compiler can vectorise them.
-    fn at(&self, q: &Patch, dy: usize, dx: usize) -> f32 {
-        let side = self.side;
-        let (mut num, mut var) = (0f32, 0f32);
-        for ch in 0..3 {
-            let mut s = [0f32; LANES];
-            let mut s2 = [0f32; LANES];
-            let mut sp = [0f32; LANES];
-            let plane = &q.c[ch];
-            for y in 0..side {
-                let start = (y + dy) * q.n + dx;
-                let qrow = &plane[start..start + side];
-                let wrow = &self.w[y * side..(y + 1) * side];
-                let drow = &self.dev[ch][y * side..(y + 1) * side];
-                let (qc, qt) = qrow.as_chunks::<LANES>();
-                let (wc, wt) = wrow.as_chunks::<LANES>();
-                let (dc, dt) = drow.as_chunks::<LANES>();
-                let tail = (qt, wt, dt);
-                for ((qv, wv), dv) in qc.iter().zip(wc).zip(dc) {
-                    for l in 0..LANES {
-                        let vm = qv[l] * wv[l];
-                        s[l] += vm;
-                        s2[l] += vm * qv[l];
-                        sp[l] += qv[l] * dv[l];
-                    }
-                }
-                for ((&v, &m), &d) in tail.0.iter().zip(tail.1).zip(tail.2) {
-                    let vm = v * m;
-                    s[0] += vm;
-                    s2[0] += vm * v;
-                    sp[0] += v * d;
-                }
-            }
-            let (s, s2, sp): (f32, f32, f32) = (s.iter().sum(), s2.iter().sum(), sp.iter().sum());
-            num += sp;
-            var += s2 - s * s / self.n;
-        }
-        let den = (self.norm * var.max(0.0)).sqrt();
-        if den < 1e-3 { 0.0 } else { num / den }
-    }
-
-    fn centre(&self, q: &Patch) -> f32 {
-        let o = (q.n - self.side) / 2;
-        self.at(q, o, o)
-    }
-
-    /// Best correlation over offsets: hill climb from the centre, first in
-    /// steps of 2 px, then 1 px. Matches the exhaustive search on our data
-    /// (see the bench) at a fraction of the cost.
-    fn best(&self, q: &Patch) -> f32 {
-        let span = (q.n - self.side) as i32;
-        let c = span / 2;
-        let mut seen = vec![f32::NAN; ((span + 1) * (span + 1)) as usize];
-        let mut eval = |y: i32, x: i32| {
-            let i = (y * (span + 1) + x) as usize;
-            if seen[i].is_nan() {
-                seen[i] = self.at(q, y as usize, x as usize);
-            }
-            seen[i]
-        };
-        let (mut by, mut bx) = (c, c);
-        let mut best = eval(c, c);
-        for step in [2, 1] {
-            loop {
-                let mut moved = false;
-                for (dy, dx) in [
-                    (-1, -1),
-                    (-1, 0),
-                    (-1, 1),
-                    (0, -1),
-                    (0, 1),
-                    (1, -1),
-                    (1, 0),
-                    (1, 1),
-                ] {
-                    let (y, x) = (by + dy * step, bx + dx * step);
-                    if (0..=span).contains(&y) && (0..=span).contains(&x) {
-                        let v = eval(y, x);
-                        if v > best {
-                            (best, by, bx, moved) = (v, y, x, true);
-                        }
-                    }
-                }
-                if !moved {
-                    break;
-                }
-            }
-        }
-        best
-    }
-
-    /// Exhaustive search, for tests.
-    #[cfg(test)]
-    fn best_full(&self, q: &Patch) -> f32 {
-        let span = q.n - self.side;
-        let mut best = -1f32;
-        for dy in 0..=span {
-            for dx in 0..=span {
-                best = best.max(self.at(q, dy, dx));
-            }
-        }
-        best
-    }
-}
+#[path = "heroes_match.rs"]
+mod heroes_match;
+#[cfg(test)]
+use heroes_match::Kernel;
+use heroes_match::{KernelPair, Patch, prep_rgba, prep_view, rescale};
 
 // ---------------------------------------------------------------- templates
 
@@ -1044,7 +773,13 @@ impl HeroSet {
         let view = view_of(scoreboard, &mut owned);
         let hdr = find_header(view).ok_or(HeroError::NoHeader)?;
         if let Some(pad) = clipped_header_pad(frame.width(), frame.height(), scoreboard, hdr.0) {
-            let wide = hero_crop(frame, pad);
+            // A 5v5 crop may already include the bottom pad. The wide
+            // re-crop keeps those rows. A 6v6 crop is the unpadded height,
+            // so this adds nothing.
+            let (_, _, _, ch) =
+                crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
+            let bottom = scoreboard.height().saturating_sub(ch);
+            let wide = hero_crop_bottom(frame, pad, bottom);
             let mut wide_owned = None;
             let wide_view = view_of(&wide, &mut wide_owned);
             let read = find_header(wide_view)
@@ -1130,8 +865,13 @@ impl HeroSet {
         let t0 = Instant::now();
         let (pack, t) = self.set_for(scoreboard.height())?;
         let (fw, fh) = (frame.width(), frame.height());
-        let (cx, _, cw, ch) = crate::ocr::preprocess::crop_scoreboard_rect(fw, fh);
-        if (scoreboard.width(), scoreboard.height()) != (cw, ch) {
+        let (cx, _, _, _) = crate::ocr::preprocess::crop_scoreboard_rect(fw, fh);
+        if !crate::ocr::preprocess::is_frame_scoreboard_crop(
+            fw,
+            fh,
+            scoreboard.width(),
+            scoreboard.height(),
+        ) {
             return Err(HeroError::Unsupported(
                 "scoreboard is not this frame's crop",
             ));
@@ -1226,8 +966,15 @@ pub fn clipped_header_pad(
     if header_x0 != 0 {
         return None;
     }
-    let (x, _, cw, ch) = crate::ocr::preprocess::crop_scoreboard_rect(frame_w, frame_h);
-    if x == 0 || (scoreboard.width(), scoreboard.height()) != (cw, ch) {
+    let (x, _, _, _) = crate::ocr::preprocess::crop_scoreboard_rect(frame_w, frame_h);
+    if x == 0
+        || !crate::ocr::preprocess::is_frame_scoreboard_crop(
+            frame_w,
+            frame_h,
+            scoreboard.width(),
+            scoreboard.height(),
+        )
+    {
         return None;
     }
     let (_, _, _, gh) = crate::ocr::preprocess::game_rect_16_9(frame_w, frame_h);
@@ -1236,12 +983,22 @@ pub fn clipped_header_pad(
 }
 
 /// `crop_scoreboard` widened `pad` px to the left: same top, height and
-/// right edge.
+/// right edge. This is the 6v6 height. A 5v5 read whose crop already
+/// carries the bottom pad keeps those rows on its wide re-crop.
 pub fn hero_crop(frame: &DynamicImage, pad: u32) -> DynamicImage {
+    hero_crop_bottom(frame, pad, 0)
+}
+
+/// [`hero_crop`] with `bottom` extra rows under the unpadded crop, clamped
+/// to the frame. `bottom` is 0 for a 6v6 crop.
+fn hero_crop_bottom(frame: &DynamicImage, pad: u32, bottom: u32) -> DynamicImage {
     let (x, y, cw, ch) =
         crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
     let x0 = x.saturating_sub(pad);
-    frame.crop_imm(x0, y, cw + (x - x0), ch)
+    let height = ch
+        .saturating_add(bottom)
+        .min(frame.height().saturating_sub(y));
+    frame.crop_imm(x0, y, cw + (x - x0), height)
 }
 
 // ---------------------------------------------------------------- live set
@@ -1559,136 +1316,9 @@ pub struct HeroRecord {
 }
 
 #[cfg(test)]
-pub(crate) mod test_fixtures {
-    //! Synthetic boards and templates for tests. No game art.
-    use super::*;
-    use image::{Rgb, Rgba};
-
-    pub(crate) const PURPLE: [u8; 3] = [110, 20, 120];
-    pub(crate) const YELLOW: [u8; 3] = [150, 125, 10];
-    pub(crate) const TEAL: [u8; 3] = [20, 110, 120];
-
-    /// Deterministic synthetic "portrait" for class `id`: a few coloured
-    /// shapes on the background. No game art.
-    pub(crate) fn portrait(id: u32, size: u32, bg: Option<[u8; 3]>) -> RgbaImage {
-        let mut img = RgbaImage::from_pixel(size, size, Rgba([0, 0, 0, 0]));
-        if let Some(b) = bg {
-            for p in img.pixels_mut() {
-                *p = Rgba([b[0], b[1], b[2], 255]);
-            }
-        }
-        let mut seed = id.wrapping_mul(2_654_435_761).wrapping_add(12345);
-        let mut rnd = |m: u32| {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed % m
-        };
-        let s = size as f32;
-        for _ in 0..6 {
-            let (cx, cy) = (rnd(1000) as f32 / 1000.0 * s, rnd(1000) as f32 / 1000.0 * s);
-            let r = (0.12 + rnd(1000) as f32 / 1000.0 * 0.25) * s;
-            let col = [rnd(256) as u8, rnd(256) as u8, rnd(256) as u8];
-            let square = rnd(2) == 0;
-            for y in 0..size {
-                for x in 0..size {
-                    let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-                    let inside = if square {
-                        dx.abs() < r && dy.abs() < r
-                    } else {
-                        dx * dx + dy * dy < r * r
-                    };
-                    if inside {
-                        img.put_pixel(x, y, Rgba([col[0], col[1], col[2], 255]));
-                    }
-                }
-            }
-        }
-        img
-    }
-
-    /// Synthetic board: header bar, two team blocks of `team` rows with
-    /// role column, separators and a portrait per row.
-    pub(crate) fn board(ids: &[u32], team: usize, pitch: u32, colours: [[u8; 3]; 2]) -> RgbImage {
-        let hh = (pitch as f32 * 0.39) as u32;
-        let w = pitch * 14;
-        let gap = pitch;
-        let h = hh + 2 * team as u32 * pitch + gap + pitch;
-        let mut img = RgbImage::from_pixel(w, h, Rgb([12, 14, 24]));
-        let x0 = pitch / 2;
-        for y in 0..hh {
-            for x in x0..w - pitch / 2 {
-                img.put_pixel(x, y, Rgb([205, 208, 212]));
-            }
-        }
-        for (t, colour) in colours.iter().enumerate() {
-            let top = hh + t as u32 * (team as u32 * pitch + gap);
-            for k in 0..team as u32 {
-                let ry0 = top + k * pitch;
-                let rh = pitch - 2;
-                for y in ry0..ry0 + rh {
-                    for x in x0..w - pitch / 2 {
-                        img.put_pixel(x, y, Rgb(*colour));
-                    }
-                }
-                let (px0, py0, px1, _) =
-                    portrait_box((x0 as usize, 0, 0, 0), (ry0 as usize, (ry0 + rh) as usize));
-                let p = portrait(ids[t * team + k as usize], (px1 - px0) as u32, None);
-                for (x, y, px) in p.enumerate_pixels() {
-                    if px.0[3] > 0 {
-                        img.put_pixel(
-                            px0 as u32 + x,
-                            py0 as u32 + y,
-                            Rgb([px.0[0], px.0[1], px.0[2]]),
-                        );
-                    }
-                }
-            }
-        }
-        img
-    }
-
-    /// Templates as the cutting script writes them: portrait on PURPLE with
-    /// alpha marking the foreground, 95 px.
-    pub(crate) fn template_dir(ids: &[u32]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        write_templates(dir.path(), ids, 95, 0);
-        dir
-    }
-
-    /// Write `hero-{id}.png` for each id into `dir` (created if missing):
-    /// `size` px, drawn as synthetic portrait `id + art`, so two packs can
-    /// hold different art under the same hero keys.
-    pub(crate) fn write_templates(dir: &Path, ids: &[u32], size: u32, art: u32) {
-        std::fs::create_dir_all(dir).unwrap();
-        for &id in ids {
-            let fg = portrait(id + art, size, None);
-            let mut t = RgbaImage::new(size, size);
-            for (x, y, p) in fg.enumerate_pixels() {
-                let v = if p.0[3] > 0 {
-                    Rgba([p.0[0], p.0[1], p.0[2], 255])
-                } else {
-                    Rgba([PURPLE[0], PURPLE[1], PURPLE[2], 0])
-                };
-                t.put_pixel(x, y, v);
-            }
-            t.save(dir.join(format!("hero-{id}.png"))).unwrap();
-        }
-    }
-
-    /// A `special/skull_01.png` in `dir`.
-    pub(crate) fn write_skull(dir: &Path) {
-        std::fs::create_dir_all(dir.join("special")).unwrap();
-        portrait(501, 74, Some(PURPLE))
-            .save(dir.join("special/skull_01.png"))
-            .unwrap();
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::test_fixtures::*;
     use super::*;
+    use crate::shadow::tests_fixtures::heroes::*;
     use image::Rgba;
 
     fn load(dir: &tempfile::TempDir) -> HeroTemplates {
@@ -1919,7 +1549,7 @@ mod tests {
             }],
         };
         let v: serde_json::Value = serde_json::to_value(&rec).unwrap();
-        assert_eq!(v["recognizer"], "hero-v1.2");
+        assert_eq!(v["recognizer"], "hero-v1.3");
         assert_eq!(v["hero_pack"], "heroes-v2");
         assert_eq!(v["recropped"], true);
         assert_eq!(v["rows"][0]["hero"], "ana");
@@ -1993,7 +1623,7 @@ mod tests {
             ("heroes-v2.tar", TEMPLATE_SUBDIR_V2),
             ("heroes-v2-1080.tar", TEMPLATE_SUBDIR_V2_1080),
         ] {
-            let spec = crate::packs::pack_spec(name).unwrap();
+            let spec = crate::packs::layout::pack_spec(name).unwrap();
             assert_eq!(spec.dir_in(Path::new("/d")), Path::new("/d").join(sub));
         }
     }
@@ -2114,12 +1744,54 @@ mod tests {
         }
     }
 
+    /// #302 regression pin: on a 16:9 frame the 5v5 board's last row (row 9)
+    /// runs past the bottom of the unpadded scoreboard crop. Measured on the
+    /// 1440p crop: row 9 spans y 928 to 1014 and the crop stops at 1007, so
+    /// 7 px of its portrait are cut (5 px of 65 at 1080p). The hero icon
+    /// reader still reads the visible part of that row. The board here is
+    /// drawn so its last row ends `cut` px below the unpadded crop, through
+    /// the live re-crop path, at 1440p and 1080p. Synthetic board, no game
+    /// art.
+    #[test]
+    fn the_5v5_bottom_row_cut_by_the_crop_is_still_read() {
+        let data = data_dir(true, None, None);
+        let set = HeroSet::load_data_dir(data.path()).unwrap();
+        let ids = [1, 2, 3, 4, 5, 1, 2, 3, 4, 5];
+        for (fw, fh, pitch, cut) in [(2560u32, 1440u32, 88u32, 7i64), (1920, 1080, 66, 5)] {
+            let b = board(&ids, 5, pitch, [PURPLE, YELLOW]);
+            let (cx, cy, _, ch) = crate::ocr::preprocess::crop_scoreboard_rect(fw, fh);
+            // The last row's band ends 2 px above the board's bottom pitch.
+            let row9_bottom = b.height() as i64 - pitch as i64 - 2;
+            let top = ch as i64 + cut - row9_bottom;
+            assert!(top >= 0, "{fh}p: board taller than the crop");
+            let mut f = RgbImage::from_pixel(fw, fh, image::Rgb([12, 14, 24]));
+            let left = (CLIPPED_HEADER_PAD_1440 as i64 * fh as i64 / 1440) / 2;
+            image::imageops::overlay(
+                &mut f,
+                &b,
+                cx as i64 - left - (pitch / 2) as i64,
+                cy as i64 + top,
+            );
+            let frame = DynamicImage::ImageRgb8(f);
+            let sb = crate::ocr::preprocess::crop_scoreboard(&frame);
+            let r = set
+                .read_frame(&frame, &sb, 5, Duration::from_secs(5))
+                .unwrap();
+            assert!(r.pad_px.is_some(), "{fh}p: live re-crop path");
+            let last = &r.board.rows[9];
+            assert_eq!(last.hero.as_deref(), Some("hero-5"), "{fh}p: {last:?}");
+            assert!(!last.suspect, "{fh}p: {last:?}");
+            assert_eq!(last.accepted(), Some("hero-5"), "{fh}p");
+            assert_eq!(five_v_five_right(&r.board.rows), 10, "{fh}p: {r:?}");
+        }
+    }
+
     /// A 5v5 crop whose header starts at its left edge, read with no
     /// re-crop, accepts no row: on real crops those reads named the wrong
     /// hero. Synthetic board, no game art.
     #[test]
     fn a_clipped_5v5_crop_read_alone_accepts_no_row() {
-        use crate::report::blank::synth::{Teams, tab_crop};
+        use crate::report::blank::tests_synth::{Teams, tab_crop};
         let data = data_dir(true, None, None);
         let set = HeroSet::load_data_dir(data.path()).unwrap();
         let crop = DynamicImage::ImageRgb8(tab_crop(Teams::Five, 5));
@@ -2443,7 +2115,7 @@ mod tests {
         let staging = data.join(format!("templates/.heroes-v2-staging-{art}"));
         write_templates(&staging, &IDS, 74, art);
         write_skull(&staging);
-        crate::packs::swap_dir(&staging, &data.join(TEMPLATE_SUBDIR_V2)).unwrap();
+        crate::packs::layout::swap_dir(&staging, &data.join(TEMPLATE_SUBDIR_V2)).unwrap();
     }
 
     /// F249-7: a newer heroes-v2 over an installed one (the folder exists

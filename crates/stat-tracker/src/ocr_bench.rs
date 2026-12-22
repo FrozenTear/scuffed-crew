@@ -92,11 +92,12 @@ fn tab(
     let a = match analyze_frame(
         img,
         Arc::clone(matcher),
-        None,
+        Vec::new(),
         detect::MatchOutcome::Unknown,
         flags,
         // No own-name seeds: the bench has no data dir of a member.
         Vec::new(),
+        &names::NameSwitch::off(),
     ) {
         FrameAnalysisOutcome::Analyzed(a) => *a,
         FrameAnalysisOutcome::NotAScoreboard { outcome, .. } => {
@@ -104,6 +105,14 @@ fn tab(
         }
         FrameAnalysisOutcome::TeamSizeUncertain { outcome, .. } => {
             return json!({"status": "team_size_uncertain", "outcome": outcome.to_string()});
+        }
+        FrameAnalysisOutcome::StreamMiss
+        | FrameAnalysisOutcome::ShareOpening
+        | FrameAnalysisOutcome::Declined
+        | FrameAnalysisOutcome::CaptureBusy
+        | FrameAnalysisOutcome::PortalPaused
+        | FrameAnalysisOutcome::NotFocused => {
+            return json!({"status": "stream_miss"});
         }
     };
     let (raw, ocr_conf, ocr_err) = match &a.ocr {

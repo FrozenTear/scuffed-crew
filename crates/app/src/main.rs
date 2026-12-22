@@ -4,16 +4,27 @@
 // in-progress work; tighten once everything is wired up.
 #![allow(dead_code)]
 
+#[cfg(test)]
+mod boot_cascade_tests;
 mod canvas;
+mod client_error;
 mod components;
+mod copy;
+mod head;
+mod hero_icons_ui;
 mod hooks;
 mod keybindings;
 mod layouts;
+mod markdown;
 mod pages;
 mod routes;
+mod sample;
 mod state;
+mod stats_privacy;
 mod styles;
 mod theme;
+mod training_crops_ui;
+mod upload;
 mod util;
 
 use dioxus::prelude::*;
@@ -31,6 +42,28 @@ static SITE_FAVICON: manganis::Asset = asset!(
     "/assets/favicon.svg",
     manganis::AssetOptions::builder().with_hash_suffix(false)
 );
+#[used]
+static SITE_FAVICON_PNG: manganis::Asset = asset!(
+    "/assets/favicon-32.png",
+    manganis::AssetOptions::builder().with_hash_suffix(false)
+);
+#[used]
+static SITE_FAVICON_ICO: manganis::Asset = asset!(
+    "/assets/favicon.ico",
+    manganis::AssetOptions::builder().with_hash_suffix(false)
+);
+#[used]
+static SITE_APPLE_TOUCH: manganis::Asset = asset!(
+    "/assets/apple-touch-icon.png",
+    manganis::AssetOptions::builder().with_hash_suffix(false)
+);
+/// `index.html` loads this from a stable path in `<head>`, so the boot
+/// splash follows the saved theme before the app paints.
+#[used]
+static BOOT_THEME_JS: manganis::Asset = asset!(
+    "/assets/boot-theme.js",
+    manganis::AssetOptions::builder().with_hash_suffix(false)
+);
 
 fn main() {
     // The router drops undeclared query params as soon as it mounts. Snapshot
@@ -39,8 +72,24 @@ fn main() {
     // see `LoginBannerSlot`.
     // Untested call site: login tests cover the probe harness, not `main`.
     pages::capture_initial_login_banner();
+    // Same reason: `/blog?page=2` opened directly keeps its page.
+    components::ui::remember_landing_url();
+    #[cfg(all(feature = "web", not(feature = "desktop")))]
+    dioxus::LaunchBuilder::new()
+        .with_cfg(dioxus::web::Config::new().rootname(APP_ROOT_ID))
+        .launch(App);
+    #[cfg(not(all(feature = "web", not(feature = "desktop"))))]
     dioxus::launch(App);
 }
+
+/// The element in `index.html` that the web app mounts into.
+///
+/// Not Dioxus' default `main`: that id belongs to the page's main landmark,
+/// which the skip link focuses. Two elements with one id sent the skip link
+/// to this wrapper, and the `min-height: 100vh` meant for the wrapper landed
+/// on the landmark too.
+#[cfg(any(test, all(feature = "web", not(feature = "desktop"))))]
+const APP_ROOT_ID: &str = "app-root";
 
 #[cfg(feature = "desktop")]
 const DESKTOP_CANVAS_JS: &str = include_str!("../assets/desktop_canvas.js");
@@ -95,39 +144,17 @@ fn App() -> Element {
     });
 
     // One settings fetch for the document head and every public consumer.
-    // Description and Open Graph tags stay in index.html: `document::Meta`
-    // would append a second copy and ignore later prop changes.
-    //
-    // The existing `<title>` is updated once a real org name exists.
-    // On web, `Document::set_title` writes that element. `document::Title`
-    // goes through Dioxus `WebDocument::set_title`, which runs
-    // `document.title = ...` via `js_sys::Function::new_with_args`
+    // `HeadLayout` rewrites the single title, description, and Open Graph
+    // tags. `document::Meta` would append a second copy and ignore later
+    // prop changes. On web, `Document::set_title` writes the title.
+    // `document::Title` goes through Dioxus `WebDocument::set_title`, which
+    // runs `document.title = ...` via `js_sys::Function::new_with_args`
     // (`new Function`). String eval is not allowed by the site CSP.
     // Desktop keeps `document::Title` for the window title. That build is
     // not served by site-server.
     let site_settings = state::provide_site_settings();
     let resolved = site_settings.resolved.read();
     let loaded_settings = state::loaded_site_settings(resolved.as_ref());
-    let page_title = loaded_settings.and_then(|s| {
-        let title = state::document_title(Some(&s.org_name));
-        if title.is_empty() { None } else { Some(title) }
-    });
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        use_effect(move || {
-            let resolved = site_settings.resolved.read();
-            let Some(title) = state::loaded_site_settings(resolved.as_ref()).and_then(|s| {
-                let title = state::document_title(Some(&s.org_name));
-                if title.is_empty() { None } else { Some(title) }
-            }) else {
-                return;
-            };
-            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-                return;
-            };
-            document.set_title(&title);
-        });
-    }
     // Update the one `<link rel="icon">` from index.html. Pending leaves that
     // static href. A non-empty org name gets a data URI, including initials CL.
     // `document::Link` appends and then ignores href changes, so this effect
@@ -163,16 +190,10 @@ fn App() -> Element {
     });
     // Unknown settings use a gray accent. Product purple is a real brand and
     // must not paint before the embedded block or `/api/settings` says so.
-    let brand_theme_css = {
-        use theme::brand::BrandConfig;
-        match loaded_settings.as_ref() {
-            Some(s) => theme::theme_css(&BrandConfig::from_settings(
-                &s.brand_accent_dark,
-                &s.brand_accent_light,
-            )),
-            None => theme::theme_css(&BrandConfig::pending()),
-        }
-    };
+    let brand_theme_css = theme::chrome_theme_css_for(loaded_settings);
+    // Admin display font, from the same settings: the embedded block, then
+    // the fetch, then a brand save.
+    let display_font_css = theme::fonts::DisplayFont::for_settings(loaded_settings).root_css();
 
     // Desktop only. Native Rust cannot call web_sys, so the canvas module is
     // injected as script text. This is not in the web bundle. The site CSP
@@ -185,21 +206,14 @@ fn App() -> Element {
     }
 
     rsx! {
-        // index.html owns description, og:title, og:description, and og:site_name
-        // so the server can fill the one copy of each. Web title updates go
-        // through `Document::set_title` above. Desktop still uses
-        // `document::Title`, which replaces the window title.
-        {document_title_element(page_title.as_deref())}
-        // Preload in index.html starts the download without blocking boot paint.
-        // Applying it here avoids an inline onload, which script-src would block.
-        document::Link {
-            rel: "stylesheet",
-            href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@500&display=swap",
-        }
+        // Self-hosted faces with `font-display: swap`; the shell preloads the
+        // display face. Web title and meta updates live in `HeadLayout`.
+        style { {theme::fonts::fonts_css()} }
         document::Stylesheet {
             href: asset!("/assets/tailwind.css")
         }
         style { "{brand_theme_css}" }
+        style { "{display_font_css}" }
         style { {styles::common::CSS} }
         style { {components::ui::ui_css()} }
         theme::ThemeProvider {
@@ -210,28 +224,26 @@ fn App() -> Element {
     }
 }
 
-/// Desktop window title. The web build sets `document.title` with `web_sys`
-/// instead, so Dioxus does not `eval` the assignment. See `App`.
-fn document_title_element(title: Option<&str>) -> Element {
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        let _ = title;
-        rsx! {}
-    }
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    {
-        if let Some(title) = title {
-            rsx! {
-                document::Title { "{title}" }
-            }
-        } else {
-            rsx! {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    /// The mount root and the main landmark must not share an id: the skip
+    /// link focuses `#main`, and `getElementById` returns the first match.
+    #[test]
+    fn app_mounts_into_its_own_root_not_the_main_landmark() {
+        let html = strip_html_comments(include_str!("../index.html"));
+        let root = format!("<div id=\"{}\"></div>", super::APP_ROOT_ID);
+        assert_eq!(html.matches(&root).count(), 1, "one mount root: {root}");
+        assert_ne!(super::APP_ROOT_ID, "main");
+        assert!(
+            !html.contains("id=\"main\"") && !html.contains("#main "),
+            "index.html must leave the `main` id to the page landmark"
+        );
+        assert!(
+            html.contains(&format!("getElementById(\"{}\")", super::APP_ROOT_ID)),
+            "the boot skeleton watches the mount root"
+        );
+    }
+
     /// The live shell must contain exactly one of each rewritten head tag,
     /// including `og:site_name`. Comments are removed before those counts.
     #[test]
@@ -244,10 +256,43 @@ mod tests {
             "property=\"og:title\"",
             "property=\"og:description\"",
             "property=\"og:site_name\"",
+            "property=\"og:type\"",
         ] {
             let count = visible.matches(needle).count();
             assert_eq!(count, 1, "{needle} appears {count} times");
         }
+        // Canonical, og:url, and og:image need an absolute public origin.
+        // One shell serves every path, so those tags are written by
+        // HeadLayout instead of stamped as relative URLs.
+        assert!(!visible.contains("rel=\"canonical\""));
+        assert!(!visible.contains("og:url"));
+        assert!(!visible.contains("og:image"));
+        // Fonts are self-hosted: no third-party font host, one font preload.
+        assert!(!visible.contains("fonts.googleapis.com"));
+        assert!(!visible.contains("fonts.gstatic.com"));
+        assert!(!visible.contains("rel=\"preconnect\""));
+        assert!(!visible.contains("rel=\"stylesheet\""));
+        assert_eq!(
+            visible.matches("as=\"font\"").count(),
+            1,
+            "one font preload"
+        );
+        assert_eq!(visible.matches("rel=\"apple-touch-icon\"").count(), 1);
+        assert_eq!(visible.matches("/assets/favicon.svg").count(), 1);
+        assert_eq!(visible.matches("/assets/favicon-32.png").count(), 1);
+        assert_eq!(visible.matches("/assets/favicon.ico").count(), 1);
+        let svg = visible.find("/assets/favicon.svg").expect("svg icon");
+        let png = visible.find("/assets/favicon-32.png").expect("png icon");
+        assert!(
+            svg < png,
+            "svg icon stays first so the runtime href update hits it"
+        );
+        let main_src = include_str!("main.rs");
+        let before_tests = main_src.split("mod tests").next().unwrap_or(main_src);
+        assert!(
+            before_tests.contains("fonts::fonts_css()"),
+            "the self-hosted @font-face rules are applied by the app root"
+        );
         // dx injects a loader at every `</body>`, including one inside a comment.
         assert_eq!(
             html.matches("</body>").count(),
@@ -257,6 +302,40 @@ mod tests {
         // `<!-->` and `<!--->` are empty comments. They must not swallow the
         // following text the way a scan for `-->` would.
         assert_eq!(strip_html_comments("a<!-->b<!--->c<!--x-->d"), "abcd");
+    }
+
+    /// QA 694 nit 2: the splash followed the OS theme even when the member
+    /// had saved another one. `assets/boot-theme.js` sets `data-theme` from
+    /// `sc-theme`; it has to load in `<head>`, before the shell styles and
+    /// the splash, as an external file (the enforcing CSP hashes inline
+    /// scripts only), and ship at a stable path. Which rule then paints is
+    /// checked in `boot_cascade_tests`; what the script sets is checked in
+    /// the browser pass (no JS engine here).
+    #[test]
+    fn boot_theme_script_loads_before_first_paint() {
+        let visible = strip_html_comments(include_str!("../index.html"));
+        let tag = "<script src=\"/assets/boot-theme.js\"></script>";
+        assert_eq!(visible.matches(tag).count(), 1, "one boot theme script");
+        let at = visible.find(tag).expect("boot theme script");
+        assert!(at < visible.find("</head>").expect("head"), "loads in head");
+        assert!(
+            at < visible.find("<style>").expect("shell style"),
+            "the attribute is set before the shell styles apply"
+        );
+        assert_eq!(
+            visible.matches("<script>").count(),
+            1,
+            "only the mount watcher is inline"
+        );
+        let asset = crate::BOOT_THEME_JS.bundled();
+        assert!(
+            asset
+                .absolute_source_path()
+                .ends_with("/assets/boot-theme.js"),
+            "{}",
+            asset.absolute_source_path()
+        );
+        assert!(!asset.options().hash_suffix(), "shipped at a stable path");
     }
 
     /// dx still sees a closing body tag inside a comment, so that count stays
@@ -322,13 +401,13 @@ mod tests {
             !main[cfg_at..eval_at].contains("feature = \"web\""),
             "canvas inject must stay on the desktop target"
         );
-        let title_fn = main
-            .find("fn document_title_element")
-            .expect("title helper");
-        let title_body = &main[title_fn..];
+        let head = include_str!("head.rs");
+        let title_fn = head.find("fn desktop_title_element").expect("title helper");
+        let title_body = &head[title_fn..];
         let title_end = title_body
-            .find("\n#[cfg(test)]")
-            .unwrap_or(title_body.len());
+            .find("\nfn document_head")
+            .or_else(|| title_body.find("\npub fn document_head"))
+            .expect("title helper end");
         let title_body = &title_body[..title_end];
         let web_at = title_body
             .find("all(feature = \"web\", target_arch = \"wasm32\")")
@@ -346,7 +425,7 @@ mod tests {
             "desktop window title still uses document::Title"
         );
         assert!(
-            main.contains("document.set_title"),
+            head.contains("document.set_title"),
             "web title must use web_sys Document::set_title"
         );
     }

@@ -23,10 +23,10 @@
 //! glyph (a 4 at 1440p) cannot shrink its band and get split into pieces.
 //!
 //! Pair checks: a correct glyph whose runner-up is its known look-alike (a 4
-//! next to a 6, a dim 0 next to a 3) can score below the suspect line on the
-//! whole-shape margin. Such a glyph is re-scored on only the pixels where the
-//! two templates differ, and the flag is cleared only when that check agrees
-//! with the top read (see [`pair_margin`]).
+//! next to a 6, a dim 0 next to a 3, a bright 3 next to an 8) can score below
+//! the suspect line on the whole-shape margin. Such a glyph is re-scored on
+//! only the pixels where the two templates differ, and the flag is cleared
+//! only when that check agrees with the top read (see [`pair_margin`]).
 //!
 //! Slanted cuts: inside a run of touching glyphs a vertical cut can slice a
 //! glyph (an overhanging 7 top bar above a 4's diagonal). Cut lines leaning
@@ -47,37 +47,12 @@ use crate::ocr::preprocess;
 
 pub const FIELDS: [&str; 6] = ["E", "A", "D", "DMG", "H", "MIT"];
 
-/// Identifies this recognizer's output. Bump it whenever any value,
-/// confidence or suspect flag can change, so logged reads from different
-/// builds are never pooled by mistake. Every `shadow/digits.jsonl` line
-/// carries it. The `recognizer_snapshot_is_pinned` test fails until the bump
-/// is made when, on its synthetic fixtures, any value or suspect flag
-/// changes, any calibration constant changes, a pinned sample confidence
-/// moves more than 0.02, or a board's mean confidence moves more than 0.005.
-/// Float drift below those tolerances is accepted on purpose.
-///
-/// * `cv-v1`: template matcher as shipped in 0.4.23 (raw margins, 0.06 cut).
-/// * `cv-v2`: per-digit calibrated confidence, suspect below 0.35.
-/// * `cv-v3`: 1080p templates and typical margins rebuilt with real
-///   1920x1080 captures added to the downscaled 1440p set; cells with too
-///   little ink for the digits read are flagged.
-/// * `cv-v4`: pair checks for 4 vs 6 and for dim 0 vs 3 can lift a glyph
-///   margin that sits below the suspect line; touching glyphs can also be
-///   split along slanted cut lines.
-/// * `cv-v5`: a thousands-separator gap (width in range, or bottom-band comma
-///   ink) joins digit groups instead of splitting them; any ink left of the
-///   picked group inside the cell forces suspect.
-/// * `cv-v6`: alpha.8 reader. Written as [`RECOGNIZER_ID_NO_OCR`] when the
-///   tracker runs with OCR off, so those rows and reports can be told apart.
-/// * `cv-v7`: header labels are found with
-///   [`preprocess::header_label_groups_scaled`]: the dark cut follows the
-///   strip's background brightness and a 2 px "H" label is kept on boards
-///   narrower than 1664 px. Downscaled and dimmed boards now find their
-///   columns; boards that already found them read the same.
-pub const RECOGNIZER_ID: &str = "cv-v7";
+// The id and its version history live in `crate::model`, below the modules
+// that store and upload it. Bump it there (and `RECOGNIZER_ID_NO_OCR` here).
+pub use crate::model::RECOGNIZER_ID;
 
 /// [`RECOGNIZER_ID`] for a run with OCR off.
-pub const RECOGNIZER_ID_NO_OCR: &str = "cv-v7-noocr";
+pub const RECOGNIZER_ID_NO_OCR: &str = "cv-v9-noocr";
 
 /// The reader id for a run with OCR on or off.
 pub fn recognizer_id(ocr_on: bool) -> &'static str {
@@ -88,18 +63,18 @@ pub fn recognizer_id(ocr_on: bool) -> &'static str {
     }
 }
 
-/// The reader id for this process, from the OCR gate.
-pub fn live_recognizer_id() -> &'static str {
-    recognizer_id(!crate::ocr::gate::is_off())
-}
+// The live id reads the OCR gate, so it lives above the reader, in
+// `ocr_switch` (0.6 lane D V3). Re-exported at its old path.
+pub use crate::ocr_switch::live_recognizer_id;
 
 /// Flag a cell when its calibrated confidence is below this.
 ///
 /// Raw margins are not comparable across digits: a correct '3' (runner-up
 /// '8') typically clears it by ~0.12 and can drop to 0.05, while a lone '1'
-/// sits around 0.43. The old raw cut of 0.06 flagged right 3s and 8s; on the
-/// labelled and stressed sets the worst wrong read it caught scores 0.29
-/// after calibration, so 0.35 keeps every such error flagged with headroom.
+/// sits around 0.43. The old raw cut of 0.06 flagged right 3s and 8s. Rerun
+/// for cv-v9 on the labelled, out-of-sample and stressed sets, the worst wrong
+/// reads only this line flags score 0.33, 0.30 and 0.29 (none a 3 over an 8);
+/// three dim zeros read as 1 in 1080 JPEG frames score 0.57 to 0.59, unflagged.
 pub const SUSPECT_CONF: f32 = 0.35;
 /// Partition margins (best reading minus best different reading) are scaled
 /// by this so `2 * pm / PM_REF` sits on the same 1.0-is-typical scale.
@@ -117,6 +92,12 @@ const MIN_INK_PER_GLYPH: f64 = 0.15;
 /// moves by under 0.003 with any one map held out), so `score / PAIR_TYP` is
 /// on the same 1.0-is-typical scale as the glyph margin.
 const PAIR_TYP: f64 = 0.95;
+/// Pair check scale for a 3 next to an 8: the median pair-check score of
+/// correctly read 3s (vs 8) on the labelled 1440 Tab set (0.04 at 1080). A
+/// lift clears the line at a score of `SUSPECT_CONF * PAIR_TYP_3V8` (0.154).
+/// No true 8 reads as 3 on the labelled, out-of-sample or stressed sets; 8s
+/// blended or faded until they read 3 in the lift window score 0.13 or less.
+const PAIR_TYP_3V8: f64 = 0.44;
 /// A pair check only runs on a glyph whose own calibrated margin is at least
 /// this: the top read must still lead clearly; the check cannot rescue a
 /// coin flip.
@@ -1328,7 +1309,8 @@ fn recentred_canvas(cell: &Cell, p: usize) -> [f32; CANVAS] {
 /// two templates differ most (`PAIR_MASK`). For 4 vs 6 that is the 4's open
 /// top-left and stem against the 6's curved top-left and closed bottom loop;
 /// for 0 vs 3 the 0's closed left side and hollow centre against the 3's
-/// open left and middle bar. Positive favours `a`; it is antisymmetric, so a
+/// open left and middle bar; for 3 vs 8 the 3's open left side against the
+/// 8's closed left loops. Positive favours `a`; it is antisymmetric, so a
 /// real 6 scores as negative as a real 4 scores positive.
 fn pair_check(v: &[f32; CANVAS], tpl: &Templates, a: usize, b: usize) -> f64 {
     let d: Vec<f64> = (0..CANVAS)
@@ -1354,7 +1336,9 @@ fn pair_check(v: &[f32; CANVAS], tpl: &Templates, a: usize, b: usize) -> f64 {
 /// * a 4 next to a 6, or next to a 1 when the piece is too wide to be a 1
 ///   (the 4's tall stem alone resembles a 1), is checked against the 6;
 /// * a 0 next to a 3 is checked only when the cell is dim, since zeros are
-///   drawn in grey; a bright cell read as 0 gets no help.
+///   drawn in grey; a bright cell read as 0 gets no help;
+/// * a 3 next to an 8 is checked only when the cell is bright: a dim cell
+///   holds a zero, which this check cannot tell from a 3.
 fn pair_margin(
     cell: &Cell,
     tpl: &Templates,
@@ -1363,13 +1347,14 @@ fn pair_margin(
     second: usize,
     dim: bool,
 ) -> Option<f64> {
-    let other = match (best, second) {
-        (4, 6) => 6,
-        (4, 1) if cell.ar[p] > tpl.ar_hi[1] => 6,
-        (0, 3) if dim => 3,
+    let (other, typ) = match (best, second) {
+        (4, 6) => (6, PAIR_TYP),
+        (4, 1) if cell.ar[p] > tpl.ar_hi[1] => (6, PAIR_TYP),
+        (0, 3) if dim => (3, PAIR_TYP),
+        (3, 8) if !dim => (8, PAIR_TYP_3V8),
         _ => return None,
     };
-    Some(pair_check(&recentred_canvas(cell, p), tpl, best, other) / PAIR_TYP)
+    Some(pair_check(&recentred_canvas(cell, p), tpl, best, other) / typ)
 }
 
 /// Value, margin and whether any sanity flag fired.
@@ -1709,17 +1694,41 @@ pub(crate) mod test_glyphs {
     pub(crate) fn draw_stat(img: &mut RgbImage, v: u32, k: usize, cx: usize, top: usize) {
         draw_text(img, &glyph_means(), &text_for(v, k), cx, top, 3);
     }
+
+    /// A one-glyph cell from a template glyph mean (1440 size), optionally
+    /// with one stray ink pixel in the column right of the glyph.
+    pub(super) fn glyph_cell(c: usize, stray: bool) -> Cell {
+        let g = &glyph_means()[c];
+        let (w, h) = (CW + 8, CH + 8);
+        let mut ink = Plane::zeros(w, h);
+        for y in 0..CH {
+            for x in 0..CW {
+                ink.d[(y + 2) * w + x + 4] = g.at(x, y);
+            }
+        }
+        if stray {
+            let (_, x1) = ink_cols(g);
+            ink.d[(2 + CH / 3) * w + 4 + x1] = 0.5;
+        }
+        prepare_cell(segment(ink, 160.0).unwrap()).unwrap()
+    }
+
+    /// Piece id covering the whole (single) run.
+    pub(super) fn whole_piece(cell: &Cell) -> usize {
+        let (s, e) = (cell.runs[0].s, cell.runs[0].e);
+        cell.pieces.iter().position(|&p| p == (s, e)).unwrap()
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use image::{Rgb, RgbImage};
-    use test_glyphs::{draw_text, glyph_means, ink_cols, text_for};
+    use test_glyphs::{draw_text, glyph_cell, glyph_means, ink_cols, text_for, whole_piece};
 
     /// 1664x1007 scoreboard (a 1440p crop): bright header with six dark labels,
     /// dark rows holding the given stat values. No name or hero pixels.
-    fn synth_board(values: &[[u32; 6]], team: usize, gap: usize) -> DynamicImage {
+    pub(crate) fn synth_board(values: &[[u32; 6]], team: usize, gap: usize) -> DynamicImage {
         let (w, h) = (1664usize, 1007usize);
         let mut img = RgbImage::from_pixel(w as u32, h as u32, Rgb([18, 20, 32]));
         for y in 0..26 {
@@ -1756,7 +1765,7 @@ mod tests {
         DynamicImage::ImageRgb8(img)
     }
 
-    fn sample_values(team: usize) -> Vec<[u32; 6]> {
+    pub(crate) fn sample_values(team: usize) -> Vec<[u32; 6]> {
         let base: [[u32; 6]; 12] = [
             [12, 3, 3, 5480, 950, 2347],
             [0, 0, 0, 0, 0, 0],
@@ -2106,187 +2115,6 @@ mod tests {
         assert_eq!(read.rows[0].cells[4].value, Some(want[0][4]));
     }
 
-    /// Grey row bands in the name strip so the saturation scan sees a pitch.
-    /// Stat digits stay where `synth_board` drew them.
-    fn with_row_pitch(board: &DynamicImage, pitch: f64) -> DynamicImage {
-        let mut img = board.to_rgb8();
-        let (w, h) = img.dimensions();
-        let x0 = (w as f64 * 0.06) as u32;
-        let x1 = (w as f64 * 0.40) as u32;
-        for y in 0..h {
-            for x in x0..x1 {
-                img.put_pixel(x, y, Rgb([40, 90, 160]));
-            }
-        }
-        let step = pitch * h as f64;
-        let mut y = step / 2.0;
-        while y + 12.0 < h as f64 * 0.45 {
-            for dy in 0..12 {
-                for x in x0..x1 {
-                    img.put_pixel(x, y as u32 + dy, Rgb([150, 150, 150]));
-                }
-            }
-            y += step;
-        }
-        DynamicImage::ImageRgb8(img)
-    }
-
-    fn frame_with_board(board: &DynamicImage) -> DynamicImage {
-        let mut img = RgbImage::from_pixel(2560, 1440, Rgb([0, 0, 0]));
-        let src = board.to_rgb8();
-        for y in 0..src.height() {
-            for x in 0..src.width() {
-                img.put_pixel(448 + x, 216 + y, *src.get_pixel(x, y));
-            }
-        }
-        DynamicImage::ImageRgb8(img)
-    }
-
-    #[test]
-    fn blank_rows_and_an_empty_frame_do_not_invent_a_team_size() {
-        let reader = crate::shadow::Reader::load(&crate::shadow::ReaderConfig::default());
-        let ocr = crate::reader_apply::PolicyRow {
-            map: "Busan".into(),
-            mode: "Control".into(),
-            result: "victory".into(),
-            hero: "Ana".into(),
-            elims: 10,
-            assists: 4,
-            deaths: 2,
-            damage: 4000,
-            healing: 8000,
-            mitigation: 100,
-        };
-        let own = |team| crate::reader_apply::OwnRow::Identified {
-            index: 0,
-            team_size: team,
-        };
-        for (team, pitch) in [(5usize, 0.086), (6usize, 0.074)] {
-            let zeros = vec![[0u32; 6]; team * 2];
-            let drawn = with_row_pitch(&synth_board(&zeros, team, 3), pitch);
-            let board = reader.read_board(&frame_with_board(&drawn));
-            if board.status == crate::shadow::BoardStatus::Read {
-                assert_eq!(board.team_size, Some(team));
-            }
-            let other = if team == 5 { 6 } else { 5 };
-            assert_ne!(
-                board.team_size,
-                Some(other),
-                "a board of zeros must not be read as {other}v{other}: {:?}",
-                (board.status, board.team_size)
-            );
-            let saved = crate::reader_apply::merge_saved(&ocr, own(team), Some(&board));
-            for stat in [
-                saved.elims,
-                saved.assists,
-                saved.deaths,
-                saved.damage,
-                saved.healing,
-                saved.mitigation,
-            ] {
-                let ocr_stat = [
-                    ocr.elims,
-                    ocr.assists,
-                    ocr.deaths,
-                    ocr.damage,
-                    ocr.healing,
-                    ocr.mitigation,
-                ];
-                assert!(
-                    stat == 0 || ocr_stat.contains(&stat),
-                    "blank rows must not store a made-up stat {stat}"
-                );
-            }
-            for name in ["map", "mode", "result", "hero"] {
-                assert!(
-                    !saved.suspect_fields.iter().any(|field| field == name),
-                    "{name} was not attempted: {:?}",
-                    saved.suspect_fields
-                );
-            }
-        }
-
-        let shell = {
-            let mut img = synth_board(&vec![[0u32; 6]; 10], 5, 3).to_rgb8();
-            let (w, h) = img.dimensions();
-            for y in 27..h {
-                for x in 900..w {
-                    img.put_pixel(x, y, Rgb([18, 20, 32]));
-                }
-            }
-            with_row_pitch(&DynamicImage::ImageRgb8(img), 0.086)
-        };
-        let empty_rows = reader.read_board(&frame_with_board(&shell));
-        assert_eq!(empty_rows.status, crate::shadow::BoardStatus::NotFound);
-        assert_eq!(
-            empty_rows.team_size, None,
-            "empty stat rows must not guess a team size"
-        );
-        let saved = crate::reader_apply::merge_saved(&ocr, own(5), Some(&empty_rows));
-        assert_eq!(saved.map, ocr.map);
-        assert_eq!(saved.mode, ocr.mode);
-        assert_eq!(saved.result, ocr.result);
-        assert_eq!(saved.hero, ocr.hero);
-        assert_eq!(saved.elims, ocr.elims);
-        assert_eq!(saved.assists, ocr.assists);
-        assert_eq!(saved.deaths, ocr.deaths);
-        assert_eq!(saved.damage, ocr.damage);
-        assert_eq!(saved.healing, ocr.healing);
-        assert_eq!(saved.mitigation, ocr.mitigation);
-        assert_eq!(saved.recognizer, scuffed_types::RECOGNIZER_OCR_V1);
-        assert!(saved.suspect_fields.is_empty());
-
-        let empty = reader.read_board(&DynamicImage::new_rgb8(2560, 1440));
-        assert_eq!(empty.status, crate::shadow::BoardStatus::NotFound);
-        assert_eq!(empty.team_size, None, "an empty frame must not guess 5v5");
-        let saved = crate::reader_apply::merge_saved(&ocr, own(5), Some(&empty));
-        assert_eq!(saved.map, ocr.map);
-        assert_eq!(saved.mode, ocr.mode);
-        assert_eq!(saved.result, ocr.result);
-        assert_eq!(saved.hero, ocr.hero);
-        assert_eq!(saved.elims, ocr.elims);
-        assert_eq!(saved.damage, ocr.damage);
-        assert_eq!(saved.recognizer, scuffed_types::RECOGNIZER_OCR_V1);
-        assert!(saved.suspect_fields.is_empty());
-    }
-
-    #[test]
-    fn empty_reader_config_does_not_flag_unattempted_fields() {
-        let reader = crate::shadow::Reader::load(&crate::shadow::ReaderConfig::default());
-        assert!(!reader.has_heroes());
-        let drawn = with_row_pitch(&synth_board(&sample_values(5), 5, 3), 0.086);
-        let board = reader.read_board(&frame_with_board(&drawn));
-        assert_eq!(
-            (board.status, board.team_size),
-            (crate::shadow::BoardStatus::Read, Some(5)),
-            "a drawn 5v5 board with no packs"
-        );
-        let saved = crate::reader_apply::merge_saved(
-            &crate::reader_apply::PolicyRow {
-                map: "Busan".into(),
-                mode: "Control".into(),
-                result: "victory".into(),
-                hero: "Ana".into(),
-                elims: 10,
-                assists: 4,
-                deaths: 2,
-                damage: 4000,
-                healing: 8000,
-                mitigation: 100,
-            },
-            crate::reader_apply::OwnRow::Identified {
-                index: 0,
-                team_size: 5,
-            },
-            Some(&board),
-        );
-        assert!(
-            saved.suspect_fields.is_empty(),
-            "empty ReaderConfig flagged {:?}",
-            saved.suspect_fields
-        );
-    }
-
     #[test]
     fn errors_on_bad_input() {
         let blank = DynamicImage::ImageRgb8(RgbImage::new(1664, 1007));
@@ -2384,67 +2212,6 @@ mod tests {
         // more digits need proportionally more ink
         assert!(!too_little_ink(44.0, 2, 9));
         assert!(too_little_ink(22.0, 2, 9));
-    }
-
-    /// A one-glyph cell from a template glyph mean (1440 size), optionally
-    /// with one stray ink pixel in the column right of the glyph.
-    fn glyph_cell(c: usize, stray: bool) -> Cell {
-        let g = &glyph_means()[c];
-        let (w, h) = (CW + 8, CH + 8);
-        let mut ink = Plane::zeros(w, h);
-        for y in 0..CH {
-            for x in 0..CW {
-                ink.d[(y + 2) * w + x + 4] = g.at(x, y);
-            }
-        }
-        if stray {
-            let (_, x1) = ink_cols(g);
-            ink.d[(2 + CH / 3) * w + 4 + x1] = 0.5;
-        }
-        prepare_cell(segment(ink, 160.0).unwrap()).unwrap()
-    }
-
-    /// Piece id covering the whole (single) run.
-    fn whole_piece(cell: &Cell) -> usize {
-        let (s, e) = (cell.runs[0].s, cell.runs[0].e);
-        cell.pieces.iter().position(|&p| p == (s, e)).unwrap()
-    }
-
-    #[test]
-    fn pair_check_reads_the_region_where_look_alikes_differ() {
-        let tpl = templates_for(REF_H_1440);
-        let canvas = |c: usize| -> [f32; CANVAS] { tpl.t[c].as_slice().try_into().unwrap() };
-        for (a, b) in [(4, 6), (0, 3)] {
-            assert!(pair_check(&canvas(a), tpl, a, b) > 0.9, "{a} vs {b}");
-            assert!(pair_check(&canvas(b), tpl, a, b) < -0.9, "{b} read as {a}");
-            // antisymmetric: swapping the pair flips the sign
-            let (x, y) = (
-                pair_check(&canvas(a), tpl, a, b),
-                pair_check(&canvas(a), tpl, b, a),
-            );
-            assert!((x + y).abs() < 1e-9);
-        }
-    }
-
-    #[test]
-    fn pair_margin_applies_only_to_known_look_alikes() {
-        let tpl = templates_for(REF_H_1440);
-        let four = glyph_cell(4, false);
-        let p = whole_piece(&four);
-        let m = pair_margin(&four, tpl, p, 4, 6, false).unwrap();
-        assert!(m > 0.9, "{m}");
-        // a 4 whose shape runner-up is 1 but which is far too wide to be a 1
-        assert!(four.ar[p] > tpl.ar_hi[1]);
-        assert!(pair_margin(&four, tpl, p, 4, 1, false).is_some());
-        // other pairs get no check
-        assert!(pair_margin(&four, tpl, p, 4, 9, false).is_none());
-        assert!(pair_margin(&four, tpl, p, 6, 4, false).is_none());
-        // a 0 is only helped when the cell is dim
-        let zero = glyph_cell(0, false);
-        let z = whole_piece(&zero);
-        assert!(pair_margin(&zero, tpl, z, 0, 3, true).unwrap() > 0.9);
-        assert!(pair_margin(&zero, tpl, z, 0, 3, false).is_none());
-        assert!(pair_margin(&zero, tpl, z, 3, 0, true).is_none());
     }
 
     #[test]
@@ -2715,6 +2482,7 @@ mod tests {
             PM_REF,
             MIN_INK_PER_GLYPH,
             PAIR_TYP,
+            PAIR_TYP_3V8,
             PAIR_FLOOR,
             PAIR_MASK,
             DIM_RATIO,
@@ -2777,8 +2545,8 @@ mod tests {
     /// as `params`.
     #[test]
     fn the_reader_id_says_when_ocr_was_off() {
-        assert_eq!(recognizer_id(true), "cv-v7");
-        assert_eq!(recognizer_id(false), "cv-v7-noocr");
+        assert_eq!(recognizer_id(true), "cv-v9");
+        assert_eq!(recognizer_id(false), "cv-v9-noocr");
         for id in [RECOGNIZER_ID, RECOGNIZER_ID_NO_OCR] {
             assert!(scuffed_types::api::stats::is_recognizer_id(id), "{id}");
         }
@@ -2792,6 +2560,8 @@ mod tests {
         ("cv-v5", 0xa751_b3dc_413b_764a),
         ("cv-v6", 0x3533_9fdc_9a40_b16f),
         ("cv-v7", 0xad1f_8150_9f8a_9963),
+        ("cv-v8", 0x0776_09a9_bccc_0662),
+        ("cv-v9", 0x318e_c17d_4d7e_766a),
     ];
 
     /// Readable part of the pinned snapshot for the current id: key, value,
@@ -3030,3 +2800,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "digits_pair_tests.rs"]
+mod pair_tests;

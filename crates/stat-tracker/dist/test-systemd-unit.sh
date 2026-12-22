@@ -6,6 +6,11 @@
 # the user manager never received WAYLAND_DISPLAY / DISPLAY. These checks
 # fail on that installer.
 set -euo pipefail
+# Never reach the real user manager. install.sh, uninstall.sh and
+# import-session-env.sh call `systemctl --user` through SCUFFED_SYSTEMCTL;
+# unset, a local run would stop and disable the developer's own tracker.
+# Checks that need a recording stand-in pass their own on the command.
+export SCUFFED_SYSTEMCTL=/bin/true
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
@@ -170,6 +175,26 @@ grep -qx 'XDG_SESSION_TYPE=wayland' "$ENV_FILE" \
 grep -q 'wayland-9\|wayland-7\|:99\|XDG_SESSION_TYPE=tty\|not a desktop\|;rm' "$ENV_FILE" \
     && fail "stale or invalid value landed in session.env: $(cat "$ENV_FILE")"
 grep -q 'import-environment' "$LOG" || fail "systemctl import-environment was not called: $(cat "$LOG")"
+
+# The installers ignore SIGPIPE, and the helper inherits that. Its log
+# lines must not stop it when stderr is closed (the app that ran the
+# update quit): session.env is still written and the exit is 0.
+rm -f "$ENV_FILE" "$TMP/helper-closed.code"
+set +e
+# shellcheck disable=SC2016 # $1 and $2 are expanded by the inner bash
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    HOME="$TMP/home" \
+    SCUFFED_PROC_ROOT="$PROC" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    SCUFFED_SESSION_ENV_FILE="$ENV_FILE" \
+    bash -c 'trap "" PIPE; sleep 0.3; bash "$1"; echo "$?" > "$2"' \
+    _ "$HELPER" "$TMP/helper-closed.code" 2>&1 | true
+set -e
+[[ "$(cat "$TMP/helper-closed.code" 2>/dev/null)" == 0 ]] \
+    || fail "session helper failed on a closed stderr (exit $(cat "$TMP/helper-closed.code" 2>/dev/null))"
+grep -qx 'WAYLAND_DISPLAY=wayland-1' "$ENV_FILE" \
+    || fail "session helper on a closed stderr did not write session.env"
+pass "session helper survives a closed stderr"
 grep -qx 'ENV WAYLAND_DISPLAY=wayland-1' "$LOG" \
     || fail "import did not export compositor WAYLAND_DISPLAY: $(cat "$LOG")"
 grep -qx 'ENV DISPLAY=:0' "$LOG" || fail "import did not export DISPLAY: $(cat "$LOG")"
@@ -177,6 +202,28 @@ grep -qx 'ENV DISPLAY=:0' "$LOG" || fail "import did not export DISPLAY: $(cat "
 mode="$(stat -c %a "$ENV_FILE")"
 [[ "$mode" == "600" ]] || fail "session.env mode is $mode, want 600"
 pass "compositor environ overrides stale process env"
+
+# ── helper: KDE_SESSION_VERSION is carried from kwin_wayland, validated ─────
+KPROC="$TMP/kproc"
+mkdir -p "$KPROC/40" "$KPROC/41"
+printf 'kwin_wayland\n' > "$KPROC/40/comm"
+printf 'plasmashell\n' > "$KPROC/41/comm"
+write_environ "$KPROC/40/environ" \
+    "WAYLAND_DISPLAY=wayland-0" \
+    "XDG_CURRENT_DESKTOP=KDE" \
+    "KDE_SESSION_VERSION=6"
+write_environ "$KPROC/41/environ" "KDE_SESSION_VERSION=6;rm"
+KENV="$TMP/kde-session.env"
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE -u KDE_SESSION_VERSION \
+    HOME="$TMP/home" \
+    SCUFFED_PROC_ROOT="$KPROC" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    SCUFFED_SESSION_ENV_FILE="$KENV" \
+    bash "$HELPER" 2> "$TMP/kde.err"
+grep -qx 'KDE_SESSION_VERSION=6' "$KENV" \
+    || fail "KDE_SESSION_VERSION not carried from kwin_wayland: $(cat "$KENV")"
+grep -q ';rm' "$KENV" && fail "invalid KDE_SESSION_VERSION landed: $(cat "$KENV")"
+pass "KDE_SESSION_VERSION carried and validated"
 
 # Invalid process value is dropped when no compositor has the key.
 mkdir -p "$TMP/empty-proc"
@@ -211,6 +258,75 @@ env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
 grep -qx 'WAYLAND_DISPLAY=wayland-1' "$ENV_FILE" \
     || fail "session.env missing after systemctl failure"
 pass "systemctl failure still writes session.env"
+
+# A busy desktop: thousands of processes, one compositor. The scan reads
+# each comm once with no command per process, so it stays fast, finds
+# niri, and says nothing about processes it cannot read or that are gone.
+BUSY="$TMP/busy-proc"
+mkdir -p "$BUSY"
+for ((n = 1000; n < 4000; n++)); do
+    mkdir "$BUSY/$n"
+    printf 'kworker\n' > "$BUSY/$n/comm"
+done
+mkdir -p "$BUSY/4242" "$BUSY/4243" "$BUSY/4244"
+printf 'niri\n' > "$BUSY/4242/comm"
+write_environ "$BUSY/4242/environ" "WAYLAND_DISPLAY=wayland-1" "XDG_CURRENT_DESKTOP=niri"
+# 4243 exited mid-scan (no comm); 4244 cannot be read.
+printf 'niri\n' > "$BUSY/4244/comm"
+chmod 000 "$BUSY/4244/comm"
+rm -f "$ENV_FILE"
+ERR="$TMP/busy.err"
+start_ns="$(date +%s%N)"
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    HOME="$TMP/home" \
+    SCUFFED_PROC_ROOT="$BUSY" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    SCUFFED_SESSION_ENV_FILE="$ENV_FILE" \
+    bash "$HELPER" 2> "$ERR"
+took_ms=$(( ($(date +%s%N) - start_ns) / 1000000 ))
+chmod 600 "$BUSY/4244/comm"
+grep -qx 'WAYLAND_DISPLAY=wayland-1' "$ENV_FILE" \
+    || fail "niri not found in a busy process table. file: $(cat "$ENV_FILE")"
+grep -qi 'no such file\|permission denied' "$ERR" \
+    && fail "the scan was not quiet about unreadable processes: $(cat "$ERR")"
+[[ "$took_ms" -lt 5000 ]] || fail "scan of 3000 processes took ${took_ms} ms"
+grep -q 'session source: compositor pid 4242 (niri); scanned [0-9]* processes in [0-9]* ms' "$ERR" \
+    || fail "no session source line for QA: $(cat "$ERR")"
+pass "busy process table scanned in ${took_ms} ms, quietly"
+
+# Mint Cinnamon on X11: Xorg has DISPLAY only, cinnamon has the desktop.
+MINT="$TMP/mint-proc"
+mkdir -p "$MINT/300" "$MINT/301"
+printf 'Xorg\n' > "$MINT/300/comm"
+printf 'cinnamon\n' > "$MINT/301/comm"
+write_environ "$MINT/300/environ" "DISPLAY=:1"
+write_environ "$MINT/301/environ" "DISPLAY=:0" "XDG_CURRENT_DESKTOP=X-Cinnamon" "XDG_SESSION_TYPE=x11"
+rm -f "$ENV_FILE"
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    HOME="$TMP/home" \
+    SCUFFED_PROC_ROOT="$MINT" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    SCUFFED_SESSION_ENV_FILE="$ENV_FILE" \
+    bash "$HELPER" 2> "$ERR"
+grep -qx 'DISPLAY=:0' "$ENV_FILE" || fail "cinnamon DISPLAY did not win over Xorg: $(cat "$ENV_FILE")"
+grep -qx 'XDG_CURRENT_DESKTOP=X-Cinnamon' "$ENV_FILE" || fail "Cinnamon desktop lost: $(cat "$ENV_FILE")"
+grep -q 'session source: compositor pid 301 (cinnamon)' "$ERR" || fail "Mint source line: $(cat "$ERR")"
+pass "Mint Cinnamon X11 session is read from cinnamon"
+
+# The overall limit: a scan past it stops and keeps what it found.
+rm -f "$ENV_FILE"
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    WAYLAND_DISPLAY=wayland-3 \
+    HOME="$TMP/home" \
+    SCUFFED_PROC_ROOT="$BUSY" \
+    SCUFFED_SCAN_LIMIT_SECS=0 \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    SCUFFED_SESSION_ENV_FILE="$ENV_FILE" \
+    bash "$HELPER" 2> "$ERR"
+grep -q 'compositor scan stopped' "$ERR" || fail "scan limit was not logged: $(cat "$ERR")"
+grep -qx 'WAYLAND_DISPLAY=wayland-3' "$ENV_FILE" \
+    || fail "process environment fallback lost after the scan limit: $(cat "$ENV_FILE")"
+pass "scan limit falls back to the process environment"
 
 # Restore a recording systemctl for the installer tests. The daemon unit
 # reads as running only when FAKE_ACTIVE=1.
@@ -332,6 +448,199 @@ restart_at="$(grep -n -- 'try-restart' "$LOG" | head -1 | cut -d: -f1)"
     || fail "restart ran before the reload or the session import: $(cat "$LOG")"
 pass "upgrade restarts a running daemon, and only a running one"
 pass "upgrade adds OMP_THREAD_LIMIT=1 to a unit that lacked it"
+
+# Autostart on, and the unit stopped by the in-app updater, which then quit
+# mid-install. The install starts it again at the end, after the manifest,
+# without waiting on the job (--no-block). It must not start a unit the
+# player stopped on purpose, a disabled, running or failed unit, a unit
+# with no graphical session, or a daemon whose --version check failed.
+START_CTL="$TMP/systemctl-start"
+cat > "$START_CTL" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$LOG"
+case "\$*" in
+    *is-enabled*) echo "\${FAKE_ENABLED-disabled}"
+        [ "\${FAKE_ENABLED-}" = enabled ] || exit 1 ;;
+    *"is-active --quiet graphical-session.target"*)
+        [ "\${FAKE_SESSION-active}" = active ] || exit 3 ;;
+    *is-active*) echo "\${FAKE_STATE-inactive}"
+        [ "\${FAKE_STATE-}" = active ] || exit 3 ;;
+    *"show --timestamp=unix -p InactiveEnterTimestamp --value"*)
+        # systemd before 251 has no unix form.
+        if [ -n "\${FAKE_NO_UNIX-}" ]; then
+            echo "Unknown timestamp style: unix" >&2
+            exit 1
+        fi
+        echo "\${FAKE_STOPPED_AT-}" ;;
+    *"show --timestamp=utc -p InactiveEnterTimestamp --value"*)
+        if [ -n "\${FAKE_NO_UTC-}" ]; then
+            echo "Unknown timestamp style: utc" >&2
+            exit 1
+        fi
+        echo "\${FAKE_STOPPED_UTC-}" ;;
+    *"show -p InactiveEnterTimestamp --value"*)
+        echo "\${FAKE_STOPPED_PLAIN-}" ;;
+    *" start --no-block "*)
+        [ -f "$PREFIX/share/scuffed-stat-tracker/install-manifest.txt" ] \
+            && echo "MANIFEST PRESENT AT START" >> "$LOG"
+        [ "\${FAKE_START_FAILS-}" = 1 ] && exit 1 ;;
+esac
+exit 0
+EOF
+chmod +x "$START_CTL"
+NOW="$(date +%s)"
+# The updater stopped the tracker a few seconds before bootstrap began.
+UPDATE_STOP="@$((NOW - 5))"
+run_start_install() {
+    rm -f "$LOG" "$PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
+    env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+        -u XDG_RUNTIME_DIR \
+        HOME="$HOME_DIR" \
+        PREFIX="$PREFIX" \
+        SCUFFED_PROC_ROOT="$PROC" \
+        SCUFFED_SYSTEMCTL="$START_CTL" \
+        bash "$PKG/install.sh" 2> "$ERR" \
+        || fail "install failed: $(cat "$ERR")"
+}
+START_LINE='--user start --no-block scuffed-stat-tracker.service'
+started() { grep -qx -- "$START_LINE" "$LOG"; }
+export STAT_TRACKER_BOOTSTRAP_STARTED="$NOW"
+
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+started || fail "unit stopped by the update was not started: $(cat "$LOG")"
+grep -qx 'MANIFEST PRESENT AT START' "$LOG" || fail "unit was started before the manifest was written"
+grep -q 'Starting the tracker service again' "$ERR" || fail "start was not reported: $(cat "$ERR")"
+# Stopped 100 s before bootstrap began still counts (slow download start).
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="@$((NOW - 100))" run_start_install
+started || fail "unit stopped 100 s before the install was not started: $(cat "$LOG")"
+pass "install starts a unit the update stopped, without waiting on the job"
+
+# systemd 247-250 (Ubuntu 22.04, Debian 11) has no --timestamp=unix: the
+# utc form is read instead, and failing that the default form. systemd
+# prints English day names whatever the locale, so the fake does too.
+UPDATE_STOP_UTC="$(LC_ALL=C date -ud "@$((NOW - 5))" '+%a %Y-%m-%d %H:%M:%S UTC')"
+FAKE_NO_UNIX=1 FAKE_STOPPED_UTC="$UPDATE_STOP_UTC" \
+    FAKE_ENABLED=enabled FAKE_STATE=inactive run_start_install
+started || fail "no unix timestamp form: the utc form was not used: $(cat "$LOG")"
+UPDATE_STOP_PLAIN="$(LC_ALL=C date -d "@$((NOW - 5))" '+%a %Y-%m-%d %H:%M:%S %Z')"
+FAKE_NO_UNIX=1 FAKE_NO_UTC=1 FAKE_STOPPED_PLAIN="$UPDATE_STOP_PLAIN" \
+    FAKE_ENABLED=enabled FAKE_STATE=inactive run_start_install
+started || fail "no unix or utc form: the default form was not used: $(cat "$LOG")"
+OLD_STOP_UTC="$(LC_ALL=C date -ud "@$((NOW - 3600))" '+%a %Y-%m-%d %H:%M:%S UTC')"
+FAKE_NO_UNIX=1 FAKE_STOPPED_UTC="$OLD_STOP_UTC" \
+    FAKE_ENABLED=enabled FAKE_STATE=inactive run_start_install
+started && fail "utc form: a stop an hour ago still started the unit: $(cat "$LOG")"
+pass "older systemd: the stop time is read from the utc or default form"
+
+FAKE_ENABLED=enabled FAKE_STATE=active FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+started && fail "running unit was started again: $(cat "$LOG")"
+FAKE_ENABLED=disabled FAKE_STATE=inactive FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+started && fail "disabled unit was started: $(cat "$LOG")"
+FAKE_ENABLED=enabled FAKE_STATE=failed FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+started && fail "failed unit was started: $(cat "$LOG")"
+pass "running, disabled and failed units are left alone"
+
+# The player stopped it an hour ago: stays stopped, with one info line.
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="@$((NOW - 3600))" run_start_install
+started && fail "unit the player stopped an hour ago was started: $(cat "$LOG")"
+[[ "$(grep -c 'The tracker service is stopped' "$ERR")" -eq 1 ]] \
+    || fail "skipped start did not say so once: $(cat "$ERR")"
+# No stop time from systemd (never ran, or an old systemctl).
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="" run_start_install
+started && fail "unit with no stop time was started: $(cat "$LOG")"
+# A stop time after now is not this update's stop.
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="@$((NOW + 3600))" run_start_install
+started && fail "unit with a stop time in the future was started: $(cat "$LOG")"
+# No graphical session (an SSH install with lingering).
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="$UPDATE_STOP" FAKE_SESSION=inactive \
+    run_start_install
+started && fail "unit was started with no graphical session: $(cat "$LOG")"
+# A start time with a leading zero is not read as octal (08 is invalid).
+STAT_TRACKER_BOOTSTRAP_STARTED=08 FAKE_ENABLED=enabled FAKE_STATE=inactive \
+    FAKE_STOPPED_AT="@8" run_start_install
+started && fail "start time 08 started the unit: $(cat "$LOG")"
+grep -q 'value too great' "$ERR" && fail "start time 08 was read as octal: $(cat "$ERR")"
+# A plain ./install.sh (no bootstrap start time) never starts the unit.
+STAT_TRACKER_BOOTSTRAP_STARTED='' FAKE_ENABLED=enabled FAKE_STATE=inactive \
+    FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+started && fail "install without a bootstrap start time started the unit: $(cat "$LOG")"
+pass "a stop from before the update, no session, or no bootstrap time: not started"
+
+# The player stopped the tracker, then pressed Update now within 2 minutes:
+# the app says so (STAT_TRACKER_KEEP_STOPPED=1) and the unit stays stopped,
+# though its stop time fits the window. Any other value changes nothing.
+STAT_TRACKER_KEEP_STOPPED=1 FAKE_ENABLED=enabled FAKE_STATE=inactive \
+    FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+started && fail "unit the player stopped before the update was started: $(cat "$LOG")"
+grep -q 'it was not running when the update began' "$ERR" \
+    || fail "kept-stopped skip was not explained: $(cat "$ERR")"
+for keep in "" 0; do
+    STAT_TRACKER_KEEP_STOPPED="$keep" FAKE_ENABLED=enabled FAKE_STATE=inactive \
+        FAKE_STOPPED_AT="$UPDATE_STOP" run_start_install
+    started || fail "STAT_TRACKER_KEEP_STOPPED='$keep' kept the unit stopped: $(cat "$LOG")"
+done
+pass "an update that began with the tracker stopped does not start it"
+
+# The new daemon does not run: do not start it, do not restart it, and do
+# not replace the binary already installed. FAKE_STATE=active so a restart
+# would be recorded (an inactive unit never reaches try-restart). install.sh
+# exits non-zero so the in-app updater does not treat this as success (#953).
+cp "$PKG/bin/scuffed-stat-tracker" "$TMP/daemon-good"
+live_before="$(cksum "$PREFIX/bin/scuffed-stat-tracker")"
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$PKG/bin/scuffed-stat-tracker"
+chmod +x "$PKG/bin/scuffed-stat-tracker"
+rm -f "$LOG"
+set +e
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    -u XDG_RUNTIME_DIR \
+    HOME="$HOME_DIR" \
+    PREFIX="$PREFIX" \
+    SCUFFED_PROC_ROOT="$PROC" \
+    SCUFFED_SYSTEMCTL="$START_CTL" \
+    FAKE_ENABLED=enabled FAKE_STATE=active FAKE_STOPPED_AT="$UPDATE_STOP" \
+    bash "$PKG/install.sh" 2> "$ERR"
+smoke_rc=$?
+set -e
+cp "$TMP/daemon-good" "$PKG/bin/scuffed-stat-tracker"
+chmod +x "$PKG/bin/scuffed-stat-tracker"
+[[ "$smoke_rc" -ne 0 ]] || fail "install exited 0 after --version failed: $(cat "$ERR")"
+[[ "$(cksum "$PREFIX/bin/scuffed-stat-tracker")" == "$live_before" ]] \
+    || fail "installed daemon was replaced after --version failed"
+started && fail "unit was started after the --version check failed: $(cat "$LOG")"
+if [[ -f "$LOG" ]] && grep -q 'try-restart' "$LOG"; then
+    fail "tracker was restarted after --version failed: $(cat "$LOG")"
+fi
+grep -q 'nothing already installed was replaced' "$ERR" \
+    || fail "failed --version was not explained: $(cat "$ERR")"
+if grep -q 'Installation complete' "$ERR"; then
+    fail "failed --version reported Installation complete: $(cat "$ERR")"
+fi
+pass "a daemon that fails --version is not started, not restarted, and not installed"
+
+FAKE_ENABLED=enabled FAKE_STATE=inactive FAKE_STOPPED_AT="$UPDATE_STOP" FAKE_START_FAILS=1 \
+    run_start_install
+started || fail "start was not tried: $(cat "$LOG")"
+grep -q 'did not start' "$ERR" || fail "failed start was not reported: $(cat "$ERR")"
+grep -q 'Installation complete' "$ERR" || fail "failed start cut the install short: $(cat "$ERR")"
+pass "a failed start warns and the install still completes"
+
+# A closed stderr (the app that ran the update quit) must not stop the
+# install part way: the binaries, the manifest and the start still happen.
+rm -f "$LOG" "$PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
+set +e
+# shellcheck disable=SC2016 # $1 is expanded by the inner bash
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+    -u XDG_RUNTIME_DIR \
+    HOME="$HOME_DIR" PREFIX="$PREFIX" SCUFFED_PROC_ROOT="$PROC" \
+    SCUFFED_SYSTEMCTL="$START_CTL" FAKE_ENABLED=enabled FAKE_STATE=inactive \
+    FAKE_STOPPED_AT="$UPDATE_STOP" \
+    bash -c 'sleep 0.3; exec bash "$1"' _ "$PKG/install.sh" 2>&1 | true
+set -e
+[[ -f "$PREFIX/share/scuffed-stat-tracker/install-manifest.txt" ]] \
+    || fail "install died on a closed stderr before the manifest"
+started || fail "install died on a closed stderr before the start: $(cat "$LOG")"
+pass "install survives a closed stderr"
+unset STAT_TRACKER_BOOTSTRAP_STARTED
 
 # The source-build installer (crates/stat-tracker/install.sh) has the same
 # restart call. Stage it in a fake repo whose `cargo` writes stub binaries.

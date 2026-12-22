@@ -1,28 +1,33 @@
 //! Uninstall the tracker from this computer.
 //!
-//! The path list is `crates/stat-tracker/dist/install-paths.sh`. The installer
-//! writes a manifest of the files it installed. This module removes exactly
-//! those entries, and only when each one resolves under the home folder or
-//! the install folder. An older install with no manifest falls back to that
-//! list and shows the files that are still there.
-//!
-//! A system package is whoever owns the running program. The folder is not
-//! consulted. An AppImage is removed like any other copy, including the
-//! AppImage file. The dialog shows `sudo pacman -R <pkg>` or
-//! `sudo apt remove <pkg>` when a package owns the program.
+//! Removes manifest entries under the home folder or the install folder,
+//! plus the load-check stage and the hidden previous binaries. A package
+//! owned copy is left for its package command. No manifest uses the path list.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use iced::widget::{button, checkbox, column, container, opaque, row, scrollable, text};
+use iced::widget::{button, checkbox, column, container, opaque, row, text};
 use iced::{Alignment, Element, Fill, Length, Padding};
 
 use crate::app::Message;
+use crate::scroll_gutter::{guttered_area, wrap_text};
 use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_FEATURED,
     SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
+
+pub(crate) use crate::uninstall_names::is_tracker_data_name;
+
+#[path = "uninstall_leftovers.rs"]
+mod leftovers;
+
+#[path = "uninstall_private.rs"]
+mod private;
+pub(crate) use private::HUD_HERO_HEADING;
+use private::{hud_own_hero_dir, own_name_seed_dir, remove_private_pictures};
 
 /// Shell source of the install path list. Parsed, not executed.
 pub const INSTALL_PATHS_SH: &str = include_str!("../../stat-tracker/dist/install-paths.sh");
@@ -38,6 +43,7 @@ pub enum PathClass {
     Helper,
     List,
     Manifest,
+    Licenses,
     Data,
     Config,
 }
@@ -178,6 +184,7 @@ fn parse_class(raw: &str) -> Option<PathClass> {
         "helper" => PathClass::Helper,
         "list" => PathClass::List,
         "manifest" => PathClass::Manifest,
+        "licenses" => PathClass::Licenses,
         "data" => PathClass::Data,
         "config" => PathClass::Config,
         _ => return None,
@@ -228,9 +235,19 @@ pub fn parse_pacman_qo(text: &str) -> Option<String> {
     valid_package_name(pkg).then(|| pkg.to_string())
 }
 
+/// The owning package from `dpkg -S` output. Diversion lines
+/// (`diversion by pkg from: …`, `local diversion …`) are skipped. A path
+/// shared by several packages reads `pkg1, pkg2: /path`: the first is
+/// used. A multiarch name (`pkg:amd64: /path`) gives `pkg`.
 pub fn parse_dpkg_s(text: &str) -> Option<String> {
-    let line = text.lines().find(|line| line.contains(':'))?;
-    let pkg = line.split(':').next()?.trim();
+    let line = text.lines().find(|line| {
+        let line = line.trim_start();
+        line.contains(':')
+            && !line.starts_with("diversion by ")
+            && !line.starts_with("local diversion")
+    })?;
+    let owners = line.split(':').next()?;
+    let pkg = owners.split(',').next()?.trim();
     valid_package_name(pkg).then(|| pkg.to_string())
 }
 
@@ -442,7 +459,7 @@ pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> Removal
             files,
         }
     } else {
-        let files = expanded_specs(home, prefix)
+        let mut files: Vec<PathBuf> = expanded_specs(home, prefix)
             .into_iter()
             .filter(|(spec, path)| {
                 spec.when == When::Always
@@ -451,6 +468,13 @@ pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> Removal
             })
             .map(|(_, path)| path)
             .collect();
+        if let Some(root) = license_dir(home, prefix) {
+            for path in files_under(&root) {
+                if keep_exact_file(&path, home, prefix) && !files.iter().any(|have| have == &path) {
+                    files.push(path);
+                }
+            }
+        }
         RemovalPlan {
             fallback: true,
             files,
@@ -471,11 +495,19 @@ fn display_paths(home: &Path, prefix: &Path) -> Vec<PathBuf> {
     let candidates = if manifest.is_file() {
         raw_manifest_lines(&manifest)
     } else {
-        expanded_specs(home, prefix)
+        let mut paths: Vec<PathBuf> = expanded_specs(home, prefix)
             .into_iter()
             .filter(|(spec, _)| spec.when == When::Always && !is_directory_class(spec.class))
             .map(|(_, path)| path)
-            .collect()
+            .collect();
+        if let Some(root) = license_dir(home, prefix) {
+            for path in files_under(&root) {
+                if !paths.iter().any(|have| have == &path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
     };
     candidates
         .into_iter()
@@ -612,6 +644,13 @@ pub fn preview(
             paths: vec![seed],
         });
     }
+    if let Some(dir) = hud_own_hero_dir(data_dir, home, prefix) {
+        groups.push(PreviewGroup {
+            heading: HUD_HERO_HEADING,
+            note: "Pictures of the hero portrait in your HUD, learned to tell which hero you play. Always removed.",
+            paths: vec![dir],
+        });
+    }
     if delete_data {
         let data_note = if !confined_path(data_dir, home, prefix) {
             "This folder is outside your home folder, so it will be left in place."
@@ -652,6 +691,16 @@ fn manifest_lines(home: &Path, prefix: &Path) -> Vec<PathBuf> {
 }
 
 pub fn apply(req: &UninstallRequest) -> Result<UninstallReport, String> {
+    apply_with_tracker_check(req, crate::daemon::is_daemon_running)
+}
+
+/// `tracker_alive` runs after `disable --now`. Production passes
+/// [`crate::daemon::is_daemon_running`], which sees a process the GUI
+/// started itself. Tests pass a stand-in so they do not need a live `/proc`.
+fn apply_with_tracker_check(
+    req: &UninstallRequest,
+    tracker_alive: fn(&Path) -> bool,
+) -> Result<UninstallReport, String> {
     if !home_is_usable(&req.home) {
         return Err("Could not find your home folder. Nothing was removed.".into());
     }
@@ -669,7 +718,12 @@ pub fn apply(req: &UninstallRequest) -> Result<UninstallReport, String> {
     }
 
     // Stop the service and any timer before any file is unlinked.
-    stop_units(&req.systemctl)?;
+    stop_units(&req.systemctl, &req.home)?;
+    // `disable --now` does not stop a tracker the GUI spawned outside the
+    // unit. Leave every file in place while that process is still alive.
+    if tracker_alive(&req.data_dir) {
+        return Err(STILL_RUNNING.into());
+    }
 
     let plan = removal_plan(&req.home, &req.prefix, req.appimage.as_deref());
     let mut removed: Vec<PathBuf> = Vec::new();
@@ -695,14 +749,27 @@ pub fn apply(req: &UninstallRequest) -> Result<UninstallReport, String> {
     if !skipped.is_empty() {
         return Err(partial_message(&removed, &skipped));
     }
+    if let Err(still) = leftovers::remove_updater_leftovers(&req.home, &req.prefix) {
+        left.push(still);
+        return Err(partial_message(&removed, &left));
+    }
     if let Some(lib_dir) = lib_dir(&req.home, &req.prefix) {
         rmdir_empty_tree(&lib_dir);
     }
+    if let Some(dir) = license_dir(&req.home, &req.prefix) {
+        rmdir_empty_tree(&dir);
+        if let Some(parent) = dir
+            .parent()
+            .filter(|parent| parent.file_name().and_then(|name| name.to_str()) == Some("licenses"))
+        {
+            let _ = fs::remove_dir(parent);
+        }
+    }
     let _ = run_systemctl(&req.systemctl, &["--user", "daemon-reload"]);
 
-    // The crops of the member's own name never outlive the program, kept
-    // data or not.
-    remove_own_name_seed(&req.data_dir, &req.home, &req.prefix);
+    // The crops of the member's own name and the HUD hero portrait
+    // pictures never outlive the program, kept data or not.
+    remove_private_pictures(&req.data_dir, &req.home, &req.prefix);
 
     if req.delete_data {
         let config = spec_path(&req.home, &req.prefix, PathClass::Config);
@@ -726,32 +793,6 @@ fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
 }
 
-/// `<data_dir>/private/own-name` when it is there to remove: the crops of
-/// the member's own in-game name that `reader = "new"` keeps to find the own
-/// row. `None` when the saved-games folder is outside the home and install
-/// folders, or when a part of the path is a link or not a folder.
-fn own_name_seed_dir(data_dir: &Path, home: &Path, prefix: &Path) -> Option<PathBuf> {
-    if !confined_path(data_dir, home, prefix) {
-        return None;
-    }
-    let seed = stat_tracker::detect::own_row::seed_dir(data_dir);
-    let private = seed.parent()?;
-    (is_real_dir(data_dir) && is_real_dir(private) && is_real_dir(&seed)).then_some(seed)
-}
-
-/// Delete the own-name crops. They go on every uninstall, with the saved
-/// games kept or not. A link on the way is not followed, and a `private`
-/// folder that holds anything else stays.
-fn remove_own_name_seed(data_dir: &Path, home: &Path, prefix: &Path) {
-    let Some(seed) = own_name_seed_dir(data_dir, home, prefix) else {
-        return;
-    };
-    let _ = fs::remove_dir_all(&seed);
-    if let Some(private) = seed.parent() {
-        let _ = fs::remove_dir(private);
-    }
-}
-
 fn partial_message(removed: &[PathBuf], left: &[PathBuf]) -> String {
     let removed_text = plain_list(removed);
     let left_text = plain_list(left);
@@ -773,31 +814,84 @@ fn plain_list(paths: &[PathBuf]) -> String {
         .join(", ")
 }
 
-fn stop_units(systemctl: &Path) -> Result<(), String> {
-    if !systemctl_exists(systemctl) {
-        return Err("Could not stop the tracker. Nothing was removed.".into());
-    }
+const STOP_FAILED: &str = "Could not stop the tracker. Nothing was removed.";
+const STILL_RUNNING: &str = "The tracker is still running. Nothing was removed.";
+/// Internal only. `stop_units` turns this into success when no unit file exists.
+const STOP_NOT_INSTALLED: &str = "systemctl-not-installed";
+
+/// Spawn glitches and a unit that is briefly still active. `disable --now`
+/// itself waits for the unit; this only covers a failed spawn or a second
+/// look at `is-active`.
+const STOP_ATTEMPTS: u32 = 6;
+const STOP_PAUSE: Duration = Duration::from_millis(40);
+
+fn stop_units(systemctl: &Path, home: &Path) -> Result<(), String> {
     for unit in units_to_disable() {
-        let output = run_systemctl(systemctl, &["--user", "disable", "--now", unit.as_str()])?;
-        if !output.status.success() && !unit_is_missing(&output) {
-            return Err("Could not stop the tracker. Nothing was removed.".into());
-        }
-        if unit == "scuffed-stat-tracker.service" {
-            let active = run_systemctl(systemctl, &["--user", "is-active", unit.as_str()])?;
-            let state = String::from_utf8_lossy(&active.stdout);
-            if active.status.success() && state.trim() == "active" {
-                return Err("The tracker is still running. Nothing was removed.".into());
+        match stop_one_unit(systemctl, &unit) {
+            Ok(()) => {}
+            Err(err) if err == STOP_NOT_INSTALLED => {
+                // No systemctl binary. A confirmed-absent unit file means
+                // nothing is installed to stop. Any other stat result (the
+                // file is there, or the stat itself failed) refuses removal.
+                if unit_file_is_absent(&user_unit_file(home)) {
+                    return Ok(());
+                }
+                return Err(STOP_FAILED.into());
             }
+            Err(err) => return Err(err),
         }
     }
     Ok(())
 }
 
-fn systemctl_exists(path: &Path) -> bool {
-    if path.components().count() == 1 {
-        return Command::new(path).arg("--version").output().is_ok();
+fn user_unit_file(home: &Path) -> PathBuf {
+    home.join(".config/systemd/user/scuffed-stat-tracker.service")
+}
+
+/// True only when the path is confirmed missing. A stat error is not absence.
+fn unit_file_is_absent(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+fn stop_one_unit(systemctl: &Path, unit: &str) -> Result<(), String> {
+    let mut saw_active = false;
+    for attempt in 0..STOP_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(STOP_PAUSE);
+        }
+        // `STOP_NOT_INSTALLED` propagates so `stop_units` can allow a
+        // machine with no unit file through.
+        let output = run_systemctl(systemctl, &["--user", "disable", "--now", unit])?;
+        if output.status.success() || unit_is_missing(&output) {
+            if unit == "scuffed-stat-tracker.service" && service_is_active(systemctl, unit) {
+                saw_active = true;
+                continue;
+            }
+            return Ok(());
+        }
+        if output_is_transient(&output) {
+            continue;
+        }
+        return Err(STOP_FAILED.into());
     }
-    path.is_file()
+    if saw_active {
+        Err(STILL_RUNNING.into())
+    } else {
+        Err(STOP_FAILED.into())
+    }
+}
+
+/// `is-active` prints `active` only while the service is still up.
+/// A missing binary, a missing unit, or any other answer is not active.
+fn service_is_active(systemctl: &Path, unit: &str) -> bool {
+    let Ok(active) = run_systemctl(systemctl, &["--user", "is-active", unit]) else {
+        return false;
+    };
+    let state = String::from_utf8_lossy(&active.stdout);
+    matches!(state.trim(), "active" | "activating" | "reloading")
 }
 
 fn unit_is_missing(output: &std::process::Output) -> bool {
@@ -817,11 +911,56 @@ fn unit_is_missing(output: &std::process::Output) -> bool {
         || lower.contains("failed to connect to user scope")
 }
 
+fn output_is_transient(output: &std::process::Output) -> bool {
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let lower = text.to_ascii_lowercase();
+    lower.contains("temporarily unavailable")
+        || lower.contains("text file busy")
+        || lower.contains("too many open files")
+        || lower.contains("transaction is destructive")
+        || lower.contains("connection timed out")
+        || lower.contains("connection reset")
+}
+
+fn io_is_transient(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::ExecutableFileBusy
+    ) || matches!(err.raw_os_error(), Some(10 | 11 | 23 | 24 | 26))
+}
+
+/// A one-component name is a PATH lookup. An absolute stand-in is present
+/// only when its inode can be stat'd.
+fn binary_is_present(path: &Path) -> bool {
+    path.components().count() > 1 && fs::symlink_metadata(path).is_ok()
+}
+
 fn run_systemctl(bin: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new(bin)
-        .args(args)
-        .output()
-        .map_err(|_| "Could not stop the tracker. Nothing was removed.".to_string())
+    for attempt in 0..STOP_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(STOP_PAUSE);
+        }
+        match Command::new(bin).args(args).output() {
+            Ok(output) => return Ok(output),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !binary_is_present(bin) => {
+                return Err(STOP_NOT_INSTALLED.into());
+            }
+            Err(err) if io_is_transient(&err) || err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STOP_FAILED.into()),
+        }
+    }
+    if binary_is_present(bin) {
+        Err(STOP_FAILED.into())
+    } else {
+        Err(STOP_NOT_INSTALLED.into())
+    }
 }
 
 fn lib_dir(home: &Path, prefix: &Path) -> Option<PathBuf> {
@@ -836,8 +975,46 @@ fn lib_dir(home: &Path, prefix: &Path) -> Option<PathBuf> {
 fn is_directory_class(class: PathClass) -> bool {
     matches!(
         class,
-        PathClass::LibDir | PathClass::Data | PathClass::Config
+        PathClass::LibDir | PathClass::Licenses | PathClass::Data | PathClass::Config
     )
+}
+
+fn license_dir(home: &Path, prefix: &Path) -> Option<PathBuf> {
+    let path = spec_path(home, prefix, PathClass::Licenses);
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// Files under `root`. Symlinks are listed and not followed.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(child) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if child.file_type().is_symlink() || child.is_file() {
+                out.push(path);
+            } else if child.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    out
 }
 
 enum RemoveOutcome {
@@ -878,36 +1055,6 @@ fn remove_exact_file(path: &Path, home: &Path, prefix: &Path) -> Result<RemoveOu
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(RemoveOutcome::Absent),
         Err(err) => Err(format!("could not read {}: {err}", unlink.display())),
     }
-}
-
-/// Files and folders the tracker writes inside its saved-games folder.
-/// Anything else in that folder stays, including when the folder is
-/// `~/.config`, `~/Documents`, or `~/Games`.
-fn is_tracker_data_name(name: &str) -> bool {
-    matches!(
-        name,
-        "stats.surrealkv"
-            | "vacuum.tmp"
-            | "live_snapshot.json"
-            | "live_snapshot.json.tmp"
-            | "matches.jsonl"
-            | "commands"
-            | "daemon.pid"
-            | "daemon.log"
-            | "daemon.log.1"
-            | "debug"
-            | "shadow"
-            | "tessdata"
-            | "active_game.json"
-            | "sync_auth.json"
-            | "portraits"
-            | "ui_state.json"
-            | "report-kit"
-            | "run.marker"
-            | "last_crash.marker"
-            | "ocr_switch.json"
-            | "ocr_switch.json.tmp"
-    ) || name.starts_with("stats.surrealkv.pre-vacuum-")
 }
 
 fn is_broad_saved_folder(dir: &Path, home: &Path) -> bool {
@@ -1160,7 +1307,7 @@ fn confirm_card<'a>(
             .style(checkbox_style),
     );
     body = body.push(
-        text(format!(
+        wrap_text(format!(
             "{}\nSaved games, debug images, and logs.\n{}\nSettings, including the sync token.",
             data_dir.display(),
             config.display()
@@ -1182,8 +1329,7 @@ fn confirm_card<'a>(
     let mut confirm = button(
         text(if busy { "Uninstalling..." } else { "Uninstall" })
             .size(SIZE_META)
-            .font(FONT_SEMIBOLD)
-            .color(TEXT),
+            .font(FONT_SEMIBOLD),
     )
     .padding(Padding::from([8, 16]))
     .style(theme::danger_btn(true));
@@ -1193,7 +1339,7 @@ fn confirm_card<'a>(
 
     body = body.push(row![cancel, confirm].spacing(8).align_y(Alignment::Center));
 
-    dialog_shell(scrollable(body).height(Fill).width(Fill).into())
+    dialog_shell(guttered_area(body, Fill))
 }
 
 fn manual_card<'a>(
@@ -1213,7 +1359,7 @@ fn manual_card<'a>(
 
     for path in paths {
         body = body.push(
-            text(path.display().to_string())
+            wrap_text(path.display().to_string())
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -1222,7 +1368,7 @@ fn manual_card<'a>(
 
     if let Some(command) = command {
         body = body.push(
-            text(command)
+            wrap_text(command)
                 .size(SIZE_BODY)
                 .font(FONT_SEMIBOLD)
                 .color(theme::ACCENT),
@@ -1240,7 +1386,7 @@ fn manual_card<'a>(
             text("Close")
                 .size(SIZE_META)
                 .font(FONT_SEMIBOLD)
-                .color(TEXT),
+                .color(theme::ON_ACCENT),
         )
         .padding(Padding::from([8, 16]))
         .style(theme::chip(true))
@@ -1250,13 +1396,7 @@ fn manual_card<'a>(
 }
 
 fn group_block(group: &PreviewGroup) -> Element<'static, Message> {
-    let heading = group.heading;
-    let note = group.note;
-    let paths: Vec<String> = group
-        .paths
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
+    let (heading, note, paths) = (group.heading, group.note, &group.paths);
     let mut col = column![text(heading).size(SIZE_TITLE).font(FONT_BOLD).color(TEXT)]
         .spacing(4)
         .width(Fill);
@@ -1264,7 +1404,12 @@ fn group_block(group: &PreviewGroup) -> Element<'static, Message> {
         col = col.push(text(note).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_3));
     }
     for path in paths {
-        col = col.push(text(path).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_2));
+        col = col.push(
+            wrap_text(path.display().to_string())
+                .size(SIZE_LABEL)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+        );
     }
     col.into()
 }
@@ -1305,934 +1450,5 @@ pub(crate) fn checkbox_style(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write(path: &Path, body: &str) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, body).unwrap();
-    }
-
-    fn layout(home: &Path, prefix: &Path) {
-        let mut recorded = Vec::new();
-        for (spec, path) in expanded_specs(home, prefix) {
-            if spec.when != When::Always || is_directory_class(spec.class) {
-                continue;
-            }
-            if spec.class == PathClass::Autostart {
-                let unit = spec_path(home, prefix, PathClass::Unit);
-                write(&unit, "[Unit]\n");
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).unwrap();
-                }
-                std::os::unix::fs::symlink(&unit, &path).unwrap();
-            } else {
-                write(&path, "installed\n");
-            }
-            recorded.push(path);
-        }
-        let lib = spec_path(home, prefix, PathClass::LibDir);
-        let bundled = lib.join("ocr/liblept.so.5");
-        write(&bundled, "lib\n");
-        recorded.push(bundled);
-        let manifest = spec_path(home, prefix, PathClass::Manifest);
-        recorded.push(manifest.clone());
-        recorded.sort();
-        recorded.dedup();
-        write(
-            &manifest,
-            &recorded
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-        write(
-            &spec_path(home, prefix, PathClass::Data).join("stats.surrealkv/db"),
-            "games\n",
-        );
-        write(
-            &spec_path(home, prefix, PathClass::Data).join("debug/crop.png"),
-            "crop\n",
-        );
-        write(
-            &spec_path(home, prefix, PathClass::Data).join("shadow/digits.jsonl"),
-            "shadow\n",
-        );
-        write(
-            &spec_path(home, prefix, PathClass::Config).join("config.toml"),
-            "sync_token = \"secret-token\"\n",
-        );
-    }
-
-    fn request(
-        home: &Path,
-        prefix: &Path,
-        delete_data: bool,
-        origin: InstallOrigin,
-    ) -> UninstallRequest {
-        let systemctl = home.join("systemctl");
-        let log = home.join("systemctl.log");
-        let unit = spec_path(home, prefix, PathClass::Unit);
-        write(
-            &systemctl,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$2\" = disable ]; then\n  if [ ! -f '{}' ]; then echo UNIT_MISSING >> '{}'; exit 1; fi\nfi\nexit 0\n",
-                log.display(),
-                unit.display(),
-                log.display()
-            ),
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&systemctl).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&systemctl, perms).unwrap();
-        }
-        UninstallRequest {
-            home: home.to_path_buf(),
-            prefix: prefix.to_path_buf(),
-            data_dir: spec_path(home, prefix, PathClass::Data),
-            appimage: None,
-            delete_data,
-            origin,
-            systemctl,
-        }
-    }
-
-    #[test]
-    fn path_list_names_what_bootstrap_installs() {
-        let specs = parse_specs(INSTALL_PATHS_SH);
-        let classes: Vec<_> = specs.iter().map(|spec| spec.class).collect();
-        for class in [
-            PathClass::Bin,
-            PathClass::LibDir,
-            PathClass::Desktop,
-            PathClass::Unit,
-            PathClass::Autostart,
-            PathClass::Data,
-            PathClass::Config,
-        ] {
-            assert!(classes.contains(&class), "missing {class:?}");
-        }
-        let home = Path::new("/home/player");
-        let prefix = home.join(".local");
-        let paths: Vec<_> = expanded_specs(home, &prefix)
-            .into_iter()
-            .map(|(_, path)| path)
-            .collect();
-        assert!(paths.contains(&prefix.join("bin/scuffed-stat-tracker")));
-        assert!(paths.contains(&prefix.join("bin/stat-tracker-gui")));
-        assert!(
-            paths.contains(&home.join(".local/share/applications/scuffed-stat-tracker.desktop"))
-        );
-        assert!(paths.contains(&home.join(".config/systemd/user/scuffed-stat-tracker.service")));
-        assert!(paths.contains(&home.join(
-            ".config/systemd/user/graphical-session.target.wants/scuffed-stat-tracker.service"
-        )));
-        assert!(paths.contains(&home.join(".local/share/scuffed-stat-tracker")));
-        assert!(paths.contains(&home.join(".config/scuffed-stat-tracker")));
-        assert!(
-            specs
-                .iter()
-                .filter(|spec| spec.class == PathClass::Data || spec.class == PathClass::Config)
-                .all(|spec| spec.when == When::Purge)
-        );
-    }
-
-    #[test]
-    fn package_commands_match_the_package_manager() {
-        assert_eq!(
-            parse_pacman_qo("/usr/bin/stat-tracker-gui is owned by scuffed-stat-tracker 1.0-1")
-                .as_deref(),
-            Some("scuffed-stat-tracker")
-        );
-        assert_eq!(
-            parse_dpkg_s("scuffed-stat-tracker: /usr/bin/stat-tracker-gui").as_deref(),
-            Some("scuffed-stat-tracker")
-        );
-        let pacman = PackageOwner {
-            manager: PackageManager::Pacman,
-            package: "scuffed-stat-tracker".into(),
-        };
-        let apt = PackageOwner {
-            manager: PackageManager::Apt,
-            package: "scuffed-stat-tracker".into(),
-        };
-        assert_eq!(
-            pacman.remove_command(),
-            "sudo pacman -R scuffed-stat-tracker"
-        );
-        assert_eq!(apt.remove_command(), "sudo apt remove scuffed-stat-tracker");
-    }
-
-    #[test]
-    fn package_managed_install_deletes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        write(&home.join("keep-me"), "keep");
-        let exe = prefix.join("bin/stat-tracker-gui");
-        let owner = PackageOwner {
-            manager: PackageManager::Pacman,
-            package: "scuffed-stat-tracker".into(),
-        };
-        let origin = decide(&exe, &home, Some(owner.clone()));
-        assert_eq!(
-            origin,
-            InstallOrigin::Package {
-                command: "sudo pacman -R scuffed-stat-tracker".into()
-            }
-        );
-        let report = apply(&request(&home, &prefix, true, origin)).unwrap();
-        assert!(report.skipped);
-        assert_eq!(report.removed_files, 0);
-        assert!(exe.is_file());
-        assert!(home.join("keep-me").is_file());
-        assert!(
-            spec_path(&home, &prefix, PathClass::Data)
-                .join("stats.surrealkv/db")
-                .is_file()
-        );
-        assert!(!home.join("systemctl.log").is_file());
-    }
-
-    #[test]
-    fn package_owner_of_a_usr_binary_deletes_nothing() {
-        let home = Path::new("/home/player");
-        let exe = Path::new("/usr/bin/stat-tracker-gui");
-        let owner = PackageOwner {
-            manager: PackageManager::Pacman,
-            package: "scuffed-stat-tracker".into(),
-        };
-        assert_eq!(
-            decide(exe, home, Some(owner)),
-            InstallOrigin::Package {
-                command: "sudo pacman -R scuffed-stat-tracker".into()
-            }
-        );
-    }
-
-    #[test]
-    fn usr_path_without_a_package_owner_is_not_a_script_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        fs::create_dir_all(&home).unwrap();
-        let exe = Path::new("/usr/bin/stat-tracker-gui");
-        assert!(matches!(
-            decide(exe, &home, None),
-            InstallOrigin::Outside { .. }
-        ));
-        let dialog = open_dialog(
-            exe,
-            &home,
-            None,
-            &home.join(".local/share/scuffed-stat-tracker"),
-        );
-        match dialog {
-            UninstallDialog::Manual {
-                command,
-                detail,
-                paths,
-            } => {
-                assert!(command.is_none());
-                assert_eq!(detail, "Remove it manually.");
-                assert!(paths.is_empty() || paths.iter().all(|path| !path.starts_with("/home")));
-            }
-            other => panic!("expected a manual dialog, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn appimage_is_a_script_install() {
-        let home = Path::new("/home/player");
-        let exe = home.join("Downloads/ScuffedStatTracker.AppImage");
-        match decide(&exe, home, None) {
-            InstallOrigin::Bootstrap { prefix } => assert_eq!(prefix, home.join(".local")),
-            other => panic!("expected a script install, got {other:?}"),
-        }
-        let mounted = Path::new("/tmp/.mount_ScuffedXXXX/usr/bin/stat-tracker-gui");
-        match decide(mounted, home, None) {
-            InstallOrigin::Bootstrap { prefix } => assert_eq!(prefix, home.join(".local")),
-            other => panic!("expected a mounted AppImage to be a script install, got {other:?}"),
-        }
-        let cargo = Path::new("/workspace/target/debug/stat-tracker-gui");
-        assert!(matches!(
-            decide(cargo, home, None),
-            InstallOrigin::Outside { .. }
-        ));
-    }
-
-    #[test]
-    fn units_include_the_timer() {
-        let units = units_to_disable();
-        assert!(
-            units
-                .iter()
-                .any(|unit| unit == "scuffed-stat-tracker.service")
-        );
-        assert!(
-            units
-                .iter()
-                .any(|unit| unit == "scuffed-stat-tracker.timer")
-        );
-        assert!(
-            units
-                .iter()
-                .any(|unit| unit == "scuffed-stat-tracker-session.service")
-        );
-    }
-
-    /// alpha.7 O9: the crops of the member's own name go on every uninstall,
-    /// with the saved games kept. Nothing else in the data folder goes with
-    /// them, and a link is not followed.
-    #[test]
-    fn the_own_name_crops_are_removed_even_when_data_is_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        let data = spec_path(&home, &prefix, PathClass::Data);
-        let seed = data.join("private/own-name");
-        let exe = prefix.join("bin/stat-tracker-gui");
-
-        // listed in the dialog, and removed with the data kept
-        layout(&home, &prefix);
-        write(&seed.join("seeds.json"), "seed");
-        let groups = preview(&home, &prefix, false, &data, None);
-        assert!(
-            groups
-                .iter()
-                .any(|g| g.heading == "Crops of your own name" && g.paths == vec![seed.clone()])
-        );
-        let origin = decide(&exe, &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(!seed.exists(), "the crops survived a keep-data uninstall");
-        assert!(!data.join("private").exists(), "the empty folder was left");
-        assert!(data.join("stats.surrealkv/db").is_file(), "games database");
-
-        // another file in private/ stays, and so does its folder
-        layout(&home, &prefix);
-        write(&seed.join("seeds.json"), "seed");
-        write(&data.join("private/keep.txt"), "mine");
-        let origin = decide(&exe, &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(!seed.exists());
-        assert_eq!(
-            fs::read_to_string(data.join("private/keep.txt")).unwrap(),
-            "mine"
-        );
-
-        // a linked private folder is not followed, and not listed
-        #[cfg(unix)]
-        {
-            fs::remove_dir_all(data.join("private")).unwrap();
-            let elsewhere = dir.path().join("elsewhere");
-            write(&elsewhere.join("own-name/seeds.json"), "not ours");
-            std::os::unix::fs::symlink(&elsewhere, data.join("private")).unwrap();
-            layout(&home, &prefix);
-            assert!(
-                !preview(&home, &prefix, false, &data, None)
-                    .iter()
-                    .any(|g| g.heading == "Crops of your own name")
-            );
-            let origin = decide(&exe, &home, None);
-            apply(&request(&home, &prefix, false, origin)).unwrap();
-            assert!(elsewhere.join("own-name/seeds.json").is_file());
-        }
-
-        // no crops: no group in the dialog
-        let _ = fs::remove_file(data.join("private"));
-        assert!(
-            !preview(&home, &prefix, false, &data, None)
-                .iter()
-                .any(|g| g.heading == "Crops of your own name")
-        );
-    }
-
-    #[test]
-    fn keep_data_leaves_the_data_dir_and_outside_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        write(&home.join("keep-me"), "keep");
-        write(&prefix.join("bin/other-tool"), "other");
-        write(&prefix.join("lib/libother.so"), "other");
-        write(
-            &home.join(".local/share/applications/mimeinfo.cache"),
-            "mime",
-        );
-        write(
-            &home.join(".config/systemd/user/some-other.service"),
-            "other",
-        );
-        write(
-            &prefix.join("lib/scuffed-stat-tracker/keep-user.txt"),
-            "user",
-        );
-        let neighbor = prefix.join("bin/neighbor-tool");
-        write(&neighbor, "neighbor\n");
-
-        let exe = prefix.join("bin/stat-tracker-gui");
-        let origin = decide(&exe, &home, None);
-        assert!(matches!(origin, InstallOrigin::Bootstrap { .. }));
-        let dialog = open_dialog(
-            &exe,
-            &home,
-            None,
-            &spec_path(&home, &prefix, PathClass::Data),
-        );
-        match &dialog {
-            UninstallDialog::Confirm { delete_data, .. } => assert!(!*delete_data),
-            other => panic!("expected confirm, got {other:?}"),
-        }
-
-        let report = apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(!report.skipped);
-        assert!(report.removed_files > 0);
-        let log = fs::read_to_string(home.join("systemctl.log")).unwrap();
-        assert!(log.contains("disable --now scuffed-stat-tracker.service"));
-        assert!(log.contains("disable --now scuffed-stat-tracker.timer"));
-        assert!(!log.contains("UNIT_MISSING"));
-        assert!(neighbor.is_file(), "file next to the binary was removed");
-        assert_eq!(fs::read_to_string(&neighbor).unwrap(), "neighbor\n");
-        assert!(!exe.exists());
-        assert!(!spec_path(&home, &prefix, PathClass::Desktop).exists());
-        assert!(!spec_path(&home, &prefix, PathClass::Unit).exists());
-        assert!(!spec_path(&home, &prefix, PathClass::Autostart).exists());
-        let data = spec_path(&home, &prefix, PathClass::Data);
-        assert!(data.join("stats.surrealkv/db").is_file(), "games database");
-        assert!(data.join("debug/crop.png").is_file(), "debug crop");
-        assert!(data.join("shadow/digits.jsonl").is_file(), "shadow log");
-        let config = spec_path(&home, &prefix, PathClass::Config).join("config.toml");
-        assert!(fs::read_to_string(config).unwrap().contains("secret-token"));
-        assert_eq!(fs::read_to_string(home.join("keep-me")).unwrap(), "keep");
-        assert!(prefix.join("bin/other-tool").is_file());
-        assert!(neighbor.is_file());
-        assert!(prefix.join("lib/libother.so").is_file());
-        assert!(
-            home.join(".local/share/applications/mimeinfo.cache")
-                .is_file()
-        );
-        assert!(
-            home.join(".config/systemd/user/some-other.service")
-                .is_file()
-        );
-        assert!(
-            prefix
-                .join("lib/scuffed-stat-tracker/keep-user.txt")
-                .is_file()
-        );
-    }
-
-    #[test]
-    fn missing_manifest_confirms_the_fixed_list_and_keeps_a_neighbor() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let manifest = spec_path(&home, &prefix, PathClass::Manifest);
-        fs::remove_file(&manifest).unwrap();
-        let neighbor = prefix.join("bin/neighbor-tool");
-        write(&neighbor, "neighbor\n");
-        let exe = prefix.join("bin/stat-tracker-gui");
-        let dialog = open_dialog(
-            &exe,
-            &home,
-            None,
-            &spec_path(&home, &prefix, PathClass::Data),
-        );
-        match &dialog {
-            UninstallDialog::Confirm {
-                fallback,
-                delete_data,
-                ..
-            } => {
-                assert!(*fallback);
-                assert!(!*delete_data);
-            }
-            other => panic!("expected confirm, got {other:?}"),
-        }
-        let shown: Vec<_> = preview(
-            &home,
-            &prefix,
-            false,
-            &spec_path(&home, &prefix, PathClass::Data),
-            None,
-        )
-        .into_iter()
-        .flat_map(|group| group.paths)
-        .collect();
-        assert!(shown.contains(&exe));
-        assert!(!shown.contains(&neighbor));
-        let origin = decide(&exe, &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(!exe.exists());
-        assert!(neighbor.is_file());
-        assert_eq!(fs::read_to_string(&neighbor).unwrap(), "neighbor\n");
-        let config = spec_path(&home, &prefix, PathClass::Config).join("config.toml");
-        assert!(fs::read_to_string(config).unwrap().contains("secret-token"));
-    }
-
-    #[test]
-    fn config_toml_recorded_in_the_manifest_stays_unless_data_is_deleted() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let config = spec_path(&home, &prefix, PathClass::Config).join("config.toml");
-        let manifest = spec_path(&home, &prefix, PathClass::Manifest);
-        let mut text = fs::read_to_string(&manifest).unwrap();
-        text.push('\n');
-        text.push_str(&config.display().to_string());
-        text.push('\n');
-        fs::write(&manifest, text).unwrap();
-        let plan = removal_plan(&home, &prefix, None);
-        assert!(!plan.fallback);
-        assert!(!plan.files.iter().any(|path| path == &config));
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert!(
-            fs::read_to_string(&config)
-                .unwrap()
-                .contains("secret-token")
-        );
-    }
-
-    #[test]
-    fn purge_removes_data_and_config_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        write(&home.join("keep-me"), "keep");
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        apply(&request(&home, &prefix, true, origin)).unwrap();
-        assert!(!spec_path(&home, &prefix, PathClass::Data).exists());
-        assert!(!spec_path(&home, &prefix, PathClass::Config).exists());
-        assert_eq!(fs::read_to_string(home.join("keep-me")).unwrap(), "keep");
-    }
-
-    #[test]
-    fn data_dir_symlink_is_not_followed() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        let elsewhere = dir.path().join("elsewhere");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let data = spec_path(&home, &prefix, PathClass::Data);
-        fs::remove_dir_all(&data).unwrap();
-        write(&elsewhere.join("secret"), "nope");
-        std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        let err = apply(&request(&home, &prefix, true, origin)).unwrap_err();
-        assert!(err.contains("Still there"), "{err}");
-        assert!(!err.contains("Os {"), "{err}");
-        assert!(elsewhere.join("secret").is_file());
-    }
-
-    #[test]
-    fn manifest_cannot_escape_home_or_use_dotdot() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let outside = dir.path().join("outside-secret");
-        write(&outside, "secret\n");
-        let manifest = spec_path(&home, &prefix, PathClass::Manifest);
-        let mut text = fs::read_to_string(&manifest).unwrap();
-        text.push_str("\n/etc/x\n");
-        text.push_str(&format!(
-            "{}\n",
-            prefix.join("bin/../../outside-secret").display()
-        ));
-        text.push_str(&format!("{}\n", outside.display()));
-        fs::write(&manifest, text).unwrap();
-        let plan = removal_plan(&home, &prefix, None);
-        assert!(
-            plan.files
-                .iter()
-                .all(|path| !path.ends_with("outside-secret"))
-        );
-        assert!(plan.files.iter().all(|path| path != Path::new("/etc/x")));
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        apply(&request(&home, &prefix, false, origin)).unwrap();
-        assert_eq!(fs::read_to_string(&outside).unwrap(), "secret\n");
-        assert!(!prefix.join("bin/stat-tracker-gui").exists());
-    }
-
-    #[test]
-    fn prefix_outside_home_lists_paths_and_deletes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = dir.path().join("opt").join("scuffed");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let exe = prefix.join("bin/stat-tracker-gui");
-        assert!(matches!(
-            decide(&exe, &home, None),
-            InstallOrigin::Outside { .. }
-        ));
-        let dialog = open_dialog(&exe, &home, None, &home.join("data"));
-        match dialog {
-            UninstallDialog::Manual { detail, paths, .. } => {
-                assert_eq!(detail, "Remove it manually.");
-                assert!(paths.contains(&exe));
-            }
-            other => panic!("expected a manual dialog, got {other:?}"),
-        }
-        let mut req = request(
-            &home,
-            &prefix,
-            true,
-            InstallOrigin::Bootstrap {
-                prefix: prefix.clone(),
-            },
-        );
-        req.prefix = prefix.clone();
-        let report = apply(&req).unwrap();
-        assert!(report.skipped);
-        assert!(exe.is_file());
-    }
-
-    #[test]
-    fn checkbox_deletes_the_configured_data_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let custom = home.join("saved-games");
-        write(&custom.join("stats.surrealkv/db"), "custom\n");
-        let default_data = spec_path(&home, &prefix, PathClass::Data);
-        let shown: Vec<_> = preview(&home, &prefix, true, &custom, None)
-            .into_iter()
-            .flat_map(|group| group.paths)
-            .collect();
-        assert!(shown.contains(&custom));
-        assert!(!shown.contains(&default_data) || custom == default_data);
-        let mut req = request(
-            &home,
-            &prefix,
-            true,
-            decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
-        );
-        req.data_dir = custom.clone();
-        apply(&req).unwrap();
-        assert!(!custom.exists());
-        assert!(default_data.join("stats.surrealkv/db").is_file());
-
-        let outside = dir.path().join("outside-data");
-        write(&outside.join("db"), "nope\n");
-        let saved = preview(&home, &prefix, true, &outside, None)
-            .into_iter()
-            .find(|group| group.heading == "Saved games")
-            .unwrap();
-        assert!(saved.paths.contains(&outside));
-        assert!(saved.note.contains("left in place"));
-        layout(&home, &prefix);
-        let mut left = request(
-            &home,
-            &prefix,
-            true,
-            decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
-        );
-        left.data_dir = outside.clone();
-        apply(&left).unwrap();
-        assert!(outside.join("db").is_file());
-    }
-
-    #[test]
-    fn appimage_file_is_removed_and_missing_files_are_hidden() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        fs::create_dir_all(home.join("Downloads")).unwrap();
-        let image = home.join("Downloads/ScuffedStatTracker.AppImage");
-        write(&image, "appimage\n");
-        let prefix = home.join(".local");
-        fs::create_dir_all(prefix.join("bin")).unwrap();
-        let missing = prefix.join("bin/stat-tracker-gui");
-        match decide(&image, &home, None) {
-            InstallOrigin::Bootstrap { prefix: got } => assert_eq!(got, prefix),
-            other => panic!("expected a script install, got {other:?}"),
-        }
-        let shown: Vec<_> = preview(&home, &prefix, false, &home.join("data"), Some(&image))
-            .into_iter()
-            .flat_map(|group| group.paths)
-            .collect();
-        assert!(shown.contains(&image));
-        assert!(!shown.contains(&missing));
-        let mut req = request(
-            &home,
-            &prefix,
-            false,
-            InstallOrigin::Bootstrap {
-                prefix: prefix.clone(),
-            },
-        );
-        req.appimage = Some(image.clone());
-        write(&req.systemctl, "#!/bin/sh\nexit 0\n");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&req.systemctl).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&req.systemctl, perms).unwrap();
-        }
-        apply(&req).unwrap();
-        assert!(!image.exists());
-    }
-
-    #[test]
-    fn probe_package_owner_reads_the_package_manager() {
-        let dir = tempfile::tempdir().unwrap();
-        let pacman = dir.path().join("pacman");
-        write(
-            &pacman,
-            "#!/bin/sh\nif [ \"$1\" = -Qo ]; then echo \"$2 is owned by scuffed-stat-tracker 1.0-1\"; exit 0; fi\nexit 1\n",
-        );
-        let dpkg = dir.path().join("dpkg");
-        write(&dpkg, "#!/bin/sh\nexit 1\n");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for path in [&pacman, &dpkg] {
-                let mut perms = fs::metadata(path).unwrap().permissions();
-                perms.set_mode(0o755);
-                fs::set_permissions(path, perms).unwrap();
-            }
-        }
-        let target = Path::new("/usr/bin/stat-tracker-gui");
-        let owner = probe_package_owner_with(target, &pacman, &dpkg).unwrap();
-        assert_eq!(
-            owner.remove_command(),
-            "sudo pacman -R scuffed-stat-tracker"
-        );
-        assert!(probe_package_owner(&dir.path().join("not-a-tracked-binary")).is_none());
-    }
-
-    #[test]
-    fn systemctl_failure_removes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let req = request(
-            &home,
-            &prefix,
-            false,
-            decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
-        );
-        write(&req.systemctl, "#!/bin/sh\necho active\nexit 0\n");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&req.systemctl).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&req.systemctl, perms).unwrap();
-        }
-        let err = apply(&req).unwrap_err();
-        assert!(err.contains("still running"), "{err}");
-        assert!(prefix.join("bin/stat-tracker-gui").is_file());
-    }
-
-    #[test]
-    fn halfway_failure_says_what_is_left() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let bin = prefix.join("bin");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&bin).unwrap().permissions();
-            perms.set_mode(0o555);
-            fs::set_permissions(&bin, perms).unwrap();
-        }
-        let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
-        let err = apply(&request(&home, &prefix, false, origin)).unwrap_err();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&bin, perms).unwrap();
-        }
-        assert!(err.contains("Uninstall stopped"), "{err}");
-        assert!(err.contains("Still there"), "{err}");
-        assert!(!err.contains("Os {"), "{err}");
-        assert!(prefix.join("bin/stat-tracker-gui").is_file());
-    }
-
-    #[test]
-    fn broad_saved_folders_keep_other_files() {
-        for name in [".config", "Documents", "Games"] {
-            let dir = tempfile::tempdir().unwrap();
-            let home = dir.path().join("home");
-            let prefix = home.join(".local");
-            fs::create_dir_all(&home).unwrap();
-            layout(&home, &prefix);
-            let data = home.join(name);
-            write(&data.join("stats.surrealkv/db"), "games\n");
-            write(&data.join("keep-me.txt"), "stay\n");
-            write(&data.join("other-app/file"), "other\n");
-            let install_note = prefix.join("keep-install.txt");
-            write(&install_note, "install\n");
-            let mut req = request(
-                &home,
-                &prefix,
-                true,
-                decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
-            );
-            req.data_dir = data.clone();
-            apply(&req).unwrap();
-            assert!(data.is_dir(), "{name}");
-            assert_eq!(
-                fs::read_to_string(data.join("keep-me.txt")).unwrap(),
-                "stay\n"
-            );
-            assert_eq!(
-                fs::read_to_string(data.join("other-app/file")).unwrap(),
-                "other\n"
-            );
-            assert!(!data.join("stats.surrealkv").exists(), "{name}");
-            assert_eq!(fs::read_to_string(&install_note).unwrap(), "install\n");
-            assert!(prefix.is_dir(), "{name}");
-            if name == ".config" {
-                assert!(!spec_path(&home, &prefix, PathClass::Config).exists());
-            }
-        }
-    }
-
-    #[test]
-    fn unusable_home_deletes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = dir.path().join("opt").join("scuffed");
-        let exe = prefix.join("bin/stat-tracker-gui");
-        write(&exe, "gui\n");
-        assert!(!home_is_usable(Path::new("/")));
-        assert!(!home_is_usable(Path::new("")));
-        assert!(!home_is_usable(&dir.path().join("missing")));
-        for home in [
-            PathBuf::from("/"),
-            PathBuf::from(""),
-            dir.path().join("missing"),
-        ] {
-            match open_dialog(&exe, &home, None, &dir.path().join("data")) {
-                UninstallDialog::Manual { detail, .. } => {
-                    assert!(detail.contains("home folder"), "{detail}");
-                }
-                other => panic!("expected a refusal, got {other:?}"),
-            }
-            let err = apply(&UninstallRequest {
-                home,
-                prefix: prefix.clone(),
-                data_dir: dir.path().join("data"),
-                appimage: None,
-                delete_data: true,
-                origin: InstallOrigin::Bootstrap {
-                    prefix: prefix.clone(),
-                },
-                systemctl: dir.path().join("systemctl"),
-            })
-            .unwrap_err();
-            assert!(err.contains("home folder"), "{err}");
-            assert_eq!(fs::read_to_string(&exe).unwrap(), "gui\n");
-        }
-    }
-
-    #[test]
-    fn appimage_env_is_ignored_unless_this_program_is_an_appimage() {
-        let image = PathBuf::from("/tmp/Scuffed.AppImage");
-        assert_eq!(
-            appimage_override(Path::new("/usr/bin/stat-tracker-gui"), Some(image.clone())),
-            None
-        );
-        let mounted = Path::new("/tmp/.mount_Scuffed/stat-tracker-gui");
-        assert_eq!(appimage_override(mounted, Some(image.clone())), Some(image));
-        assert_eq!(appimage_override(mounted, None), None);
-    }
-
-    #[test]
-    fn no_user_bus_still_removes_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let req = request(
-            &home,
-            &prefix,
-            false,
-            decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
-        );
-        write(
-            &req.systemctl,
-            "#!/bin/sh\necho 'Failed to connect to bus: No such file or directory' >&2\necho 'System has not been booted with systemd as init system (PID 1). Can\\'t operate.' >&2\nexit 1\n",
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&req.systemctl).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&req.systemctl, perms).unwrap();
-        }
-        apply(&req).unwrap();
-        assert!(!prefix.join("bin/stat-tracker-gui").exists());
-    }
-
-    #[test]
-    fn home_symlink_still_removes_the_tracker_files() {
-        let base = tempfile::tempdir().unwrap();
-        let real_home = base.path().join("var").join("home").join("user");
-        fs::create_dir_all(&real_home).unwrap();
-        let home_link = base.path().join("home");
-        std::os::unix::fs::symlink(base.path().join("var").join("home"), &home_link).unwrap();
-        let home = home_link.join("user");
-        let prefix = home.join(".local");
-        layout(&home, &prefix);
-        let exe = prefix.join("bin/stat-tracker-gui");
-        assert!(exe.is_file());
-        apply(&request(&home, &prefix, false, decide(&exe, &home, None))).unwrap();
-        assert!(!exe.exists());
-        assert!(!real_home.join(".local/bin/stat-tracker-gui").exists());
-    }
-
-    #[test]
-    fn symlink_parent_is_reported_as_still_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let prefix = home.join(".local");
-        fs::create_dir_all(&home).unwrap();
-        layout(&home, &prefix);
-        let bin = prefix.join("bin");
-        let real_bin = prefix.join("real-bin");
-        fs::rename(&bin, &real_bin).unwrap();
-        std::os::unix::fs::symlink(&real_bin, &bin).unwrap();
-        let err = apply(&request(
-            &home,
-            &prefix,
-            false,
-            decide(&bin.join("stat-tracker-gui"), &home, None),
-        ))
-        .unwrap_err();
-        assert!(err.contains("Still there"), "{err}");
-        assert!(!err.contains("Uninstall complete"), "{err}");
-        assert!(real_bin.join("stat-tracker-gui").is_file());
-    }
-}
+#[path = "uninstall_tests.rs"]
+mod tests;

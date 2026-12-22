@@ -5,7 +5,7 @@ use iced::{Alignment, Element, Fill};
 use crate::aggregate::{aggregate, aggregate_filtered};
 use crate::app::{Message, TrackerApp};
 use crate::layout::{heroes_columns, tonight_compact_columns};
-use crate::model::{Game, Screen, SeasonSel};
+use crate::model::{Game, Screen, SeasonSel, game_card_in_progress};
 use crate::theme::{self, FONT_SEMIBOLD, GRID_GAP};
 use crate::widgets;
 
@@ -13,6 +13,9 @@ pub const TONIGHT_EMPTY: &str =
     "No games yet tonight. Press Tab in-game to capture the scoreboard.";
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
+    if app.nav_style == crate::nav::NavStyle::TopTabs {
+        return crate::overview_page::view(app, content_width);
+    }
     let filter = app.header_filter();
     let tonight_all = tonight_games(&app.games, app.clock);
     let tonight: Vec<&Game> = tonight_all
@@ -22,20 +25,28 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let stats = aggregate_filtered(&app.games, &filter);
     let all_time = aggregate(&app.games, None, None);
 
-    let tonight_shelf = tonight_shelf(&tonight, tonight_compact_columns(content_width));
-    let heroes_shelf = heroes_shelf(&stats, heroes_columns(content_width));
+    let tonight_shelf = tonight_shelf(
+        &tonight,
+        tonight_compact_columns(content_width),
+        app.live_game_session.as_deref(),
+        app.games_list_unreadable(),
+    );
+    let heroes_shelf = heroes_shelf(
+        &stats,
+        heroes_columns(content_width),
+        app.games_list_unreadable(),
+    );
     let bottom = row![
         widgets::season_panel(
             &stats.record,
             &all_time.record,
             !matches!(app.season, SeasonSel::AllTime),
         ),
-        widgets::maps_panel(&stats.maps),
+        widgets::maps_panel(&stats.maps, !app.games_list_unreadable()),
         widgets::health_panel(
             &app.health_status,
             app.hero_pack_hint(),
-            app.overlay_showing(),
-            app.game_running,
+            app.companion_chip(),
         ),
     ]
     .spacing(GRID_GAP)
@@ -53,28 +64,38 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             app.update_notes_ui(),
             app.update_notes_expanded,
             app.restart_need(),
+            app.package_probe(),
         ));
     }
     col = col.push(tonight_shelf).push(heroes_shelf).push(bottom);
     col.into()
 }
 
-fn tonight_shelf(games: &[&Game], compact_cols: usize) -> Element<'static, Message> {
+fn tonight_shelf(
+    games: &[&Game],
+    compact_cols: usize,
+    live: Option<&str>,
+    list_unreadable: bool,
+) -> Element<'static, Message> {
+    let in_progress = |g: &Game| game_card_in_progress(&g.session_id, g.outcome, live);
     let cols = compact_cols.max(1);
     let mut col = column![widgets::label_text("Tonight")]
         .spacing(GRID_GAP)
         .width(Fill);
     if games.is_empty() {
+        if list_unreadable {
+            return column![].into();
+        }
         col = col.push(widgets::empty_surface(TONIGHT_EMPTY));
         return col.into();
     }
-    col = col.push(widgets::featured_game_card(games[0]));
+    col = col.push(widgets::featured_game_card(games[0], in_progress(games[0])));
     let rest: Vec<_> = games.iter().skip(1).copied().collect();
     if !rest.is_empty() {
         for chunk in rest.chunks(cols) {
             let mut row = Row::new().spacing(GRID_GAP).width(Fill);
             for g in chunk {
-                row = row.push(widgets::compact_game_card(g));
+                row = row.push(widgets::compact_game_card(g, in_progress(g)));
             }
             for _ in chunk.len()..cols {
                 row = row.push(space().width(Fill));
@@ -85,7 +106,11 @@ fn tonight_shelf(games: &[&Game], compact_cols: usize) -> Element<'static, Messa
     col.into()
 }
 
-fn heroes_shelf(stats: &crate::aggregate::Aggregates, cols: usize) -> Element<'static, Message> {
+fn heroes_shelf(
+    stats: &crate::aggregate::Aggregates,
+    cols: usize,
+    list_unreadable: bool,
+) -> Element<'static, Message> {
     let header = row![
         widgets::label_text("Heroes"),
         space().width(Fill),
@@ -105,6 +130,9 @@ fn heroes_shelf(stats: &crate::aggregate::Aggregates, cols: usize) -> Element<'s
         .on_press(Message::Navigate(Screen::Heroes)),
     ]
     .align_y(Alignment::Center);
+    if stats.heroes.is_empty() && list_unreadable {
+        return column![].into();
+    }
     let mut col = column![header].spacing(GRID_GAP).width(Fill);
     if stats.heroes.is_empty() {
         col = col.push(widgets::empty_surface("No heroes in this window"));

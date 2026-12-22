@@ -4,6 +4,7 @@
 //! `stat_tracker::storage::read_snapshot` so the spike exercises the real API.
 
 use chrono::{TimeZone, Utc};
+use stat_tracker::model::{RankNumber, RankText, RankUpdate};
 use stat_tracker::storage::{HeroSegment, MatchSession, PersonalMatch, Snapshot};
 use surrealdb_types::Datetime as SurrealDatetime;
 
@@ -11,11 +12,57 @@ use crate::cli::FixtureKind;
 
 pub fn snapshot(kind: FixtureKind) -> Snapshot {
     match kind {
-        FixtureKind::Empty => Snapshot {
-            matches: Vec::new(),
-            sessions: Vec::new(),
-        },
+        FixtureKind::Empty => Snapshot::default(),
         FixtureKind::Sample => sample_snapshot(),
+        FixtureKind::Games => crate::fixtures_games::snapshot(),
+        FixtureKind::Full => crate::fixtures_full::snapshot(),
+    }
+}
+
+/// The season list a fixture starts with, when it has one.
+pub fn seasons_json(kind: FixtureKind) -> Option<&'static str> {
+    match kind {
+        FixtureKind::Empty => None,
+        FixtureKind::Sample | FixtureKind::Games => Some(sample_seasons_json()),
+        FixtureKind::Full => Some(crate::fixtures_full::seasons_json()),
+    }
+}
+
+/// The command line of a demo window on the empty fixture in `data_dir`,
+/// for tests ([`test_app`]).
+#[cfg(test)]
+pub(crate) fn test_cli(data_dir: &std::path::Path) -> crate::cli::Cli {
+    crate::cli::Cli {
+        data_dir: data_dir.to_path_buf(),
+        fixture: Some(FixtureKind::Empty),
+        seasons_url: None,
+        companion: false,
+        help: false,
+        version: false,
+        replace: false,
+    }
+}
+
+/// A demo app on the empty fixture in a fresh temp dir, for tests. A
+/// fixture never reads the host's config.toml or its env overlay, and a
+/// test app starts on the 0.6 layout whatever `SCUFFED_TRACKER_LAYOUT`
+/// says. It still reads the desktop and session variables, the installed
+/// tracker's version and the systemd unit, so a test must not depend on
+/// those.
+#[cfg(test)]
+pub(crate) fn test_app() -> (tempfile::TempDir, crate::app::TrackerApp) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = crate::app::TrackerApp::new(test_cli(dir.path())).0;
+    (dir, app)
+}
+
+/// The demo clock: the newest game's time on a fixture with games.
+pub fn clock(fixture: Option<FixtureKind>, games: &[crate::model::Game]) -> chrono::DateTime<Utc> {
+    match fixture {
+        Some(FixtureKind::Sample | FixtureKind::Games | FixtureKind::Full) => {
+            games.first().map(|g| g.played_at).unwrap_or_else(Utc::now)
+        }
+        _ => Utc::now(),
     }
 }
 
@@ -38,12 +85,12 @@ pub fn sample_seasons_json() -> &'static str {
 ]"#
 }
 
-fn dt(y: i32, m: u32, d: u32, hh: u32, mm: u32) -> SurrealDatetime {
+pub(crate) fn dt(y: i32, m: u32, d: u32, hh: u32, mm: u32) -> SurrealDatetime {
     SurrealDatetime::from(Utc.with_ymd_and_hms(y, m, d, hh, mm, 0).unwrap())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pm(
+pub(crate) fn pm(
     session_id: &str,
     hero: &str,
     map: &str,
@@ -91,27 +138,76 @@ fn pm(
         segment_resolutions: Vec::new(),
         recognizer: String::new(),
         suspect_fields: Vec::new(),
+        name_recognizer: None,
+        bans_picks: None,
+        bans_picks_status: None,
+        queue_title: None,
+        rank_update: None,
+        match_times: None,
+        team_size: None,
+        outcome_source: None,
+        teammate_heroes: None,
+    }
+}
+
+/// A rank update screen read, every value at 0.9 confidence.
+fn rank(
+    role: &str,
+    tier: &str,
+    division: Option<i64>,
+    progress: Option<i64>,
+    change: Option<i64>,
+) -> RankUpdate {
+    let word = |value: &str| {
+        Some(RankText {
+            value: value.into(),
+            confidence: 0.9,
+        })
+    };
+    let num = |value: Option<i64>| {
+        value.map(|value| RankNumber {
+            value,
+            confidence: 0.9,
+        })
+    };
+    RankUpdate {
+        role: word(role),
+        role_rank: word(tier),
+        division: num(division),
+        progress_pct: num(progress),
+        progress_change: num(change),
+        ..RankUpdate::default()
     }
 }
 
 fn sample_snapshot() -> Snapshot {
     // Newest first, matching `get_all_matches` / live_snapshot.json.
     // Each session_id is one game (latest_per_game). Tonight is the local day.
+    // The first four have a rank for the Games table's Rank column: full
+    // and up, Champion full and down, tier only, and Grandmaster 5 at
+    // -100% -100% (the widest rank text, which the column must fit). The
+    // widest second line, measured in `every_rank_line_fits_the_rank_column`,
+    // is "+100% this game" (change alone, 81.7 px); the widest with both
+    // numbers is "-100% +100%" (61.7 px). The last has none.
     let matches = vec![
-        pm(
-            "sess-t1",
-            "Junker Queen",
-            "King's Row",
-            "Tank",
-            "victory",
-            28,
-            7,
-            9,
-            12400,
-            0,
-            18600,
-            dt(2026, 9, 2, 21, 14),
-        ),
+        {
+            let mut m = pm(
+                "sess-t1",
+                "Junker Queen",
+                "King's Row",
+                "Tank",
+                "victory",
+                28,
+                7,
+                9,
+                12400,
+                0,
+                18600,
+                dt(2026, 9, 2, 21, 14),
+            );
+            m.rank_update = Some(rank("Tank", "DIAMOND", Some(2), Some(45), Some(23)));
+            m
+        },
         {
             let mut m = pm(
                 "sess-t2",
@@ -129,6 +225,7 @@ fn sample_snapshot() -> Snapshot {
             );
             m.corrected_elims = Some(21);
             m.edited_fields = vec!["elims".into()];
+            m.rank_update = Some(rank("Damage", "CHAMPION", Some(3), Some(80), Some(-15)));
             m
         },
         {
@@ -166,22 +263,27 @@ fn sample_snapshot() -> Snapshot {
                     resolution: None,
                 },
             ];
+            m.rank_update = Some(rank("Support", "GOLD", None, None, None));
             m
         },
-        pm(
-            "sess-s16-1",
-            "Reinhardt",
-            "Numbani",
-            "Tank",
-            "victory",
-            22,
-            8,
-            11,
-            8100,
-            0,
-            24100,
-            dt(2026, 8, 18, 19, 40),
-        ),
+        {
+            let mut m = pm(
+                "sess-s16-1",
+                "Reinhardt",
+                "Numbani",
+                "Tank",
+                "victory",
+                22,
+                8,
+                11,
+                8100,
+                0,
+                24100,
+                dt(2026, 8, 18, 19, 40),
+            );
+            m.rank_update = Some(rank("Tank", "GRANDMASTER", Some(5), Some(-100), Some(-100)));
+            m
+        },
         pm(
             "sess-s16-2",
             "Soldier: 76",
@@ -207,6 +309,7 @@ fn sample_snapshot() -> Snapshot {
             last_capture_at: dt(2026, 9, 2, 21, 14),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         },
         MatchSession {
             session_id: "sess-s16-1".into(),
@@ -217,7 +320,12 @@ fn sample_snapshot() -> Snapshot {
             last_capture_at: dt(2026, 8, 18, 19, 40),
             capture_count: 1,
             final_outcome: "victory".into(),
+            outcome_source: None,
         },
     ];
-    Snapshot { matches, sessions }
+    Snapshot {
+        matches,
+        sessions,
+        ..Snapshot::default()
+    }
 }

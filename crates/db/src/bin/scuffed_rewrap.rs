@@ -12,9 +12,10 @@
 use scuffed_db::migrations::run_migrations;
 use scuffed_db::{rewrap_all_encrypted_fields, Database};
 
-#[tokio::main]
-async fn main() {
-    if let Err(e) = run().await {
+fn main() {
+    // 10 MiB worker stacks for the SurrealDB engine (`--memory` embeds it).
+    let runtime = scuffed_db::tokio_runtime().expect("Failed building the Runtime");
+    if let Err(e) = runtime.block_on(run()) {
         eprintln!("scuffed-rewrap error: {e}");
         std::process::exit(1);
     }

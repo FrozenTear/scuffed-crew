@@ -104,7 +104,10 @@ impl Database {
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM team_channel WHERE team_id = $tid AND is_active = true")
+                .query(
+                    "SELECT * FROM team_channel WHERE team_id = $tid AND is_active = true \
+                     ORDER BY created_at ASC, id ASC",
+                )
                 .bind(("tid", tid))
                 .await?;
             let channels: Vec<DbTeamChannel> = result.take(0)?;
@@ -135,7 +138,8 @@ impl Database {
             self.client
                 .query("UPDATE team_channel SET synced_at = time::now() WHERE group_id = $gid")
                 .bind(("gid", gid))
-                .await?;
+                .await?
+                .check()?;
             Ok(())
         })
         .await
@@ -147,7 +151,10 @@ impl Database {
     /// classified (officer history does not become world-readable).
     pub async fn list_all_team_channels(&self) -> DbResult<Vec<TeamChannel>> {
         with_timeout(async {
-            let mut result = self.client.query("SELECT * FROM team_channel").await?;
+            let mut result = self
+                .client
+                .query("SELECT * FROM team_channel ORDER BY created_at ASC, id ASC")
+                .await?;
             let channels: Vec<DbTeamChannel> = result.take(0)?;
             Ok(channels.into_iter().map(db_to_team_channel).collect())
         })
@@ -163,7 +170,10 @@ impl Database {
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM team_channel WHERE group_type = 'officer'")
+                .query(
+                    "SELECT * FROM team_channel WHERE group_type = 'officer' \
+                     ORDER BY created_at ASC, id ASC",
+                )
                 .await?;
             let rows: Vec<DbTeamChannel> = result.take(0)?;
             Ok(rows.into_iter().map(|r| r.group_id).collect())
@@ -178,7 +188,8 @@ impl Database {
             self.client
                 .query("UPDATE team_channel SET is_active = false WHERE group_id = $gid")
                 .bind(("gid", gid))
-                .await?;
+                .await?
+                .check()?;
             Ok(())
         })
         .await
@@ -198,7 +209,8 @@ impl Database {
                 )
                 .bind(("mid", mid))
                 .bind(("gid", gid))
-                .await?;
+                .await?
+                .check()?;
             Ok(())
         })
         .await
@@ -233,7 +245,10 @@ impl Database {
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM group_last_seen WHERE member_id = $mid")
+                .query(
+                    "SELECT * FROM group_last_seen WHERE member_id = $mid \
+                     ORDER BY group_id ASC, id ASC",
+                )
                 .bind(("mid", mid))
                 .await?;
             let entries: Vec<DbGroupLastSeen> = result.take(0)?;

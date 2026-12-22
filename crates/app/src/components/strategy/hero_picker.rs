@@ -11,7 +11,7 @@ const HERO_PICKER_CSS: &str = r##"
     .hero-picker .panel-title {
         font-family: var(--font-head);
         font-size: 0.75rem;
-        color: var(--text-3);
+        color: var(--text-subtle);
         text-transform: uppercase;
         letter-spacing: 0.08em;
         padding: 0.75rem 0.75rem 0.5rem;
@@ -31,16 +31,16 @@ const HERO_PICKER_CSS: &str = r##"
         background: none;
         border: none;
         border-left: 3px solid transparent;
-        color: var(--text-2);
+        color: var(--text-3);
         font-size: 0.8rem;
         cursor: pointer;
         transition: background 0.12s;
     }
     .role-header:hover {
-        background: var(--surface-2);
+        background: var(--surface-sunken);
     }
     .role-header.expanded {
-        background: var(--surface-2);
+        background: var(--surface-sunken);
     }
     .role-name {
         flex: 1;
@@ -49,12 +49,12 @@ const HERO_PICKER_CSS: &str = r##"
     }
     .role-count {
         font-size: 0.7rem;
-        color: var(--text-3);
+        color: var(--text-subtle);
         margin-right: 0.5rem;
     }
     .expand-icon {
         font-size: 0.65rem;
-        color: var(--text-3);
+        color: var(--text-subtle);
     }
 
     /* ---- Hero grid ---- */
@@ -64,7 +64,7 @@ const HERO_PICKER_CSS: &str = r##"
         gap: 0.25rem;
         padding: 0.5rem;
     }
-    .hero-btn {
+    .hero-picker .hero-btn {
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -73,23 +73,23 @@ const HERO_PICKER_CSS: &str = r##"
         background: none;
         border: 1px solid transparent;
         border-radius: 6px;
-        color: var(--text-2);
+        color: var(--text-3);
         cursor: pointer;
         transition: background 0.12s, border-color 0.12s;
     }
-    .hero-btn:hover {
-        background: var(--surface-2);
+    .hero-picker .hero-btn:hover {
+        background: var(--surface-sunken);
     }
-    .hero-btn.selected {
+    .hero-picker .hero-btn.selected {
         background: var(--accent-soft);
-        border-color: var(--accent);
+        border-color: var(--accent-solid);
     }
     .hero-icon {
         width: 36px;
         height: 36px;
         border-radius: 50%;
         object-fit: cover;
-        background: var(--surface-2);
+        background: var(--surface-sunken);
     }
     .hero-name-short {
         font-size: 0.6rem;
@@ -116,9 +116,9 @@ const HERO_PICKER_CSS: &str = r##"
         height: 40px;
         border-radius: 50%;
         object-fit: cover;
-        background: var(--surface-2);
+        background: var(--surface-sunken);
     }
-    .hero-detail-info h4 {
+    .hero-picker .hero-detail-info h4 {
         margin: 0;
         font-size: 0.9rem;
         color: var(--text);
@@ -139,10 +139,10 @@ const HERO_PICKER_CSS: &str = r##"
         padding: 0.2rem 0.3rem;
         border-radius: 4px;
         font-size: 0.7rem;
-        color: var(--text-2);
+        color: var(--text-3);
     }
     .ability-item:hover {
-        background: var(--surface-2);
+        background: var(--surface-sunken);
     }
     .ability-key {
         display: inline-flex;
@@ -150,18 +150,18 @@ const HERO_PICKER_CSS: &str = r##"
         justify-content: center;
         width: 18px;
         height: 18px;
-        background: var(--surface-2);
+        background: var(--surface-sunken);
         border: 1px solid var(--border);
         border-radius: 3px;
         font-size: 0.6rem;
         font-weight: 700;
-        color: var(--text-3);
+        color: var(--text-subtle);
     }
-    .ability-name {
+    .hero-picker .ability-name {
         flex: 1;
     }
-    .ability-cooldown {
-        color: var(--text-3);
+    .hero-picker .ability-cooldown {
+        color: var(--text-subtle);
         font-size: 0.65rem;
     }
     .hero-wr-badge {
@@ -171,9 +171,9 @@ const HERO_PICKER_CSS: &str = r##"
         border-radius: 3px;
         line-height: 1;
     }
-    .hero-wr-badge.high { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+    .hero-wr-badge.high { color: var(--win); background: color-mix(in srgb, var(--win) 12%, transparent); }
     .hero-wr-badge.mid { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
-    .hero-wr-badge.low { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .hero-wr-badge.low { color: var(--loss); background: color-mix(in srgb, var(--loss) 12%, transparent); }
 "##;
 
 /// Hero definition for the picker UI.
@@ -182,7 +182,6 @@ struct HeroDef {
     id: &'static str,
     name: &'static str,
     role: HeroRole,
-    icon_path: String,
     abilities: Vec<AbilityDef>,
 }
 
@@ -200,7 +199,6 @@ impl From<&'static super::hero_catalog::CatalogHero> for HeroDef {
             id: hero.id.as_str(),
             name: hero.name,
             role: hero.role,
-            icon_path: super::hero_catalog::icon_path(&hero.id),
             abilities: Vec::new(),
         }
     }
@@ -246,7 +244,7 @@ pub fn HeroPicker(
     let mut expanded_role = use_signal(|| Option::<HeroRole>::None);
 
     rsx! {
-        style { {HERO_PICKER_CSS} }
+        crate::styles::StyleOnce { id: "scuffed-css-components-strategy-hero_picker-hero-picker-css", css: HERO_PICKER_CSS }
         div { class: "hero-picker",
             h3 { class: "panel-title", "Heroes" }
 
@@ -282,7 +280,6 @@ pub fn HeroPicker(
                                 {heroes.iter().map(|hero| {
                                     let hero_id = hero.id;
                                     let hero_name = hero.name;
-                                    let icon = hero.icon_path.clone();
                                     let is_selected = selected_hero.as_deref() == Some(hero_id);
                                     let btn_cls = if is_selected { "hero-btn selected" } else { "hero-btn" };
 
@@ -297,10 +294,10 @@ pub fn HeroPicker(
                                             class: "{btn_cls}",
                                             title: "{hero_name}",
                                             onclick: move |_| on_select.call(hero_id.to_string()),
-                                            img {
+                                            super::hero_icon::RosterIcon {
+                                                id: hero_id.to_string(),
+                                                name: hero_name.to_string(),
                                                 class: "hero-icon",
-                                                src: "{icon}",
-                                                alt: "{hero_name}",
                                             }
                                             span { class: "hero-name-short", "{hero_name}" }
                                             if let Some(wr) = wr {
@@ -326,10 +323,10 @@ pub fn HeroPicker(
                 if let Some(hero) = super::hero_catalog::hero_by_id(hero_id).map(HeroDef::from) {
                     div { class: "selected-hero-info",
                         div { class: "hero-details",
-                            img {
+                            super::hero_icon::RosterIcon {
+                                id: hero.id.to_string(),
+                                name: hero.name.to_string(),
                                 class: "hero-detail-icon",
-                                src: "{hero.icon_path}",
-                                alt: "{hero.name}",
                             }
                             div { class: "hero-detail-info",
                                 h4 { "{hero.name}" }
@@ -381,7 +378,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing from the {role} picker"));
             assert_eq!(found.name, *name);
             assert_eq!(found.role, role);
-            assert_eq!(found.icon_path, format!("/assets/heroes/{id}/icon.webp"));
+            assert_eq!(
+                super::super::hero_catalog::icon_path(&id),
+                format!("/assets/heroes/{id}/icon.webp")
+            );
             for other in HeroRole::ALL {
                 if *other == role {
                     continue;

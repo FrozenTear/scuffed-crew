@@ -11,7 +11,7 @@ use futures::{SinkExt, StreamExt};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use dashmap::DashMap;
 use scuffed_site_server::rate_limit::TrustedProxyIpKeyExtractor;
@@ -19,8 +19,10 @@ use scuffed_site_server::rate_limit::TrustedProxyIpKeyExtractor;
 use crate::collab::{JoinError, PersistError, RoomManager};
 use scuffed_site_server::state::AppState;
 use scuffed_types::strategy::{
-    ClientMessage, CollabUserInfo, ServerMessage, StrategyId, WsRequest, WsResponse,
+    ClientMessage, CollabUserInfo, ServerMessage, Strategy, StrategyId, WsRequest, WsResponse,
 };
+
+use super::strategy::{MAX_STRATEGY_ELEMENTS, MAX_STRATEGY_PHASES};
 
 /// Maximum WebSocket frame/message sizes
 pub(crate) const MAX_WS_FRAME_SIZE: usize = 64 * 1024; // 64KB
@@ -235,6 +237,10 @@ async fn handle_socket(
 
     // Create channel for sending messages to this client
     let (tx, mut rx) = mpsc::channel::<WsResponse>(32);
+    // Signalled when a room broadcast drops this connection because the
+    // channel above was full or closed. The socket is then closed so the
+    // client reconnects and resyncs instead of silently missing updates.
+    let evicted = Arc::new(Notify::new());
 
     // Spawn task to forward messages to WebSocket
     let send_task = tokio::spawn(async move {
@@ -282,7 +288,17 @@ async fn handle_socket(
             );
             break;
         }
-        let msg = tokio::time::timeout(wait, ws_receiver.next()).await;
+        let msg = tokio::select! {
+            biased;
+            () = evicted.notified() => {
+                tracing::info!(
+                    connection_id = %connection_id,
+                    "strategy WS closed: client fell behind and was dropped from its room"
+                );
+                break;
+            }
+            msg = tokio::time::timeout(wait, ws_receiver.next()) => msg,
+        };
         match msg {
             Ok(Some(Ok(msg))) => match msg {
                 Message::Text(text) => {
@@ -294,6 +310,7 @@ async fn handle_socket(
                             &connection_id,
                             &mut current_room,
                             tx.clone(),
+                            &evicted,
                         )
                         .await;
                         if current_room.is_some() {
@@ -385,6 +402,41 @@ where
     }
 }
 
+/// Gate for WebSocket edits. The caller must be signed in, an active org
+/// member who is not suspended, and the strategy owner. Viewing and joining
+/// stay open to whoever `can_access_strategy` allows.
+///
+/// Membership is checked on every edit, not once at connect, so a member who
+/// is deactivated, suspended or banned mid-session loses edit rights at once.
+/// Returns the stored strategy so callers can check content caps. The error
+/// is the message for `ServerMessage::Error`.
+async fn ws_edit_guard<'a>(
+    state: &WsState,
+    room_id: &StrategyId,
+    user: &'a Option<CollabUserInfo>,
+) -> Result<(&'a CollabUserInfo, Strategy), &'static str> {
+    const DENIED: &str = "Permission denied";
+    let Some(u) = user.as_ref() else {
+        return Err("Authentication required");
+    };
+    match state.app.db.get_member_auth_by_user(&u.id).await {
+        Ok(Some((member, suspended))) if member.is_active && !suspended => {}
+        Ok(_) => return Err("Org membership required"),
+        Err(e) => {
+            tracing::error!("strategy WS member check failed: {e}");
+            return Err(DENIED);
+        }
+    }
+    match state.app.db.get_strategy(room_id).await {
+        Ok(Some(strategy)) if strategy.owner_id == u.id => Ok((u, strategy)),
+        Ok(_) => Err(DENIED),
+        Err(e) => {
+            tracing::error!("strategy WS edit check failed for {room_id}: {e}");
+            Err(DENIED)
+        }
+    }
+}
+
 /// Handle a single client message
 async fn handle_message(
     state: &WsState,
@@ -393,6 +445,7 @@ async fn handle_message(
     connection_id: &str,
     current_room: &mut Option<StrategyId>,
     tx: mpsc::Sender<WsResponse>,
+    evicted: &Arc<Notify>,
 ) -> Option<ServerMessage> {
     match message {
         ClientMessage::JoinRoom { strategy_id } => {
@@ -439,6 +492,7 @@ async fn handle_message(
                     connection_id.to_string(),
                     u.clone(),
                     tx.clone(),
+                    evicted.clone(),
                 )
             {
                 let message = match err {
@@ -470,21 +524,20 @@ async fn handle_message(
                 });
             };
 
-            let Some(u) = user.as_ref() else {
-                return Some(ServerMessage::Error {
-                    message: "Authentication required".into(),
-                });
+            let (u, strategy) = match ws_edit_guard(state, room_id, user).await {
+                Ok(ok) => ok,
+                Err(message) => {
+                    return Some(ServerMessage::Error {
+                        message: message.into(),
+                    });
+                }
             };
 
-            if !state
-                .app
-                .db
-                .can_edit_strategy(room_id, &u.id)
-                .await
-                .unwrap_or(false)
-            {
+            if strategy.elements.len() >= MAX_STRATEGY_ELEMENTS {
                 return Some(ServerMessage::Error {
-                    message: "Permission denied".into(),
+                    message: format!(
+                        "A strategy can hold at most {MAX_STRATEGY_ELEMENTS} elements"
+                    ),
                 });
             }
 
@@ -500,7 +553,34 @@ async fn handle_message(
                     element,
                 },
                 "element add",
-                move || async move { db.add_strategy_element(&rid, &elem).await },
+                move || async move {
+                    // The cap check above races with other connections.
+                    // Re-check here: persists for one strategy run one at a time
+                    // under its lock, so the stored count cannot pass the cap.
+                    match db.get_strategy(&rid).await {
+                        Ok(Some(s)) if s.elements.len() < MAX_STRATEGY_ELEMENTS => {}
+                        Ok(Some(_)) => {
+                            tracing::warn!(
+                                "Element cap reached for strategy {rid}; add not stored"
+                            );
+                            return Err(scuffed_db::DbError::Conflict(format!(
+                                "A strategy can hold at most {MAX_STRATEGY_ELEMENTS} elements"
+                            )));
+                        }
+                        Ok(None) => {
+                            return Err(scuffed_db::DbError::NotFound(format!(
+                                "Strategy {rid} not found"
+                            )));
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                "Failed to load strategy {rid} before element add: {e}"
+                            );
+                            return Err(e);
+                        }
+                    }
+                    db.add_strategy_element(&rid, &elem).await
+                },
             )
             .await;
         }
@@ -512,23 +592,14 @@ async fn handle_message(
                 });
             };
 
-            let Some(u) = user.as_ref() else {
-                return Some(ServerMessage::Error {
-                    message: "Authentication required".into(),
-                });
+            let (u, _strategy) = match ws_edit_guard(state, room_id, user).await {
+                Ok(ok) => ok,
+                Err(message) => {
+                    return Some(ServerMessage::Error {
+                        message: message.into(),
+                    });
+                }
             };
-
-            if !state
-                .app
-                .db
-                .can_edit_strategy(room_id, &u.id)
-                .await
-                .unwrap_or(false)
-            {
-                return Some(ServerMessage::Error {
-                    message: "Permission denied".into(),
-                });
-            }
 
             // Load, patch, then save under the per-strategy lock. Broadcast
             // only after that write returns Ok.
@@ -565,23 +636,14 @@ async fn handle_message(
                 });
             };
 
-            let Some(u) = user.as_ref() else {
-                return Some(ServerMessage::Error {
-                    message: "Authentication required".into(),
-                });
+            let (u, _strategy) = match ws_edit_guard(state, room_id, user).await {
+                Ok(ok) => ok,
+                Err(message) => {
+                    return Some(ServerMessage::Error {
+                        message: message.into(),
+                    });
+                }
             };
-
-            if !state
-                .app
-                .db
-                .can_edit_strategy(room_id, &u.id)
-                .await
-                .unwrap_or(false)
-            {
-                return Some(ServerMessage::Error {
-                    message: "Permission denied".into(),
-                });
-            }
 
             let db = state.app.db.clone();
             let rid = room_id.clone();
@@ -606,21 +668,18 @@ async fn handle_message(
                 });
             };
 
-            let Some(u) = user.as_ref() else {
-                return Some(ServerMessage::Error {
-                    message: "Authentication required".into(),
-                });
+            let (u, strategy) = match ws_edit_guard(state, room_id, user).await {
+                Ok(ok) => ok,
+                Err(message) => {
+                    return Some(ServerMessage::Error {
+                        message: message.into(),
+                    });
+                }
             };
 
-            if !state
-                .app
-                .db
-                .can_edit_strategy(room_id, &u.id)
-                .await
-                .unwrap_or(false)
-            {
+            if strategy.phases.len() >= MAX_STRATEGY_PHASES {
                 return Some(ServerMessage::Error {
-                    message: "Permission denied".into(),
+                    message: format!("A strategy can hold at most {MAX_STRATEGY_PHASES} phases"),
                 });
             }
 
@@ -636,7 +695,28 @@ async fn handle_message(
                     phase,
                 },
                 "phase add",
-                move || async move { db.add_strategy_phase(&rid, &p).await },
+                move || async move {
+                    // Same re-check as element adds, under the per-strategy lock.
+                    match db.get_strategy(&rid).await {
+                        Ok(Some(s)) if s.phases.len() < MAX_STRATEGY_PHASES => {}
+                        Ok(Some(_)) => {
+                            tracing::warn!("Phase cap reached for strategy {rid}; add not stored");
+                            return Err(scuffed_db::DbError::Conflict(format!(
+                                "A strategy can hold at most {MAX_STRATEGY_PHASES} phases"
+                            )));
+                        }
+                        Ok(None) => {
+                            return Err(scuffed_db::DbError::NotFound(format!(
+                                "Strategy {rid} not found"
+                            )));
+                        }
+                        Err(e) => {
+                            tracing::error!("Failed to load strategy {rid} before phase add: {e}");
+                            return Err(e);
+                        }
+                    }
+                    db.add_strategy_phase(&rid, &p).await
+                },
             )
             .await;
         }
@@ -648,23 +728,14 @@ async fn handle_message(
                 });
             };
 
-            let Some(u) = user.as_ref() else {
-                return Some(ServerMessage::Error {
-                    message: "Authentication required".into(),
-                });
+            let (u, _strategy) = match ws_edit_guard(state, room_id, user).await {
+                Ok(ok) => ok,
+                Err(message) => {
+                    return Some(ServerMessage::Error {
+                        message: message.into(),
+                    });
+                }
             };
-
-            if !state
-                .app
-                .db
-                .can_edit_strategy(room_id, &u.id)
-                .await
-                .unwrap_or(false)
-            {
-                return Some(ServerMessage::Error {
-                    message: "Permission denied".into(),
-                });
-            }
 
             let db = state.app.db.clone();
             let rid = room_id.clone();
@@ -699,23 +770,14 @@ async fn handle_message(
                 });
             };
 
-            let Some(u) = user.as_ref() else {
-                return Some(ServerMessage::Error {
-                    message: "Authentication required".into(),
-                });
+            let (u, _strategy) = match ws_edit_guard(state, room_id, user).await {
+                Ok(ok) => ok,
+                Err(message) => {
+                    return Some(ServerMessage::Error {
+                        message: message.into(),
+                    });
+                }
             };
-
-            if !state
-                .app
-                .db
-                .can_edit_strategy(room_id, &u.id)
-                .await
-                .unwrap_or(false)
-            {
-                return Some(ServerMessage::Error {
-                    message: "Permission denied".into(),
-                });
-            }
 
             let db = state.app.db.clone();
             let rid = room_id.clone();
@@ -866,10 +928,12 @@ mod strategies_gate_tests {
                 redirect_base_url: "http://localhost:3000".into(),
                 allowed_origins: vec!["http://localhost:3000".into()],
             },
+            auth_redirect_base: None,
             upload_dir: PathBuf::from("/tmp/scuffed-test-uploads"),
             reports_dir: PathBuf::from("/tmp/scuffed-test-reports"),
             reports_enabled: true,
             packs_dir: None,
+            hero_icons: scuffed_site_server::hero_icons::HeroIconStore::in_temp_dir(),
             notifier: None,
             nostr_challenge_key: [0u8; 32],
             consumed_challenges: scuffed_site_server::challenge_store::ConsumedChallengeStore::new(
@@ -909,6 +973,7 @@ mod strategies_gate_tests {
                 None,
                 None,
                 Some(enabled),
+                None,
                 None,
             )
             .await
@@ -1069,13 +1134,17 @@ mod strategies_gate_tests {
         per_ip: usize,
         join_timeout: Duration,
     ) -> SocketAddr {
+        serve_ws_state(test_ws_state(state, global, per_ip, join_timeout)).await
+    }
+
+    async fn serve_ws_state(ws_state: WsState) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let app = Router::new()
             .route("/api/strategy/ws", get(websocket_handler))
-            .with_state(test_ws_state(state, global, per_ip, join_timeout))
+            .with_state(ws_state)
             .into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -1261,6 +1330,10 @@ mod strategies_gate_tests {
             .id
     }
 
+    type ClientSocket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
     /// Join a strategy room. `bearer` and `cookie` are raw session tokens.
     async fn join_room(
         state: &AppState,
@@ -1269,6 +1342,31 @@ mod strategies_gate_tests {
         bearer: Option<&str>,
         cookie: Option<&str>,
     ) -> serde_json::Value {
+        connect_and_join(state, addr, strategy_id, bearer, cookie)
+            .await
+            .1
+    }
+
+    async fn next_json(socket: &mut ClientSocket) -> serde_json::Value {
+        let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("reply timed out")
+            .expect("socket closed")
+            .expect("ws frame");
+        let tokio_tungstenite::tungstenite::Message::Text(text) = frame else {
+            panic!("expected text frame, got {frame:?}");
+        };
+        serde_json::from_str(&text).expect("json reply")
+    }
+
+    /// Like [`join_room`], but keeps the socket open for further messages.
+    async fn connect_and_join(
+        state: &AppState,
+        addr: SocketAddr,
+        strategy_id: &str,
+        bearer: Option<&str>,
+        cookie: Option<&str>,
+    ) -> (ClientSocket, serde_json::Value) {
         use tokio_tungstenite::connect_async;
         use tokio_tungstenite::tungstenite::Message;
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -1304,15 +1402,217 @@ mod strategies_gate_tests {
             .await
             .expect("send join");
 
-        let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        let reply = next_json(&mut socket).await;
+        (socket, reply)
+    }
+
+    async fn send_element_add(socket: &mut ClientSocket) -> serde_json::Value {
+        use tokio_tungstenite::tungstenite::Message;
+        let element = scuffed_types::strategy::StrategyElement::new(
+            scuffed_types::strategy::ElementType::PlayerMarker,
+            scuffed_types::strategy::Position::new(1.0, 2.0),
+        );
+        let payload = serde_json::json!({
+            "request_id": "add-1",
+            "type": "element_add",
+            "element": element,
+        })
+        .to_string();
+        socket
+            .send(Message::Text(payload.into()))
             .await
-            .expect("join reply timed out")
-            .expect("socket closed")
-            .expect("ws frame");
-        let tokio_tungstenite::tungstenite::Message::Text(text) = frame else {
-            panic!("expected text frame, got {frame:?}");
+            .expect("send element_add");
+        // Owner edits are broadcast to others and get no reply, so ask for a
+        // Pong to know the add was processed.
+        let ping = serde_json::json!({ "request_id": "ping-1", "type": "ping" }).to_string();
+        socket
+            .send(Message::Text(ping.into()))
+            .await
+            .expect("send ping");
+        next_json(socket).await
+    }
+
+    async fn element_count(state: &AppState, id: &str) -> usize {
+        // Persists run on a spawned task; give it a moment.
+        for _ in 0..20 {
+            let n = state
+                .db
+                .get_strategy(id)
+                .await
+                .expect("read")
+                .expect("strategy")
+                .elements
+                .len();
+            if n > 0 {
+                return n;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        0
+    }
+
+    /// SEC-4: a signed-in account that is not an org member may still join
+    /// a strategy it can see, but WebSocket edits are refused, even on a
+    /// strategy it owns from before membership was required.
+    #[tokio::test]
+    async fn non_member_owner_can_view_but_not_edit_over_ws() {
+        let state = test_state().await;
+        set_strategies_enabled(&state, true).await;
+        let owner_id = seed_account(&state, "outsider", "outsider-token", false).await;
+        let id = insert_private(&state, &owner_id).await;
+        let addr = serve_ws(state.clone(), 8, 32, WS_JOIN_TIMEOUT).await;
+
+        let (mut socket, joined) =
+            connect_and_join(&state, addr, &id, Some("outsider-token"), None).await;
+        assert_eq!(joined["type"], "room_joined", "{joined}");
+
+        let reply = send_element_add(&mut socket).await;
+        assert_eq!(reply["type"], "error", "{reply}");
+        assert_eq!(reply["message"], "Org membership required");
+        assert_eq!(element_count(&state, &id).await, 0);
+    }
+
+    /// F3: the element cap in `ws_edit_guard` is check-then-act. Adds that
+    /// pass it while another persist holds the lock must not push the
+    /// stored strategy past the cap. Two connections race so both guards
+    /// observe the same stored count before either write runs.
+    #[tokio::test]
+    async fn ws_adds_queued_behind_the_lock_do_not_exceed_the_element_cap() {
+        let state = test_state().await;
+        set_strategies_enabled(&state, true).await;
+        let owner_id = seed_account(&state, "owner", "owner-token", true).await;
+        let id = insert_private(&state, &owner_id).await;
+        let almost_full: Vec<_> = (1..MAX_STRATEGY_ELEMENTS)
+            .map(|_| {
+                scuffed_types::strategy::StrategyElement::new(
+                    scuffed_types::strategy::ElementType::PlayerMarker,
+                    scuffed_types::strategy::Position::new(0.0, 0.0),
+                )
+            })
+            .collect();
+        let phases = state
+            .db
+            .get_strategy(&id)
+            .await
+            .expect("read")
+            .expect("strategy")
+            .phases;
+        state
+            .db
+            .save_full_strategy(&id, &almost_full, &phases)
+            .await
+            .expect("fill");
+
+        let ws_state = test_ws_state(state.clone(), 8, 32, WS_JOIN_TIMEOUT);
+        let owner = CollabUserInfo {
+            id: owner_id.clone(),
+            username: "owner".into(),
+            avatar_url: None,
         };
-        serde_json::from_str(&text).expect("json reply")
+        let (tx_a, _rx_a) = tokio::sync::mpsc::channel(8);
+        let (tx_b, _rx_b) = tokio::sync::mpsc::channel(8);
+        let evict_a = Arc::new(Notify::new());
+        let evict_b = Arc::new(Notify::new());
+        ws_state
+            .rooms
+            .join_room(
+                &id,
+                "a".into(),
+                owner.clone(),
+                tx_a.clone(),
+                evict_a.clone(),
+            )
+            .expect("join a");
+        ws_state
+            .rooms
+            .join_room(
+                &id,
+                "b".into(),
+                owner.clone(),
+                tx_b.clone(),
+                evict_b.clone(),
+            )
+            .expect("join b");
+
+        let lock = ws_state.rooms.strategy_lock(&id);
+        let held = lock.lock().await;
+
+        let element_a = scuffed_types::strategy::StrategyElement::new(
+            scuffed_types::strategy::ElementType::PlayerMarker,
+            scuffed_types::strategy::Position::new(1.0, 1.0),
+        );
+        let element_b = scuffed_types::strategy::StrategyElement::new(
+            scuffed_types::strategy::ElementType::PlayerMarker,
+            scuffed_types::strategy::Position::new(2.0, 2.0),
+        );
+        let state_a = ws_state.clone();
+        let state_b = ws_state.clone();
+        let id_a = id.clone();
+        let id_b = id.clone();
+        let owner_a = owner.clone();
+        let owner_b = owner.clone();
+        let add_a = tokio::spawn(async move {
+            let mut room = Some(id_a);
+            handle_message(
+                &state_a,
+                ClientMessage::ElementAdd { element: element_a },
+                &Some(owner_a),
+                "a",
+                &mut room,
+                tx_a,
+                &evict_a,
+            )
+            .await
+        });
+        let add_b = tokio::spawn(async move {
+            let mut room = Some(id_b);
+            handle_message(
+                &state_b,
+                ClientMessage::ElementAdd { element: element_b },
+                &Some(owner_b),
+                "b",
+                &mut room,
+                tx_b,
+                &evict_b,
+            )
+            .await
+        });
+        // Both handlers should pass the guard and block on the held lock.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !add_a.is_finished() && !add_b.is_finished(),
+            "persist ran while the strategy lock was held"
+        );
+        drop(held);
+
+        let _ = add_a.await.expect("add a");
+        let _ = add_b.await.expect("add b");
+        let stored = state
+            .db
+            .get_strategy(&id)
+            .await
+            .expect("read")
+            .expect("strategy")
+            .elements
+            .len();
+        assert_eq!(stored, MAX_STRATEGY_ELEMENTS);
+    }
+
+    #[tokio::test]
+    async fn member_owner_can_edit_over_ws() {
+        let state = test_state().await;
+        set_strategies_enabled(&state, true).await;
+        let owner_id = seed_account(&state, "owner", "owner-token", true).await;
+        let id = insert_private(&state, &owner_id).await;
+        let addr = serve_ws(state.clone(), 8, 32, WS_JOIN_TIMEOUT).await;
+
+        let (mut socket, joined) =
+            connect_and_join(&state, addr, &id, Some("owner-token"), None).await;
+        assert_eq!(joined["type"], "room_joined", "{joined}");
+
+        let reply = send_element_add(&mut socket).await;
+        assert_eq!(reply["type"], "pong", "{reply}");
+        assert_eq!(element_count(&state, &id).await, 1);
     }
 
     #[tokio::test]
@@ -1440,6 +1740,8 @@ mod strategies_gate_tests {
             username: "owner".into(),
             avatar_url: None,
         };
+        let sender_evict = Arc::new(Notify::new());
+        let peer_evict = Arc::new(Notify::new());
         state
             .rooms
             .join_room(
@@ -1447,11 +1749,18 @@ mod strategies_gate_tests {
                 "sender".into(),
                 owner.clone(),
                 sender_tx.clone(),
+                sender_evict.clone(),
             )
             .expect("sender join");
         state
             .rooms
-            .join_room(&strategy_id, "peer".into(), owner.clone(), peer_tx)
+            .join_room(
+                &strategy_id,
+                "peer".into(),
+                owner.clone(),
+                peer_tx,
+                peer_evict,
+            )
             .expect("peer join");
         assert!(
             peer_rx.try_recv().is_err(),
@@ -1470,6 +1779,7 @@ mod strategies_gate_tests {
             "sender",
             &mut room,
             sender_tx,
+            &sender_evict,
         )
         .await;
 

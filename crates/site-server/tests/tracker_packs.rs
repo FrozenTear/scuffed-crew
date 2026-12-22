@@ -90,10 +90,12 @@ async fn test_state(packs_dir: Option<PathBuf>) -> AppState {
             redirect_base_url: "http://localhost:3000".into(),
             allowed_origins: vec!["http://localhost:3000".into()],
         },
+        auth_redirect_base: None,
         upload_dir: PathBuf::from("/tmp/scuffed-test-uploads"),
         reports_dir: PathBuf::from("/tmp/scuffed-test-reports"),
         reports_enabled: true,
         packs_dir,
+        hero_icons: scuffed_site_server::hero_icons::HeroIconStore::in_temp_dir(),
         notifier: None,
         nostr_challenge_key: *blake3::hash(b"pack-challenge-key").as_bytes(),
         consumed_challenges: scuffed_site_server::challenge_store::ConsumedChallengeStore::new(),
@@ -208,6 +210,7 @@ fn assert_rate_limit(headers: &axum::http::HeaderMap, body: &[u8]) {
         .unwrap_or_else(|_| panic!("Retry-After must be seconds, got {retry:?}"));
     assert!(secs >= 1, "Retry-After must be at least 1, got {secs}");
     let expected = serde_json::to_vec(&json!({
+        "code": "rate_limited",
         "error": "rate_limited",
         "retry_after": secs,
     }))
@@ -511,7 +514,7 @@ async fn rate_limit_json_429() {
     let app = create_router(state);
     let peer = [203, 0, 113, 41];
 
-    for i in 0..8 {
+    for i in 0..scuffed_types::PACK_IP_BURST {
         let (status, _, _) = call(&app, "/api/tracker/packs", peer, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "burst {i}");
     }

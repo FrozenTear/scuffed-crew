@@ -66,6 +66,8 @@ fn run() -> Result<(), String> {
         .ok_or("usage: relay-chat-flow <seed|check>")?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // 10 MiB worker stacks for the SurrealDB SDK.
+        .thread_stack_size(scuffed_db::RUNTIME_THREAD_STACK_SIZE)
         .build()
         .map_err(|e| e.to_string())?;
     match command.as_str() {

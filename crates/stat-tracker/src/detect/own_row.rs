@@ -35,11 +35,20 @@
 //!   of the member's team whose icon is read as that hero is the member's
 //!   ([`career_hero_row`]). It names the row when seed and highlight name
 //!   none, marked ([`Source::CareerHero`]); it confirms a seed that has no
-//!   highlight beside it ([`Source::SeedAndHero`]); and its row may seed,
-//!   under a stricter rule than a highlighted row ([`Proof::CareerHero`]).
+//!   highlight beside it ([`Source::SeedAndHero`]) and a strong highlight
+//!   no seed matched ([`Source::HighlightAndHero`]). Its row may seed,
+//!   under a stricter rule than a highlighted row ([`Proof::CareerHero`]),
+//!   only on a board where no row matches a trusted group.
 //!   This module reads no name. When nothing names a row, the daemon may
 //!   still ask ocr-v1's name read for that one board
 //!   ([`Source::NameFallback`]).
+//!
+//! The saved review crop of the member's own row ([`own_row_review_image`])
+//! is a different cut from the seed. It is the row band, widened left of the
+//! name column so the hero portrait is in the file. When the header bar is
+//! clipped at the scoreboard crop's left edge, that cut comes from the same
+//! widened frame crop the hero reader uses. It is not a seed, and nothing
+//! here writes it into the seed file.
 //!
 //! The trusted seeds live in `<data_dir>/private/own-name/seeds.json` (dir
 //! 0700, file 0600, written atomically). Only crops confirmed as the member's
@@ -813,6 +822,58 @@ pub fn seed_row(scores: &[f32]) -> Option<usize> {
     (best >= MATCH_FLOOR && best - next >= MATCH_MARGIN).then_some(row)
 }
 
+/// The rows that reach [`MATCH_FLOOR`] against the seeds, when there are
+/// two or more. The trusted seeds may hold several of the member's own
+/// names (one per account), and two of those accounts can be in one lobby
+/// (a friend playing one): each row then matches its own seeds, and the
+/// seeds alone cannot say which row is the member's.
+pub fn seed_rows_matched(scores: &[f32]) -> Option<Vec<usize>> {
+    let rows: Vec<usize> = scores
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| **s >= MATCH_FLOOR)
+        .map(|(row, _)| row)
+        .collect();
+    (rows.len() >= 2).then_some(rows)
+}
+
+/// [`combine_with_hero`] from a board's seed scores.
+///
+/// A row [`seed_row`] names is combined as usual, whatever else reaches the
+/// floor. Otherwise, when two or more rows match the seeds
+/// ([`seed_rows_matched`]), the seeds name no row by themselves. If one of those rows is the strongly
+/// highlighted row the career hero is read on, it is the member's, sure
+/// ([`Source::HighlightAndHero`]). A weak highlight, a career hero on
+/// another row, or a highlighted row that is not one of the matched rows
+/// leaves the row marked, as a highlight alone is.
+pub fn combine_scores(
+    scores: &[f32],
+    highlight: Option<Highlight>,
+    hero: Option<usize>,
+    seeded: bool,
+) -> OwnRow {
+    let seed = seed_row(scores);
+    let own = combine_with_hero(seed, highlight, hero, seeded);
+    if seed.is_some() {
+        // One row leads by the margin: a normal seed match, even when a
+        // lookalike name on another row also reaches the floor.
+        return own;
+    }
+    let matched = seed_rows_matched(scores);
+    match (&matched, own.row) {
+        (Some(rows), Some(row))
+            if own.source == Source::HighlightAndHero && !rows.contains(&row) =>
+        {
+            OwnRow {
+                row: own.row,
+                trust: Trust::Suspect,
+                source: Source::HighlightOnly,
+            }
+        }
+        _ => own,
+    }
+}
+
 // ----------------------------------------------------------------- combine
 
 /// How far the own row can be trusted.
@@ -849,6 +910,9 @@ pub enum Source {
     NameFallback,
     /// No highlight, and the seed names the row the career hero is read on.
     SeedAndHero,
+    /// No seed named a row (none matched, or two rows tied), and a strong
+    /// highlight names the row the career hero is read on.
+    HighlightAndHero,
     /// Neither seed nor highlight spoke: the row the career hero is read on
     /// ([`career_hero_row`]).
     CareerHero,
@@ -865,6 +929,7 @@ impl Source {
             Source::Neither => "none",
             Source::NameFallback => "name",
             Source::SeedAndHero => "seed_and_hero",
+            Source::HighlightAndHero => "highlight_and_hero",
             Source::CareerHero => "career_hero",
         }
     }
@@ -931,13 +996,15 @@ pub fn combine(seed: Option<usize>, highlight: Option<Highlight>, seeded: bool) 
 /// * different rows, weak highlight: the seed's row, suspect;
 /// * the seed alone: its row. Sure when the career hero is read on that
 ///   row, else suspect;
-/// * the highlight alone: its row. Suspect when a seed exists or the
-///   highlight is weak, unconfirmed when it is strong and no seed exists;
+/// * the highlight alone: its row. Sure when it is strong and the career
+///   hero is read on that row ([`Source::HighlightAndHero`]); else suspect
+///   when a seed exists or the highlight is weak, unconfirmed when it is
+///   strong and no seed exists;
 /// * neither: the career hero's row, suspect. Without one, no row.
 ///
 /// The career hero never overrules a seed or a highlight: it speaks only
-/// where they are silent, and it can only raise a lone seed to sure. No
-/// case reads a name.
+/// where they are silent, and it can only raise a lone seed or a lone
+/// strong highlight to sure. No case reads a name.
 pub fn combine_with_hero(
     seed: Option<usize>,
     highlight: Option<Highlight>,
@@ -950,6 +1017,9 @@ pub fn combine_with_hero(
         (Some(s), Some(_)) => (Some(s), Trust::Suspect, Source::SeedOverWeakHighlight),
         (Some(s), None) if hero == Some(s) => (Some(s), Trust::Sure, Source::SeedAndHero),
         (Some(s), None) => (Some(s), Trust::Suspect, Source::SeedOnly),
+        (None, Some(h)) if h.strong() && hero == Some(h.row) => {
+            (Some(h.row), Trust::Sure, Source::HighlightAndHero)
+        }
         (None, Some(h)) if seeded || !h.strong() => {
             (Some(h.row), Trust::Suspect, Source::HighlightOnly)
         }
@@ -1033,9 +1103,10 @@ pub struct OwnRowRead {
     pub best: f32,
     pub next: f32,
     /// The name line of a row no seed matched: a strongly highlighted row
-    /// ([`Proof::Highlight`]), or the career hero's row where there is no
-    /// highlight or a weak one on that same row ([`Proof::CareerHero`]). The
-    /// caller still has to pass [`seed_gate`].
+    /// with the career hero read on it ([`Source::HighlightAndHero`],
+    /// [`Proof::Highlight`]), or, when no row matches a trusted group, the
+    /// career hero's row with no highlight or a weak one on that same row
+    /// ([`Proof::CareerHero`]). The caller still has to pass [`seed_gate`].
     pub candidate: Option<RowCandidate>,
     pub verdict: Verdict,
     /// A seed that could be compared with this board exists.
@@ -1088,13 +1159,21 @@ pub fn read_own_row(
     let mut sorted = scores.clone();
     sorted.sort_by(|a, b| b.total_cmp(a));
     let seeded = board.seeded(seeds);
-    let own = combine_with_hero(seed_row(&scores), highlight, hero_row, seeded);
+    let own = combine_scores(&scores, highlight, hero_row, seeded);
+    // A row any trusted group matches is on this board: the board's own row
+    // may then be someone else's, so the career hero alone does not seed.
+    let any_match = scores.iter().any(|s| *s >= MATCH_FLOOR);
+    // A seed is cut from a sure row no seed matched: a strong highlight with
+    // the career hero read on it ([`Proof::Highlight`]). The career hero's
+    // row with no highlight, or a weak one on that same row, is cut with the
+    // stricter [`Proof::CareerHero`] only when no row matches a trusted
+    // group. A highlight alone is never cut.
     let cut = match (own.source, highlight) {
-        (Source::HighlightOnly, Some(h)) if h.strong() => Some((h.row, Proof::Highlight)),
-        (Source::HighlightOnly, Some(h)) if hero_row == Some(h.row) => {
+        (Source::HighlightAndHero, _) => own.row.map(|row| (row, Proof::Highlight)),
+        (Source::HighlightOnly, Some(h)) if !any_match && hero_row == Some(h.row) => {
             Some((h.row, Proof::CareerHero))
         }
-        (Source::CareerHero, _) => own.row.map(|row| (row, Proof::CareerHero)),
+        (Source::CareerHero, _) if !any_match => own.row.map(|row| (row, Proof::CareerHero)),
         _ => None,
     };
     let panel = heroes.and_then(|heroes| heroes.panel_hero());
@@ -1146,6 +1225,187 @@ pub fn seed_gate(
         return false;
     }
     career_hero_on(heroes, row)
+}
+
+// ------------------------------------------------------------- review crop
+
+/// Rectangle of the saved own-row review crop, in scoreboard pixels.
+///
+/// One row band of the member's own row. The left edge is the name area,
+/// moved left by [`own_row_review_pad`] and clamped to the image, so the
+/// hero portrait is inside the crop. The name-line seed
+/// ([`NameBoard::candidate`]) is a different, tighter cut and does not use
+/// this rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnRowReview {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// How far left of the name column the board-height pad reaches.
+///
+/// [`heroes::CLIPPED_HEADER_PAD_1440`] scaled by this board's height over
+/// [`crate::ocr::preprocess::SCOREBOARD_CROP_H_1440`] (the 1440p
+/// `crop_scoreboard` height). A 1440p board widens by 120 px and a 1080p
+/// board (756 px) by 90. The portrait's left edge follows row pitch, about
+/// one row height left of the name column, not this board height.
+/// [`review_reach`] keeps whichever of the two is wider.
+pub fn own_row_review_pad(board_h: u32) -> u32 {
+    let reference = f64::from(crate::ocr::preprocess::SCOREBOARD_CROP_H_1440);
+    (heroes::CLIPPED_HEADER_PAD_1440 as f64 * f64::from(board_h) / reference).round() as u32
+}
+
+/// Left inset of the saved crop, in px.
+///
+/// The portrait sits about `1.0 * row_h` left of the name column. The
+/// board-height pad ([`own_row_review_pad`]) is wider than that on the
+/// 1080p and 1440p crops, and that extra is the margin. A row taller than
+/// the pad still reaches its portrait.
+fn review_reach(board_h: u32, row_h: u32) -> u32 {
+    own_row_review_pad(board_h).max(row_h)
+}
+
+/// Name-area left and row bands. `None` on a board the name reader would
+/// not measure.
+fn review_layout(rgb: &RgbImage, team_size: usize) -> Option<(usize, Vec<(usize, usize)>)> {
+    if !(5..=6).contains(&team_size) {
+        return None;
+    }
+    let hdr = heroes::find_header(View::rgb(rgb))?;
+    let bands = heroes::find_rows(View::rgb(rgb), hdr, team_size);
+    if bands.len() != 2 * team_size {
+        return None;
+    }
+    let row_h = bands[0].1.checked_sub(bands[0].0)? + 2;
+    if !(ROW_H.0..=ROW_H.1).contains(&row_h) {
+        return None;
+    }
+    let rh = row_h as f64;
+    // Same horizontal gate as [`NameBoard::from_layout`]: the name cell has
+    // to sit on the image.
+    if hdr.0 + px(CELL_X1 * rh) > rgb.width() as usize {
+        return None;
+    }
+    let name_x = hdr.0 + px(SEARCH_X0 * rh);
+    Some((name_x, bands))
+}
+
+/// The saved debug/review crop of `row` on a scoreboard image.
+///
+/// The left edge is the name column ([`SEARCH_X0`]), shifted left by
+/// [`review_reach`] and clamped to x = 0. The right edge stays the right
+/// edge of the image. The vertical span is that row's band, so the crop is
+/// the member's row and not the rest of the Tab. `None` when the row is
+/// missing or the board has no measurable name area.
+pub fn own_row_review_rect(
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row: usize,
+) -> Option<OwnRowReview> {
+    let mut owned = None;
+    let rgb = rgb_of(scoreboard, &mut owned);
+    review_rect_on(rgb, team_size, row)
+}
+
+fn review_rect_on(rgb: &RgbImage, team_size: usize, row: usize) -> Option<OwnRowReview> {
+    let (name_x, bands) = review_layout(rgb, team_size)?;
+    let &(top, bot) = bands.get(row)?;
+    let (width, height) = (rgb.width(), rgb.height());
+    let y = (top as u32).min(height);
+    let y1 = (bot as u32).min(height);
+    let h = y1.saturating_sub(y);
+    let row_h = bands[0].1.saturating_sub(bands[0].0) as u32 + 2;
+    let x = (name_x as u32).saturating_sub(review_reach(height, row_h));
+    let w = width.saturating_sub(x);
+    if h == 0 || w == 0 {
+        return None;
+    }
+    Some(OwnRowReview { x, y, w, h })
+}
+
+/// [`own_row_review_rect`] cut out of `scoreboard`.
+pub fn own_row_review_image(
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row: usize,
+) -> Option<DynamicImage> {
+    own_row_review_image_from(None, scoreboard, team_size, row)
+}
+
+/// [`own_row_review_image`] with the capture frame.
+///
+/// When [`heroes::clipped_header_pad`] is `Some`, the crop is cut from
+/// [`heroes::hero_crop`] and the name column is measured on that wider
+/// image, which shifts it by the pad. Otherwise this is
+/// [`own_row_review_image`].
+pub fn own_row_review_image_from(
+    frame: Option<&DynamicImage>,
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row: usize,
+) -> Option<DynamicImage> {
+    own_row_review_cut(frame, scoreboard, team_size, row).map(|cut| cut.image)
+}
+
+/// The saved own-row crop, and the rectangle it was cut from.
+///
+/// `widened` means `rect` is in [`heroes::hero_crop`] of the frame (the
+/// same widened cut the hero reader uses), not in the scoreboard crop.
+/// That crop prepends [`heroes::clipped_header_pad`] px, so a column that
+/// sat at `x` on the scoreboard sits at `x + pad` there. The name column
+/// is measured on the wide image, which applies that shift, including the
+/// part of the header the scoreboard crop had cut off. `image` is `rect`'s
+/// pixels. When the header is not clipped, `rect` is in the scoreboard and
+/// a 6v6 board is unchanged.
+pub(crate) struct OwnRowReviewCut {
+    /// Read by the review-crop tests. The saved file is `image`.
+    #[allow(dead_code)]
+    pub rect: OwnRowReview,
+    pub image: DynamicImage,
+    /// Pixels [`heroes::hero_crop`] added on the left. `0` when `widened`
+    /// is false. Read by the review-crop tests.
+    #[allow(dead_code)]
+    pub pad: u32,
+    /// Read by the review-crop tests.
+    #[allow(dead_code)]
+    pub widened: bool,
+}
+
+pub(crate) fn own_row_review_cut(
+    frame: Option<&DynamicImage>,
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row: usize,
+) -> Option<OwnRowReviewCut> {
+    let mut owned = None;
+    let rgb = rgb_of(scoreboard, &mut owned);
+    let hdr = heroes::find_header(View::rgb(rgb))?;
+    if let Some(frame) = frame
+        && let Some(pad) =
+            heroes::clipped_header_pad(frame.width(), frame.height(), scoreboard, hdr.0)
+    {
+        let wide = heroes::hero_crop(frame, pad);
+        let wide_rgb = wide.to_rgb8();
+        if let Some(rect) = review_rect_on(&wide_rgb, team_size, row) {
+            let image = wide.crop_imm(rect.x, rect.y, rect.w, rect.h);
+            return Some(OwnRowReviewCut {
+                rect,
+                image,
+                pad,
+                widened: true,
+            });
+        }
+    }
+    let rect = review_rect_on(rgb, team_size, row)?;
+    let image = scoreboard.crop_imm(rect.x, rect.y, rect.w, rect.h);
+    Some(OwnRowReviewCut {
+        rect,
+        image,
+        pad: 0,
+        widened: false,
+    })
 }
 
 // ------------------------------------------------------------------- store

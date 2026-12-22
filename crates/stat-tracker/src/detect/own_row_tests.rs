@@ -1,10 +1,10 @@
 //! Tests for [`super`] (`detect::own_row`). Synthetic boards and made-up
 //! glyphs only: no captured pixels and no real name.
 use super::*;
-use crate::shadow::heroes::test_fixtures::{PURPLE, TEAL, YELLOW, board};
 use crate::shadow::heroes::{
     HeroBoard, HeroFrameRead, HeroPack, HeroRead, PANEL_MIN_SCORE, PanelRead, RowClass,
 };
+use crate::shadow::tests_fixtures::heroes::{PURPLE, TEAL, YELLOW, board};
 use image::Rgb;
 
 /// Made-up 5x7 glyphs (bit 4 is the left column).
@@ -537,13 +537,22 @@ fn read_own_row_combines_the_seed_with_the_highlight() {
 #[test]
 fn a_candidate_is_cut_only_from_a_clearly_highlighted_unmatched_row() {
     let img = named_board(5, 88, [TEAL, PURPLE], &roster(5, 2));
-    // a clear highlight and no seed: a candidate from that row
-    let c = read(&img, 5, Some((2, SEED_HIGHLIGHT_LEAD)), &[])
+    let live = icons(&TEAM, &ENEMY, Some("juno"));
+    // a clear highlight with the career hero on it and no seed: sure, and a
+    // candidate from that row
+    let c = read_with(&img, 5, Some((2, SEED_HIGHLIGHT_LEAD)), Some(&live), &[])
         .candidate
         .expect("candidate");
     assert_eq!(c.row, 2);
     assert!(c.row_bottom > row_top(5, 88, 2));
-    // two rows could be lit (a hover, a party tint): no candidate
+    // a clear highlight alone (no career panel): not sure, no candidate
+    assert!(
+        read(&img, 5, Some((2, SEED_HIGHLIGHT_LEAD)), &[])
+            .candidate
+            .is_none()
+    );
+    // two rows could be lit (a hover, a party tint): no candidate with the
+    // highlight's proof (the career hero's stricter proof is its own test)
     let dim = read(&img, 5, Some((2, SEED_HIGHLIGHT_LEAD - 0.01)), &[]);
     assert!(dim.candidate.is_none());
     assert_eq!(
@@ -1430,8 +1439,16 @@ fn the_career_hero_speaks_only_where_seed_and_highlight_are_silent() {
             for row in [0, 2] {
                 for seeded in [false, true] {
                     for hero in [None, Some(0), Some(2), Some(4)] {
+                        let got = combine_with_hero(seed, lit(row, lead), hero, seeded);
+                        // except that a strong highlight no seed matched is
+                        // sure when the career hero is read on its row
+                        if seed.is_none() && lead >= strong && hero == Some(row) {
+                            assert_eq!(got, own(Some(row), Trust::Sure, Source::HighlightAndHero));
+                            assert!(!got.suspect());
+                            continue;
+                        }
                         assert_eq!(
-                            combine_with_hero(seed, lit(row, lead), hero, seeded),
+                            got,
                             combine(seed, lit(row, lead), seeded),
                             "seed {seed:?} highlight {row} at {lead} hero {hero:?}"
                         );
@@ -1451,6 +1468,7 @@ fn the_career_hero_speaks_only_where_seed_and_highlight_are_silent() {
     }
     assert_eq!(Source::CareerHero.label(), "career_hero");
     assert_eq!(Source::SeedAndHero.label(), "seed_and_hero");
+    assert_eq!(Source::HighlightAndHero.label(), "highlight_and_hero");
 }
 
 #[test]
@@ -1471,6 +1489,19 @@ fn a_board_without_a_highlight_takes_the_career_heros_row_and_may_seed_from_it()
     assert_eq!((c.row, c.candidate.proof()), (2, Proof::CareerHero));
     assert_eq!(c.candidate.hero.as_deref(), Some("juno"));
     assert!(c.row_bottom > row_top(5, 88, 2));
+    // a strong highlight on the career hero's row: sure, and cut with the
+    // highlight's proof
+    let strong = read_with(&img, 5, Some((2, SEED_HIGHLIGHT_LEAD)), Some(&live), &[]);
+    assert_eq!(
+        (strong.own.row, strong.own.trust, strong.own.source),
+        (Some(2), Trust::Sure, Source::HighlightAndHero)
+    );
+    assert_eq!(strong.verdict, Verdict::Silent);
+    let lit_c = strong.candidate.expect("candidate").candidate;
+    assert_eq!(
+        (lit_c.proof(), lit_c.hero.as_deref()),
+        (Proof::Highlight, Some("juno"))
+    );
     assert!(seed_gate(
         c.row,
         c.row_bottom,
@@ -1490,7 +1521,7 @@ fn a_board_without_a_highlight_takes_the_career_heros_row_and_may_seed_from_it()
     assert_eq!((none.own.row, none.own.source), (None, Source::Neither));
     assert!(none.candidate.is_none() && none.hero_row.is_none());
     // a weak highlight on that same row: the highlight's row as before
-    // (marked), and now its crop may seed, with the career hero's proof
+    // (marked), and its crop may seed, with the career hero's proof
     let weak = read_with(&img, 5, Some((2, weak_lead)), Some(&live), &[]);
     assert_eq!(
         (weak.own.row, weak.own.trust, weak.own.source),
@@ -1507,13 +1538,13 @@ fn a_board_without_a_highlight_takes_the_career_heros_row_and_may_seed_from_it()
         (Some(0), Trust::Suspect, Source::HighlightOnly)
     );
     assert!(other.candidate.is_none());
-    // a strong highlight keeps the stronger proof
-    let strong = read_with(&img, 5, Some((2, SEED_HIGHLIGHT_LEAD)), Some(&live), &[]);
-    let c = strong.candidate.expect("crop").candidate;
+    // a strong highlight with the career hero on another row: marked, no crop
+    let elsewhere = read_with(&img, 5, Some((0, SEED_HIGHLIGHT_LEAD)), Some(&live), &[]);
     assert_eq!(
-        (c.proof(), c.hero.as_deref()),
-        (Proof::Highlight, Some("juno"))
+        (elsewhere.own.row, elsewhere.own.trust),
+        (Some(0), Trust::Unconfirmed)
     );
+    assert!(elsewhere.candidate.is_none());
     // with a trusted seed: seed and career hero on one row is sure
     let store = seeded(5, 88);
     let sure = read_with(&img, 5, None, Some(&live), store.trusted());
@@ -1545,6 +1576,24 @@ fn a_board_without_a_highlight_takes_the_career_heros_row_and_may_seed_from_it()
     assert_eq!(
         new_name.candidate.expect("crop").candidate.proof(),
         Proof::CareerHero
+    );
+    // the same account with a strong highlight on the career hero's row:
+    // sure, and its name line is cut, so another of the member's accounts
+    // is learned as its own group
+    let lit_new = read_with(
+        &renamed,
+        5,
+        Some((2, SEED_HIGHLIGHT_LEAD)),
+        Some(&live),
+        store.trusted(),
+    );
+    assert_eq!(
+        (lit_new.own.row, lit_new.own.trust, lit_new.own.source),
+        (Some(2), Trust::Sure, Source::HighlightAndHero)
+    );
+    assert_eq!(
+        lit_new.candidate.expect("crop").candidate.proof(),
+        Proof::Highlight
     );
     // a board that cannot be measured: the career hero's row, no crop
     let blank = RgbImage::from_pixel(600, 400, Rgb([10, 10, 10]));
@@ -1942,4 +1991,456 @@ fn a_member_who_is_never_highlighted_is_found_learned_and_then_sure() {
     // and without seeds that same board is held: nothing names a row
     let read = read_with(&img, 5, None, Some(&dead), &[]);
     assert_eq!((read.own.row, read.own.source), (None, Source::Neither));
+}
+
+/// 1440p scoreboard crop height (`1440 * 0.70` truncates to 1007) and the
+/// 1080p crop (`1080 * 0.70`). The 1007 lives in one constant, shared with
+/// the crop.
+#[test]
+fn the_review_pad_scales_like_the_clipped_header_pad() {
+    use crate::ocr::preprocess::{SCOREBOARD_CROP_H_1440, crop_scoreboard_rect};
+    use crate::shadow::heroes::CLIPPED_HEADER_PAD_1440;
+    assert_eq!(
+        crop_scoreboard_rect(2560, 1440).3,
+        SCOREBOARD_CROP_H_1440,
+        "the shared 1440p height drifted from crop_scoreboard"
+    );
+    assert_eq!(SCOREBOARD_CROP_H_1440, 1007);
+    assert_eq!(
+        own_row_review_pad(SCOREBOARD_CROP_H_1440),
+        CLIPPED_HEADER_PAD_1440
+    );
+    assert_eq!(CLIPPED_HEADER_PAD_1440, 120);
+    // 1080p scoreboard is 756 px; clipped_header_pad on a 1920x1080 frame is 90.
+    assert_eq!(own_row_review_pad(756), 90);
+    assert_eq!(own_row_review_pad(0), 0);
+}
+
+/// The saved own-row crop, not the name-line seed. 1440p pitches are 88
+/// (5v5) and 75 (6v6); 1080p pitches are 66 and 57.
+#[test]
+fn the_saved_own_row_crop_includes_the_portrait_and_the_seed_stays_put() {
+    for (team, pitch) in [(5usize, 88u32), (6, 75), (5, 66), (6, 57)] {
+        let img = named_board(team, pitch, [TEAL, PURPLE], &roster(team, 0));
+        let board = image::DynamicImage::ImageRgb8(img.clone());
+        let rect = own_row_review_rect(&board, team, 0).expect("review rect");
+        let hdr = crate::shadow::heroes::find_header(crate::shadow::heroes::View::rgb(&img))
+            .expect("header");
+        let bands =
+            crate::shadow::heroes::find_rows(crate::shadow::heroes::View::rgb(&img), hdr, team);
+        assert_eq!(bands.len(), 2 * team);
+        let (px0, py0, px1, py1) = crate::shadow::heroes::portrait_box(hdr, bands[0]);
+        assert!(px1 > px0 && py1 > py0, "{team} {pitch}");
+        assert!(
+            rect.x <= px0 as u32 && rect.y <= py0 as u32,
+            "{team}v{team} @{pitch}: crop {rect:?} misses portrait origin {px0},{py0}"
+        );
+        assert!(
+            rect.x + rect.w >= px1 as u32 && rect.y + rect.h >= py1 as u32,
+            "{team}v{team} @{pitch}: crop {rect:?} misses portrait end {px1},{py1}"
+        );
+        assert!(rect.x + rect.w <= img.width());
+        assert!(rect.y + rect.h <= img.height());
+        // one row: the next row's portrait is not in this crop
+        let (_, ny0, _, _) = crate::shadow::heroes::portrait_box(hdr, bands[1]);
+        assert!(
+            rect.y + rect.h <= ny0 as u32,
+            "{team}v{team} @{pitch}: crop reaches the next row"
+        );
+        let crop = own_row_review_image(&board, team, 0).expect("review image");
+        assert_eq!((crop.width(), crop.height()), (rect.w, rect.h));
+        let crop = crop.to_rgb8();
+        for (sx, sy) in [(px0, py0), (px1 - 1, py1 - 1)] {
+            assert_eq!(
+                crop.get_pixel(sx as u32 - rect.x, sy as u32 - rect.y),
+                img.get_pixel(sx as u32, sy as u32),
+                "{team}v{team} @{pitch}: portrait pixel {sx},{sy}"
+            );
+        }
+        // The name-line seed is the glyph run, not this widened row.
+        let step = (GLYPH_STEP * f64::from(pitch)).round() as u32;
+        let gw = (0.20 * f64::from(pitch)).round() as u32;
+        let seed = candidate(&img, team, 0);
+        assert_eq!(
+            seed.seed().w,
+            5 * step + gw,
+            "{team}v{team} @{pitch}: seed width changed"
+        );
+        assert!(
+            seed.seed().h < rect.h,
+            "{team} {pitch}: seed is a name line"
+        );
+        assert!(seed.seed().w < rect.w, "{team} {pitch}");
+        let row_h = (bands[0].1 - bands[0].0 + 2) as u32;
+        let name_x = hdr.0 + px(SEARCH_X0 * f64::from(row_h));
+        // The portrait is about one row pitch left of the name. The
+        // board-height pad is the margin while it stays wider than that.
+        let reach = review_reach(img.height(), row_h);
+        assert!(
+            own_row_review_pad(img.height()) >= row_h,
+            "{team}v{team} @{pitch}: pad should still be the margin"
+        );
+        assert_eq!(
+            rect.x,
+            (name_x as u32).saturating_sub(reach),
+            "{team}v{team} @{pitch}"
+        );
+        assert!(
+            rect.x > 0,
+            "{team} {pitch}: unshifted board should not clamp"
+        );
+    }
+}
+
+/// A name column closer to the image edge than the pad does not read past x = 0.
+#[test]
+fn the_saved_own_row_crop_clamps_at_the_left_edge() {
+    for (team, pitch) in [(5usize, 88u32), (6, 75), (5, 66), (6, 57)] {
+        let img = named_board(team, pitch, [TEAL, PURPLE], &roster(team, 0));
+        let hdr = crate::shadow::heroes::find_header(crate::shadow::heroes::View::rgb(&img))
+            .expect("header");
+        let dx = hdr.0 as u32;
+        let slid =
+            image::imageops::crop_imm(&img, dx, 0, img.width() - dx, img.height()).to_image();
+        let board = image::DynamicImage::ImageRgb8(slid.clone());
+        let hdr = crate::shadow::heroes::find_header(crate::shadow::heroes::View::rgb(&slid))
+            .expect("header at left");
+        assert_eq!(hdr.0, 0, "{team} {pitch}");
+        let bands =
+            crate::shadow::heroes::find_rows(crate::shadow::heroes::View::rgb(&slid), hdr, team);
+        let row_h = bands[0].1 - bands[0].0 + 2;
+        let name_x = hdr.0 + px(SEARCH_X0 * row_h as f64);
+        let pad = own_row_review_pad(slid.height());
+        assert!(
+            (name_x as u32) < pad,
+            "{team}v{team} @{pitch}: name {name_x} pad {pad} does not need a clamp"
+        );
+        let rect = own_row_review_rect(&board, team, 0).expect("rect");
+        assert_eq!(rect.x, 0, "{team} {pitch}");
+        assert_eq!(rect.w, slid.width(), "{team} {pitch}");
+        assert!(rect.y + rect.h <= slid.height());
+        // Sliding the table left by the header margin does not widen the seed.
+        let step = (GLYPH_STEP * f64::from(pitch)).round() as u32;
+        let gw = (0.20 * f64::from(pitch)).round() as u32;
+        let seed = candidate(&slid, team, 0);
+        assert_eq!(seed.seed().w, 5 * step + gw, "{team} {pitch}");
+    }
+}
+
+/// A 2560x1440 frame with a synthetic board whose header bar starts `left`
+/// px left of the scoreboard crop (negative: to the right of that edge).
+fn frame_1440(team: usize, pitch: u32, left: i64) -> DynamicImage {
+    let img = named_board(team, pitch, [TEAL, PURPLE], &roster(team, 0));
+    let (cx, cy, _, _) = crate::ocr::preprocess::crop_scoreboard_rect(2560, 1440);
+    let mut frame = RgbImage::from_pixel(2560, 1440, Rgb([12, 14, 24]));
+    let x = cx as i64 - left - i64::from(pitch / 2);
+    image::imageops::overlay(&mut frame, &img, x, i64::from(cy));
+    DynamicImage::ImageRgb8(frame)
+}
+
+/// Clipped 5v5 at 1440p: the portrait starts left of `crop_scoreboard`, so
+/// the saved crop has to come from the hero reader's widened frame and the
+/// name column measured there (shifted by the pad).
+#[test]
+fn the_clipped_5v5_1440p_crop_holds_the_portrait_and_the_name_column() {
+    use crate::ocr::preprocess::crop_scoreboard;
+    use crate::shadow::heroes::{
+        CLIPPED_HEADER_PAD_1440, View, clipped_header_pad, find_header, find_rows, hero_crop,
+        portrait_box,
+    };
+    // Header 90 px left of the crop. The portrait then starts inside the
+    // 120 px pad, off the scoreboard image.
+    let frame = frame_1440(5, 80, 90);
+    let scoreboard = crop_scoreboard(&frame);
+    let sb = scoreboard.to_rgb8();
+    let hdr_sb = find_header(View::rgb(&sb)).expect("clipped header");
+    assert_eq!(hdr_sb.0, 0, "header starts at the scoreboard's left edge");
+    let pad = clipped_header_pad(frame.width(), frame.height(), &scoreboard, hdr_sb.0)
+        .expect("clipped header pad");
+    assert_eq!(pad, CLIPPED_HEADER_PAD_1440);
+    let cut = own_row_review_cut(Some(&frame), &scoreboard, 5, 0).expect("review cut");
+    assert!(cut.widened);
+    assert_eq!(cut.pad, pad);
+
+    let wide = hero_crop(&frame, pad).to_rgb8();
+    let hdr = find_header(View::rgb(&wide)).expect("wide header");
+    assert!(hdr.0 > 0, "the wide crop holds the real header start");
+    let bands = find_rows(View::rgb(&wide), hdr, 5);
+    assert_eq!(bands.len(), 10);
+    let row_h = (bands[0].1 - bands[0].0 + 2) as u32;
+    let name_x = hdr.0 + px(SEARCH_X0 * f64::from(row_h));
+    let reach = review_reach(wide.height(), row_h);
+    assert_eq!(
+        cut.rect.x,
+        (name_x as u32).saturating_sub(reach),
+        "name column {name_x} does not line up with the crop"
+    );
+    // The wide crop prepends `pad` px, so this column is the same pixel as
+    // scoreboard x = name_x - pad.
+    assert!(name_x as u32 >= pad, "name column {name_x} pad {pad}");
+    let y = bands[0].0 as u32;
+    assert_eq!(
+        wide.get_pixel(name_x as u32, y),
+        sb.get_pixel(name_x as u32 - pad, y),
+        "name column was not shifted by the pad"
+    );
+
+    let (px0, py0, px1, py1) = portrait_box(hdr, bands[0]);
+    assert!(px1 > px0 && py1 > py0);
+    assert!(
+        px0 < pad as usize,
+        "portrait origin {px0} is already inside the scoreboard crop"
+    );
+    assert!(
+        cut.rect.x <= px0 as u32 && cut.rect.y <= py0 as u32,
+        "crop {:?} misses portrait origin {px0},{py0}",
+        cut.rect
+    );
+    assert!(
+        cut.rect.x + cut.rect.w >= px1 as u32 && cut.rect.y + cut.rect.h >= py1 as u32,
+        "crop {:?} misses portrait end {px1},{py1}",
+        cut.rect
+    );
+    let crop = cut.image.to_rgb8();
+    assert_eq!((crop.width(), crop.height()), (cut.rect.w, cut.rect.h));
+    for (sx, sy) in [(px0, py0), (px0, py1 - 1), (px1 - 1, py1 - 1)] {
+        assert_eq!(
+            crop.get_pixel(sx as u32 - cut.rect.x, sy as u32 - cut.rect.y),
+            wide.get_pixel(sx as u32, sy as u32),
+            "portrait pixel {sx},{sy}"
+        );
+    }
+    // The name-line seed is still the glyph run, measured on the wide crop
+    // the same way NameBoard::measure re-cuts a clipped header.
+    let step = (GLYPH_STEP * 80.0f64).round() as u32;
+    let gw = (0.20f64 * 80.0).round() as u32;
+    let seed = NameBoard::measure(Some(&frame), &scoreboard, 5)
+        .expect("wide measure")
+        .candidate(0)
+        .expect("seed");
+    assert_eq!(seed.seed().w, 5 * step + gw);
+}
+
+/// A 6v6 board whose header sits inside the scoreboard crop keeps the
+/// unwidened cut, frame or not.
+#[test]
+fn the_6v6_review_crop_stays_on_the_scoreboard_when_the_header_is_inside() {
+    use crate::ocr::preprocess::crop_scoreboard;
+    use crate::shadow::heroes::{View, clipped_header_pad, find_header};
+    let frame = frame_1440(6, 75, -40);
+    let scoreboard = crop_scoreboard(&frame);
+    let sb = scoreboard.to_rgb8();
+    let hdr = find_header(View::rgb(&sb)).expect("header");
+    assert!(hdr.0 > 0, "header at {}", hdr.0);
+    assert_eq!(
+        clipped_header_pad(frame.width(), frame.height(), &scoreboard, hdr.0),
+        None
+    );
+    let plain = own_row_review_rect(&scoreboard, 6, 0).expect("scoreboard rect");
+    let cut = own_row_review_cut(Some(&frame), &scoreboard, 6, 0).expect("frame cut");
+    assert!(!cut.widened);
+    assert_eq!(cut.pad, 0);
+    assert_eq!(cut.rect, plain);
+    let from_frame = cut.image.to_rgb8();
+    let from_board = own_row_review_image(&scoreboard, 6, 0)
+        .expect("board image")
+        .to_rgb8();
+    assert_eq!(from_frame.dimensions(), from_board.dimensions());
+    assert_eq!(from_frame.as_raw(), from_board.as_raw());
+    assert!(plain.x > 0, "6v6 crop clamped");
+}
+
+/// The second made-up name of the member: another of their accounts.
+const ALT: [usize; 7] = [9, 4, 9, 2, 7, 7, 1];
+
+/// A store that trusts two of the member's names at 88 px, [`OWN`] and
+/// [`ALT`], as two groups.
+fn seeded_twice() -> SeedStore {
+    let mut store = seeded(5, 88);
+    for (i, session) in ["g3", "g3", "g4"].into_iter().enumerate() {
+        let mut names = other_names(10);
+        names[i] = ALT.to_vec();
+        let img = named_board(5, 88, [TEAL, PURPLE], &names);
+        store.offer(candidate(&img, 5, i), &game(session));
+    }
+    assert_eq!(store.trusted().len(), 2 * PROMOTE, "two groups trusted");
+    store
+}
+
+/// 2026-10-19: two of the member's accounts in one lobby (a friend playing
+/// one). Each row matches its own seeds, so the seeds name no row. The
+/// strong highlight with the career hero on it decides, and the row is
+/// sure: no field is flagged. Before, the board fell back to the highlight
+/// alone and every field was marked.
+#[test]
+fn two_of_the_members_accounts_in_one_lobby_resolve_by_highlight_and_hero() {
+    let store = seeded_twice();
+    let mut names = other_names(10);
+    names[0] = OWN.to_vec();
+    names[2] = ALT.to_vec();
+    let img = named_board(5, 88, [TEAL, PURPLE], &names);
+    let mut team = TEAM;
+    team[0] = Some("wrecking_ball");
+    team[2] = Some("lucio");
+    let live = icons(&team, &ENEMY, Some("wrecking_ball"));
+    let strong = SEED_HIGHLIGHT_LEAD;
+    // tonight's shape: both rows match, neither leads by the margin
+    let scores = measure(&img, 5).scores(store.trusted());
+    assert!(
+        scores[0] >= MATCH_FLOOR && scores[2] >= MATCH_FLOOR,
+        "{scores:?}"
+    );
+    assert_eq!(seed_row(&scores), None);
+    assert_eq!(seed_rows_matched(&scores), Some(vec![0, 2]));
+    let sure = read_with(&img, 5, Some((0, strong)), Some(&live), store.trusted());
+    assert_eq!(
+        (sure.own.row, sure.own.trust, sure.own.source),
+        (Some(0), Trust::Sure, Source::HighlightAndHero)
+    );
+    assert!(!sure.own.suspect(), "no field is flagged");
+    assert_eq!(
+        sure.verdict,
+        Verdict::Silent,
+        "no strike against either group"
+    );
+    // the row's name is already trusted: nothing new to learn
+    if let Some(c) = sure.candidate {
+        let mut learner = seeded_twice();
+        assert_eq!(learner.offer(c.candidate, &game("g9")), Offer::Known);
+    }
+    // the same lobby with the member on the other account
+    let mut swapped = team;
+    swapped[0] = Some("lucio");
+    swapped[2] = Some("wrecking_ball");
+    let other = icons(&swapped, &ENEMY, Some("wrecking_ball"));
+    let alt = read_with(&img, 5, Some((2, strong)), Some(&other), store.trusted());
+    assert_eq!(
+        (alt.own.row, alt.own.trust, alt.own.source),
+        (Some(2), Trust::Sure, Source::HighlightAndHero)
+    );
+    // a weak highlight: marked
+    let weak = read_with(
+        &img,
+        5,
+        Some((0, strong - 0.01)),
+        Some(&live),
+        store.trusted(),
+    );
+    assert_eq!((weak.own.row, weak.own.trust), (Some(0), Trust::Suspect));
+    assert!(weak.candidate.is_none());
+    // the career hero on the other matched row: marked
+    let disagree = read_with(&img, 5, Some((0, strong)), Some(&other), store.trusted());
+    assert_eq!(
+        (disagree.own.row, disagree.own.trust),
+        (Some(0), Trust::Suspect)
+    );
+    assert!(disagree.candidate.is_none());
+    // no career panel: marked
+    let no_panel = read_with(&img, 5, Some((0, strong)), None, store.trusted());
+    assert_eq!(no_panel.own.trust, Trust::Suspect);
+    // a highlighted row that is neither matched row, career hero on it:
+    // the seeds point elsewhere, so it is marked and nothing is cut
+    let mut third = TEAM;
+    third[3] = Some("wrecking_ball");
+    let on_three = icons(&third, &ENEMY, Some("wrecking_ball"));
+    let stray = read_with(&img, 5, Some((3, strong)), Some(&on_three), store.trusted());
+    assert_eq!(
+        (stray.own.row, stray.own.trust, stray.own.source),
+        (Some(3), Trust::Suspect, Source::HighlightOnly)
+    );
+    assert!(stray.candidate.is_none());
+}
+
+/// A highlight alone is never cut, so a wrong row is not learned.
+#[test]
+fn no_seed_is_cut_from_a_marked_row() {
+    let img = named_board(5, 88, [TEAL, PURPLE], &roster(5, 2));
+    let live = icons(&TEAM, &ENEMY, Some("juno"));
+    let weak = SEED_HIGHLIGHT_LEAD - 0.01;
+    // a highlight the career hero does not confirm, strong or weak
+    for (highlight, heroes) in [
+        (Some((0, SEED_HIGHLIGHT_LEAD)), Some(&live)),
+        (Some((0, weak)), Some(&live)),
+        (Some((2, SEED_HIGHLIGHT_LEAD)), None),
+        (Some((2, weak)), None),
+    ] {
+        let read = read_with(&img, 5, highlight, heroes, &[]);
+        assert_ne!(read.own.trust, Trust::Sure, "{highlight:?}");
+        assert!(read.candidate.is_none(), "{highlight:?}");
+    }
+}
+
+/// The career hero alone (no highlight, or a weak one on its row) seeds only
+/// on a board where no row matches a trusted group: when another row shows a
+/// saved name, the career hero's row may be someone else's, and nothing is
+/// learned from that board.
+#[test]
+fn a_hero_only_board_where_another_row_matches_a_trusted_group_learns_nothing() {
+    let store = seeded(5, 88);
+    // a saved name on row 0, the career hero (and nothing else) on row 2,
+    // which shows a name no group holds
+    let mut names = other_names(10);
+    names[0] = OWN.to_vec();
+    let img = named_board(5, 88, [TEAL, PURPLE], &names);
+    let live = icons(&TEAM, &ENEMY, Some("juno"));
+    let scores = measure(&img, 5).scores(store.trusted());
+    assert!(scores[0] >= MATCH_FLOOR, "{scores:?}");
+    for highlight in [None, Some((2, SEED_HIGHLIGHT_LEAD - 0.01))] {
+        let read = read_with(&img, 5, highlight, Some(&live), store.trusted());
+        assert_eq!(read.hero_row, Some(2), "{highlight:?}");
+        assert!(read.candidate.is_none(), "{highlight:?}");
+    }
+    // the same board with no saved name on it: the career hero's row is cut
+    let bare = named_board(5, 88, [TEAL, PURPLE], &other_names(10));
+    assert!(
+        measure(&bare, 5)
+            .scores(store.trusted())
+            .iter()
+            .all(|s| *s < MATCH_FLOOR)
+    );
+    for highlight in [None, Some((2, SEED_HIGHLIGHT_LEAD - 0.01))] {
+        let read = read_with(&bare, 5, highlight, Some(&live), store.trusted());
+        assert_eq!(
+            read.candidate.expect("crop").candidate.proof(),
+            Proof::CareerHero,
+            "{highlight:?}"
+        );
+    }
+}
+
+/// One row leading by the margin stays a normal seed match even when a
+/// lookalike name on another row also reaches the floor (0.97 vs 0.84):
+/// sure through the seed, and the board still confirms the seeds.
+#[test]
+fn a_seed_that_leads_by_the_margin_stays_a_seed_match_beside_a_lookalike() {
+    let scores = [0.97, 0.20, 0.84, 0.10, 0.15, 0.10, 0.12, 0.10, 0.11, 0.10];
+    assert_eq!(seed_row(&scores), Some(0));
+    assert_eq!(seed_rows_matched(&scores), Some(vec![0, 2]));
+    // the highlight on the seed's row: sure through the seed
+    assert_eq!(
+        combine_scores(&scores, lit(0, 1.5), Some(0), true),
+        OwnRow {
+            row: Some(0),
+            trust: Trust::Sure,
+            source: Source::Both
+        }
+    );
+    // no highlight, the career hero on the seed's row: seed and hero
+    assert_eq!(
+        combine_scores(&scores, None, Some(0), true).source,
+        Source::SeedAndHero
+    );
+    // a strong highlight with the career hero on the lookalike's row: the
+    // seed and the highlight disagree, as they always have
+    assert_eq!(
+        combine_scores(&scores, lit(2, 1.5), Some(2), true).source,
+        Source::Disagree
+    );
+    // the same scores without the lead are the multi-match path
+    let tied = [0.97, 0.20, 0.92, 0.10, 0.15, 0.10, 0.12, 0.10, 0.11, 0.10];
+    assert_eq!(seed_row(&tied), None);
+    assert_eq!(
+        combine_scores(&tied, lit(0, 1.5), Some(0), true).source,
+        Source::HighlightAndHero
+    );
 }

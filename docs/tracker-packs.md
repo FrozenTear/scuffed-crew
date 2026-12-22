@@ -10,7 +10,14 @@ release, a PR, or a comment. Do not put them in fixtures or under
 `crates/stat-tracker/test-data/`. They live in two places only: the build
 folder on the machine that made them, and `PACKS_DIR` on the server.
 
-## The six packs
+The one approved exception is the nine rank emblems in
+`crates/app/assets/rank-icons`, which the site's rank chart needs at build
+time. They are not a pack; see `crates/app/assets/rank-icons/LICENCE-NOTE.md`.
+
+To change a pack on your own PC, see
+[Hand-edit a reader pack](hand-edit-reader-packs.md).
+
+## The packs
 
 | Pack | What it is for | Size on 2026-10-13 |
 | --- | --- | --- |
@@ -20,6 +27,10 @@ folder on the machine that made them, and `PACKS_DIR` on the server.
 | `bans-v1.tar` | ban icons | 600 KiB |
 | `maps-v1.tar` | map-name glyphs | 40 KiB |
 | `words-v1.tar` | result words | 90 KiB |
+| `names-v1.tar` | optional. Single-letter templates only, no member data. Version `full-20261019`. The name reader uses it for the player's own row and falls back to Tesseract until it has loaded | 1.9 MB |
+| `bans-picks-v1.tar` | optional. Hero icons for the bans and picks reader (cv-v1): one 100 by 96 `<hero>.png` for each of the 55 icon-pack heroes (the full name roster; `hudson.png` optional), plus an optional `no-preference.png`. Game art, built from real frames, so it is private like the others | live |
+| `rank-v1.tar` | optional. One `templates.json`: the glyph and word templates of the rank screen reader (rank-v1), cut from real rank screens | 1.4 MB |
+| `queue-title-v1.tar` | optional. One `templates.json`: the title templates of the queue title reader, cut from real pre-game screens | 80 KiB |
 
 Which folder each one lands in, what may be inside, and which reader uses it
 are in [Reference: inside a pack](#reference-inside-a-pack).
@@ -32,7 +43,8 @@ that are built into it and ignores every other entry.
 **A file name is a format generation.** `<family>-v<generation>[-<variant>].tar`,
 lowercase letters, digits and `-`: `words-v1.tar` is the first layout of the
 result-words pack. The names are compiled into the tracker
-(`PACKS` in `crates/stat-tracker/src/packs.rs`), and a released tracker asks
+(`PACKS` in `crates/stat-tracker/src/packs/layout.rs`, `packs.rs` before
+0.6.0-alpha.1), and a released tracker asks
 for its packs by exactly those names.
 
 **The `version` is the content.** New art for the same layout (a game patch
@@ -57,14 +69,22 @@ Which names each tracker asks for:
 
 | Tracker | Asks for |
 | --- | --- |
-| 0.5.0-alpha.2 to 0.5.0-alpha.6 (released) | `heroes-v1.tar` only |
-| main, to be released as 0.5.0-alpha.7 | all six: `heroes-v1.tar` first, then `heroes-v2.tar`, `heroes-v2-1080.tar`, `bans-v1.tar`, `maps-v1.tar`, `words-v1.tar` |
+| 0.5.0-alpha.1 | no packs |
+| 0.5.0-alpha.2 to 0.5.0-alpha.6 | `heroes-v1.tar` only |
+| 0.5.0-alpha.7 to 0.5.0-alpha.12 | six: `heroes-v1.tar` first, then `heroes-v2.tar`, `heroes-v2-1080.tar`, `bans-v1.tar`, `maps-v1.tar`, `words-v1.tar` |
+| 0.5.0-rc.1 to 0.5.0-rc.9, 0.5.0, and 0.6.0-alpha.1 to 0.6.0-alpha.1.4 | seven: the six, then `names-v1.tar` (optional) |
+| 0.6.0-alpha.2 to 0.6.0-alpha.3, and main | eight: the seven, then `bans-picks-v1.tar` (optional) |
+| 0.6.0-alpha.3.1 and later | ten: the eight, then `rank-v1.tar` (optional) and `queue-title-v1.tar` (optional) |
 
-So today `heroes-v1.tar` must be in the list: without it every released
-tracker reports "The reader pack did not match the site" for the hero pack.
-Once alpha.7 is out, all six must stay. A name may leave the list only when
-no tracker release that members still run asks for it. The publish script
-warns when the list has no `heroes-v1.tar`.
+No tracker pins a pack `version`: each one takes the `version` the list
+gives. `heroes-v1.tar` is the only pack every release needs (it is the one
+marked `required` in `PACKS`): without it every released tracker reports
+"The reader pack did not match the site" for the hero pack. All eight names
+are asked for by a released tracker, so all eight must stay. `rank-v1.tar`
+and `queue-title-v1.tar` join them once a release that asks for them ships;
+until then they may be listed, and older trackers ignore them. A name may
+leave the list only when no tracker release that members still run asks for
+it. The publish script warns when the list has no `heroes-v1.tar`.
 
 ## Build
 
@@ -83,6 +103,145 @@ and is not in the packgen output. Publishing leaves it alone.
 
 An `<outdir>` does not have to hold every pack. To change one pack, a folder
 with that one tar and a `manifest.json` that lists it is enough.
+
+### Rank and queue title
+
+`scuffed-pack-cutter` cuts `rank-v1.tar` and `queue-title-v1.tar`
+(`RANK_PACK_NAME` and `QUEUE_TITLE_PACK_NAME` in
+`crates/stat-tracker/src/packs/layout.rs`). Release builds ship only
+`--bin scuffed-stat-tracker`, so run the cutter from a checkout:
+
+```text
+cargo run --release -p scuffed-stat-tracker --bin scuffed-pack-cutter -- cut --kind rank|queue-title --labels FILE [--frames DIR] [--role-labels FILE] [--base DIR] [--replace CLASS ...] [--replace-all] [--allow-near] [--force] --out DIR
+cargo run --release -p scuffed-stat-tracker --bin scuffed-pack-cutter -- pack --kind rank|queue-title --dir DIR --name NAME.tar --version VER --out DIR
+cargo run --release -p scuffed-stat-tracker --bin scuffed-pack-cutter -- eval --kind rank|queue-title --labels FILE [--frames DIR] --baseline DIR --candidate DIR --set-name NAME [--role-labels FILE] [--allow-drop CLASS ...] [--allow-unverified CLASS ...]
+```
+
+The tracker loads both packs. `PACKS` gives them
+`PackLayout::TemplatesJson` (exactly one `templates.json`). A published tar
+unpacks to `templates/rank-v1` (`RANK_PACK_DIR`) or
+`templates/queue-title-v1` (`QUEUE_TITLE_PACK_DIR`). Each reader matches
+the templates in that folder. The load is optional and stays off unless
+`STAT_TRACKER_RANK_RECOGNIZER` or `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` is
+on, and it happens once at daemon start. The `Learner` is the one the
+ignored benches use to build those templates. It is not what a reader runs
+at match time.
+
+`cut` writes `templates.json`. `--frames` is required for rank. For
+queue-title it is required only when a label path is relative. `--base`,
+`--baseline` and `--candidate` are folders that hold `templates.json`, not
+tars. Extract the published tar, or point at the tracker's
+`templates/rank-v1` or `templates/queue-title-v1` folder. On a conflict the
+default mix is weighted by sample count (`n`), and the summary prints
+`n <base> -> <new>` on every class line. That mix is for new frames. Cutting
+`--base` from the same labelled frames that built the pack mixes each class
+in a second time, so `n` doubles and the vector stays about the same (both
+mixes round in f32, so the last bits can move). Recut those frames
+with `--replace-all`, or `--replace` for the classes that should be
+replaced. `--replace CLASS` (repeatable) or `--replace-all` keeps the new
+cut instead. A numeric class the labels did not actually show is not a
+recut: it stays the base template and prints `kept from base (pooled)`. A
+base template marked `pooled` is replaced by an observed cut of that class,
+not averaged into the pool. Pooling fills a class only when neither side has
+it, and that line prints `new (pooled)`, with or without `--base`.
+
+The published `rank-v1` was cut before the `pooled` mark existed, so a
+`--base` recut against it cannot tell its pooled fills from real cuts: it
+prints `base pack has unmarked pooled fills (cut before pooled marks
+existed, or recut from such a pack): an observed fill is mixed unless
+replaced, the written pack keeps the rest unmarked, so do not use it as a
+later --base`. Such a recut can mark the classes
+it brings into the pool, while every inherited fill stays unmarked, so one
+`pooled` mark does not make a pack safe. The cutter also warns when any
+numeric template of a class its family does not offer (`sr/%`,
+`change/%`) lacks the mark: the Learner never cuts one, so it is an
+inherited fill. Do not use the base that triggers this warning, or the pack
+such a cut writes, as a later `--base` until a full cut without unmarked
+fills exists. The first such
+pack comes from a cut of the full label set without `--base`, held to the
+published pack by `eval`.
+
+`cut` refuses `--out` equal to `--base`, refuses an `--out` that already
+holds `templates.json` unless `--force`, and writes the file by rename. It
+also refuses an existing `--out` that group or other can read, and it does
+not chmod that directory. `pack` refuses an `<out>/packs` that group or
+other can read. `pack` checks `--name` against the
+kind (`rank-v1.tar` or `queue-title-v1.tar`), loads the folder with that
+kind's reader, and prints the sha256 of `templates.json`. `eval` diffs the
+two packs first. Every changed class needs a labelled frame that shows that
+class, unless `--allow-unverified CLASS` names it. Rank coverage is per
+class (an `sr/7` needs a labelled SR that contains a 7; a `role/Tank` needs
+a Tank label; a `division/3` needs a division 3 label; an `emblem/3` needs a
+division 2 or 4 label, whose emblems show the 3), the same way a queue class
+needs a frame of that title. A class the reader never offers in its family
+(`pct/sr_icon`, `sr/%`) cannot change a read and needs no frame. A pooled
+numeric template is verified by a frame that shows that class in any
+numeric field. Then
+it scores the candidate pack against the baseline pack on every row,
+including a title the baseline pack does not have. It fails on a new wrong,
+on a frame that was correct and is now unread or wrong, on a dropped
+baseline class, or on a changed class with no labelled frame.
+`--allow-drop CLASS` (repeat it for each class) is the escape for a drop.
+Leave-one-out stays in the report as generalisation and does not gate. The
+report prints `labelled: N`, `regressed frames:`, `allowed drops:`,
+`changed class`, and `candidate templates.json sha256:`. Compare that sha
+with the sha `pack` prints for the same file. `result:` is the last line.
+`regressed frames:` uses the label path, so a queue set with absolute paths
+prints home-folder paths. The `ignored keys in <labels path>:` and
+`skipped N row(s) with visible: false in <labels path>` lines print the
+labels path as typed, so they can hold a home-folder path too. Trim those
+before pasting a report into a PR or the fleet channel.
+
+`cut` also refuses a title or a rank word (`role_rank`, `next_mode_hint`,
+each `change_tags` entry) with a leading, trailing, or doubled space, and a
+role file that lists the same game twice. A label row may carry the extra
+keys the label tools write, and nothing else:
+
+- rank: `index`, `screen`, `hero`, `notes`, `labeler`, `placement_progress`
+- role file: `index`, `file`, `evidence`, `labeler`
+- queue title: `width`, `height`, `title_box`, `note`, `set`
+
+They are not read, and one `ignored keys in <labels path>:` line per file
+lists their names. Any other key is refused as `unknown key`, so a typo such
+as `hero_sr_chnage` stops the cut instead of blinding the gate to that
+field. A duplicate key in one row, or a value of the wrong type (a non-string
+queue `frame` included), is an error. Queue errors name the file line.
+Rank label errors name the file line too: a spaced word, a bad game or
+file name, an image header read, and a full decode. `pack` writes
+`<out>/packs/manifest.json` as mode 0600, the same as each tar.
+
+A queue row with `visible: false` marks a title the frame does not show. It
+is skipped: not learned and not scored, and `cut` and `eval` print
+`skipped N row(s) with visible: false in <labels path>`. If every row is
+hidden, that line still prints, then the `no classes` or `empty label set`
+error. `visible: true` or no `visible` key is a normal row; any other value
+is an error. A hidden row still needs `path`, `screen` (one of the known screens)
+and `title_text` as strings, `frame` must be a string if present, and
+`title_text` is checked for spaces, before it is skipped. Its frame file is
+not opened. The `eval` header prints
+`frames: N scored: N hidden: N layout-skipped: N`, so hidden rows are not
+counted as layout-skipped. The ignored `bench_labelled_queue_titles` bench does not read
+`visible`: it still learns and scores hidden rows, so its numbers can
+differ from the cutter's on a set that has them.
+
+Two classes the reader compares, when one of them is new or re-learned, are
+refused when they correlate above the reader's margin. Rank compares raw
+template dots and does not use the reader's aspect term, so it can refuse a
+pair the reader would separate by width. Queue compares the reader's
+whole-title NCC. Two kept base classes do not block a recut. `--allow-near`
+writes the pack anyway, and the summary still lists every near pair as
+`allowed near pair:`.
+
+Exit status: 0 when eval passes or help is shown, 1 when the eval gate
+fails, 2 on any other error. `-h` and `--help` are help only as the command
+or in flag-name position. A repeated flag is an error, except the repeatable
+`--replace`, `--allow-drop` and `--allow-unverified`.
+
+Inputs and output stay on the build machine. `cut` and `pack` refuse an
+`--out` inside a git work tree. Any `..` in `--out` is refused, whether or
+not the path would land in a repo. Eval must pass against the published
+pack before a publish. This tool does not publish. Publishing still needs
+FrozenTear's go, then `scripts/publish-packs.sh`.
 
 ## Publish
 
@@ -312,9 +471,9 @@ are checked before anything is published.
 With nothing to publish the same command only runs the check, so it can be
 repeated. Without a token the script says `Authenticated check: SKIPPED`.
 
-The pack routes allow 8 requests in a burst per client IP, then one every
+The pack routes allow 16 requests in a burst per client IP, then one every
 10 seconds, and answer 429 with the seconds to wait. One check is seven
-requests for six packs. A second check within a minute is not a failure: the
+requests for six packs (a tracker with `names-v1.tar` and `bans-picks-v1.tar` asks for eight, so nine requests; one that also asks for `rank-v1.tar` and `queue-title-v1.tar` asks for ten, so eleven requests). A second check within a minute is not a failure: the
 script waits as long as each 429 asks (up to six times per request) and goes
 on, so it is slower, about ten seconds per pack.
 
@@ -350,7 +509,9 @@ it started with, and it does not touch the folder's mode. The line is built
 from files the script hashed after the publish: a saved file that is not the
 old one is not offered. A rolled-back update has the same short window as
 the update itself. Trackers that already fetched the new version see the old
-`version` again and fetch the old pack on their next sync.
+`version` again and fetch the old pack on their next sync. For a tracker
+from 0.7.0-alpha.2 whose daemon is running, that is its next hourly check
+([The hourly check for newer packs](#the-hourly-check-for-newer-packs)).
 
 The backups folder is `~/scuffed-crew-backups` of the login that ran the
 destination half (`/root/scuffed-crew-backups` on the VPS).
@@ -405,13 +566,15 @@ path than the packs volume, `under the same version` for any pack, or
 ## What a member's tracker does on its next start
 
 Nothing is pushed. A tracker reads the list when its daemon starts and when
-the setup guide runs its reader pack step. Which packs it then asks for
-depends on the tracker release.
+the setup guide runs its reader pack step. From 0.7.0-alpha.2 its daemon
+also reads it about once an hour while it runs
+([The hourly check for newer packs](#the-hourly-check-for-newer-packs)).
+Which packs it then asks for depends on the tracker release.
 
 **Released trackers, 0.5.0-alpha.2 to alpha.6**, know one pack name:
 
 - They read the list and look for `heroes-v1.tar`. Every other entry is
-  ignored. The five newer packs do nothing for these members until they
+  ignored. The newer packs do nothing for these members until they
   install a tracker that names them.
 - `heroes-v1.tar` is downloaded when its folder is missing, or when the
   listed `version` differs from the one recorded in
@@ -419,19 +582,22 @@ depends on the tracker release.
 - A list with entries but without `heroes-v1.tar` is reported as "The reader
   pack did not match the site". The hero folder they have is kept.
 
-**The tracker on main, to be released as 0.5.0-alpha.7**, knows all six:
+**The tracker on main** knows all eight, and the tracker on wip/0.6 all ten
+(see the table above for which names each release asks for):
 
 - **Daemon start** syncs `heroes-v1.tar` only (the list and one file) and
-  then starts capture. The other five packs are synced in the background
+  then starts capture. The other packs are synced in the background
   with the same list, so capture never waits on them.
 - **While the daemon runs**, that background job keeps trying until every
   pack is in place or not on the list. See
-  [The daemon's background job](#the-daemons-background-job).
-- **Setup guide** ("Download reader pack") syncs all six, once per click.
+  [The daemon's background job](#the-daemons-background-job). From
+  0.7.0-alpha.2 it then checks for newer packs about once an hour.
+- **Setup guide** ("Download reader pack") syncs all of them, once per click.
 - **`--vacuum`** does the start sync (the list and `heroes-v1.tar`), then
   compacts and exits. It never starts the background job, so nothing is
   tried again, and a pack sync that failed in that run is not logged.
-- A pack is downloaded when its folder is missing, or when the listed
+- A pack is downloaded when its folder is missing (for `rank-v1.tar` and
+  `queue-title-v1.tar`, or `templates.json` missing), or when the listed
   `version` differs from the one recorded in
   `<data_dir>/templates/pack-versions.json`. Otherwise it is left alone.
 - A name the tracker does not know is ignored. A name it knows that the
@@ -445,9 +611,12 @@ swapped in. A failed download or a refused pack leaves the old folder in
 place.
 
 So after a publish: a member who restarts the tracker gets what their
-release asks for. A member who does not restart keeps running on what they
-have: the background job ends once every pack is current and does not look
-for new versions after that.
+release asks for. On a tracker from 0.7.0-alpha.2, a member who does not
+restart gets the new version at the next hourly check, and the daemon
+starts using it without a restart (a rank, queue title, hero or bans and
+picks pack between games). On an older tracker the background job ends
+once every pack is current and does not look for new versions after that,
+so a member who does not restart keeps running on what they have.
 
 More detail on a sync, for the tracker on main:
 
@@ -459,11 +628,18 @@ More detail on a sync, for the tracker on main:
   after it for that run. Their folders are kept, and a pack that is already
   current is still reported as current. The setup guide tries again on the
   next click. The daemon's background job tries again by itself.
-- A first install of all six is seven requests (the list and six files),
-  inside the burst of 8.
+- A first install of all eight is nine requests (the list and eight files),
+  and of all ten eleven requests, inside the burst of 16 (`PACK_IP_BURST` in
+  `crates/types`).
+- An install that is not linked to a site account has no sync token and runs
+  no pack sync at all, so `bans-picks-v1.tar` never arrives. The bans and
+  picks reader then reads nothing, the game is still recorded, and the app
+  shows a warning that says to link a site account in Settings.
 - Staging (`.<pack>-next-*`) and backup (`.<pack>-prev-*`) folders left under
   `templates/` by a killed sync are removed by the next sync once they are
-  an hour old.
+  an hour old. A `rank-v1` or `queue-title-v1` staging folder that holds
+  files and is not exactly the recorded official `templates.json` (an old
+  tree a keep could not move out) is moved to `templates-kept/` instead.
 
 ### The daemon's background job
 
@@ -493,12 +669,18 @@ the same data folder exits at the pid check before it sends anything.
   job takes no more than comes back and other trackers behind the same
   address get theirs. Five missing packs then take under a minute.
 - **A pack the tracker refuses for a fixed reason** (size, sha256, layout,
-  too large) is downloaded once. The job logs one warning with the pack's
+  too large, does not load, or a changed folder `templates-kept/` cannot
+  take) is downloaded once. The job logs one warning with the pack's
   name and does not fetch it again until the list shows another `version`,
   `sha256` or `size` for it, or the tracker is restarted. It reads the list
-  every 30 minutes to notice.
-- The job ends when every pack is in place or not on the list. A list with
-  only `heroes-v1.tar`, or a server without the pack routes, is not polled.
+  every 30 minutes to notice. From 0.7.0-alpha.2 a pack whose bytes did not
+  match the list is also downloaded again at the next hourly check.
+- Before 0.7.0-alpha.2 the job ends when every pack is in place or not on
+  the list, and a list with only `heroes-v1.tar`, or a server without the
+  pack routes, is not polled. From 0.7.0-alpha.2 the job does not end: it
+  reads the list again about once an hour, whatever the list or the server
+  had
+  ([The hourly check for newer packs](#the-hourly-check-for-newer-packs)).
 - While sync is paused on a rejected token the job sends nothing.
 
 Requests from one tracker in the worst case, per hour:
@@ -518,6 +700,56 @@ the server address, a header or the token.
 The setup guide shows the hero pack's line, plus "Extra reader packs ready:
 N of M." when the server lists any of the other packs, plus the rate-limit
 sentence when one of them was rate limited.
+
+### The hourly check for newer packs
+
+From 0.7.0-alpha.2 the daemon's background job does not end once every pack
+is settled (`Recheck::hourly` in `crates/stat-tracker/src/packs/keeper_run.rs`):
+
+- It waits an hour plus up to 5 minutes, a random extra so trackers that
+  started together do not all ask at once. Then it reads the list again,
+  even when the list it has is younger than 30 minutes, and downloads only
+  a pack whose listed `version` differs from the one installed. That
+  download goes through the same checks as any other: size, sha256, layout
+  and, for rank and queue title, whether the pack loads.
+- A check does not start while a game is in progress. The daemon counts a
+  game as in progress while one is open and can still take a read, a rank
+  screen or a pre-game is on screen, or a reader holds frames that a game
+  starting now would take. The check asks again every minute until the game
+  is over, and logs "reader packs: a game is in progress; the check for
+  newer packs waits until it ends" once. Only the start of a check waits:
+  a try after a failed check goes on by its own wait, during a game too,
+  and a download that starts just before a game installs during it.
+- A retry's wait is cut short to meet a check that falls due, but never
+  below 5 s, and a 429's wait is the site's and is not cut. Once every pack
+  is settled again, each wait step starts over.
+- A try that had to wait and then settled logs "reader pack sync finished;
+  every listed pack is current; the next check is in about an hour". A tracker
+  without the check logs "reader pack sync finished; the tracker stopped
+  retrying" instead.
+
+A pack the check installs is on disk at once. The running daemon takes it
+as follows (`crates/stat-tracker/src/daemon/pack_reload.rs`):
+
+- **Rank, queue title, the three hero packs and bans and picks** are
+  reloaded between games only: no game open that can still take a read, no
+  rank screen held, no pre-game on screen, and no bans and picks or queue
+  title frames held that a game could still take. A game with no result
+  counts as open while Overwatch runs, until the next game starts,
+  Overwatch closes, or the tracker closes it after 6 hours with no
+  activity, so a game left unfinished can hold the reload and the check
+  that long. The pack is loaded on its own thread and swapped in at the
+  next command tick that is still between games. A game that starts while
+  it loads keeps the old templates until it ends.
+- A pack that does not load leaves the old templates in use, and the
+  tracker logs a warning. A broken bans and picks pack also shows its
+  notice in the app's Tracker health until the next game's read.
+- `names-v1.tar` is reloaded right after its install. The new reader picks
+  up a new hero, map or result word folder on a later board by itself.
+- A pack the app's setup guide downloads while the daemon runs is installed
+  by the app, not by the daemon's job. The daemon's next check finds it
+  current, so rank, queue title, the matcher's hero packs and bans and
+  picks keep their old templates until the tracker restarts.
 
 ## What "packs_disabled" means
 
@@ -600,11 +832,19 @@ inside `PACKS_DIR`.
 | `heroes-v2.tar` | `templates/heroes-v2/` | `<hero>.png`, `special/<name>.png` | new reader, 1440p-scale boards (when complete); portrait matcher |
 | `heroes-v2-1080.tar` | `templates/heroes-v2-1080/` | `<hero>.png`, `special/<name>.png` | new reader, boards with a crop at most 881 px high (when complete); portrait matcher fills stems the main pack lacks |
 | `bans-v1.tar` | `templates/bans-v1/` | `<hero>.png` | nothing yet |
+| `bans-picks-v1.tar` | `templates/bans-picks-v1/` | `<hero>.png` for the 55 icon-pack heroes (the full name roster; `hudson.png` optional), each 100 by 96, and an optional `no-preference.png` | bans and picks reader (cv-v1). Optional. Loaded when the game ends. A missing icon-pack hero file other than the optional `hudson.png` refuses the whole folder, so a new icon needs the pack republished. An older pack without `hudson.png` still loads, just without Hudson recognition. Until the pack is republished, the game is recorded without bans and picks and the app shows a warning |
 | `maps-v1.tar` | `templates/maps-v1/` | `atlas.json`, `g<4 hex digits>.png` | new reader, map and mode from the Tab banner |
 | `words-v1.tar` | `templates/words-v1/` | `<word_id>.png`, `<name>.json` | new reader, match result from result frames, the result word on the accolade and rank screens, and the end title on poll ticks and Tab frames when the pack has end-title templates (hand-installed `templates/result/` is the fallback) |
+| `names-v1.tar` | `templates/names-v1/` | `glyphs.png`, `glyphs.txt`, `marks.png`, `marks.txt`, `compose.txt`, `whiten.f32`. The inner `manifest.json` is kept in the folder too | name reader. Optional. Single-letter templates only, no member data. Loaded at startup, and reloaded after each install by the daemon's pack sync. Until a load finishes, names fall back to Tesseract |
+| `rank-v1.tar` | `templates/rank-v1/` | `templates.json` only | rank screen reader (rank-v1). Optional, and off unless **Read my rank after Comp games** (`rank_reader`) is on; `STAT_TRACKER_RANK_RECOGNIZER` set to any non-blank value overrides it: `on`, `1`, `true`, `yes` or `rank-v1` turns the reader on, and any other value, a typo too, turns it off. Loaded once at daemon start: a pack that lands later is used from the next start. Banner classes are named as the screen writes them (`COMPETITIVE: 6V6 OPEN QUEUE`, `COMPETITIVE: ROLE QUEUE`) |
+| `queue-title-v1.tar` | `templates/queue-title-v1/` | `templates.json` only | queue title reader. Optional, and off unless **Read my rank after Comp games** (`rank_reader`) is on; `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` set to any non-blank value overrides it: `on`, `1`, `true`, `yes` or `rank-v1` turns the reader on, and any other value, a typo too, turns it off. Loaded once at daemon start, like `rank-v1.tar`. Classes `OPEN QUEUE` and `ROLE QUEUE` |
 
 `<hero>` is a file stem from `HERO_NAMES` in `crates/types/src/heroes.rs`
-(`ana`, `wrecking-ball`). For the v2 hero packs and `bans-v1.tar` a stem is
+(`ana`, `wrecking-ball`). The name roster has 55 heroes. Published icon
+packs and the bans-picks loader use `hero_pack_icon_stems`: 55 stems,
+`hudson` included. `hudson.png` is optional in the bans-picks pack: an older
+pack without it still loads, just without Hudson recognition. Published
+heroes portrait packs (20261209.1) ship `hudson.png` and have 55 portraits. For the v2 hero packs and `bans-v1.tar` a stem is
 1 to 64 of `a-z`, `0-9`, `_`, `-`. For `words-v1.tar` it is 1 to 64 of `a-z`,
 `0-9`, `_` (`accolade_victory.png`, `words.json`). Glyph names are a `g` and
 four lowercase hex digits (`g003a.png`). `heroes-v1.tar` keeps its older rule:
@@ -612,7 +852,52 @@ any one top-level file, or one file in `special/`.
 
 Each pack is checked on its own. A file outside its pack's layout, a bad
 sha256, or a failed download refuses that pack only. The other packs still
-install, and the refused pack's folder is left as it was.
+install, and the refused pack's folder is left as it was. A `rank-v1.tar` or
+`queue-title-v1.tar` whose `templates.json` its reader does not load is
+refused the same way, before the swap.
+
+A short member guide to editing a pack on your own PC, including how
+these two packs are kept, is in
+[Hand-edit a reader pack](hand-edit-reader-packs.md).
+
+After each `rank-v1.tar` or `queue-title-v1.tar` install the tracker
+records the sha256 of the installed `templates.json` in
+`templates/pack-file-hashes.json` (`pack-versions.json` keeps its format).
+When a new version is about to replace one of those folders, the folder is
+kept unless it is exactly one regular file named `templates.json` whose
+sha256 is the recorded one. A missing record never matches, so a folder
+placed by hand, one installed before this record, one whose
+`templates.json` was edited, and one with an added file are all kept once.
+Kept means moved whole, every file in it, to
+`templates-kept/<pack folder>-<UTC YYYYMMDDTHHMMSSZ>-<pid>/` under the data
+folder (for example `templates-kept/rank-v1-20261114T065156Z-4242/`),
+beside `templates/`, so the stale folder sweep never removes it. When that
+name is taken, `-2`, `-3` and so on are added. The path is logged as soon as
+the folder is moved. Where the kernel allows an atomic exchange, the new
+pack goes in first and the old tree is moved out after, so the live folder
+is never missing. Should that move fail, the old tree goes beside the live
+folder under `templates/` with the same name (no leading dot, so the stale
+sweep skips it). Should that fail too, the two folders are exchanged back:
+the old folder is live again, the pack is refused as not kept and no
+version is recorded. If that exchange back fails as well, the old tree goes
+beside the live folder under a kept name no folder has yet; only if that
+fails too does it stay at its `.<pack folder>-next-*` staging path, with a
+warning that names it. The new pack is live then, and the hash of its
+`templates.json` is recorded, so its next download keeps no copy of it. The
+stale sweep never removes an old tree left at a staging path: once it is an
+hour old, a later sync moves it to `templates-kept/` (or beside the live
+folder) and logs where. Without the exchange, the old folder is moved first
+and put back if the swap fails. An unchanged official folder is replaced and
+nothing is kept. If `templates-kept/` cannot be made, the pack is refused
+for a fixed reason and the folder stays as it was. Only these two packs
+keep; every other pack replaces its folder as before.
+
+Nothing removes `templates-kept/`: not the tracker, not the app, and not
+`uninstall.sh --purge` (it deletes only the names the tracker writes, and
+neither `templates` nor `templates-kept` is one). Delete it by hand when you
+no longer need what is in it. At each daemon start, when it holds folders
+or a folder was kept beside a live pack folder under `templates/`, the
+tracker logs its path once per start, with both counts.
 
 If the list is empty, the tracker does nothing. If the list has entries but
 none is `heroes-v1.tar`, every tracker reports "The reader pack did not match
@@ -647,6 +932,40 @@ event's label for Eichenwalde, is one of those names: a sure read of it is
 stored as Eichenwalde, the way the top-bar OCR stores it, and it marks the
 board for the Junkenstein check (a board with stats on one team only is not
 stored).
+
+The name reader reads the player's own row from `names-v1.tar` when that
+pack is loaded. The pack is optional and holds single-letter templates
+only, never a member's name. It is loaded on a background thread: at
+startup when the folder is already there, and again each time the
+daemon's pack sync installs a names-v1 pack (a first start, or a newer
+pack). That reload checks the folder's `manifest.json` is the one sync
+verified the files against, checks every file against it and the version
+against the list, and only then swaps the pack in. A pack that fails the
+check leaves the current one in use. Daemon startup does not wait for a
+load. A name read before the load finishes reuses the Tesseract rows
+already in hand (ocr-v1's cell rows, or the new reader's one name window
+read) and tags them `ocr-v1`. It does not start a second Tesseract name
+read. When the desktop app's setup guide installs names-v1 while the
+daemon runs, the daemon's next name read sees the change: it looks at the
+live folder's `manifest.json` and the two record files only, never at a
+`.names-v1-next-*` staging or `-prev-` backup folder. It starts the same
+checked reload once the install is complete: the live manifest's version
+is the one in `pack-versions.json` and, when sync recorded one in
+`templates/pack-manifests.json` (pack name to manifest sha256, written
+right after `pack-versions.json`), the live manifest hashes to it. Between
+the swap and those writes nothing reloads. A record with the version only
+(written by a tracker before 0.5.0-rc.2) is checked with every file
+against the folder's manifest and the version. A pack that fails a check
+keeps the current one. A folder changed by hand with no matching record
+is left until the next tracker start. With the switch off, the name
+read is those same Tesseract rows.
+
+Unlike the other packs, names-v1 keeps its inner `manifest.json` in
+`templates/names-v1/`: the name reader reads the canvas, the glyph and
+mark counts, the params and every file's sha256 from it. 0.5.0-rc.1
+installed the six files without it, so the reader refused the pack
+(`names-v1 pack refused: missing manifest.json`). A tracker with this fix
+treats such a folder as not installed and downloads the pack again.
 
 The new reader reads the end title (VICTORY!, DEFEAT or DRAW over the world
 at the end of a match) from the end-title templates of `words-v1.tar`:
@@ -769,7 +1088,7 @@ response. Do not add that header in Caddy. A second line is sent beside the
 one from the app. See `docs/deploy.md`.
 
 These routes do not write to the database and do not log the token. They are
-rate limited per client IP (burst 8, then one request every 10 seconds), in
+rate limited per client IP (burst 16, then one request every 10 seconds), in
 their own bucket. A limited call returns 429:
 
 ```json
