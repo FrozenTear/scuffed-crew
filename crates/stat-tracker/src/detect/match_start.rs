@@ -6,7 +6,7 @@
 //! |---|---|---|---|
 //! | [`GamePhase::MapVote`] | navy ≥ 0.40 in the top quarter | `VOTE` and `MAP`; map names from the same text | words-v1 `vote_for_a_map` or `selecting_map`; map names from card art (`cv-v1`), OCR text when a card is low-margin |
 //! | [`GamePhase::HeroBan`] | red ≥ 0.003 and dark ≥ 0.30 in the top sixth | `BAN HERO`, `TEAM BAN SCORE` or `VOTE TO BAN` | words-v1 `ban_heroes` |
-//! | [`GamePhase::PreferredHero`] | dark navy top/bottom chrome, no ban red, mid variance, plus flanking orange bars/READY or cyan entry banner ([`super::preferred_hero`]); or select gate | `PREFERRED HERO`, or `SELECT` and `HERO` on dark navy chrome | layout check (language-independent) or words-v1 `select_a_preferred_hero` |
+//! | [`GamePhase::PreferredHero`] | navy chrome (with dimmed-overlay fallback), center-only ban-red veto, 3 role-icon NCC, Row-0 gutters and nameplate contrast ([`super::preferred_hero`]); or select gate | `PREFERRED HERO`, or `SELECT` and `HERO` on dark navy chrome | layout check (language-independent) or words-v1 `select_a_preferred_hero` |
 //! | [`GamePhase::HeroSelect`] | dark ≥ 0.50 in the top eighth and grid variance ≥ 2000 | `ASSEMBLE`, or `SELECT` and `HERO` without dark navy chrome | OCR fallback when `select_a_preferred_hero` mask is unloaded |
 //!
 //! The order is vote, ban, preferred, select; the first confirmed detector wins.
