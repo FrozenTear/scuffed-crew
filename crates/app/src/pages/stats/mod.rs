@@ -128,7 +128,7 @@ enum StatsTab {
     History,
 }
 
-/// My Stats opens on Competitive first (#1229).
+/// My Stats opens on Competitive first (issue 1229).
 const DEFAULT_STATS_TAB: StatsTab = StatsTab::Competitive;
 
 /// The one tabpanel under the My Stats tabs.
