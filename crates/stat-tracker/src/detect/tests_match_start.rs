@@ -181,6 +181,12 @@ fn no_ocr(_: &DynamicImage) -> Option<String> {
     panic!("OCR ran although the phrase mask is loaded")
 }
 
+/// Vote name fallback may ask OCR when card art is low-margin. Title
+/// confirm still does not need it.
+fn silent_ocr(_: &DynamicImage) -> Option<String> {
+    None
+}
+
 fn no_words(_: Phrase, _: &RgbImage) -> Option<PhraseRead> {
     panic!("the words-v1 masks were read under ocr-v1")
 }
@@ -218,7 +224,7 @@ fn the_test_frames_pass_only_their_gates() {
 fn under_words_a_sure_phrase_is_the_phase_and_no_ocr_runs() {
     let w = PhaseSource::Words;
     assert_eq!(
-        polled(&vote_frame(), w, sure_for(Phrase::VoteForAMap), no_ocr),
+        polled(&vote_frame(), w, sure_for(Phrase::VoteForAMap), silent_ocr),
         GamePhase::MapVote { maps: Vec::new() }
     );
     assert_eq!(
@@ -406,7 +412,7 @@ fn under_words_the_order_is_vote_then_ban_then_preferred() {
     let both = select_frame([16, 25, 58]);
     let all_sure = |_: Phrase, _: &RgbImage| Some(PhraseRead::Sure(0.95));
     assert_eq!(
-        polled(&both, PhaseSource::Words, all_sure, no_ocr),
+        polled(&both, PhaseSource::Words, all_sure, silent_ocr),
         GamePhase::MapVote { maps: Vec::new() }
     );
     // The preferred-hero pick sits on the vote screen's navy: the vote
@@ -449,7 +455,7 @@ fn under_words_the_order_holds_with_every_gate_open() {
             &all,
             w,
             sure(&[VoteForAMap, BanHeroes, SelectAPreferredHero]),
-            no_ocr
+            silent_ocr
         ),
         vote
     );
@@ -458,16 +464,21 @@ fn under_words_the_order_holds_with_every_gate_open() {
             &all,
             w,
             sure(&[SelectingMap, BanHeroes, SelectAPreferredHero]),
-            no_ocr
+            silent_ocr
         ),
         vote
     );
     assert_eq!(
-        polled(&all, w, sure(&[VoteForAMap, BanHeroes]), no_ocr),
+        polled(&all, w, sure(&[VoteForAMap, BanHeroes]), silent_ocr),
         vote
     );
     assert_eq!(
-        polled(&all, w, sure(&[VoteForAMap, SelectAPreferredHero]), no_ocr),
+        polled(
+            &all,
+            w,
+            sure(&[VoteForAMap, SelectAPreferredHero]),
+            silent_ocr
+        ),
         vote
     );
     // ban before preferred
@@ -581,18 +592,36 @@ fn under_words_a_sure_selecting_map_is_the_map_vote_and_no_ocr_runs() {
     const S: Phrase = Phrase::SelectingMap;
     // SELECTING MAP on screen: the vote title half-matches (suspect).
     assert_eq!(
-        polled(&vote_frame(), w, reads(&[(V, suspect), (S, sure)]), no_ocr),
+        polled(
+            &vote_frame(),
+            w,
+            reads(&[(V, suspect), (S, sure)]),
+            silent_ocr
+        ),
         vote
     );
     assert_eq!(
-        polled(&vote_frame(), w, reads(&[(V, absent), (S, sure)]), no_ocr),
+        polled(
+            &vote_frame(),
+            w,
+            reads(&[(V, absent), (S, sure)]),
+            silent_ocr
+        ),
         vote
     );
     // A pack with the selecting mask alone still confirms by it.
-    assert_eq!(polled(&vote_frame(), w, reads(&[(S, sure)]), no_ocr), vote);
+    assert_eq!(
+        polled(&vote_frame(), w, reads(&[(S, sure)]), silent_ocr),
+        vote
+    );
     // VOTE FOR A MAP on screen: sure by the first title, as before.
     assert_eq!(
-        polled(&vote_frame(), w, reads(&[(V, sure), (S, absent)]), no_ocr),
+        polled(
+            &vote_frame(),
+            w,
+            reads(&[(V, sure), (S, absent)]),
+            silent_ocr
+        ),
         vote
     );
 }
@@ -637,7 +666,7 @@ fn selecting_map_confirms_only_the_map_vote() {
     );
     // With every gate open it is the vote, never the ban or the select.
     assert_eq!(
-        polled(&all_gates_frame(), w, &sel_only, no_ocr),
+        polled(&all_gates_frame(), w, &sel_only, silent_ocr),
         GamePhase::MapVote { maps: Vec::new() }
     );
 }
@@ -659,7 +688,7 @@ fn a_pack_without_selecting_map_reads_the_vote_as_before() {
     };
     // sure: the vote, and the missing mask is not even asked for
     assert_eq!(
-        polled(&vote_frame(), w, v1(PhraseRead::Sure(0.95)), no_ocr),
+        polled(&vote_frame(), w, v1(PhraseRead::Sure(0.95)), silent_ocr),
         GamePhase::MapVote { maps: Vec::new() }
     );
     assert_eq!(*asked.borrow(), vec![V]);
@@ -787,6 +816,78 @@ fn detect_ban_screen_fires_on_vote_bar_layout() {
     assert!(
         detect_ban_screen(&img, &rgb),
         "public hook is the layout gate (OCR not required this PR)"
+    );
+}
+
+#[test]
+fn under_words_low_margin_cards_fall_back_to_ocr_map_names() {
+    let w = PhaseSource::Words;
+    let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS  NEPAL  OASIS".to_string());
+    assert_eq!(
+        polled(&vote_frame(), w, sure_for(Phrase::VoteForAMap), text),
+        GamePhase::MapVote {
+            maps: vec![
+                "ILIOS".to_string(),
+                "NEPAL".to_string(),
+                "OASIS".to_string()
+            ]
+        }
+    );
+}
+
+#[test]
+fn cv_v1_publishes_maps_only_when_all_three_cards_are_sure() {
+    let sure = vec![
+        "ilios".to_string(),
+        "nepal".to_string(),
+        "oasis".to_string(),
+    ];
+    let maps = vote_maps_cv_from_sure(sure.clone(), || {
+        panic!("OCR ran although all three cards were sure")
+    });
+    assert_eq!(maps, sure);
+}
+
+#[test]
+fn cv_v1_withholds_a_partial_vote_list_when_ocr_is_off_or_short() {
+    let one = vec!["ilios".to_string()];
+    assert!(
+        vote_maps_cv_from_sure(one.clone(), || None).is_empty(),
+        "one sure card with OCR off must not publish maps"
+    );
+    let two = vec!["ilios".to_string(), "nepal".to_string()];
+    assert!(
+        vote_maps_cv_from_sure(two.clone(), || None).is_empty(),
+        "two sure cards with OCR off must not publish maps"
+    );
+    assert!(
+        vote_maps_cv_from_sure(two, || Some("VOTE FOR A MAP  ILIOS".to_string())).is_empty(),
+        "OCR with fewer than three canonical names must not publish maps"
+    );
+    // A blank vote frame names no sure cards. OCR off withholds maps.
+    let rgb = vote_frame();
+    assert!(vote_maps_cv(&rgb, || None).is_empty());
+}
+
+#[test]
+fn under_words_a_partial_ocr_fallback_withholds_vote_maps() {
+    let w = PhaseSource::Words;
+    let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS".to_string());
+    assert_eq!(
+        polled(&vote_frame(), w, sure_for(Phrase::VoteForAMap), text),
+        GamePhase::MapVote { maps: Vec::new() }
+    );
+}
+
+#[test]
+fn ocr_v1_vote_names_still_come_from_the_text_matcher() {
+    let o = PhaseSource::Ocr;
+    let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS".to_string());
+    assert_eq!(
+        polled(&vote_frame(), o, no_words, text),
+        GamePhase::MapVote {
+            maps: vec!["ILIOS".to_string()]
+        }
     );
 }
 
