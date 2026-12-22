@@ -4,15 +4,16 @@
 //!
 //! | phase | pixel gate | ocr-v1 title check (Tesseract, top-centre h/4 crop) | `reader = "new"` |
 //! |---|---|---|---|
-//! | [`GamePhase::MapVote`] | navy ≥ 0.40 in the top quarter | `VOTE` and `MAP`; map names from the same text | words-v1 `vote_for_a_map` or `selecting_map` |
+//! | [`GamePhase::MapVote`] | navy ≥ 0.40 in the top quarter | `VOTE` and `MAP`; map names from the same text | words-v1 `vote_for_a_map` or `selecting_map`; map names from card art (`cv-v1`), OCR text when a card is low-margin |
 //! | [`GamePhase::HeroBan`] | red ≥ 0.003 and dark ≥ 0.30 in the top sixth | `BAN HERO`, `TEAM BAN SCORE` or `VOTE TO BAN` | words-v1 `ban_heroes` |
-//! | [`GamePhase::PreferredHero`] | dark navy top/bottom chrome, no ban red, mid variance, plus flanking orange bars/READY or cyan entry banner ([`super::preferred_hero`]); or select gate | `PREFERRED HERO`, or `SELECT` and `HERO` on dark navy chrome | layout check (language-independent) or words-v1 `select_a_preferred_hero` |
+//! | [`GamePhase::PreferredHero`] | navy chrome (with dimmed-overlay fallback), center-only ban-red veto, 3 role-icon NCC, Row-0 gutters and nameplate contrast ([`super::preferred_hero`]); or select gate | `PREFERRED HERO`, or `SELECT` and `HERO` on dark navy chrome | layout check (language-independent) or words-v1 `select_a_preferred_hero` |
 //! | [`GamePhase::HeroSelect`] | dark ≥ 0.50 in the top eighth and grid variance ≥ 2000 | `ASSEMBLE`, or `SELECT` and `HERO` without dark navy chrome | OCR fallback when `select_a_preferred_hero` mask is unloaded |
 //!
 //! The order is vote, ban, preferred, select; the first confirmed detector wins.
-//! `reader = "new"` confirms a loaded mask and runs no OCR. A detector with
-//! no mask keeps its OCR phrases. Pixel gates and the stability deferral
-//! are the same for both readers.
+//! `reader = "new"` confirms a loaded mask and runs no OCR for the title.
+//! Map names on a confirmed vote use card art first; OCR text is asked only
+//! when a card is low-margin. A detector with no mask keeps its OCR phrases.
+//! Pixel gates and the stability deferral are the same for both readers.
 
 use image::{DynamicImage, RgbImage};
 
@@ -204,7 +205,8 @@ pub fn detect_phase_polled_with(
         match (vote, selecting) {
             (Some(true), _) | (_, Some(true)) => {
                 tracing::info!(navy_ratio = navy, "map vote screen detected (words-v1)");
-                return GamePhase::MapVote { maps: Vec::new() };
+                let maps = vote_maps_cv(rgb, &mut upper);
+                return GamePhase::MapVote { maps };
             }
             (Some(false), _) | (_, Some(false)) => {}
             (None, None) => {
@@ -668,6 +670,69 @@ const MAP_NAMES: &[&str] = &[
     "AATLIS",
     "GUILLARD",
 ];
+
+/// True when `raw` names three distinct canonical maps.
+fn three_canonical_vote_maps(raw: &[String]) -> bool {
+    let mut names = Vec::new();
+    for m in raw {
+        let Some(name) = crate::parse::canonical_map(m) else {
+            continue;
+        };
+        if !names.iter().any(|n| n == &name) {
+            names.push(name);
+        }
+    }
+    names.len() == 3
+}
+
+/// Publish vote maps only when three distinct canonical names are known.
+/// A partial list would arm the candidate veto and hide a correct top-bar
+/// read of a winning map that was never named.
+fn publish_complete_vote_maps(raw: Vec<String>) -> Vec<String> {
+    if three_canonical_vote_maps(&raw) {
+        raw
+    } else {
+        Vec::new()
+    }
+}
+
+/// Map names for a vote the new reader already confirmed.
+///
+/// Card art (`cv-v1`) is tried first. When all three cards are sure and
+/// name three distinct canonical maps, those names are returned and OCR is
+/// not asked. A low-margin card falls back to the existing text matcher on
+/// the same top-centre crop ocr-v1 uses. Maps are published only when that
+/// combined read still names three distinct canonical maps. A partial list
+/// is withheld (`Vec::new()`), so session `map_candidates` stays empty and
+/// the candidate veto stays inactive.
+fn vote_maps_cv(rgb: &RgbImage, ocr_upper: impl FnOnce() -> Option<String>) -> Vec<String> {
+    vote_maps_cv_from_sure(crate::shadow::map_vote::sure_map_queries(rgb), ocr_upper)
+}
+
+/// [`vote_maps_cv`] with the sure card names already in hand (tests).
+fn vote_maps_cv_from_sure(
+    sure: Vec<String>,
+    ocr_upper: impl FnOnce() -> Option<String>,
+) -> Vec<String> {
+    if three_canonical_vote_maps(&sure) {
+        tracing::info!(maps = ?sure, "map vote cards read (cv-v1)");
+        return sure;
+    }
+    if let Some(text) = ocr_upper() {
+        let maps = extract_map_names(&text);
+        if !maps.is_empty() {
+            tracing::info!(maps = ?maps, "map vote names from OCR fallback");
+            return publish_complete_vote_maps(maps);
+        }
+    }
+    Vec::new()
+}
+
+/// Text matcher used by ocr-v1 and by the cv-v1 low-margin fallback.
+#[cfg(test)]
+pub(crate) fn vote_maps_from_text(text: &str) -> Vec<String> {
+    extract_map_names(&text.to_uppercase())
+}
 
 /// Pull map names off the vote screen's OCR text. `text` is the uppercased OCR
 /// dump. Exact `contains` alone went 0-for-2 in the field (07-18) — even a clean

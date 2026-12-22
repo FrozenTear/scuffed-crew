@@ -38,10 +38,14 @@ fn live_persist() -> Option<LivePersist> {
 }
 
 fn install_live(feed: &BoardHeroFeed) {
-    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(LivePersist {
+    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(live_of(feed));
+}
+
+fn live_of(feed: &BoardHeroFeed) -> LivePersist {
+    LivePersist {
         games: Arc::clone(&feed.games),
         persist: Arc::clone(&feed.persist),
-    });
+    }
 }
 
 struct Job {
@@ -189,12 +193,32 @@ impl BoardHeroFeed {
 
 /// Store a close-time best-guess row with the latest cached board read.
 /// Same persist lock, `current()` re-read and attach as a stored Tab.
+/// The daemon close path uses the process live feed. Tests pass their own
+/// feed so a parallel test cannot swap [`LIVE`] out from under the read.
 pub(crate) async fn store_best_guess_row(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
     row: &mut storage::PersonalMatch,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let Some(live) = live_persist() else {
+    store_best_guess_row_on(live_persist(), store, data_dir, row).await
+}
+
+pub(crate) async fn store_best_guess_row_for(
+    feed: &BoardHeroFeed,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    row: &mut storage::PersonalMatch,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    store_best_guess_row_on(Some(live_of(feed)), store, data_dir, row).await
+}
+
+async fn store_best_guess_row_on(
+    live: Option<LivePersist>,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    row: &mut storage::PersonalMatch,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(live) = live else {
         return store.insert_match(row.clone()).await;
     };
     let _guard = live.persist.lock().await;
@@ -467,7 +491,7 @@ mod feed_tests {
         let mut guess = test_row("g-guess");
         guess.teammate_heroes = None;
         g.best_guess = Some(guess);
-        assert!(store_best_guess_on_close(&store, dir.path(), &mut g).await);
+        assert!(store_best_guess_on_close_with(&store, dir.path(), &mut g, Some(&feed)).await);
         let snaps = store.get_session_snapshots("g-guess").await.unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(

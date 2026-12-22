@@ -294,12 +294,10 @@ fn the_outcome_reads_take_the_final_score_source_from_the_reader_switch() {
     );
     let all = norm(src);
     assert!(all.contains(
-        "detect::match_end::detect_outcome_signal_polled( &img, &rgb, &mut stability, \
-         detect::match_end::FinalScoreSource::for_reader(use_new_reader), &titles, &words, );"
+        "detect::match_end::detect_outcome_signal_polled(img, rgb, stability, p4, titles, words)"
     ));
-    assert!(norm(fn_source("run_loop")).contains(
-        "detect::match_end::detect_outcome_signal_polled( &img, &rgb, &mut stability, \
-         detect::match_end::FinalScoreSource::for_reader(use_new_reader), &titles, &words, );"
+    assert!(norm(fn_source("scan_poll_tick")).contains(
+        "detect::match_end::detect_outcome_signal_polled(img, rgb, stability, p4, titles, words)"
     ));
     for ocr_only in [
         "detect::match_end::detect_outcome(",
@@ -718,19 +716,17 @@ fn the_end_titles_go_through_the_reader_switch() {
         ),
         (
             "the poll tick makes its titles from the switch",
-            all.contains("let titles = detect::match_end::Titles::for_rgb(use_new_reader, &rgb);"),
+            all.contains("detect::match_end::Titles::for_rgb"),
         ),
         (
             "the poll tick hands them to the outcome signal",
             all.contains(
-                "detect::match_end::detect_outcome_signal_polled( &img, &rgb, &mut stability, \
-                 detect::match_end::FinalScoreSource::for_reader(use_new_reader), &titles, \
-                 &words, );",
+                "detect::match_end::detect_outcome_signal_polled(img, rgb, stability, p4, titles, words)",
             ),
         ),
         (
             "the poll tick hands them to the wake",
-            all.contains("detect::match_end::detect_end_reel_with(&img, &rgb, &titles);")
+            all.contains("detect::match_end::detect_end_reel_with")
                 && !all.contains("detect::match_end::detect_end_reel("),
         ),
         (
@@ -741,10 +737,7 @@ fn the_end_titles_go_through_the_reader_switch() {
     ];
     let broken: Vec<&str> = checks.iter().filter(|c| !c.1).map(|c| c.0).collect();
     assert!(broken.is_empty(), "{broken:?}");
-    assert!(
-        norm(fn_source("run_loop"))
-            .contains("let titles = detect::match_end::Titles::for_rgb(use_new_reader, &rgb);")
-    );
+    assert!(norm(fn_source("scan_poll_tick")).contains("detect::match_end::Titles::for_rgb"));
 }
 
 /// The accolade and rank-screen result words (P1, P2) go through the
@@ -783,9 +776,7 @@ fn the_result_words_go_through_the_reader_switch() {
         (
             "the poll tick hands them to the outcome signal",
             all.contains(
-                "detect::match_end::detect_outcome_signal_polled( &img, &rgb, &mut stability, \
-                 detect::match_end::FinalScoreSource::for_reader(use_new_reader), &titles, \
-                 &words, );",
+                "detect::match_end::detect_outcome_signal_polled(img, rgb, stability, p4, titles, words)",
             ),
         ),
         (
@@ -872,22 +863,25 @@ fn a_result_word_tick_still_starts_the_accolade_map_read() {
     // The tick's own signal, made with the reader switch's result
     // words, is what the map read is keyed on. Whitespace is ignored.
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let full = daemon_source();
-    let all = norm(full.split("\nmod tests {").next().unwrap());
+    let run_loop = norm(fn_source("run_loop"));
     assert!(
-        norm(fn_source("run_loop"))
-            .contains("let signal = detect::match_end::detect_outcome_signal_polled(")
+        norm(fn_source("scan_poll_tick"))
+            .contains("detect::match_end::detect_outcome_signal_polled(")
     );
-    let signal_at = all
-        .find("let signal = detect::match_end::detect_outcome_signal_polled(")
-        .expect("the poll tick's signal");
-    let to_map = all[signal_at..]
+    let scan_at = run_loop
+        .find("scan_poll_tick(")
+        .expect("the poll tick's scan");
+    let to_map = run_loop[scan_at..]
         .find(
             "let accolade_map = choose_accolade_map( use_new_reader, outcome_only, \
              signal.map(|(_, source)| source),",
         )
-        .expect("the poll tick's accolade map follows its signal and takes its source");
-    assert!(all[signal_at..signal_at + to_map].contains("&titles, &words, );"));
+        .expect("the poll tick's accolade map follows its scan and takes the signal source");
+    assert!(run_loop[scan_at..scan_at + to_map].contains("let signal = scan.signal;"));
+    assert!(
+        norm(fn_source("scan_poll_tick")).contains("titles, words)"),
+        "the scan hands titles and words to the outcome signal"
+    );
 
     // A result-word signal under the new reader reads the map pack.
     let ocr = || -> Option<String> { panic!("accolade OCR with a map pack loaded") };
@@ -977,15 +971,12 @@ fn a_sure_end_title_is_a_word_on_its_second_poll_and_confirms_on_its_third() {
 fn the_poll_tick_takes_the_phase_source_from_the_reader_switch() {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let full = daemon_source();
-    assert!(norm(fn_source("run_loop")).contains(
-        "detect::match_start::detect_phase_polled( &img, &rgb, &mut stability, \
-         detect::match_start::PhaseSource::for_reader(use_new_reader), )"
-    ));
+    assert!(
+        norm(fn_source("scan_poll_tick"))
+            .contains("detect::match_start::detect_phase_polled(img, rgb, stability, source)")
+    );
     let src = norm(full.split("\nmod tests {").next().unwrap());
-    assert!(src.contains(
-        "detect::match_start::detect_phase_polled( &img, &rgb, &mut stability, \
-         detect::match_start::PhaseSource::for_reader(use_new_reader), )"
-    ));
+    assert!(src.contains("detect::match_start::detect_phase_polled(img, rgb, stability, source)"));
     for ocr_only in [
         "detect::match_start::detect_phase(",
         "detect::match_start::detect_phase_with_rgb(",

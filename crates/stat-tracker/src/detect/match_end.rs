@@ -1269,14 +1269,8 @@ fn ocr_end_reel_phrase(prepared: GrayImage, context: &'static str) -> bool {
     }
 }
 
-/// Cheap nameplate gate: large gold battletag in the lower-left plus
-/// bright white title glyphs just above it. Does not require a dark field.
-///
-/// ROI + hue calibrated on known-potg-003708 (FrozenTear, 2026-09-06): the
-/// first #83 gate used a mid-frame orange band (y 34–58%) and
-/// `hue_near(30, 12)`. On the real 2560×1440 card the battletag sits at
-/// y ≈ 990–1080 (≈69–75%) with sample `rgb(255, 221, 0)` ≈ hue 52, so
-/// orange ratio was 0.0 and `detect_end_reel` returned false.
+/// Cheap nameplate gate: lower-left battletag plus white title glyphs.
+/// Two 1440p vertical positions; either pair may open the gate.
 fn nameplate_potg_signal(rgb: &RgbImage) -> bool {
     // Victory banner saturates the whole playfield with the same gold
     // family as the nameplate. Reject that flood; the white-title check
@@ -1297,26 +1291,30 @@ fn nameplate_potg_signal(rgb: &RgbImage) -> bool {
     if nameplate_gold_row_groups(rgb) >= 3 {
         return false;
     }
-    let orange = playfield_hit_ratio(
-        rgb,
-        NAMEPLATE_ORANGE_X_PM,
-        NAMEPLATE_ORANGE_Y_PM,
-        NAMEPLATE_ORANGE_W_PM,
-        NAMEPLATE_ORANGE_H_PM,
-        is_potg_orange,
-    );
-    let white = playfield_hit_ratio(
-        rgb,
-        NAMEPLATE_WHITE_X_PM,
-        NAMEPLATE_WHITE_Y_PM,
-        NAMEPLATE_WHITE_W_PM,
-        NAMEPLATE_WHITE_H_PM,
-        is_title_white,
-    );
-    // Real known-potg-003708 orange ≈ 0.0685 (glyph, not a fill). A gold
-    // scoreboard row painted into this ROI is typically >0.35. Cap sits
-    // above the committed synthetic nameplate (~0.22) and below row fills.
-    (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange) && white >= NAMEPLATE_WHITE_MIN
+    // Either observed 1440p vertical position is enough. Orange is a
+    // glyph run; a scoreboard row fill in the same ROI is typically >0.35.
+    NAMEPLATE_PAIRS
+        .iter()
+        .any(|&(white_y, white_h, orange_y, orange_h)| {
+            let orange = playfield_hit_ratio(
+                rgb,
+                NAMEPLATE_ORANGE_X_PM,
+                orange_y,
+                NAMEPLATE_ORANGE_W_PM,
+                orange_h,
+                is_potg_orange,
+            );
+            let white = playfield_hit_ratio(
+                rgb,
+                NAMEPLATE_WHITE_X_PM,
+                white_y,
+                NAMEPLATE_WHITE_W_PM,
+                white_h,
+                is_title_white,
+            );
+            (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange)
+                && white >= NAMEPLATE_WHITE_MIN
+        })
 }
 
 const NAMEPLATE_ORANGE_MIN: f32 = 0.035;
@@ -1325,29 +1323,29 @@ const NAMEPLATE_WHITE_MIN: f32 = 0.012;
 
 fn nameplate_looks_like_scoreboard(rgb: &RgbImage) -> bool {
     // Solid gold team block: many full-width hot strips. The committed
-    // synthetic nameplate lights 5 strips at this threshold; a gold-team
-    // slab lights ~10+. known-potg gold is a short left-side run.
+    // synthetic nameplate stays under this threshold; a gold-team slab
+    // lights ~10+. A real battletag is a short left-side run.
     if nameplate_gold_hot_strips(rgb) >= 8 {
         return true;
     }
     let left_lower_gold = playfield_hit_ratio(rgb, 0, 500, 500, 500, is_potg_orange);
     let upper_magenta = playfield_hit_ratio(rgb, 0, 50, 1000, 430, is_team_magenta);
-    // Magenta team over gold team — Tab board, not a POTG card.
-    // Synthetic nameplate upper-magenta ≈ 0.003; left-lower gold ≈ 0.098.
+    // Magenta team over gold team: Tab board, not a POTG card.
+    // The synthetic nameplate stays near zero on both of these ratios.
     if upper_magenta > 0.06 && left_lower_gold > 0.04 {
         return true;
     }
     // FrozenTear accepted_020455 on 486219f: mustard team is human-bright but
     // most pixels fail is_potg_orange (val≤160 / dirtier sat). The wake
     // still sees enough neon specks + white names in the nameplate ROIs.
-    // A left-aligned battletag does not paint the *right* lower half.
+    // Tab mustard slabs fill both lower halves; a POTG hero only warms the right.
     let mustard_l = playfield_hit_ratio(rgb, 0, 500, 500, 500, is_scoreboard_mustard);
     let mustard_r = playfield_hit_ratio(rgb, 500, 500, 500, 500, is_scoreboard_mustard);
-    if mustard_l > 0.12 && mustard_r > 0.10 {
+    if mustard_l > 0.30 && mustard_r > 0.25 {
         return true;
     }
     let maroon_up = playfield_hit_ratio(rgb, 0, 50, 1000, 430, is_scoreboard_maroon);
-    maroon_up > 0.08 && mustard_l > 0.08
+    maroon_up > 0.08 && mustard_l > 0.30
 }
 
 /// Tab team gold — darker / dirtier than neon POTG battletag gold.
@@ -1405,23 +1403,22 @@ fn nameplate_gold_row_groups(rgb: &RgbImage) -> u32 {
     }
     groups
 }
-/// Lower-left battletag band (y 66–82%, x 5–45%).
+/// (white_y, white_h, orange_y, orange_h) permille.
+/// [0] December 1440p: white 70.5-76%, orange 76.5-84.5%.
+/// [1] September 1440p: white 66.5-71.5%, orange 72.0-80.5%.
+const NAMEPLATE_PAIRS: [(u32, u32, u32, u32); 2] = [(705, 55, 765, 80), (665, 50, 720, 85)];
 const NAMEPLATE_ORANGE_X_PM: u32 = 50;
-const NAMEPLATE_ORANGE_Y_PM: u32 = 660;
 const NAMEPLATE_ORANGE_W_PM: u32 = 400;
-const NAMEPLATE_ORANGE_H_PM: u32 = 160;
-/// White "PLAY OF THE GAME" just above the name (y 58–70%).
 const NAMEPLATE_WHITE_X_PM: u32 = 50;
-const NAMEPLATE_WHITE_Y_PM: u32 = 580;
 const NAMEPLATE_WHITE_W_PM: u32 = 420;
-const NAMEPLATE_WHITE_H_PM: u32 = 120;
 
 fn is_potg_orange(r: u8, g: u8, b: u8) -> bool {
     let (hue, sat, val) = rgb_to_hsv(r, g, b);
-    // Real nameplate gold ~rgb(255,221,0) hue ~52. Window also keeps
-    // deeper orange. Defeat red (~hue 0) is out. Victory-banner gold
-    // (~hue 46) matches this predicate and is dropped by the flood veto.
-    hue_near(hue, 48, 16) && sat > 140 && val > 160 && r > g && g > b
+    // Current 1440p battletags are orange ~rgb(255,148,46) hue ~29.
+    // Older cards used gold ~rgb(255,221,0) hue ~52. Defeat red (~hue 0)
+    // stays out. Victory-banner gold (~hue 46) still matches and is
+    // dropped by the flood veto.
+    hue_near(hue, 40, 20) && sat > 140 && val > 160 && r > g && g > b
 }
 
 fn is_title_white(r: u8, g: u8, b: u8) -> bool {
@@ -1753,3 +1750,6 @@ fn title_crop_has_signal(crop: &DynamicImage) -> bool {
 #[cfg(test)]
 #[path = "tests_match_end.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests_match_end_nameplate.rs"]
+mod tests_nameplate;

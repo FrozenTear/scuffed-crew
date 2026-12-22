@@ -32,7 +32,8 @@
 //! on for the tracker's capture wiring (`daemon::rank`, which stores the
 //! read on the game and uploads it), and `STAT_TRACKER_RANK_RECOGNIZER` set
 //! to on or off overrides that. It needs its own pack under
-//! `<data_dir>/templates/rank-v1/`. Only 2560x1440 frames are read there.
+//! `<data_dir>/templates/rank-v1/`. 16:9 frames at 1080p or 1440p are read
+//! there. Ultrawide, 16:10, 4K and other sizes give no rank.
 //! [`rank::pack_warning`] is the line the app shows when a reader is on
 //! with no usable pack.
 //!
@@ -48,6 +49,7 @@ pub mod confirm;
 pub mod digits;
 pub mod heroes;
 pub mod log;
+pub mod map_vote;
 mod ncc;
 pub mod queue_title;
 pub mod rank;

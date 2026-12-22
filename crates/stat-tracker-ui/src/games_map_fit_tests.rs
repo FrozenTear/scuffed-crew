@@ -137,7 +137,7 @@ fn draw(renderer: &iced::Renderer, g: &Game, window: f32) -> (f32, f32, Drawn) {
     let width = window - 2.0 * crate::theme::page_gutter(window);
     let cols = games_rows::columns(grid);
     let map_at = cols.iter().position(|(c, _)| *c == Col::Map).unwrap();
-    let mut row = game_row(g, &cols, TabState::default(), false, false, false);
+    let mut row = game_row(g, &cols, TabState::default(), false, false, false, false);
     let mut tree = Tree::new(&row);
     let limits = Limits::new(iced::Size::ZERO, iced::Size::new(width, 400.0));
     let node = row.as_widget_mut().layout(&mut tree, renderer, &limits);

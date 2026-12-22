@@ -593,6 +593,7 @@ pub(crate) async fn run_loop(
                             _ => None,
                         };
                         let img = captured.image;
+                        let frame_size = (img.width(), img.height());
                         // HUD hero reader (opt-in, `None` while off): follows the game, reads the portrait corner.
                         daemon::hud_own_hero::tick(ctx.hud_own_hero.as_ref(), st.active_game.as_ref(), outcome_only || unfocused_pregame, &img);
                         let dump_dir = dump_poll_frames.then(|| data_dir.join("debug").join("poll"));
@@ -652,39 +653,23 @@ pub(crate) async fn run_loop(
                             // crop holding still across consecutive ticks,
                             // combat frames stop paying a Tesseract call per
                             // tick; static post-match/phase screens still read
-                            // (one tick later at most).
-                            // `reader = "new"` reads the end title from the
-                            // words-v1 pack, once per tick, for the outcome
-                            // signal and for the wake, and no OCR reads it
-                            // (alpha.7 O2). A first sure read only wakes;
-                            // the same word on the next tick is the signal.
-                            // With no end-title templates loaded the titles
-                            // fall back to OCR, as before O2. Only that
-                            // fallback still reads the FINAL SCORE line (its
-                            // gate), with the words-v1 template (alpha.7 O3).
-                            let titles = detect::match_end::Titles::for_rgb(use_new_reader, &rgb);
-                            // And it reads the accolade and rank-screen
-                            // result word from the words-v1 pack, behind the
-                            // same lit-crop gate and stability wait as the
-                            // OCR it replaces (alpha.7 O11).
-                            let words = detect::match_end::ResultWords::for_reader(use_new_reader);
-                            stability.forget_first_seen();
-                            let signal = detect::match_end::detect_outcome_signal_polled(
+                            // (one tick later at most). Phase is read first:
+                            // a confirmed pregame screen skips the end-title,
+                            // outcome and wake scans (#1316 P1).
+                            let scan = scan_poll_tick(
                                 &img,
                                 &rgb,
                                 &mut stability,
-                                detect::match_end::FinalScoreSource::for_reader(use_new_reader),
-                                &titles,
-                                &words,
-                            );
-                            // The gate held the rank word back on a first
-                            // sighting (the history was reset, as by a focus
-                            // pause or a failed analysis) while a rank screen
-                            // is held: rank-v1 reads it.
-                            let rank_held_back = daemon::rank::rank_held_back(
+                                use_new_reader,
+                                outcome_only,
                                 rank_holds,
-                                stability.first_seen(detect::RANK_SCREEN_CONTEXT),
                             );
+                            let phase = scan.phase;
+                            let words = scan.words;
+                            let signal = scan.signal;
+                            let rank_held_back = scan.rank_held_back;
+                            let end_reel = scan.end_reel;
+                            let end_title_seen = scan.end_title_seen;
                             // Cheap wake path: while Tab cell OCR is in
                             // flight, skip the phase and accolade-map reads
                             // so it keeps the pool. Outcome signal and
@@ -701,31 +686,6 @@ pub(crate) async fn run_loop(
                                 || shadow::read_accolade_map(&rgb),
                                 || detect::match_end::read_accolade_map(&img),
                             );
-                            // `reader = "new"` confirms the vote, ban and
-                            // select screens with the words-v1 phrase masks,
-                            // not OCR (alpha.7 O7).
-                            let phase = if outcome_only {
-                                detect::GamePhase::Unknown
-                            } else {
-                                detect::match_start::detect_phase_polled(
-                                    &img,
-                                    &rgb,
-                                    &mut stability,
-                                    detect::match_start::PhaseSource::for_reader(use_new_reader),
-                                )
-                            };
-                            // Wake hint only, does not confirm an outcome.
-                            // Ban Heroes is a distinct hook (`detect_ban_screen`)
-                            // and is excluded inside detect_end_reel; do not
-                            // treat GamePhase::HeroBan as end_reel_wake_until.
-                            // `reader = "new"`: a sure end title wakes, and
-                            // the title card's phrase OCR does not run.
-                            let end_reel =
-                                detect::match_end::detect_end_reel_with(&img, &rgb, &titles);
-                            // A sure end-title read labels a post-game
-                            // frame `end_title` before the two-tick rule
-                            // makes it the signal.
-                            let end_title_seen = titles.sure_end_title().is_some();
                             let pregame_seen = pregame_want.map(|(want, examples)| {
                                 let seen = daemon::pregame_dump::classify_checked(want, &phase, &rgb, &examples);
                                 (seen, daemon::pregame_dump::keeps_checked(want, &seen))
@@ -1017,7 +977,7 @@ pub(crate) async fn run_loop(
                             poll_interval,
                             || poll_divisor(&st, Instant::now(), capture::shot_route(), poll_interval) == 1,
                         );
-                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (signal.map(|(_, source)| source), captured.stream.is_some())), ticked, poll_interval, sooner);
+                        let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (tick.source.filter(|_| tick.signal_confirmed), captured.stream.is_some(), stat_tracker::shadow::rank::game::reads_frame_size(frame_size.0, frame_size.1))), ticked, poll_interval, sooner);
                         if let Some(next) = sooner {
                             poll_timer.reset_after(next);
                             post_regular_tick = Some(ticked + poll_interval);

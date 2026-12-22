@@ -28,6 +28,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("games_sessions.rs", include_str!("games_sessions.rs")),
     ("games_state.rs", include_str!("games_state.rs")),
     ("games_table.rs", include_str!("games_table.rs")),
+    ("games_table_row.rs", include_str!("games_table_row.rs")),
     ("hero_pack_hint.rs", include_str!("hero_pack_hint.rs")),
     ("heroes_banned.rs", include_str!("heroes_banned.rs")),
     (
