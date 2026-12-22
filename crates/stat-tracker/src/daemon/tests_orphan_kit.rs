@@ -573,6 +573,82 @@ async fn an_end_screen_with_no_live_game_leaves_no_kit() {
     );
 }
 
+/// Park a confirmed Defeat with no live game, the way the poll does after
+/// the accolade screen when the session has already closed.
+fn park_pending_defeat(st: &mut SessionState, press: Instant) {
+    st.pending_outcome = Some(PendingOutcome {
+        outcome: detect::MatchOutcome::Defeat,
+        seen_at: press,
+        source: Some(stat_tracker::model::OUTCOME_SOURCE_RESULT_WORD.to_string()),
+    });
+}
+
+/// A held Tab whose report carries the peeked pending Defeat, the way the
+/// capture copies `game_outcome`, with `outcome_source` left as the frame
+/// produced it.
+async fn held_tab_with_pending(
+    st: &mut SessionState,
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    press: Instant,
+    outcome_source: Option<String>,
+) -> String {
+    let req = tab_capture_request(st, store, data_dir, press, || std::future::ready(())).await;
+    assert_eq!(
+        req.game_outcome,
+        detect::MatchOutcome::Defeat,
+        "the held request peeked the pending Defeat"
+    );
+    let fresh = req.session_id.clone();
+    let mut report = rejected_report(&fresh);
+    report.outcome = req.game_outcome;
+    report.outcome_source = outcome_source;
+    let result = Ok(report);
+    let landed = press + Duration::from_millis(420);
+    let sid = settle_tab_probe(st, store, data_dir, fresh.clone(), &result, landed, || {
+        std::future::ready(())
+    })
+    .await;
+    apply_capture_report(st, store, data_dir, &sid, result, landed).await;
+    fresh
+}
+
+/// No live game, a pending Defeat, and a rejected frame with no result
+/// word: the inherited outcome must not look like an end screen (#923).
+#[tokio::test]
+async fn a_no_game_tab_on_a_rejected_frame_with_no_word_opens_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut st = session(None, press);
+    park_pending_defeat(&mut st, press);
+
+    let fresh = held_tab_with_pending(&mut st, &store, dir.path(), press, None).await;
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("a menu or loading frame still starts the next game");
+    assert_eq!(open.session_id, fresh);
+}
+
+/// A capture miss copies the pending Defeat onto the report and reads
+/// nothing on a frame. That miss is not a result screen (#923).
+#[tokio::test]
+async fn a_no_game_tab_capture_miss_with_a_pending_defeat_opens_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut st = session(None, press);
+    park_pending_defeat(&mut st, press);
+
+    let fresh = held_tab_with_pending(&mut st, &store, dir.path(), press, None).await;
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("a missed grab still starts the next game");
+    assert_eq!(open.session_id, fresh);
+}
+
 /// The rule itself: the crops go to a game with a stored board, and to a
 /// game a start screen opened that still waits for its first board (a
 /// post-match Tab can bring it). A game a Tab opened with no board gets
@@ -616,6 +692,9 @@ fn only_a_rejected_frame_with_a_result_is_a_result_screen() {
     let report = |outcome| {
         let mut r = rejected_report("fresh");
         r.outcome = outcome;
+        r.outcome_source = outcome
+            .is_decided()
+            .then(|| stat_tracker::model::OUTCOME_SOURCE_RANK_SCREEN.to_string());
         r
     };
     assert!(probe_tab_shows_result_screen(&Ok(report(
@@ -628,6 +707,14 @@ fn only_a_rejected_frame_with_a_result_is_a_result_screen() {
     assert!(!probe_tab_shows_result_screen(&Ok(report(
         detect::MatchOutcome::Unknown
     ))));
+    // an inherited pending Defeat with no read on this frame
+    let mut inherited = rejected_report("fresh");
+    inherited.outcome = detect::MatchOutcome::Defeat;
+    inherited.outcome_source = None;
+    assert!(
+        !probe_tab_shows_result_screen(&Ok(inherited)),
+        "a pending result the frame did not read is not a result screen"
+    );
     // a failed capture
     assert!(!probe_tab_shows_result_screen(&Err("grab failed".into())));
     // a board: stored, or compared with the finished game's

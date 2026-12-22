@@ -599,7 +599,10 @@ pub(crate) fn tab_holds_until_frame(game: Option<&ActiveGame>, now: Instant) -> 
 /// end screen alone starts no game.
 ///
 /// A rejected frame with no result on it (a menu, a Tab released early in
-/// the next game) still opens the fresh session, as before.
+/// the next game) still opens the fresh session, as before. An inherited
+/// pending result with no frame read is the same: the report's outcome can
+/// be that pending Defeat, and only a named `outcome_source` from the frame
+/// itself counts as a result screen.
 ///
 /// The `finished_game_tab.is_none()` check cannot be false at the one
 /// caller today, the `None` arm of [`settle_tab_probe`]. It stays so the
@@ -608,7 +611,10 @@ pub(crate) fn tab_holds_until_frame(game: Option<&ActiveGame>, now: Instant) -> 
 /// board, not a result screen, whatever its outcome field holds.
 pub(crate) fn probe_tab_shows_result_screen(result: &Result<CaptureReport, String>) -> bool {
     result.as_ref().is_ok_and(|report| {
-        report.finished_game_tab.is_none() && !report.board_taken() && report.outcome.is_decided()
+        report.finished_game_tab.is_none()
+            && !report.board_taken()
+            && report.outcome.is_decided()
+            && stat_tracker::model::named_outcome_source(report.outcome_source.as_deref()).is_some()
     })
 }
 

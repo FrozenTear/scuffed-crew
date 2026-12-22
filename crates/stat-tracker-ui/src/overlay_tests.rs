@@ -282,6 +282,49 @@ fn a_decided_open_game_is_still_the_open_session_for_the_rank_cell() {
 }
 
 #[test]
+fn a_decided_open_game_stays_open_when_last_activity_is_ahead_of_the_snapshot_clock() {
+    // A confirmed result writes last_activity at once. The finished-game
+    // snapshot waits MUST_SETTLE (3 s), and app.clock only moves when that
+    // snapshot changes, so last_activity can be newer than app.clock.
+    // open_session_id drops a negative age, so the Rank cell must pass the
+    // wall clock (`games_state::now`), not the stale snapshot clock.
+    let dir = std::env::temp_dir().join(format!(
+        "sst-overlay-ag-rank-lag-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let snapshot_clock = Utc.with_ymd_and_hms(2026, 9, 2, 20, 0, 0).unwrap();
+    let last_activity = snapshot_clock + chrono::Duration::seconds(2);
+    std::fs::write(
+        dir.join("active_game.json"),
+        format!(
+            r#"{{"session_id":"sess-rank","outcome":"victory","last_activity":"{}"}}"#,
+            last_activity.to_rfc3339()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        open_session_id(&dir, 1800, snapshot_clock, true),
+        None,
+        "a snapshot clock behind last_activity drops the open session"
+    );
+    assert_eq!(
+        open_session_id(&dir, 1800, last_activity, true).as_deref(),
+        Some("sess-rank"),
+        "the wall clock at last_activity still holds the decided game"
+    );
+    let table = include_str!("games_table.rs");
+    assert!(
+        table.contains("crate::games_state::now(app)"),
+        "the Rank cell reads the wall clock, not app.clock"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn shell_spec_matches_design_doc() {
     let spec = overlay_shell_spec(412, Some("DP-1"));
     assert_eq!(spec.width, 360);

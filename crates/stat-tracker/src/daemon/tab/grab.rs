@@ -360,14 +360,9 @@ pub(crate) async fn handle_capture(
                     map_replaces_text_fallback: false,
                     rejoin_carry: None,
                     finished_game_tab: None,
-                    outcome_source: outcome_source_for_report(
-                        outcome,
-                        game_outcome,
-                        req.outcome_source.as_deref(),
-                        outcome,
-                        source.as_deref(),
-                        false,
-                    ),
+                    // The frame's own read. An inherited pending result
+                    // stays on `outcome` and does not name this frame.
+                    outcome_source: source,
                 });
             }
         };
@@ -534,14 +529,11 @@ pub(crate) async fn handle_capture(
             map_replaces_text_fallback: false,
             rejoin_carry: None,
             finished_game_tab: None,
-            outcome_source: outcome_source_for_report(
-                outcome,
-                game_outcome,
-                req.outcome_source.as_deref(),
-                frame_outcome,
-                frame_source,
-                false,
-            ),
+            // The frame's own read. An inherited pending result stays on
+            // `outcome` and does not name this frame.
+            outcome_source: frame_source
+                .filter(|_| outcome == frame_outcome && frame_outcome.is_decided())
+                .and_then(stat_tracker::model::canonical_outcome_source),
         });
     }
 
@@ -1065,7 +1057,10 @@ pub(crate) async fn handle_capture(
                 // rejected frames.
                 return Ok(CaptureReport {
                     finished_game_tab,
-                    outcome_source,
+                    // The frame's own read, not an inherited pending source.
+                    outcome_source: frame_source
+                        .filter(|_| outcome == frame_outcome && frame_outcome.is_decided())
+                        .and_then(stat_tracker::model::canonical_outcome_source),
                     ..blank_rejected_report(outcome, session_id, hero_auth, &req)
                 });
             }
@@ -1464,14 +1459,11 @@ pub(crate) async fn handle_capture(
                 map_replaces_text_fallback: false,
                 rejoin_carry: None,
                 finished_game_tab: None,
-                outcome_source: outcome_source_for_report(
-                    outcome,
-                    game_outcome,
-                    req.outcome_source.as_deref(),
-                    frame_outcome,
-                    frame_source,
-                    false,
-                ),
+                // The frame's own read. An inherited pending result stays
+                // on `outcome` and does not name this frame.
+                outcome_source: frame_source
+                    .filter(|_| outcome == frame_outcome && frame_outcome.is_decided())
+                    .and_then(stat_tracker::model::canonical_outcome_source),
             })
         }
     }

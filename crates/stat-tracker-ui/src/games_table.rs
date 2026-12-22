@@ -558,7 +558,7 @@ fn table<'a>(
     let open_session = crate::overlay::open_session_id(
         &app.data_dir,
         app.saved_config.session_window_secs,
-        app.clock,
+        crate::games_state::now(app),
         app.game_running,
     );
     let mut body = column![].width(Fill);
