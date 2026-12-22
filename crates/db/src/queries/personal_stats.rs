@@ -14,13 +14,17 @@ use crate::types::{
     MemberLeaderboardRow, PersonalMatch, PersonalStats, RoleStats,
 };
 use crate::{with_timeout, Database, DbError, DbResult};
-use scuffed_types::StatsVisibility;
+use scuffed_types::{BreakdownQueue, StatsVisibility};
 
 /// Per-role aggregates with the read-time role fill.
 mod role_fill;
 
 /// Queue and role breakdown, plus the filtered match list.
 mod breakdown;
+
+/// `?queue=` filtering for overview, heroes, roles, maps, and breakdown.
+#[cfg(test)]
+mod queue_filter;
 
 /// DB4: boot backfill of stored hero keys onto canonical display names.
 mod hero_backfill;
@@ -208,6 +212,88 @@ fn season_filter(season: Option<SeasonWindow>) -> &'static str {
         SEASON_FILTER
     } else {
         ""
+    }
+}
+
+/// How a stats read treats `rank.queue`.
+///
+/// Match lists and breakdown use [`Self::All`] when `?queue=` is omitted, so
+/// Stadium stays visible. Main averages use [`Self::Main`] when `?queue=` is
+/// omitted, which drops Stadium (`stadium`, `stadium_comp`, `stadium_qp`).
+/// [`Self::Only`] keeps one [`BreakdownQueue`] bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatsQueueScope {
+    /// Every stored queue, including Stadium.
+    #[default]
+    All,
+    /// Every queue except Stadium.
+    Main,
+    /// One breakdown bucket.
+    Only(BreakdownQueue),
+}
+
+/// No rank object, no queue field, or no queue string.
+/// `rank.queue.value IS NONE` covers a rank object whose queue was not read
+/// (`{value: null, confidence}`). A non-string value is the same bucket:
+/// [`BreakdownQueue::from_stored_queue_value`] ignores it.
+pub(super) const QUEUE_NONE_SQL: &str = " AND (rank IS NONE OR rank.queue IS NONE OR rank.queue.value IS NONE OR type::is_string(rank.queue.value) = false)";
+
+/// A string `rank.queue.value` that is not one of the known queues.
+pub(super) const QUEUE_UNKNOWN_SQL: &str =
+    " AND type::is_string(rank.queue.value) AND rank.queue.value NOT IN $known_queues";
+
+pub(super) const QUEUE_KNOWN_SQL: &str = " AND rank.queue.value = $queue";
+
+/// Stadium queues stay out of default main averages. A missing queue is kept.
+pub(super) const QUEUE_EXCLUDE_STADIUM_SQL: &str =
+    " AND (rank.queue.value IS NONE OR rank.queue.value NOT IN $stadium_queues)";
+
+pub(super) fn queue_scope_sql(scope: StatsQueueScope) -> &'static str {
+    match scope {
+        StatsQueueScope::All => "",
+        StatsQueueScope::Main => QUEUE_EXCLUDE_STADIUM_SQL,
+        StatsQueueScope::Only(BreakdownQueue::None) => QUEUE_NONE_SQL,
+        StatsQueueScope::Only(BreakdownQueue::Unknown) => QUEUE_UNKNOWN_SQL,
+        StatsQueueScope::Only(_) => QUEUE_KNOWN_SQL,
+    }
+}
+
+pub(super) fn bind_queue_scope(
+    q: surrealdb::method::Query<'_, Any>,
+    scope: StatsQueueScope,
+) -> surrealdb::method::Query<'_, Any> {
+    match scope {
+        StatsQueueScope::All => q,
+        StatsQueueScope::Main => {
+            let stadium: Vec<String> = scuffed_types::stadium_rank_queue_wires()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            q.bind(("stadium_queues", stadium))
+        }
+        StatsQueueScope::Only(BreakdownQueue::Unknown) => {
+            let known: Vec<String> = scuffed_types::known_rank_queue_wires()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            q.bind(("known_queues", known))
+        }
+        StatsQueueScope::Only(queue) if queue.is_known() => {
+            q.bind(("queue", queue.as_str().to_string()))
+        }
+        StatsQueueScope::Only(_) => q,
+    }
+}
+
+pub(super) fn bind_season(
+    q: surrealdb::method::Query<'_, Any>,
+    season: Option<SeasonWindow>,
+) -> surrealdb::method::Query<'_, Any> {
+    if let Some((start, end)) = season {
+        q.bind(("season_start", SurrealDatetime::from(start)))
+            .bind(("season_end", SurrealDatetime::from(end)))
+    } else {
+        q
     }
 }
 
@@ -730,14 +816,15 @@ impl Database {
         .await
     }
 
-    /// `SELECT count() FROM personal_match WHERE member_id = $mid {extra} {season}`.
+    /// `SELECT count() FROM personal_match WHERE member_id = $mid {extra} {season} {queue}`.
     /// `extra` is a fixed fragment chosen by the caller (never user input);
-    /// the season window is bound.
+    /// the season window and queue scope are bound.
     async fn count_matches(
         &self,
         member_id: &str,
         extra: &'static str,
         season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
     ) -> DbResult<u32> {
         #[derive(Deserialize, SurrealValue)]
         struct CountResult {
@@ -746,40 +833,40 @@ impl Database {
         let mut q = self
             .client
             .query(format!(
-                "SELECT count() FROM personal_match WHERE member_id = $mid{extra}{} GROUP ALL",
-                season_filter(season)
+                "SELECT count() FROM personal_match WHERE member_id = $mid{extra}{}{} GROUP ALL",
+                season_filter(season),
+                queue_scope_sql(scope)
             ))
             .bind(("mid", member_id.to_string()));
-        if let Some((start, end)) = season {
-            q = q
-                .bind(("season_start", SurrealDatetime::from(start)))
-                .bind(("season_end", SurrealDatetime::from(end)));
-        }
+        q = bind_season(q, season);
+        q = bind_queue_scope(q, scope);
         let mut result = q.await?;
         let rows: Vec<CountResult> = result.take(0)?;
         Ok(rows.first().map(|c| c.count).unwrap_or(0))
     }
 
     pub async fn get_personal_stats(&self, member_id: &str) -> DbResult<PersonalStats> {
-        self.get_personal_stats_in(member_id, None).await
+        self.get_personal_stats_in(member_id, None, StatsQueueScope::All)
+            .await
     }
 
-    /// W/L/D totals, optionally restricted to a season window.
+    /// W/L/D totals, optionally restricted to a season window and queue scope.
     pub async fn get_personal_stats_in(
         &self,
         member_id: &str,
         season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
     ) -> DbResult<PersonalStats> {
         with_timeout(async {
-            let total = self.count_matches(member_id, "", season).await?;
+            let total = self.count_matches(member_id, "", season, scope).await?;
             let wins = self
-                .count_matches(member_id, " AND outcome = 'victory'", season)
+                .count_matches(member_id, " AND outcome = 'victory'", season, scope)
                 .await?;
             let losses = self
-                .count_matches(member_id, " AND outcome = 'defeat'", season)
+                .count_matches(member_id, " AND outcome = 'defeat'", season, scope)
                 .await?;
             let draws = self
-                .count_matches(member_id, " AND outcome = 'draw'", season)
+                .count_matches(member_id, " AND outcome = 'draw'", season, scope)
                 .await?;
             Ok(PersonalStats {
                 member_id: member_id.to_string(),
@@ -793,7 +880,8 @@ impl Database {
     }
 
     pub async fn get_hero_stats(&self, member_id: &str) -> DbResult<Vec<HeroStats>> {
-        self.get_hero_stats_in(member_id, None).await
+        self.get_hero_stats_in(member_id, None, StatsQueueScope::All)
+            .await
     }
 
     /// Per-hero aggregates, optionally restricted to a season window.
@@ -812,6 +900,7 @@ impl Database {
         &self,
         member_id: &str,
         season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
     ) -> DbResult<Vec<HeroStats>> {
         with_timeout(async {
             let sums = stat_sums_sql();
@@ -826,18 +915,16 @@ impl Database {
                         math::sum(IF outcome = 'defeat' THEN 1 ELSE 0 END) AS losses,
                         {sums}
                     FROM personal_match
-                    WHERE member_id = $mid{}
+                    WHERE member_id = $mid{}{}
                     GROUP BY hero
                 "#,
-                    season_filter(season)
+                    season_filter(season),
+                    queue_scope_sql(scope)
                 ))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             let mut result = q.await?;
             let rows: Vec<HeroSumRow> = result.take(0)?;
             Ok(fold_hero_case(rows))
@@ -846,7 +933,8 @@ impl Database {
     }
 
     pub async fn get_role_stats(&self, member_id: &str) -> DbResult<Vec<RoleStats>> {
-        self.get_role_stats_in(member_id, None).await
+        self.get_role_stats_in(member_id, None, StatsQueueScope::All)
+            .await
     }
 
     /// Per-role aggregates from the stored `role` column only.
@@ -863,6 +951,7 @@ impl Database {
         &self,
         member_id: &str,
         season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
     ) -> DbResult<Vec<RoleStats>> {
         with_timeout(async {
             #[derive(Deserialize, SurrealValue)]
@@ -891,19 +980,17 @@ impl Database {
                         math::sum(IF outcome = 'draw' THEN 1 ELSE 0 END) AS draws,
                         {averages}
                     FROM personal_match
-                    WHERE member_id = $mid{}
+                    WHERE member_id = $mid{}{}
                     GROUP BY role
                     ORDER BY matches DESC, role ASC
                 "#,
-                    season_filter(season)
+                    season_filter(season),
+                    queue_scope_sql(scope)
                 ))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             let mut result = q.await?;
             let mut rows: Vec<RoleRow> = result.take(0)?;
             // The query orders the same way. Sort again so a tie-break in the
@@ -1186,7 +1273,8 @@ impl Database {
     }
 
     pub async fn get_map_stats(&self, member_id: &str) -> DbResult<Vec<MapStats>> {
-        self.get_map_stats_in(member_id, None).await
+        self.get_map_stats_in(member_id, None, StatsQueueScope::All)
+            .await
     }
 
     /// Per-map aggregates, optionally restricted to a season window.
@@ -1198,6 +1286,7 @@ impl Database {
         &self,
         member_id: &str,
         season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
     ) -> DbResult<Vec<MapStats>> {
         with_timeout(async {
             #[derive(Deserialize, SurrealValue)]
@@ -1220,18 +1309,16 @@ impl Database {
                         count() AS matches,
                         math::sum(IF outcome = 'victory' THEN 1 ELSE 0 END) AS wins
                     FROM personal_match
-                    WHERE member_id = $mid{}
+                    WHERE member_id = $mid{}{}
                     GROUP BY map_name
                     ORDER BY matches DESC
                 "#,
-                    season_filter(season)
+                    season_filter(season),
+                    queue_scope_sql(scope)
                 ))
                 .bind(("mid", member_id.to_string()));
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             let mut result = q.await?;
             let rows: Vec<MapRow> = result.take(0)?;
 
@@ -1240,16 +1327,14 @@ impl Database {
                 let mut lq = self
                     .client
                     .query(format!(
-                        "SELECT count() FROM personal_match WHERE member_id = $mid AND map_name = $map AND outcome = 'defeat'{} GROUP ALL",
-                        season_filter(season)
+                        "SELECT count() FROM personal_match WHERE member_id = $mid AND map_name = $map AND outcome = 'defeat'{}{} GROUP ALL",
+                        season_filter(season),
+                        queue_scope_sql(scope)
                     ))
                     .bind(("mid", member_id.to_string()))
                     .bind(("map", row.map_name.clone()));
-                if let Some((start, end)) = season {
-                    lq = lq
-                        .bind(("season_start", SurrealDatetime::from(start)))
-                        .bind(("season_end", SurrealDatetime::from(end)));
-                }
+                lq = bind_season(lq, season);
+                lq = bind_queue_scope(lq, scope);
                 let mut losses_result = lq.await?;
                 let losses_vec: Vec<Cnt> = losses_result.take(0)?;
                 let losses = losses_vec.first().map(|c| c.count).unwrap_or(0);
@@ -1850,7 +1935,7 @@ async fn relocate_personal_match(
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy_session_id, personal_match_record_key, LegacyIdReuse};
+    use super::{legacy_session_id, personal_match_record_key, LegacyIdReuse, StatsQueueScope};
     use crate::migrations::run_migrations;
     use crate::Database;
     use chrono::{TimeZone, Utc};
@@ -3557,7 +3642,10 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
             Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
         );
-        let season = db.get_role_stats_in("m1", Some(window)).await.unwrap();
+        let season = db
+            .get_role_stats_in("m1", Some(window), StatsQueueScope::All)
+            .await
+            .unwrap();
         assert_eq!(
             season.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
             vec!["Damage", "Support", ""]
@@ -3629,7 +3717,10 @@ mod tests {
         .unwrap();
 
         let window = Some((start, end));
-        let roles = db.get_role_stats_in("bounds", window).await.unwrap();
+        let roles = db
+            .get_role_stats_in("bounds", window, StatsQueueScope::All)
+            .await
+            .unwrap();
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].role, "Tank");
         assert_eq!(
@@ -3638,7 +3729,10 @@ mod tests {
         );
         close(roles[0].avg_elims, 26.0 / 3.0);
 
-        let heroes = db.get_hero_stats_in("bounds", window).await.unwrap();
+        let heroes = db
+            .get_hero_stats_in("bounds", window, StatsQueueScope::All)
+            .await
+            .unwrap();
         assert_eq!(heroes.len(), 1);
         assert_eq!(heroes[0].matches, 3, "role window matches the hero window");
     }
@@ -4398,7 +4492,10 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
             Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap(),
         ));
-        let in_season = db.get_hero_stats_in(mid, window).await.unwrap();
+        let in_season = db
+            .get_hero_stats_in(mid, window, StatsQueueScope::All)
+            .await
+            .unwrap();
         assert_eq!(in_season.len(), heroes.len());
         assert_eq!(in_season[1].hero, "Sombra");
         assert_eq!(in_season[1].matches, 3);

@@ -506,18 +506,15 @@ pub enum RankRole {
 /// Queue a game was played in (`rank.queue`): queue kind and team size.
 ///
 /// Set by the tracker from the queue title, the board's team size and, with
-/// no confident title, the rank screen's role line. The tracker sends it
-/// with every `rank` object. It sends that object when it read a rank
-/// screen field or a confident pre-game title that names role or open
-/// queue, unless it can tell the game is not Competitive: a confident title
-/// with the word QUICK, UNRANKED, ARCADE, STADIUM or CUSTOM. With neither
-/// read, it sends no object. So a game of another mode can still send one,
-/// when its title was not read with confidence. `Unknown` means a
-/// game whose queue could not be read, and is also what any value this
-/// server does not know reads as, so a newer tracker never fails an upload.
-/// The server does not check `game_mode` against it, so a queue sent for
-/// another mode is stored as is. No value at all (an older tracker) stays
-/// `None`, never a guess.
+/// no confident title, the rank screen's role line. Competitive queues are
+/// `role_5v5`, `open_5v5`, `role_6v6` and `open_6v6`. Quick Play and Stadium
+/// use the `#901` wires, including `quick_play` when the title names Quick
+/// Play or Unranked without a confident Role/Open and 5v5/6v6 split.
+/// `Unknown` means a game whose queue could not be read, and is also what
+/// any value this server does not know reads as, so a newer tracker never
+/// fails an upload. The server does not check `game_mode` against it, so a
+/// queue sent for another mode is stored as is. No value at all (an older
+/// tracker) stays `None`, never a guess.
 ///
 /// Wire values are snake_case with an underscore before the team size
 /// (`role_6v6`); serde's `snake_case` alone would give `role6v6`.
@@ -536,10 +533,92 @@ pub enum RankQueue {
     /// Open Queue 6v6.
     #[serde(rename = "open_6v6")]
     Open6v6,
-    /// A Competitive game whose queue could not be read, or a value newer
-    /// than this server.
+    /// Quick Play Role Queue 5v5.
+    #[serde(rename = "quick_play_role_5v5")]
+    QuickPlayRole5v5,
+    /// Quick Play Open Queue 5v5.
+    #[serde(rename = "quick_play_open_5v5")]
+    QuickPlayOpen5v5,
+    /// Quick Play Role Queue 6v6.
+    #[serde(rename = "quick_play_role_6v6")]
+    QuickPlayRole6v6,
+    /// Quick Play Open Queue 6v6.
+    #[serde(rename = "quick_play_open_6v6")]
+    QuickPlayOpen6v6,
+    /// Quick Play or Unranked whose Role/Open and team size were not read.
+    #[serde(rename = "quick_play")]
+    QuickPlay,
+    /// Stadium Competitive.
+    #[serde(rename = "stadium_comp")]
+    StadiumComp,
+    /// Stadium Quick Play.
+    #[serde(rename = "stadium_qp")]
+    StadiumQp,
+    /// Stadium whose Competitive or Quick Play split was not read.
+    #[serde(rename = "stadium")]
+    Stadium,
+    /// A game whose queue could not be read, or a value newer than this
+    /// server.
     #[serde(other)]
     Unknown,
+}
+
+impl RankQueue {
+    /// Wire string for this queue.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Role5v5 => "role_5v5",
+            Self::Open5v5 => "open_5v5",
+            Self::Role6v6 => "role_6v6",
+            Self::Open6v6 => "open_6v6",
+            Self::QuickPlayRole5v5 => "quick_play_role_5v5",
+            Self::QuickPlayOpen5v5 => "quick_play_open_5v5",
+            Self::QuickPlayRole6v6 => "quick_play_role_6v6",
+            Self::QuickPlayOpen6v6 => "quick_play_open_6v6",
+            Self::QuickPlay => "quick_play",
+            Self::StadiumComp => "stadium_comp",
+            Self::StadiumQp => "stadium_qp",
+            Self::Stadium => "stadium",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse a stored or query wire. Surrounding spaces are ignored. Any
+    /// other text is rejected.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "role_5v5" => Some(Self::Role5v5),
+            "open_5v5" => Some(Self::Open5v5),
+            "role_6v6" => Some(Self::Role6v6),
+            "open_6v6" => Some(Self::Open6v6),
+            "quick_play_role_5v5" => Some(Self::QuickPlayRole5v5),
+            "quick_play_open_5v5" => Some(Self::QuickPlayOpen5v5),
+            "quick_play_role_6v6" => Some(Self::QuickPlayRole6v6),
+            "quick_play_open_6v6" => Some(Self::QuickPlayOpen6v6),
+            "quick_play" => Some(Self::QuickPlay),
+            "stadium_comp" => Some(Self::StadiumComp),
+            "stadium_qp" => Some(Self::StadiumQp),
+            "stadium" => Some(Self::Stadium),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    /// Queue for one stored `rank.queue.value`. A missing or non-string
+    /// value is `None`. A string this enum does not know is [`Self::Unknown`].
+    pub fn from_stored_queue_value(value: Option<&serde_json::Value>) -> Option<Self> {
+        let text = value.and_then(serde_json::Value::as_str)?;
+        Some(
+            serde_json::from_value::<Self>(serde_json::Value::String(text.to_string()))
+                .unwrap_or(Self::Unknown),
+        )
+    }
+
+    /// True for Stadium Competitive, Stadium Quick Play, or Stadium with no
+    /// split.
+    pub const fn is_stadium(self) -> bool {
+        matches!(self, Self::StadiumComp | Self::StadiumQp | Self::Stadium)
+    }
 }
 
 /// One rank-v1 field: the value read and how sure the reader was.
@@ -1065,14 +1144,15 @@ pub struct TokenCheckResponse {
     pub display_name: String,
 }
 
-/// Queue bucket for `GET /api/stats/me/breakdown` and `?queue=` on
-/// `GET /api/stats/me/matches`.
+/// Queue bucket for `GET /api/stats/me/breakdown` and `?queue=` on the
+/// stats endpoints.
 ///
-/// Wire strings are `role_5v5`, `open_5v5`, `role_6v6`, `open_6v6`,
-/// `unknown`, and `none`. `unknown` is a queue string [`RankQueue`] does not
-/// know, including the stored value `unknown`. `none` is a game with no
-/// `rank`, no `rank.queue`, or no string in `rank.queue.value`. The four
-/// known queues stay separate, so 5v5 and 6v6 are different buckets.
+/// Wire strings are the [`RankQueue`] values plus `none`. `unknown` is a
+/// queue string [`RankQueue`] does not know, including the stored value
+/// `unknown`. `none` is a game with no `rank`, no `rank.queue`, or no
+/// string in `rank.queue.value`. Known queues stay separate, so 5v5 and
+/// 6v6, Competitive and Quick Play, and Stadium splits are different
+/// buckets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BreakdownQueue {
     #[serde(rename = "role_5v5")]
@@ -1083,11 +1163,31 @@ pub enum BreakdownQueue {
     Role6v6,
     #[serde(rename = "open_6v6")]
     Open6v6,
+    #[serde(rename = "quick_play_role_5v5")]
+    QuickPlayRole5v5,
+    #[serde(rename = "quick_play_open_5v5")]
+    QuickPlayOpen5v5,
+    #[serde(rename = "quick_play_role_6v6")]
+    QuickPlayRole6v6,
+    #[serde(rename = "quick_play_open_6v6")]
+    QuickPlayOpen6v6,
+    #[serde(rename = "quick_play")]
+    QuickPlay,
+    #[serde(rename = "stadium_comp")]
+    StadiumComp,
+    #[serde(rename = "stadium_qp")]
+    StadiumQp,
+    #[serde(rename = "stadium")]
+    Stadium,
     #[serde(rename = "unknown")]
     Unknown,
     #[serde(rename = "none")]
     None,
 }
+
+/// HTTP 400 `error` when `?queue=` is present and is not a [`BreakdownQueue`]
+/// wire.
+pub const QUEUE_QUERY_ERROR: &str = "queue must be role_5v5, open_5v5, role_6v6, open_6v6, quick_play_role_5v5, quick_play_open_5v5, quick_play_role_6v6, quick_play_open_6v6, quick_play, stadium_comp, stadium_qp, stadium, unknown, or none";
 
 impl BreakdownQueue {
     /// Wire string for this bucket.
@@ -1097,6 +1197,14 @@ impl BreakdownQueue {
             Self::Open5v5 => "open_5v5",
             Self::Role6v6 => "role_6v6",
             Self::Open6v6 => "open_6v6",
+            Self::QuickPlayRole5v5 => "quick_play_role_5v5",
+            Self::QuickPlayOpen5v5 => "quick_play_open_5v5",
+            Self::QuickPlayRole6v6 => "quick_play_role_6v6",
+            Self::QuickPlayOpen6v6 => "quick_play_open_6v6",
+            Self::QuickPlay => "quick_play",
+            Self::StadiumComp => "stadium_comp",
+            Self::StadiumQp => "stadium_qp",
+            Self::Stadium => "stadium",
             Self::Unknown => "unknown",
             Self::None => "none",
         }
@@ -1110,6 +1218,14 @@ impl BreakdownQueue {
             "open_5v5" => Some(Self::Open5v5),
             "role_6v6" => Some(Self::Role6v6),
             "open_6v6" => Some(Self::Open6v6),
+            "quick_play_role_5v5" => Some(Self::QuickPlayRole5v5),
+            "quick_play_open_5v5" => Some(Self::QuickPlayOpen5v5),
+            "quick_play_role_6v6" => Some(Self::QuickPlayRole6v6),
+            "quick_play_open_6v6" => Some(Self::QuickPlayOpen6v6),
+            "quick_play" => Some(Self::QuickPlay),
+            "stadium_comp" => Some(Self::StadiumComp),
+            "stadium_qp" => Some(Self::StadiumQp),
+            "stadium" => Some(Self::Stadium),
             "unknown" => Some(Self::Unknown),
             "none" => Some(Self::None),
             _ => None,
@@ -1120,27 +1236,61 @@ impl BreakdownQueue {
     /// [`resolve_rank`]: a missing or non-string value is [`Self::None`], and
     /// a string [`RankQueue`] does not know is [`Self::Unknown`].
     pub fn from_stored_queue_value(value: Option<&serde_json::Value>) -> Self {
-        let Some(text) = value.and_then(serde_json::Value::as_str) else {
-            return Self::None;
-        };
-        match serde_json::from_value::<RankQueue>(serde_json::Value::String(text.to_string())) {
-            Ok(RankQueue::Role5v5) => Self::Role5v5,
-            Ok(RankQueue::Open5v5) => Self::Open5v5,
-            Ok(RankQueue::Role6v6) => Self::Role6v6,
-            Ok(RankQueue::Open6v6) => Self::Open6v6,
-            Ok(RankQueue::Unknown) | Err(_) => Self::Unknown,
+        match RankQueue::from_stored_queue_value(value) {
+            None => Self::None,
+            Some(RankQueue::Role5v5) => Self::Role5v5,
+            Some(RankQueue::Open5v5) => Self::Open5v5,
+            Some(RankQueue::Role6v6) => Self::Role6v6,
+            Some(RankQueue::Open6v6) => Self::Open6v6,
+            Some(RankQueue::QuickPlayRole5v5) => Self::QuickPlayRole5v5,
+            Some(RankQueue::QuickPlayOpen5v5) => Self::QuickPlayOpen5v5,
+            Some(RankQueue::QuickPlayRole6v6) => Self::QuickPlayRole6v6,
+            Some(RankQueue::QuickPlayOpen6v6) => Self::QuickPlayOpen6v6,
+            Some(RankQueue::QuickPlay) => Self::QuickPlay,
+            Some(RankQueue::StadiumComp) => Self::StadiumComp,
+            Some(RankQueue::StadiumQp) => Self::StadiumQp,
+            Some(RankQueue::Stadium) => Self::Stadium,
+            Some(RankQueue::Unknown) => Self::Unknown,
         }
+    }
+
+    /// True for a known queue bucket (not `unknown` or `none`).
+    pub const fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown | Self::None)
+    }
+
+    /// True for Stadium Competitive, Stadium Quick Play, or Stadium with no
+    /// split.
+    pub const fn is_stadium(self) -> bool {
+        matches!(self, Self::StadiumComp | Self::StadiumQp | Self::Stadium)
     }
 }
 
-/// The four [`RankQueue`] wire values a breakdown treats as known queues.
+/// The [`RankQueue`] wire values a breakdown treats as known queues.
 /// `unknown` is not in this list: a stored `unknown` is the unknown bucket.
-pub fn known_rank_queue_wires() -> [&'static str; 4] {
+pub fn known_rank_queue_wires() -> [&'static str; 12] {
     [
         BreakdownQueue::Role5v5.as_str(),
         BreakdownQueue::Open5v5.as_str(),
         BreakdownQueue::Role6v6.as_str(),
         BreakdownQueue::Open6v6.as_str(),
+        BreakdownQueue::QuickPlayRole5v5.as_str(),
+        BreakdownQueue::QuickPlayOpen5v5.as_str(),
+        BreakdownQueue::QuickPlayRole6v6.as_str(),
+        BreakdownQueue::QuickPlayOpen6v6.as_str(),
+        BreakdownQueue::QuickPlay.as_str(),
+        BreakdownQueue::StadiumComp.as_str(),
+        BreakdownQueue::StadiumQp.as_str(),
+        BreakdownQueue::Stadium.as_str(),
+    ]
+}
+
+/// Stadium wires excluded from default main averages when `?queue=` is omitted.
+pub fn stadium_rank_queue_wires() -> [&'static str; 3] {
+    [
+        BreakdownQueue::StadiumComp.as_str(),
+        BreakdownQueue::StadiumQp.as_str(),
+        BreakdownQueue::Stadium.as_str(),
     ]
 }
 
@@ -2228,6 +2378,14 @@ mod tests {
             (RankQueue::Open5v5, "open_5v5"),
             (RankQueue::Role6v6, "role_6v6"),
             (RankQueue::Open6v6, "open_6v6"),
+            (RankQueue::QuickPlayRole5v5, "quick_play_role_5v5"),
+            (RankQueue::QuickPlayOpen5v5, "quick_play_open_5v5"),
+            (RankQueue::QuickPlayRole6v6, "quick_play_role_6v6"),
+            (RankQueue::QuickPlayOpen6v6, "quick_play_open_6v6"),
+            (RankQueue::QuickPlay, "quick_play"),
+            (RankQueue::StadiumComp, "stadium_comp"),
+            (RankQueue::StadiumQp, "stadium_qp"),
+            (RankQueue::Stadium, "stadium"),
             (RankQueue::Unknown, "unknown"),
         ] {
             let value = serde_json::to_value(queue).unwrap();
@@ -2246,7 +2404,30 @@ mod tests {
                 serde_json::json!({ "value": json, "confidence": 0.9f32 })
             );
             assert_eq!(serde_json::from_value::<MatchRank>(back).unwrap(), rank);
+            assert_eq!(queue.as_str(), json);
+            assert_eq!(RankQueue::parse(json), Some(queue));
+            assert_eq!(RankQueue::parse(&format!("  {json}  ")), Some(queue));
+            assert_eq!(
+                RankQueue::from_stored_queue_value(Some(&serde_json::json!(json))),
+                Some(queue)
+            );
         }
+        assert_eq!(RankQueue::parse("role_7v7"), None);
+        assert_eq!(RankQueue::parse("none"), None);
+        assert_eq!(RankQueue::parse(""), None);
+        assert_eq!(RankQueue::from_stored_queue_value(None), None);
+        assert_eq!(
+            RankQueue::from_stored_queue_value(Some(&serde_json::Value::Null)),
+            None
+        );
+        assert_eq!(
+            RankQueue::from_stored_queue_value(Some(&serde_json::json!(2))),
+            None
+        );
+        assert_eq!(
+            RankQueue::from_stored_queue_value(Some(&serde_json::json!("role_7v7"))),
+            Some(RankQueue::Unknown)
+        );
     }
 
     #[test]
@@ -2311,6 +2492,14 @@ mod tests {
             BreakdownQueue::Open5v5,
             BreakdownQueue::Role6v6,
             BreakdownQueue::Open6v6,
+            BreakdownQueue::QuickPlayRole5v5,
+            BreakdownQueue::QuickPlayOpen5v5,
+            BreakdownQueue::QuickPlayRole6v6,
+            BreakdownQueue::QuickPlayOpen6v6,
+            BreakdownQueue::QuickPlay,
+            BreakdownQueue::StadiumComp,
+            BreakdownQueue::StadiumQp,
+            BreakdownQueue::Stadium,
             BreakdownQueue::Unknown,
             BreakdownQueue::None,
         ] {
@@ -2354,6 +2543,38 @@ mod tests {
             BreakdownQueue::Open6v6
         );
         assert_eq!(
+            bucket(serde_json::json!("quick_play_role_5v5")),
+            BreakdownQueue::QuickPlayRole5v5
+        );
+        assert_eq!(
+            bucket(serde_json::json!("quick_play_open_5v5")),
+            BreakdownQueue::QuickPlayOpen5v5
+        );
+        assert_eq!(
+            bucket(serde_json::json!("quick_play_role_6v6")),
+            BreakdownQueue::QuickPlayRole6v6
+        );
+        assert_eq!(
+            bucket(serde_json::json!("quick_play_open_6v6")),
+            BreakdownQueue::QuickPlayOpen6v6
+        );
+        assert_eq!(
+            bucket(serde_json::json!("quick_play")),
+            BreakdownQueue::QuickPlay
+        );
+        assert_eq!(
+            bucket(serde_json::json!("stadium_comp")),
+            BreakdownQueue::StadiumComp
+        );
+        assert_eq!(
+            bucket(serde_json::json!("stadium_qp")),
+            BreakdownQueue::StadiumQp
+        );
+        assert_eq!(
+            bucket(serde_json::json!("stadium")),
+            BreakdownQueue::Stadium
+        );
+        assert_eq!(
             bucket(serde_json::json!("unknown")),
             BreakdownQueue::Unknown
         );
@@ -2368,8 +2589,44 @@ mod tests {
         );
         assert_eq!(
             known_rank_queue_wires(),
-            ["role_5v5", "open_5v5", "role_6v6", "open_6v6"]
+            [
+                "role_5v5",
+                "open_5v5",
+                "role_6v6",
+                "open_6v6",
+                "quick_play_role_5v5",
+                "quick_play_open_5v5",
+                "quick_play_role_6v6",
+                "quick_play_open_6v6",
+                "quick_play",
+                "stadium_comp",
+                "stadium_qp",
+                "stadium",
+            ]
         );
+        for wire in known_rank_queue_wires() {
+            assert_eq!(
+                BreakdownQueue::parse(wire).map(BreakdownQueue::as_str),
+                Some(wire)
+            );
+            assert_ne!(BreakdownQueue::parse(wire), Some(BreakdownQueue::Unknown));
+        }
+        assert!(!known_rank_queue_wires().contains(&"unknown"));
+        assert!(!known_rank_queue_wires().contains(&"none"));
+        assert_eq!(
+            stadium_rank_queue_wires(),
+            ["stadium_comp", "stadium_qp", "stadium"]
+        );
+        assert!(QUEUE_QUERY_ERROR.contains("quick_play"));
+        assert!(QUEUE_QUERY_ERROR.contains("stadium_comp"));
+        assert!(QUEUE_QUERY_ERROR.contains("none"));
+        assert!(BreakdownQueue::Stadium.is_stadium());
+        assert!(BreakdownQueue::StadiumComp.is_stadium());
+        assert!(BreakdownQueue::StadiumQp.is_stadium());
+        assert!(!BreakdownQueue::QuickPlay.is_stadium());
+        assert!(BreakdownQueue::Role5v5.is_known());
+        assert!(!BreakdownQueue::Unknown.is_known());
+        assert!(!BreakdownQueue::None.is_known());
     }
 
     #[test]
