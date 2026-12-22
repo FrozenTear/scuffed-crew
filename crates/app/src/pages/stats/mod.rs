@@ -6,6 +6,7 @@ mod history;
 mod history_filter;
 mod maps;
 mod overview;
+pub(crate) mod queue_filter;
 mod rank;
 pub(crate) mod role;
 
@@ -30,6 +31,8 @@ use crate::routes::Route;
 use crate::sample::Tally;
 use crate::state::{AuthState, use_auth, use_relay_availability_state};
 use crate::stats_privacy;
+
+use queue_filter::{EMPTY_QUEUE, QueueSelect, with_queue};
 
 // -- Shared data models (fetched once here, consumed by the tab modules) --
 
@@ -117,13 +120,16 @@ struct MatchPage {
     next_cursor: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum StatsTab {
-    Overview,
+    Competitive,
     Heroes,
     Maps,
     History,
 }
+
+/// My Stats opens on Competitive first (#1229).
+const DEFAULT_STATS_TAB: StatsTab = StatsTab::Competitive;
 
 /// The one tabpanel under the My Stats tabs.
 const MY_STATS_PANEL: &str = "my-stats-panel";
@@ -131,7 +137,7 @@ const MY_STATS_PANEL: &str = "my-stats-panel";
 /// Id of a My Stats tab button. The tabpanel is labelled by the selected one.
 fn stats_tab_id(tab: StatsTab) -> &'static str {
     match tab {
-        StatsTab::Overview => "my-stats-tab-overview",
+        StatsTab::Competitive => "my-stats-tab-competitive",
         StatsTab::Heroes => "my-stats-tab-heroes",
         StatsTab::Maps => "my-stats-tab-maps",
         StatsTab::History => "my-stats-tab-history",
@@ -500,7 +506,8 @@ const STATS_CSS: &str = r#"
         min-width: 0;
         max-width: 100%;
     }
-    .stats-header-actions .season-select select { min-height: var(--hit-target-min); }
+    .stats-header-actions .season-select select,
+    .stats-header-actions .queue-select select { min-height: var(--hit-target-min); }
     /* The tabs are the shared chips in a ChipRow. */
     .my-stats .stats-tabs { flex: 0 1 auto; }
     /* The tabpanel: summary tiles, then the selected tab. */
@@ -1277,13 +1284,15 @@ const STATS_CSS: &str = r#"
            closed control is wide enough to show "Current season". */
         .stats-header { align-items: stretch; }
         .stats-header-actions { flex: 1 1 100%; }
-        .stats-header-actions .season-select {
+        .stats-header-actions .season-select,
+        .stats-header-actions .queue-select {
             flex: 1 1 100%;
             min-width: 0;
             width: 100%;
             max-width: 100%;
         }
-        .stats-header-actions .season-select select {
+        .stats-header-actions .season-select select,
+        .stats-header-actions .queue-select select {
             width: 100%;
             min-width: 0;
             max-width: 100%;
@@ -1386,17 +1395,33 @@ pub fn Stats() -> Element {
     // rollover follows. Every season row is pinned by id, including the one
     // that is current now, an upcoming season, and a second flagged season.
     let season = use_stats_season();
+    // One queue for every tab. All queues omits `?queue=`. History chips and
+    // the Overview breakdown chips write the same signal, so they cannot
+    // disagree with the page select.
+    let page_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
     let stats = use_api_with::<PersonalStats>(move || {
-        member_stats_url(&auth(), season.fetch_path("/api/stats/me"))
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&with_queue("/api/stats/me", page_queue())),
+        )
     });
     let heroes = use_api_with::<Vec<HeroStats>>(move || {
-        member_stats_url(&auth(), season.fetch_path("/api/stats/me/heroes"))
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&with_queue("/api/stats/me/heroes", page_queue())),
+        )
     });
     let role_stats = use_api_with::<Vec<scuffed_types::RoleStats>>(move || {
-        member_stats_url(&auth(), season.fetch_path(role::my_roles_path()))
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&with_queue(role::my_roles_path(), page_queue())),
+        )
     });
     let maps = use_api_with::<Vec<MapStats>>(move || {
-        member_stats_url(&auth(), season.fetch_path("/api/stats/me/maps"))
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&with_queue("/api/stats/me/maps", page_queue())),
+        )
     });
     let server_settings = use_api_with::<MemberSettingsResponse>(move || {
         member_stats_url(&auth(), "/api/stats/settings".to_string())
@@ -1409,7 +1434,7 @@ pub fn Stats() -> Element {
         .and_then(|d| d.as_ref())
         .map(|s| s.stats_visibility);
 
-    let mut tab = use_signal(|| StatsTab::Overview);
+    let mut tab = use_signal(|| DEFAULT_STATS_TAB);
     let mut toast = use_toast();
 
     // Local editable state for the player_name field
@@ -1468,17 +1493,32 @@ pub fn Stats() -> Element {
         }
     });
 
-    let hist_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
+    let hist_queue = page_queue;
+    // History paging belongs to one queue as well as one season. A chip or
+    // the page select that changes the queue starts the list at page 1.
+    use_effect(move || {
+        let _ = page_queue();
+        if page_cursor.peek().is_some() || cursor_history.peek().len() > 1 {
+            page_cursor.set(None);
+            cursor_history.set(vec![None]);
+        }
+    });
     let matches = use_api_with::<MatchPage>(move || {
         let base = breakdown::my_matches_path(page_cursor().as_deref(), hist_queue());
         member_stats_url(&auth(), season.fetch_path(&base))
     });
     let breakdown_rows = use_api_with::<Vec<scuffed_types::BreakdownStats>>(move || {
-        member_stats_url(&auth(), season.fetch_path(breakdown::my_breakdown_path()))
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&breakdown::my_breakdown_path(page_queue())),
+        )
     });
-    // Overview form strip: same endpoint, limit=10, no new backend (Q3).
+    // Competitive form strip: same endpoint, limit=10, no new backend (Q3).
     let form_matches = use_api_with::<MatchPage>(move || {
-        member_stats_url(&auth(), season.fetch_path("/api/stats/me/matches?limit=10"))
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&with_queue("/api/stats/me/matches?limit=10", page_queue())),
+        )
     });
 
     let hero_role = use_signal(|| "All");
@@ -1486,8 +1526,9 @@ pub fn Stats() -> Element {
     let hist_outcome = use_signal(|| "all");
     let hist_role = use_signal(|| "all");
     let hist_mode = use_signal(|| history_filter::ALL.to_string());
-    // Overview breakdown filters. Separate from History, including hist_role.
-    let breakdown_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
+    // Breakdown queue chips share the page queue. Role stays local to this
+    // section, including apart from hist_role.
+    let breakdown_queue = page_queue;
     let breakdown_role = use_signal(|| history_filter::ALL.to_string());
 
     // Progressive disclosure: once the member has tracked matches, the setup
@@ -1500,7 +1541,8 @@ pub fn Stats() -> Element {
         .as_ref()
         .and_then(|d| d.as_ref())
         .map(|s| s.total_matches > 0);
-    let slim_tracker = has_matches != Some(false);
+    let queue_filtered = page_queue().is_some();
+    let slim_tracker = has_matches != Some(false) || queue_filtered;
     let mut setup_open = use_signal(|| false);
     let show_full_setup = !slim_tracker || setup_open();
 
@@ -1524,7 +1566,10 @@ pub fn Stats() -> Element {
         );
     });
     // Zero matches in this season window: the empty card is the overview.
-    let no_matches = has_matches == Some(false);
+    // A queue with no games is not "nothing logged yet": keep the slim
+    // tracker row and show the queue empty card instead of onboarding.
+    let no_matches = has_matches == Some(false) && !queue_filtered;
+    let queue_empty = has_matches == Some(false) && queue_filtered;
     // A season pinned by id that is not the current one: its newest game is
     // not the member's current rank, so the rank chart says "latest".
     let past_season = {
@@ -1539,36 +1584,42 @@ pub fn Stats() -> Element {
         player: auth().user.as_ref().map(|user| user.username.clone()),
         past_season,
     };
-    let tab_body = match tab() {
-        StatsTab::Overview if no_matches => rsx! {},
-        StatsTab::Overview => overview::overview_tab(
-            heroes,
-            role_stats,
-            maps,
-            form_matches,
-            open_history,
-            chart_for.clone(),
-            breakdown::BreakdownControls {
-                rows: breakdown_rows,
-                queue: breakdown_queue,
-                role: breakdown_role,
-            },
-        ),
-        StatsTab::Heroes => heroes::heroes_tab(heroes, hero_role, hero_sort),
-        StatsTab::Maps => maps::maps_tab(maps),
-        StatsTab::History => history::history_tab(
-            matches,
-            page_cursor,
-            cursor_history,
-            history::HistoryFilters {
-                outcome: hist_outcome,
-                role: hist_role,
-                mode: hist_mode,
-                queue: hist_queue,
-                breakdown: breakdown_rows,
-            },
-            chart_for.clone(),
-        ),
+    // A queue with no games is one empty card for the whole panel. Heroes,
+    // Maps and History would otherwise repeat the same empty copy under it.
+    let tab_body = if queue_empty {
+        rsx! {}
+    } else {
+        match tab() {
+            StatsTab::Competitive if no_matches => rsx! {},
+            StatsTab::Competitive => overview::overview_tab(
+                heroes,
+                role_stats,
+                maps,
+                form_matches,
+                open_history,
+                chart_for.clone(),
+                breakdown::BreakdownControls {
+                    rows: breakdown_rows,
+                    queue: breakdown_queue,
+                    role: breakdown_role,
+                },
+            ),
+            StatsTab::Heroes => heroes::heroes_tab(heroes, hero_role, hero_sort, queue_filtered),
+            StatsTab::Maps => maps::maps_tab(maps, queue_filtered),
+            StatsTab::History => history::history_tab(
+                matches,
+                page_cursor,
+                cursor_history,
+                history::HistoryFilters {
+                    outcome: hist_outcome,
+                    role: hist_role,
+                    mode: hist_mode,
+                    queue: hist_queue,
+                    breakdown: breakdown_rows,
+                },
+                chart_for.clone(),
+            ),
+        }
     };
 
     if !auth().loading && !auth().is_logged_in() {
@@ -1607,11 +1658,11 @@ pub fn Stats() -> Element {
                         aria_label: "Your stats sections",
                         TabButton {
                             class: "chip stats-tab".to_string(),
-                            label: "Overview".to_string(),
-                            id: stats_tab_id(StatsTab::Overview).to_string(),
+                            label: "Competitive".to_string(),
+                            id: stats_tab_id(StatsTab::Competitive).to_string(),
                             controls: MY_STATS_PANEL.to_string(),
-                            selected: tab() == StatsTab::Overview,
-                            onclick: move |_| tab.set(StatsTab::Overview),
+                            selected: tab() == StatsTab::Competitive,
+                            onclick: move |_| tab.set(StatsTab::Competitive),
                         }
                         TabButton {
                             class: "chip stats-tab".to_string(),
@@ -1652,6 +1703,17 @@ pub fn Stats() -> Element {
                             value: season.selected_id(),
                             onchange: move |s: Option<String>| season.choose(s),
                         }
+                        QueueSelect {
+                            id: "stats-queue".to_string(),
+                            name: "stats-queue".to_string(),
+                            value: page_queue(),
+                            onchange: move |queue| {
+                                let mut page_queue = page_queue;
+                                page_queue.set(queue);
+                                page_cursor.set(None);
+                                cursor_history.set(vec![None]);
+                            },
+                        }
                         Link { to: Route::Leaderboards {}, class: btn_class(false), "Leaderboards" }
                     }
                 }
@@ -1668,6 +1730,26 @@ pub fn Stats() -> Element {
                         let s = data.as_ref().and_then(|d| d.as_ref());
                         match s {
                             None => member_pending(&auth(), &stats, "stats"),
+                            Some(s) if s.total_matches == 0 && queue_filtered => rsx! {
+                                EmptyCard {
+                                    title: "No games in this queue",
+                                    message: EMPTY_QUEUE,
+                                    actions: rsx! {
+                                        button {
+                                            r#type: "button",
+                                            id: "stats-queue-clear",
+                                            class: btn_class(false),
+                                            onclick: move |_| {
+                                                let mut page_queue = page_queue;
+                                                page_queue.set(None);
+                                                page_cursor.set(None);
+                                                cursor_history.set(vec![None]);
+                                            },
+                                            "Show all queues"
+                                        }
+                                    },
+                                }
+                            },
                             Some(s) if s.total_matches == 0 => rsx! {
                                 EmptyCard {
                                     title: "No logged matches yet",
@@ -1925,15 +2007,23 @@ mod header_layout_tests {
         assert!(actions_head.contains("min-width: 0"), "{actions_head}");
 
         let phone = block_after(STATS_CSS, "@media (max-width: 720px)");
-        let season = block_after(phone, ".stats-header-actions .season-select {");
+        let season = block_after(phone, ".stats-header-actions .season-select,");
         let season_head = season.split('}').next().unwrap();
         assert!(season_head.contains("flex: 1 1 100%"), "{season_head}");
         assert!(season_head.contains("min-width: 0"), "{season_head}");
         assert!(has_declaration(season_head, "width: 100%"), "{season_head}");
-        let select = block_after(phone, ".stats-header-actions .season-select select {");
+        assert!(
+            season_head.contains(".stats-header-actions .queue-select"),
+            "{season_head}"
+        );
+        let select = block_after(phone, ".stats-header-actions .season-select select,");
         let select_head = select.split('}').next().unwrap();
         assert!(select_head.contains("min-width: 0"), "{select_head}");
         assert!(has_declaration(select_head, "width: 100%"), "{select_head}");
+        assert!(
+            select_head.contains(".stats-header-actions .queue-select select"),
+            "{select_head}"
+        );
     }
 
     fn has_declaration(block: &str, decl: &str) -> bool {
@@ -2600,9 +2690,9 @@ mod signed_out_tests {
             "the sign-in return must not render load errors"
         );
         assert_eq!(
-            prod.matches("member_stats_url(&auth()").count(),
-            8,
-            "summary, heroes, roles, maps, settings, history, form, and breakdown"
+            prod.matches("member_stats_url(").count(),
+            9,
+            "the helper plus summary, heroes, roles, maps, settings, history, form, and breakdown"
         );
         for path in [
             "\"/api/stats/me\"",
@@ -2611,7 +2701,7 @@ mod signed_out_tests {
             "\"/api/stats/me/maps\"",
             "\"/api/stats/settings\"",
             "breakdown::my_matches_path",
-            "breakdown::my_breakdown_path()",
+            "breakdown::my_breakdown_path(",
             "\"/api/stats/me/matches?limit=10\"",
         ] {
             assert!(prod.contains(path), "missing member stats path {path}");
@@ -2891,9 +2981,25 @@ mod tab_tests {
     use super::*;
 
     #[test]
+    fn default_stats_tab_is_competitive() {
+        assert_eq!(DEFAULT_STATS_TAB, StatsTab::Competitive);
+        assert_eq!(stats_tab_id(DEFAULT_STATS_TAB), "my-stats-tab-competitive");
+        let src = include_str!("mod.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        assert!(
+            prod.contains("use_signal(|| DEFAULT_STATS_TAB)"),
+            "My Stats must open on the default tab"
+        );
+        assert!(
+            !prod.contains("StatsTab::Overview"),
+            "Overview is no longer a My Stats tab"
+        );
+    }
+
+    #[test]
     fn my_stats_tab_ids_are_unique_and_differ_from_the_panel() {
         let tabs = [
-            StatsTab::Overview,
+            StatsTab::Competitive,
             StatsTab::Heroes,
             StatsTab::Maps,
             StatsTab::History,
@@ -3023,7 +3129,7 @@ mod shell_tests {
         assert_eq!(page.matches("role=\"tabpanel\"").count(), 1, "{page}");
         assert_eq!(page.matches("aria-selected=\"true\"").count(), 1, "{page}");
         for tab in [
-            StatsTab::Overview,
+            StatsTab::Competitive,
             StatsTab::Heroes,
             StatsTab::Maps,
             StatsTab::History,
@@ -3037,11 +3143,16 @@ mod shell_tests {
         assert!(
             page.contains(&format!(
                 "id=\"{MY_STATS_PANEL}\" class=\"stats-panel\" role=\"tabpanel\" aria-labelledby=\"{}\" tabindex=\"0\"",
-                stats_tab_id(StatsTab::Overview)
+                stats_tab_id(StatsTab::Competitive)
             )),
             "{page}"
         );
         assert!(page.contains("class=\"chip stats-tab active\""), "{page}");
+        assert!(page.contains(">Competitive</"), "{page}");
+        assert!(page.contains("id=\"stats-queue\""), "{page}");
+        assert!(page.contains("for=\"stats-queue\""), "{page}");
+        assert!(page.contains(">All queues</option>"), "{page}");
+        assert!(page.contains("<optgroup label=\"Competitive\">"), "{page}");
         // The page-level control is the shared button, with a name.
         assert!(page.contains(">Leaderboards</a>"), "{page}");
         // The tracker block comes after the stats, under its own h2.
