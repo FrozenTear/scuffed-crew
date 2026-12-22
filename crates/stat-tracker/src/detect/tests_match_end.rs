@@ -895,9 +895,9 @@ fn tab_scoreboard_muted_mustard_frame() -> RgbImage {
             }
         }
     }
-    // White names on gold. y 58–70% is the nameplate title ROI —
+    // White names on gold. y 70-76% is the nameplate title ROI.
     // the first gold-team rows sit there on a real Tab crop.
-    for y in 210..250 {
+    for y in 252..274 {
         if y % 6 > 2 {
             continue;
         }
@@ -916,7 +916,7 @@ fn tab_scoreboard_muted_mustard_frame() -> RgbImage {
     }
     // Brighter gold patches in the battletag ROI so strict orange
     // still enters the wake window (the rest of the slab does not).
-    for y in 240..292 {
+    for y in 274..306 {
         for x in 48..260 {
             if (x + y) % 7 == 0 {
                 img.put_pixel(x, y, Rgb([198, 163, 7]));
@@ -955,9 +955,9 @@ const NAMEPLATE_ORANGE_OLD_Y_PM: u32 = 340;
 const NAMEPLATE_ORANGE_OLD_W_PM: u32 = 460;
 const NAMEPLATE_ORANGE_OLD_H_PM: u32 = 240;
 
-/// Lit indoor frame matching known-potg-003708 geometry: no letterbox,
+/// Lit indoor frame matching an untitled lower-left POTG card: no letterbox,
 /// toast lights the cinematic band, gold battletag in the lower-left
-/// (y ~70%, rgb 255,221,0), white PLAY OF THE GAME just above it.
+/// (y ~77-83%, rgb 255,221,0), white PLAY OF THE GAME just above it.
 fn nameplate_potg_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([110, 95, 85]));
     for y in 0..360 {
@@ -977,21 +977,21 @@ fn nameplate_potg_frame() -> RgbImage {
             img.put_pixel(x, y, Rgb([255, 140, 40]));
         }
     }
-    // White title glyphs at y ~64–67% (real PLAY OF THE GAME).
+    // White title glyphs at y ~71-75% (real PLAY OF THE GAME).
     // Thick strokes so stride-2 sampling still hits.
-    for y in 230..242 {
+    for y in 256..270 {
         for x in 40..260 {
             if x % 8 < 3 {
                 img.put_pixel(x, y, Rgb([235, 235, 235]));
             }
         }
     }
-    // Gold battletag at y ~70–75%, sample from the real frame.
+    // Gold battletag at y ~77-83%, sample from the older real frame.
     // Glyph-like gaps: a solid plate trips NAMEPLATE_ORANGE_MAX
     // (scoreboard row fills). Real known-potg-003708 is ~0.0685.
-    for y in 252..272 {
+    for y in 278..300 {
         for x in 40..280 {
-            if x % 6 < 3 {
+            if x % 8 < 2 {
                 img.put_pixel(x, y, Rgb([255, 221, 0]));
             }
         }
@@ -1060,9 +1060,9 @@ fn nameplate_potg_signal_rejects_combat_and_partial_cues() {
     ));
 
     let mut orange_only = RgbImage::from_pixel(640, 360, Rgb([40, 40, 40]));
-    for y in 252..272 {
+    for y in 278..300 {
         for x in 40..280 {
-            if x % 6 < 3 {
+            if x % 8 < 2 {
                 orange_only.put_pixel(x, y, Rgb([255, 221, 0]));
             }
         }
@@ -1073,7 +1073,7 @@ fn nameplate_potg_signal_rejects_combat_and_partial_cues() {
     );
 
     let mut white_only = RgbImage::from_pixel(640, 360, Rgb([40, 40, 40]));
-    for y in 230..242 {
+    for y in 256..270 {
         for x in 40..260 {
             if x % 8 < 3 {
                 white_only.put_pixel(x, y, Rgb([235, 235, 235]));
