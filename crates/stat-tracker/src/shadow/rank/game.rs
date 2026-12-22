@@ -24,7 +24,7 @@ use scuffed_types::api::RankRole;
 
 use crate::model::{RANK_MAX_CHANGE_TAGS, RankNumber, RankTags, RankText, RankUpdate};
 
-use super::{FRAME_H, FRAME_W, Family, Field, RankRead, Reader, Role, TemplateError};
+use super::{Family, Field, RankRead, Reader, Role, TemplateError, frame_size_supported};
 
 /// The site's spelling of a role ([`RankRole`]): the reader's [`Role`] maps
 /// onto it one to one, so the stored string is the one the site parses.
@@ -47,7 +47,8 @@ pub fn roles_complete(reader: &Reader) -> bool {
 /// Read `img` for the game record: `None` unless it is a 2560x1440 rank
 /// update screen with at least one field read.
 pub fn read_for_game(reader: &Reader, img: &RgbImage) -> Option<RankUpdate> {
-    if img.dimensions() != (FRAME_W, FRAME_H) {
+    let (width, height) = img.dimensions();
+    if !frame_size_supported(width, height) {
         return None;
     }
     let read = reader.read(img).ok()?;

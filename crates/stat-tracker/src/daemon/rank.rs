@@ -76,7 +76,7 @@ use image::RgbImage;
 use stat_tracker::detect::match_end::OutcomeSource;
 use stat_tracker::model::{RankNumber, RankTags, RankText, RankUpdate};
 use stat_tracker::shadow::rank::game::load_for_game;
-use stat_tracker::shadow::rank::{FRAME_H, FRAME_W, RankSetting};
+use stat_tracker::shadow::rank::{RankSetting, frame_size_supported};
 
 use super::pregame_dump::PregameDump;
 
@@ -243,7 +243,7 @@ pub(crate) fn load_read(
     let read = load_for_game(data_dir)?;
     Ok(Arc::new(move |img| {
         let (width, height) = img.dimensions();
-        if (width, height) != (FRAME_W, FRAME_H) && !SIZE_LOGGED.swap(true, Ordering::Relaxed) {
+        if !frame_size_supported(width, height) && !SIZE_LOGGED.swap(true, Ordering::Relaxed) {
             tracing::info!(target: "scuffed_stat_tracker", width, height, "rank update: only 2560x1440 frames are read, this frame size gives no rank (logged once per run)");
         }
         read(img)

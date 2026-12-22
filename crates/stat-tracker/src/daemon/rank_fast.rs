@@ -111,15 +111,18 @@ impl RankFastPoll {
 
     /// The next tick of a poll loop that just ran a tick, given what the
     /// post-game saves ask for (`other`): the sooner of the two. `seen` is
-    /// the tick's outcome source and whether its frame came from the stream,
-    /// or `None` for a tick whose analysis failed (it changes nothing here).
+    /// the tick's confirmed outcome source, whether its frame came from the
+    /// stream, and whether rank-v1 reads that frame size, or `None` for a
+    /// tick whose analysis failed (it changes nothing here). An unconfirmed
+    /// source is passed as `None`, so one mid-match ResultWord does not
+    /// open the window. A size rank-v1 will not read drops the window.
     /// `ticked` is when the tick started, `regular` the poll interval. With
     /// no `feed` (rank reader off) the window is dropped and `other` stays.
     pub(crate) fn sooner(
         &mut self,
         st: &SessionState,
         feed: Option<&RankFeed>,
-        seen: Option<(Option<detect::match_end::OutcomeSource>, bool)>,
+        seen: Option<(Option<detect::match_end::OutcomeSource>, bool, bool)>,
         ticked: tokio::time::Instant,
         regular: Duration,
         other: Option<Duration>,
@@ -128,9 +131,13 @@ impl RankFastPoll {
             *self = Self::default();
             return other;
         };
-        let Some((source, from_stream)) = seen else {
+        let Some((source, from_stream, size_ok)) = seen else {
             return other;
         };
+        if !size_ok {
+            self.last_accolade = None;
+            return other;
+        }
         let now = Instant::now();
         let accolade = source == Some(detect::match_end::OutcomeSource::ResultWord);
         let open = self.step(now, accolade, feed.stored_count());

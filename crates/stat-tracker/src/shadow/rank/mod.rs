@@ -186,6 +186,15 @@ pub const FRAME_W: u32 = 2560;
 /// Reference frame height the layout was measured at.
 pub const FRAME_H: u32 = 1440;
 
+/// Whether rank-v1 reads this frame size.
+///
+/// Today that is [`FRAME_W`]x[`FRAME_H`] only. Callers (the game read, the
+/// wiring log, the fast-poll window) share this check so a later size
+/// extension updates one place.
+pub fn frame_size_supported(width: u32, height: u32) -> bool {
+    (width, height) == (FRAME_W, FRAME_H)
+}
+
 /// Whether rank-v1 runs. Off unless config `rank_reader` or [`ENV`] turns
 /// it on ([`Self::for_config`], see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

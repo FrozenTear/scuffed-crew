@@ -99,11 +99,48 @@ where
     opened
 }
 
+/// Peek a fresh session for a Tab whose frame will decide, without opening
+/// it. The pending outcome stays until [`settle_tab_probe`] opens the game.
+fn held_tab_request(st: &mut SessionState, press: Instant, compare_board: bool) -> CaptureRequest {
+    let old = st.active_game.as_ref();
+    let fresh_session = format!("{:016x}", rand_id());
+    let mut pending = st.pending_outcome.clone();
+    let fresh = tab_opened_game(
+        fresh_session.clone(),
+        take_fresh_pending(&mut pending, press),
+        carried_deferred(old),
+        press,
+    );
+    let mut req = build_capture_request(&fresh, true, press);
+    if compare_board {
+        let old = old.expect("probe checked the finished game");
+        req.finished_game_probe = Some(Box::new(build_capture_request(old, false, press)));
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            session_id = %old.session_id,
+            outcome = %old.outcome,
+            "Tab past the post-match grace window: the board decides whether this is the same game"
+        );
+    } else {
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            session_id = old.map(|g| g.session_id.as_str()).unwrap_or(""),
+            "Tab held until its frame reports: a rank or end screen opens no session"
+        );
+    }
+    st.tab_probe = Some(TabProbe {
+        old_session: old.map(|g| g.session_id.clone()).unwrap_or_default(),
+        fresh_session,
+        press,
+    });
+    req
+}
+
 /// The capture request for the Tab pressed at `press`: the session choice of
-/// [`open_fresh_for_tab_and_sync`], or past the grace window of a finished
-/// game that its board may continue ([`finished_game_tab_probe`]), the fresh
-/// session's request with the finished game's request inside. Nothing is
-/// closed or opened then; [`settle_tab_probe`] does that when the report
+/// [`open_fresh_for_tab_and_sync`], or a hold until the frame reports
+/// ([`tab_holds_until_frame`]). A finished game whose board may continue
+/// ([`finished_game_tab_probe`]) also carries that game's request. Nothing
+/// is closed or opened then; [`settle_tab_probe`] does that when the report
 /// lands.
 pub(crate) async fn tab_capture_request<F, Fut>(
     st: &mut SessionState,
@@ -118,31 +155,10 @@ where
 {
     st.tab_press = Some(press);
     if finished_game_tab_probe(st.active_game.as_ref(), press) {
-        let old = st.active_game.as_ref().expect("checked by the probe");
-        let fresh_session = format!("{:016x}", rand_id());
-        // Peeked, not taken: the pending outcome is taken when the fresh
-        // session opens.
-        let mut pending = st.pending_outcome.clone();
-        let fresh = tab_opened_game(
-            fresh_session.clone(),
-            take_fresh_pending(&mut pending, press),
-            carried_deferred(Some(old)),
-            press,
-        );
-        let mut req = build_capture_request(&fresh, true, press);
-        req.finished_game_probe = Some(Box::new(build_capture_request(old, false, press)));
-        tracing::info!(
-            target: "scuffed_stat_tracker",
-            session_id = %old.session_id,
-            outcome = %old.outcome,
-            "Tab past the post-match grace window: the board decides whether this is the same game"
-        );
-        st.tab_probe = Some(TabProbe {
-            old_session: old.session_id.clone(),
-            fresh_session,
-            press,
-        });
-        return req;
+        return held_tab_request(st, press, true);
+    }
+    if tab_holds_until_frame(st.active_game.as_ref(), press) {
+        return held_tab_request(st, press, false);
     }
     let opened_by_this_tab =
         open_fresh_for_tab_and_sync(st, store, data_dir, press, sync_now).await;
@@ -222,7 +238,9 @@ where
             }
             probe.old_session
         }
-        None if still_open && probe_tab_shows_result_screen(result) => {
+        None if probe_tab_shows_result_screen(result)
+            && (still_open || (probe.old_session.is_empty() && st.active_game.is_none())) =>
+        {
             tracing::info!(
                 target: "scuffed_stat_tracker",
                 session_id = %probe.old_session,

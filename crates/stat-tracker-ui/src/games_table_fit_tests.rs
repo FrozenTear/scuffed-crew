@@ -86,7 +86,7 @@ fn the_row_fits_with_the_wider_rank_column() {
         let grid = Grid::for_window(window);
         let width = window - 2.0 * crate::theme::page_gutter(window);
         let cols = games_rows::columns(grid);
-        let row = game_row(&g, &cols, TabState::default(), false, false, false);
+        let row = game_row(&g, &cols, TabState::default(), false, false, false, false);
         let node = lay_out(&renderer, row, width);
         let row = row_node(&node);
         let cells = row.children();

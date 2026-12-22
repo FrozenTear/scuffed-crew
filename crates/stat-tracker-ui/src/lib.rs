@@ -59,6 +59,7 @@ mod games_rows;
 mod games_sessions;
 mod games_state;
 mod games_table;
+mod games_table_row;
 mod health;
 mod hero_pack_hint;
 pub mod heroes;

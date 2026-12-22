@@ -131,15 +131,15 @@ async fn a_rank_the_store_took_closes_the_window_through_the_loop_step() {
     // the feed counts a rank only when the store took it, and the loop
     // step sees that count change and closes the window before its end
     let st = session(None, test_now());
-    let accolade = Some((Some(OutcomeSource::ResultWord), true));
-    let none = Some((None, true));
+    let accolade = Some((Some(OutcomeSource::ResultWord), true, true));
+    let none = Some((None, true, true));
     for took in [true, false] {
         let mut feed = RankFeed::with_read(Arc::new(|_| None));
         let mut fast = RankFastPoll::default();
         let ticked = tokio::time::Instant::now();
         let step = |fast: &mut RankFastPoll,
                     feed: &RankFeed,
-                    seen: Option<(Option<OutcomeSource>, bool)>| {
+                    seen: Option<(Option<OutcomeSource>, bool, bool)>| {
             fast.sooner(&st, Some(feed), seen, ticked, REGULAR, None)
         };
         assert_eq!(step(&mut fast, &feed, accolade), None, "{took}");
@@ -196,8 +196,8 @@ fn the_loop_step_brings_the_tick_forward_only_with_a_feed_after_an_accolade() {
     let ticked = tokio::time::Instant::now();
     let st = session(None, now);
     let feed = RankFeed::with_read(Arc::new(|_| None));
-    let accolade = Some((Some(OutcomeSource::ResultWord), true));
-    let none = Some((None, true)); // an analyzed tick that read no outcome screen
+    let accolade = Some((Some(OutcomeSource::ResultWord), true, true));
+    let none = Some((None, true, true)); // an analyzed tick that read no outcome screen
     let mut fast = RankFastPoll::default();
     // no rank feed (reader off): nothing, no window, and what the
     // post-game saves asked for stays
@@ -219,7 +219,7 @@ fn the_loop_step_brings_the_tick_forward_only_with_a_feed_after_an_accolade() {
         let got = other.sooner(
             &st,
             Some(&feed),
-            Some((Some(source), true)),
+            Some((Some(source), true, true)),
             ticked,
             REGULAR,
             None,
@@ -266,6 +266,60 @@ fn the_loop_step_brings_the_tick_forward_only_with_a_feed_after_an_accolade() {
         "no window from a failed tick"
     );
     assert!(fast.last_accolade.is_some(), "and none closed by one");
+}
+
+#[test]
+fn an_unconfirmed_result_word_does_not_open_the_window() {
+    // The poll loop passes the source only when the tick confirmed it.
+    // One mid-match ResultWord is unconfirmed, so the window sees no
+    // accolade and stays closed.
+    let now = test_now();
+    let ticked = tokio::time::Instant::now();
+    let st = session(None, now);
+    let feed = RankFeed::with_read(Arc::new(|_| None));
+    let unconfirmed = Some((None, true, true));
+    let none = Some((None, true, true));
+    let mut fast = RankFastPoll::default();
+    assert_eq!(
+        fast.sooner(&st, Some(&feed), unconfirmed, ticked, REGULAR, None),
+        None
+    );
+    assert!(fast.last_accolade.is_none());
+    assert_eq!(
+        fast.sooner(&st, Some(&feed), none, ticked, REGULAR, None),
+        None,
+        "no confirmed accolade: the next tick stays regular"
+    );
+}
+
+#[test]
+fn an_unsupported_frame_size_does_not_open_the_window() {
+    let now = test_now();
+    let ticked = tokio::time::Instant::now();
+    let st = session(None, now);
+    let feed = RankFeed::with_read(Arc::new(|_| None));
+    let accolade = Some((Some(OutcomeSource::ResultWord), true, false));
+    let none = Some((None, true, false));
+    let mut fast = RankFastPoll::default();
+    assert_eq!(
+        fast.sooner(&st, Some(&feed), accolade, ticked, REGULAR, None),
+        None
+    );
+    assert!(
+        fast.last_accolade.is_none(),
+        "rank-v1 cannot read this size: no window"
+    );
+    assert_eq!(
+        fast.sooner(&st, Some(&feed), none, ticked, REGULAR, None),
+        None
+    );
+    assert!(!stat_tracker::shadow::rank::frame_size_supported(
+        1920, 1080
+    ));
+    assert!(stat_tracker::shadow::rank::frame_size_supported(
+        stat_tracker::shadow::rank::FRAME_W,
+        stat_tracker::shadow::rank::FRAME_H
+    ));
 }
 
 #[test]
@@ -670,7 +724,7 @@ fn the_poll_loop_calls_the_window_where_these_tests_assume() {
     // whose analysis failed and a frame that was not the stream's are told
     let saves = at("PregameDump::post_after_decision(");
     let sooner = at(
-        "letsooner=rank_fast.sooner(&st,rank_feed.as_ref(),analysis_ok.then(||(signal.map(|(_,source)|source),captured.stream.is_some())),ticked,poll_interval,sooner);",
+        "letsooner=rank_fast.sooner(&st,rank_feed.as_ref(),analysis_ok.then(||(tick.source.filter(|_|tick.signal_confirmed),captured.stream.is_some(),stat_tracker::shadow::rank::frame_size_supported(frame_size.0,frame_size.1))),ticked,poll_interval,sooner);",
     );
     let set = at(
         "ifletSome(next)=sooner{poll_timer.reset_after(next);post_regular_tick=Some(ticked+poll_interval);}",

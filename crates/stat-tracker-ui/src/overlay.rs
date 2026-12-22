@@ -174,6 +174,40 @@ pub fn in_progress_session_id(
     live_active_game_key(data_dir, window_secs, now)
 }
 
+/// Session the tracker still has open, including after the result is stored.
+///
+/// [`live_active_game_key`] drops a decided game, which is right for the
+/// Playing card. The Rank cell still needs the open session through the
+/// rank settle, so this keeps a decided `active_game.json` while it is
+/// recent and the game process is running.
+pub fn open_session_id(
+    data_dir: &Path,
+    window_secs: u64,
+    now: DateTime<Utc>,
+    process_running: bool,
+) -> Option<String> {
+    if !process_running {
+        return None;
+    }
+    open_active_game_key(data_dir, window_secs, now)
+}
+
+/// `active_game.json` session still inside the sitting window, decided or not.
+fn open_active_game_key(data_dir: &Path, window_secs: u64, now: DateTime<Utc>) -> Option<String> {
+    let bytes = std::fs::read(data_dir.join("active_game.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let id = v.get("session_id")?.as_str()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let last = parse_last_activity(&v)?;
+    let age = now.signed_duration_since(last);
+    if age < TimeDelta::zero() || age > crate::aggregate::secs_delta(window_secs) {
+        return None;
+    }
+    Some(id.to_string())
+}
+
 fn parse_last_activity(v: &serde_json::Value) -> Option<DateTime<Utc>> {
     let raw = v.get("last_activity")?;
     if let Some(s) = raw.as_str() {

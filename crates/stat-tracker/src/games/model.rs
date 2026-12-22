@@ -93,6 +93,16 @@ pub fn game_card_in_progress(
     !session_id.is_empty() && outcome == Outcome::Unknown && live_session == Some(session_id)
 }
 
+/// Rank cell keeps "-" while the tracker still has this game open.
+///
+/// [`game_card_in_progress`] turns false as soon as WIN, LOSS or DRAW is
+/// stored, but the rank screen and its settle still follow. The open
+/// session (`open_session`) stays set until the game closes, so the Rank
+/// cell can wait for that settle instead of flashing "Rank not read".
+pub fn rank_cell_waiting(session_id: &str, open_session: Option<&str>) -> bool {
+    !session_id.is_empty() && open_session == Some(session_id)
+}
+
 /// Toggleable role chips. No chip on = every role (same as unset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RoleFilter {
@@ -655,6 +665,19 @@ mod tests {
         assert!(!IN_PROGRESS_LABEL.contains('\u{2013}'));
         assert!(!NOT_FINAL_NOTE.contains('\u{2014}'));
         assert!(!NOT_FINAL_NOTE.contains('\u{2013}'));
+    }
+
+    #[test]
+    fn rank_cell_waits_while_the_open_session_still_holds_the_game() {
+        use super::{Outcome, game_card_in_progress, rank_cell_waiting};
+
+        assert!(rank_cell_waiting("s1", Some("s1")));
+        assert!(!rank_cell_waiting("s1", Some("s2")));
+        assert!(!rank_cell_waiting("s1", None));
+        assert!(!rank_cell_waiting("", Some("")));
+        // Playing still ends when the result is stored; the rank cell does not.
+        assert!(!game_card_in_progress("s1", Outcome::Win, Some("s1")));
+        assert!(rank_cell_waiting("s1", Some("s1")));
     }
 
     #[test]

@@ -252,6 +252,36 @@ fn unfinished_recent_active_game_supplies_key_only_while_process_live() {
 }
 
 #[test]
+fn a_decided_open_game_is_still_the_open_session_for_the_rank_cell() {
+    let dir = std::env::temp_dir().join(format!(
+        "sst-overlay-ag-rank-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 9, 2, 20, 0, 0).unwrap();
+    std::fs::write(
+        dir.join("active_game.json"),
+        r#"{"session_id":"sess-rank","outcome":"victory","last_activity":"2026-09-02T19:55:00Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        live_active_game_key(&dir, 1800, now),
+        None,
+        "Playing ends when the result is stored"
+    );
+    assert_eq!(
+        open_session_id(&dir, 1800, now, true).as_deref(),
+        Some("sess-rank"),
+        "the rank cell still waits while the tracker holds the game"
+    );
+    assert_eq!(open_session_id(&dir, 1800, now, false), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn shell_spec_matches_design_doc() {
     let spec = overlay_shell_spec(412, Some("DP-1"));
     assert_eq!(spec.width, 360);
