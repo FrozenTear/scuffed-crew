@@ -49,6 +49,7 @@ pub mod confirm;
 pub mod digits;
 pub mod heroes;
 pub mod log;
+pub mod map_vote;
 mod ncc;
 pub mod queue_title;
 pub mod rank;
