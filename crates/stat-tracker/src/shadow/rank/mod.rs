@@ -97,8 +97,9 @@
 //!   [`Reader::load`] fails and the reader is off.
 //!
 //! The tracker's wiring (`daemon::rank` in the binary) does this: it reads
-//! every frame the end detector flags as the rank screen, 2560x1440 only,
-//! through [`game::read_for_game`], and holds the reads for the open game.
+//! every frame the end detector flags as the rank screen, 16:9 at 1080p or
+//! 1440p, through [`game::read_for_game`], and holds the reads for the open
+//! game.
 //! While a screen is held, it also reads a frame whose rank-screen word the
 //! stability gate held back on a first sighting (the first tick after a
 //! focus pause, so the end detector never looked at it); a read there is

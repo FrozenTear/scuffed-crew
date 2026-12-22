@@ -397,6 +397,7 @@ fn unsupported_sizes_are_their_own_error() {
         RgbImage::from_pixel(800, 600, BG),
         RgbImage::from_pixel(1920, 1200, BG),
         RgbImage::from_pixel(2560, 1080, BG),
+        RgbImage::from_pixel(3440, 1440, BG),
         imageops::resize(&painted, 1280, 720, FilterType::Triangle),
         imageops::resize(&painted, 3840, 2160, FilterType::Nearest),
     ] {
@@ -498,7 +499,14 @@ fn odd_sizes_never_panic() {
     for (w, h) in [(1920, 1080), (2560, 1440), (1884, 1060), (2524, 1420)] {
         assert!(layout::Scale::from_dims(w, h).is_some(), "{w}x{h}");
     }
-    for (w, h) in [(1280, 720), (3840, 2160), (2560, 1600), (3440, 1440)] {
+    for (w, h) in [
+        (1280, 720),
+        (3840, 2160),
+        (2560, 1600),
+        (2560, 1080),
+        (3440, 1440),
+        (1920, 1200),
+    ] {
         assert!(layout::Scale::from_dims(w, h).is_none(), "{w}x{h}");
     }
 }
