@@ -71,10 +71,12 @@ these:
 - podman-compose 1.5 on the host needs
   `COMPOSE_FILE=compose.yml:/root/scuffed-crew-overrides/env-fix.yml` for
   every compose, `update.sh` and `relay-up.sh` call.
-- `surreal export` over http fails on 3.2.3 ("Method not allowed"), and ws
-  is not supported for export. The working export is a curl POST to the
-  server's `/export` from inside the site-server container, with the
-  credentials passed through `curl -K -`. See
+- The `surreal export` CLI over HTTP fails on 3.2.3 ("Method not allowed"),
+  and websocket export is not supported. `scripts/backup.sh` does not use
+  that CLI. It runs `curl` `GET /export` from inside the site-server
+  container, with credentials on stdin (`curl -K -`). That path works on
+  3.2.3. The manual pre-upgrade export is the same GET, streamed to a
+  mode-600 file on the host. See
   [Phase B step 2](#d-phase-b-the-conversion-window).
 - `surreal is-ready --endpoint http://127.0.0.1:8000` fails on 3.2.3.
 - Backups on the host live in `/root/scuffed-crew-backups/`.
@@ -211,35 +213,72 @@ du -sh "$MP/scuffed.db"; df -h "$MP" "$BK"
 1. **Record and pause.** Record IDs and versions (B1, saves
    `/root/scuffed-surrealdb-old-image.txt`). Pause the backup timer (B2).
 2. **Back up.** The [checklist](#backup-before-upgrade-checklist), including
-   per-table counts from the running 3.2.3. The logical export does **not**
-   use `surreal export` (it fails on 3.2.3, see
-   [Verified facts](#verified-facts)). Run curl inside `$APP` against the
-   compose service name, with the credentials on curl's stdin (`-K -`), never
-   on a command line. The flags follow `backup_surreal_export` in
-   `scripts/update.sh`:
+   per-table counts from the running 3.2.3. The logical export is the same
+   `GET /export` that `scripts/backup.sh` runs from inside the site-server
+   container. It does not use the `surreal export` CLI. Run the shell inside
+   `$APP` so the database password stays in that container and reaches curl
+   on stdin (`-K -`), never on a command line. Stream stdout to a mode-600
+   file on the host. The export file itself is that host file. It is not
+   stored in the container. The `mktemp` calls in the command below create
+   short-lived header and body buffers in the container temporary directory
+   (usually `/tmp`). The trap deletes those buffers when the container shell
+   exits. They are not the export file.
 
    ```bash
    EXPORT="$BK/scuffed-pre-upgrade-$(date +%F).surql"
-   pw="${SURREALDB_PASSWORD//\\/\\\\}"; pw="${pw//\"/\\\"}"
-   http=$(printf 'user = "%s:%s"\n' "${SURREALDB_USER:-root}" "$pw" \
-     | podman exec -i "$APP" curl -sS -f -K - -X POST --max-time 600 \
-         -H "surreal-ns: ${SURREALDB_NS:-scuffed_crew}" \
-         -H "surreal-db: ${SURREALDB_DB:-main}" \
-         -H 'Accept: application/octet-stream' \
-         -w '%{http_code}' -o /tmp/pre-upgrade.surql http://surrealdb:8000/export)
-   echo "exit=$? http=$http"                 # must be exit=0 and a 2xx status
-   unset pw
-   podman cp "$APP":/tmp/pre-upgrade.surql "$EXPORT"
-   podman exec "$APP" rm -f /tmp/pre-upgrade.surql
-   chmod 600 "$EXPORT"; ls -lh "$EXPORT"     # non-empty
+   install -m 600 /dev/null "$EXPORT"
+   podman exec -i "$APP" /bin/sh -s <<'EOF' > "$EXPORT"
+   set -eu
+   ns=${SURREALDB_NS:-scuffed_crew}
+   db=${SURREALDB_DB:-main}
+   if [ -z "${SURREALDB_USER:-}" ] || [ -z "${SURREALDB_PASSWORD:-}" ]; then
+     echo "error: site-server is missing SURREALDB_USER or SURREALDB_PASSWORD" >&2
+     exit 1
+   fi
+   u=$(printf '%s' "$SURREALDB_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
+   p=$(printf '%s' "$SURREALDB_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+   auth=$(printf 'user = "%s:%s"\n' "$u" "$p")
+   unset u p
+   # Header and body buffers only. They live in the container temporary
+   # directory and the trap removes them. The export is streamed to the host.
+   hdr=$(mktemp)
+   body=$(mktemp)
+   rm_tmp() { rm -f "$hdr" "$body" "$hdr.len"; }
+   trap rm_tmp EXIT
+   printf '%s\n' "$auth" | curl -sS -f -K - \
+     -D "$hdr" \
+     -o "$body" \
+     -H "surreal-ns: $ns" \
+     -H "surreal-db: $db" \
+     -H "Accept: text/plain" \
+     --max-time 600 \
+     "http://surrealdb:8000/export"
+   cl=""
+   if tr -d '\r' < "$hdr" | grep -i '^content-length:' > "$hdr.len"; then
+     cl=$(tail -n 1 "$hdr.len" | awk '{ print $2 }')
+   fi
+   sz=$(wc -c < "$body" | tr -d ' ')
+   if [ -n "$cl" ] && [ "$cl" != "$sz" ]; then
+     echo "error: export body is ${sz} bytes but Content-Length is ${cl}" >&2
+     exit 1
+   fi
+   cat "$body"
+   EOF
+   rc=$?
+   chmod 600 "$EXPORT"
+   echo "exit=$rc"                           # must be 0
+   test "$rc" -eq 0
+   test -s "$EXPORT"
+   ls -lh "$EXPORT"
    grep -a -m1 -v '^[[:space:]]*$' "$EXPORT"   # first line starts with --, OPTION or DEFINE
    grep -a -qE '^(OPTION IMPORT|DEFINE |INSERT )' "$EXPORT" && echo surql-ok
    ```
 
-   Reject the export if the exit code is not 0, the status is not 2xx, the
-   file is empty, or it is not SurrealQL (an HTML or JSON error body). Delete
-   it and stop; do not start the window without a good export. Then copy it
-   off the host.
+   `curl -f` fails the command on a non-2xx status, so a rejected export
+   does not look like success. Reject the file if the exit code is not 0,
+   the file is empty, or it is not SurrealQL (an HTML or JSON error body).
+   Delete it and stop. Do not start the window without a good export. Then
+   copy it off the host.
 
 3. **Stop** `site-server` first and check that no site-server container is
    left. The old database container can stay until GO/NO-GO 1.
@@ -322,11 +361,15 @@ du -sh "$MP/scuffed.db"; df -h "$MP" "$BK"
    systemctl start scuffed-backup.timer
    ```
 
-7. **Swap.** Stop the one-off. With every database container stopped:
+7. **Swap.** Stop the one-off. With every database container stopped.
+   Stop when a destination already exists. `test ! -e` is that check, and
+   `mv -T` does not move a directory into an existing directory (that would
+   nest `scuffed.db` inside `scuffed-3x.db`, or `scuffed-skv.db` inside
+   `scuffed.db`).
 
    ```bash
    podman stop scuffed-surreal4-upgrade; podman rm scuffed-surreal4-upgrade
-   cd "$MP" && mv scuffed.db scuffed-3x.db && mv scuffed-skv.db scuffed.db; cd -
+   ( cd "$MP" && test ! -e scuffed-3x.db && mv -T scuffed.db scuffed-3x.db && test ! -e scuffed.db && mv -T scuffed-skv.db scuffed.db )
    ```
 
    After the swap, `scuffed.db/_rocksdb_backup/` is a second 3.x copy left by
@@ -375,9 +418,14 @@ du -sh "$MP/scuffed.db"; df -h "$MP" "$BK"
    ```
 
    **Confirm on rehearsal** that `backup.sh` completes against 4.0.2. Its
-   export step uses `surreal export` over http, which fails on 3.2.3. If it
-   fails, take the export as in Phase B step 2 and fix `backup.sh` in a
-   separate change.
+   export step is `GET /export` from inside the site-server container, the
+   same request it uses on 3.2.3. The row-count throwaway imports that
+   export into the image of the running SurrealDB container, which is the
+   same reference `backup.sh` writes into the manifest, so after the 4.x
+   cutover the count matches the export format. The throwaway memory cap
+   is `SCUFFED_THROWAWAY_MEMORY` (default `2g`, no swap). If the message
+   says the cap was hit, raise that variable and run the backup again. See
+   [Backups](../deploy.md#backups).
 
 3. Keep every rollback artifact for 14 days (see [Rollback](#rollback)).
 
@@ -546,10 +594,12 @@ DB=<the running 4.0.2 container from podman ps>
    podman stop "$DB"; podman rm "$DB"
    ```
 
-2. Swap the directories back:
+2. Swap the directories back. Stop when a destination already exists.
+   `test ! -e` is that check, and `mv -T` does not move a directory into
+   an existing directory.
 
    ```bash
-   cd "$MP" && mv scuffed.db scuffed-4x-failed.db && mv scuffed-3x.db scuffed.db; cd -
+   ( cd "$MP" && test ! -e scuffed-4x-failed.db && mv -T scuffed.db scuffed-4x-failed.db && test ! -e scuffed.db && mv -T scuffed-3x.db scuffed.db )
    ```
 
 3. Point `compose.yml` back at the recorded v3.2.3 image **and** the old
@@ -603,20 +653,19 @@ rehearsal copy.
    does not run mid-conversion.
 3. `set -a; . /etc/scuffed-crew/backup.env; set +a; ./scripts/backup.sh`,
    then `restic snapshots --tag scuffed-crew` and a `restic check`.
-   **Confirm on rehearsal:** with the database port unpublished, `backup.sh`
-   exports with `surreal export` over http, which fails on 3.2.3 ("Method
-   not allowed"). It then stops before restic (`set -euo pipefail`). If it
-   does, take the export in item 4 first, then a restic snapshot that
-   includes it (for example
-   `restic backup --tag scuffed-crew --tag pre-upgrade /root/scuffed-crew-backups`),
-   and record the command proven on the rehearsal host here.
+   `backup.sh` exports with `GET /export` via curl inside the site-server
+   container. That is the working path on 3.2.3. It does not call
+   `surreal export`. The count import uses the image of the running
+   SurrealDB container, the same reference stored in the manifest.
 4. Logical export to `/root/scuffed-crew-backups/` (not only restic), plus a
-   second copy off the host. Not `surreal export` and not B3's CLI export:
-   use the curl POST to `http://surrealdb:8000/export` from inside the
-   site-server container, credentials through `curl -K -`, exactly as in
-   [Phase B step 2](#d-phase-b-the-conversion-window). Reject a non-2xx
-   answer, an empty file, or a file that is not SurrealQL (an HTML or JSON
-   error page).
+   second copy off the host. Use the same curl `GET /export` as
+   `backup.sh` and as [Phase B step 2](#d-phase-b-the-conversion-window),
+   streamed to a mode-600 file on the host. The export file is not stored
+   in the container. Phase B step 2 uses `mktemp` only for short-lived
+   header and body buffers in the container temporary directory, and the
+   trap removes those buffers. Do not use the `surreal export` CLI. Reject a
+   non-zero exit, an empty file, or a file that is not SurrealQL (an HTML
+   or JSON error page).
 5. Optional cold `podman volume export` of `surrealdb-data` with the
    database stopped (consistent). Never `podman volume rm`.
 6. Record per-table counts and `INFO FOR ROOT; INFO FOR NS; INFO FOR DB;`.
