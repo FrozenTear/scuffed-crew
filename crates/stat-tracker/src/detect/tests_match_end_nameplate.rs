@@ -1,25 +1,43 @@
 //! Nameplate POTG ROI tests for [`super`].
 //!
-//! Synthetic layouts only. Untitled 1440p cards put PLAY OF THE GAME at
-//! y ~71-75% and the battletag at y ~77-83%. A Player Title line shifts
-//! that block up: title y ~66-71%, battletag y ~72-80%. Both layouts
-//! have to wake. Gold `rgb(255, 221, 0)` and orange `rgb(255, 148, 46)`
-//! both have to wake.
+//! Synthetic layouts only. The current December 1440p position puts
+//! PLAY OF THE GAME near y 71-75% and the battletag near y 77-83%.
+//! The higher September 1440p position puts the title near y 66-71%
+//! and the battletag near y 72-80%. Both positions have to wake.
+//! Gold `rgb(255, 221, 0)` and orange `rgb(255, 148, 46)` both wake.
 
 use super::*;
 use image::{Rgb, RgbImage};
 
-/// Lower-left card at the measured 1440p bands. `name` is the battletag
-/// colour: current orange, or the older gold.
-fn lower_left_nameplate_frame(name: [u8; 3]) -> RgbImage {
+fn pair_ratios(frame: &RgbImage, pair: (u32, u32, u32, u32)) -> (f32, f32) {
+    let orange = playfield_hit_ratio(
+        frame,
+        NAMEPLATE_ORANGE_X_PM,
+        pair.2,
+        NAMEPLATE_ORANGE_W_PM,
+        pair.3,
+        is_potg_orange,
+    );
+    let white = playfield_hit_ratio(
+        frame,
+        NAMEPLATE_WHITE_X_PM,
+        pair.0,
+        NAMEPLATE_WHITE_W_PM,
+        pair.1,
+        is_title_white,
+    );
+    (orange, white)
+}
+
+/// Current December 1440p lower-left card. `name` is the battletag colour.
+fn december_nameplate_frame(name: [u8; 3]) -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([110, 95, 85]));
     for y in 0..360 {
         for x in 280..640 {
             img.put_pixel(x, y, Rgb([150, 120, 100]));
         }
     }
-    // Chat-like white ticks in the old title band (y 58-70%). These must
-    // not be what opens the white gate.
+    // Chat-like white ticks above y 66%. These must not open the white gate.
     for y in 214..226 {
         for x in 40..180 {
             if x % 8 < 3 {
@@ -46,59 +64,9 @@ fn lower_left_nameplate_frame(name: [u8; 3]) -> RgbImage {
     img
 }
 
-#[test]
-fn lower_left_nameplate_wakes_on_current_orange_and_older_gold() {
-    for (name, label) in [
-        ([255, 148, 46], "current orange battletag"),
-        ([255, 221, 0], "older gold battletag"),
-    ] {
-        let frame = lower_left_nameplate_frame(name);
-        let img = DynamicImage::ImageRgb8(frame.clone());
-        let orange = playfield_hit_ratio(
-            &frame,
-            NAMEPLATE_ORANGE_X_PM,
-            NAMEPLATE_ORANGE_Y_PM,
-            NAMEPLATE_ORANGE_W_PM,
-            NAMEPLATE_ORANGE_H_PM,
-            is_potg_orange,
-        );
-        let white = playfield_hit_ratio(
-            &frame,
-            NAMEPLATE_WHITE_X_PM,
-            NAMEPLATE_WHITE_Y_PM,
-            NAMEPLATE_WHITE_W_PM,
-            NAMEPLATE_WHITE_H_PM,
-            is_title_white,
-        );
-        assert!(
-            nameplate_potg_signal(&frame),
-            "{label} at the real lower-left bands must wake (orange={orange:.4} white={white:.4})"
-        );
-        assert!(
-            detect_end_reel(&img, &frame),
-            "{label} nameplate must wake the end reel"
-        );
-    }
-}
-
-#[test]
-fn chat_band_white_without_the_title_does_not_nameplate_wake() {
-    let mut frame = lower_left_nameplate_frame([255, 148, 46]);
-    // Erase the real title band; leave chat ticks and the orange name.
-    for y in 250..276 {
-        for x in 0..320 {
-            frame.put_pixel(x, y, Rgb([110, 95, 85]));
-        }
-    }
-    assert!(
-        !nameplate_potg_signal(&frame),
-        "chat-band white plus an orange name is not PLAY OF THE GAME"
-    );
-}
-
-/// Titled lower-left card: Player Title shifts the block up.
+/// Higher September 1440p lower-left card.
 /// White title y ~66-71%, gold battletag y ~72-80%.
-fn titled_nameplate_frame() -> RgbImage {
+fn september_nameplate_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([40, 40, 40]));
     for y in 238..256 {
         for x in 40..260 {
@@ -118,39 +86,59 @@ fn titled_nameplate_frame() -> RgbImage {
 }
 
 #[test]
-fn titled_lower_left_nameplate_wakes() {
-    let frame = titled_nameplate_frame();
+fn december_nameplate_wakes_on_current_orange_and_older_gold() {
+    for (name, label) in [
+        ([255, 148, 46], "current orange battletag"),
+        ([255, 221, 0], "older gold battletag"),
+    ] {
+        let frame = december_nameplate_frame(name);
+        let img = DynamicImage::ImageRgb8(frame.clone());
+        let (orange, white) = pair_ratios(&frame, NAMEPLATE_PAIRS[0]);
+        assert!(
+            nameplate_potg_signal(&frame),
+            "{label} at the December 1440p position must wake (orange={orange:.4} white={white:.4})"
+        );
+        assert!(
+            detect_end_reel(&img, &frame),
+            "{label} nameplate must wake the end reel"
+        );
+    }
+}
+
+#[test]
+fn september_nameplate_wakes() {
+    let frame = september_nameplate_frame();
     let img = DynamicImage::ImageRgb8(frame.clone());
-    let orange = playfield_hit_ratio(
-        &frame,
-        NAMEPLATE_ORANGE_X_PM,
-        NAMEPLATE_ORANGE_Y_PM,
-        NAMEPLATE_ORANGE_W_PM,
-        NAMEPLATE_ORANGE_H_PM,
-        is_potg_orange,
-    );
-    let white = playfield_hit_ratio(
-        &frame,
-        NAMEPLATE_WHITE_X_PM,
-        NAMEPLATE_WHITE_Y_PM,
-        NAMEPLATE_WHITE_W_PM,
-        NAMEPLATE_WHITE_H_PM,
-        is_title_white,
-    );
+    let (orange, white) = pair_ratios(&frame, NAMEPLATE_PAIRS[1]);
     assert!(
         nameplate_potg_signal(&frame),
-        "titled card must wake (orange={orange:.4} white={white:.4})"
+        "September 1440p position must wake (orange={orange:.4} white={white:.4})"
     );
     assert!(
         detect_end_reel(&img, &frame),
-        "titled card must wake the end reel"
+        "September 1440p position must wake the end reel"
+    );
+}
+
+#[test]
+fn chat_band_white_without_the_title_does_not_nameplate_wake() {
+    let mut frame = december_nameplate_frame([255, 148, 46]);
+    // Erase the current title band; leave chat ticks and the orange name.
+    for y in 250..276 {
+        for x in 0..320 {
+            frame.put_pixel(x, y, Rgb([110, 95, 85]));
+        }
+    }
+    assert!(
+        !nameplate_potg_signal(&frame),
+        "chat-band white plus an orange name is not PLAY OF THE GAME"
     );
 }
 
 #[test]
 fn chat_above_the_title_band_does_not_nameplate_wake() {
-    // White chat ticks above y 66%, plus a gold blob. The title band
-    // starts at 66%, so chat must not open the white gate.
+    // White chat ticks above y 66%, plus a gold blob. Both white bands
+    // start at or below 66.5%, so chat must not open the white gate.
     let mut img = RgbImage::from_pixel(640, 360, Rgb([40, 40, 40]));
     for y in 210..232 {
         for x in 40..200 {
@@ -174,7 +162,7 @@ fn chat_above_the_title_band_does_not_nameplate_wake() {
 
 #[test]
 fn warm_hero_on_the_right_does_not_scoreboard_veto_a_nameplate() {
-    let mut frame = lower_left_nameplate_frame([255, 148, 46]);
+    let mut frame = december_nameplate_frame([255, 148, 46]);
     // Muted mustard on both lower halves, above the old 0.12 / 0.10 pair
     // floors and below the raised 0.30 / 0.25 floors. Too dim for the
     // playfield orange-flood reject, and kept off the battletag glyphs.

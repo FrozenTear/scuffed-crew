@@ -1269,10 +1269,8 @@ fn ocr_end_reel_phrase(prepared: GrayImage, context: &'static str) -> bool {
     }
 }
 
-/// Cheap nameplate gate: large gold battletag in the lower-left plus
-/// bright white title glyphs just above it. Does not require a dark field.
-///
-/// ROI + hue calibrated on known-potg-003708, then retuned on 1440p cards.
+/// Cheap nameplate gate: lower-left battletag plus white title glyphs.
+/// Two 1440p vertical positions; either pair may open the gate.
 fn nameplate_potg_signal(rgb: &RgbImage) -> bool {
     // Victory banner saturates the whole playfield with the same gold
     // family as the nameplate. Reject that flood; the white-title check
@@ -1293,26 +1291,30 @@ fn nameplate_potg_signal(rgb: &RgbImage) -> bool {
     if nameplate_gold_row_groups(rgb) >= 3 {
         return false;
     }
-    let orange = playfield_hit_ratio(
-        rgb,
-        NAMEPLATE_ORANGE_X_PM,
-        NAMEPLATE_ORANGE_Y_PM,
-        NAMEPLATE_ORANGE_W_PM,
-        NAMEPLATE_ORANGE_H_PM,
-        is_potg_orange,
-    );
-    let white = playfield_hit_ratio(
-        rgb,
-        NAMEPLATE_WHITE_X_PM,
-        NAMEPLATE_WHITE_Y_PM,
-        NAMEPLATE_WHITE_W_PM,
-        NAMEPLATE_WHITE_H_PM,
-        is_title_white,
-    );
-    // Real nameplate orange is a glyph run, not a fill. A gold scoreboard
-    // row painted into this ROI is typically >0.35. Cap sits above the
-    // committed synthetic nameplate and below those row fills.
-    (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange) && white >= NAMEPLATE_WHITE_MIN
+    // Either observed 1440p vertical position is enough. Orange is a
+    // glyph run; a scoreboard row fill in the same ROI is typically >0.35.
+    NAMEPLATE_PAIRS
+        .iter()
+        .any(|&(white_y, white_h, orange_y, orange_h)| {
+            let orange = playfield_hit_ratio(
+                rgb,
+                NAMEPLATE_ORANGE_X_PM,
+                orange_y,
+                NAMEPLATE_ORANGE_W_PM,
+                orange_h,
+                is_potg_orange,
+            );
+            let white = playfield_hit_ratio(
+                rgb,
+                NAMEPLATE_WHITE_X_PM,
+                white_y,
+                NAMEPLATE_WHITE_W_PM,
+                white_h,
+                is_title_white,
+            );
+            (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange)
+                && white >= NAMEPLATE_WHITE_MIN
+        })
 }
 
 const NAMEPLATE_ORANGE_MIN: f32 = 0.035;
@@ -1401,16 +1403,14 @@ fn nameplate_gold_row_groups(rgb: &RgbImage) -> u32 {
     }
     groups
 }
-/// Lower-left battletag (y 72-85%, x 5-45%): titled ~72-80%, untitled ~77-83%.
+/// (white_y, white_h, orange_y, orange_h) permille.
+/// [0] December 1440p: white 70.5-76%, orange 76.5-84.5%.
+/// [1] September 1440p: white 66.5-71.5%, orange 72.0-80.5%.
+const NAMEPLATE_PAIRS: [(u32, u32, u32, u32); 2] = [(705, 55, 765, 80), (665, 50, 720, 85)];
 const NAMEPLATE_ORANGE_X_PM: u32 = 50;
-const NAMEPLATE_ORANGE_Y_PM: u32 = 720;
 const NAMEPLATE_ORANGE_W_PM: u32 = 400;
-const NAMEPLATE_ORANGE_H_PM: u32 = 130;
-/// White PLAY OF THE GAME (y 66-76%): titled ~66-71%, untitled ~71-75%.
 const NAMEPLATE_WHITE_X_PM: u32 = 50;
-const NAMEPLATE_WHITE_Y_PM: u32 = 660;
 const NAMEPLATE_WHITE_W_PM: u32 = 420;
-const NAMEPLATE_WHITE_H_PM: u32 = 100;
 
 fn is_potg_orange(r: u8, g: u8, b: u8) -> bool {
     let (hue, sat, val) = rgb_to_hsv(r, g, b);

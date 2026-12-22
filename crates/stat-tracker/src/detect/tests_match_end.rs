@@ -801,17 +801,17 @@ fn tab_scoreboard_muted_mustard_does_not_nameplate_wake() {
     let orange = playfield_hit_ratio(
         &rgb,
         NAMEPLATE_ORANGE_X_PM,
-        NAMEPLATE_ORANGE_Y_PM,
+        NAMEPLATE_PAIRS[0].2,
         NAMEPLATE_ORANGE_W_PM,
-        NAMEPLATE_ORANGE_H_PM,
+        NAMEPLATE_PAIRS[0].3,
         is_potg_orange,
     );
     let white = playfield_hit_ratio(
         &rgb,
         NAMEPLATE_WHITE_X_PM,
-        NAMEPLATE_WHITE_Y_PM,
+        NAMEPLATE_PAIRS[0].0,
         NAMEPLATE_WHITE_W_PM,
-        NAMEPLATE_WHITE_H_PM,
+        NAMEPLATE_PAIRS[0].1,
         is_title_white,
     );
     assert!(
@@ -895,7 +895,7 @@ fn tab_scoreboard_muted_mustard_frame() -> RgbImage {
             }
         }
     }
-    // White names on gold. y 70-76% is the nameplate title ROI.
+    // White names on gold. y 70.5-76% is the current title ROI.
     // the first gold-team rows sit there on a real Tab crop.
     for y in 252..274 {
         if y % 6 > 2 {
@@ -955,7 +955,7 @@ const NAMEPLATE_ORANGE_OLD_Y_PM: u32 = 340;
 const NAMEPLATE_ORANGE_OLD_W_PM: u32 = 460;
 const NAMEPLATE_ORANGE_OLD_H_PM: u32 = 240;
 
-/// Lit indoor frame matching an untitled lower-left POTG card: no letterbox,
+/// Lit indoor frame matching the current lower-left POTG card: no letterbox,
 /// toast lights the cinematic band, gold battletag in the lower-left
 /// (y ~77-83%, rgb 255,221,0), white PLAY OF THE GAME just above it.
 fn nameplate_potg_frame() -> RgbImage {
@@ -1027,17 +1027,17 @@ fn nameplate_potg_signal_fires_when_cinematic_band_does_not() {
     let orange = playfield_hit_ratio(
         &frame,
         NAMEPLATE_ORANGE_X_PM,
-        NAMEPLATE_ORANGE_Y_PM,
+        NAMEPLATE_PAIRS[0].2,
         NAMEPLATE_ORANGE_W_PM,
-        NAMEPLATE_ORANGE_H_PM,
+        NAMEPLATE_PAIRS[0].3,
         is_potg_orange,
     );
     let white = playfield_hit_ratio(
         &frame,
         NAMEPLATE_WHITE_X_PM,
-        NAMEPLATE_WHITE_Y_PM,
+        NAMEPLATE_PAIRS[0].0,
         NAMEPLATE_WHITE_W_PM,
-        NAMEPLATE_WHITE_H_PM,
+        NAMEPLATE_PAIRS[0].1,
         is_title_white,
     );
     assert!(
