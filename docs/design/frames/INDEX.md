@@ -1,6 +1,6 @@
 # Tracker UX frames
 
-All frames are 860 px tall. Width is in the file name (1280 or 1000).
+Pill, Settings bar, and ban-winrate frames are 860 px tall, and their width is in the file name (1280 or 1000). Companion frames are 360 px wide, with height to content. Sheets are 1080 px wide. `switch-spec.png` is 960 by 484.
 
 These are interaction specs, not a screenshot of the running app. Every on/off switch follows Design System's switch (`../switch-spec.md`): 40 by 24 px track, 20 px thumb, radius 12. The keyboard shortcut under Companion is this switch, not a checkbox. The Reader radio list and the Auto/Off segmented control are unchanged (and are not shown in these frames). Settings chrome follows the rc1 shots, not the stale 04-07, 09 and 11 shots.
 
@@ -65,7 +65,7 @@ Sheet: `sheets/24-ban-winrate.png`
 | companion-ban-hint-filled.png | Bans and picks, filled hints on the locked map |
 | companion-ban-hint-more-maps.png | Bans and picks, More maps list open for Kiriko |
 | companion-ban-hint-under-min.png | Under 5 decided games on this map |
-| companion-matchup.png | Matchup, with 0.8 rows reserved |
+| companion-matchup.png | Matchup. Against-enemy and teammate rows stay hidden. |
 | companion-tip-with-death.png | Pre-match tip, with the optional death-rate line |
 | companion-tip-without-death.png | Pre-match tip, ban and play only |
 | companion-tip-too-few.png | Pre-match tip, not enough games |

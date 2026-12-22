@@ -20,11 +20,13 @@ Both were copied byte for byte in #895 (commit `2a7fb9dcda1beb0cfbe8055a94441696
 | `spec.md` (original) | 18369 | `ad61e73e3bd597ed6deb969fa075b02b` |
 | `switch-spec.md` (original) | 9870 | `55406e7beb439821c991643a9132dc44` |
 
-The copies now differ from the originals only by a personal name redaction on line 3 of each file: a person's name became `FrozenTear` in the prose of `switch-spec.md`, and a directory name in a path in `spec.md` became the placeholder `<home>`. Nothing else was changed. Sizes and MD5s after the redaction:
+After #895, the copies differed from the originals only by a personal name redaction on line 3 of each file: a person's name became `FrozenTear` in the prose of `switch-spec.md`, and a directory name in a path in `spec.md` became the placeholder `<home>`. Sizes and MD5s after that redaction were `spec.md` 18369 bytes, `256592ab83360de9b3554d0684556bea`, and `switch-spec.md` 9874 bytes, `35f3214fc4a7b8ae33bdfb5d9fbd05e8`.
+
+This move then updated the frame, sheet, and switch paths in `spec.md`, and the `run_verb` line reference. Current sizes and MD5s:
 
 | File | Bytes | MD5 |
 |---|---|---|
-| `spec.md` (in repo) | 18369 | `256592ab83360de9b3554d0684556bea` |
+| `spec.md` (in repo) | 18436 | `94b636ed727490dd25bba917785c2b59` |
 | `switch-spec.md` (in repo) | 9874 | `35f3214fc4a7b8ae33bdfb5d9fbd05e8` |
 
 No `cmp` against the external originals was possible when this README was written: the original files are not reachable from the repo or from the review. The original numbers above are the ones stated when the copies were made, and they match the files at `2a7fb9dc`.

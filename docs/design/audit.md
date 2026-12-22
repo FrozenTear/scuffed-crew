@@ -5,7 +5,7 @@ Crate: `crates/stat-tracker-ui` (Iced 0.14). Default chrome is top tabs and the 
 
 This audit follows the code on a read-only checkout. Demo shots in `crates/stat-tracker-ui/docs/redesign-shots/` are byte-identical, all 860 px tall, and stale against this SHA: they still show a Save settings button, the legend "Changes apply when you save", radio-like dots on Website account, and "Tracker running" in the 1280 px top bar. No `INDEX.md` was present when this was written.
 
-Restart never restarts the GUI. Capture runs in a separate daemon (`scuffed-stat-tracker`). Start, Stop and Restart call `daemon::run_verb` (`daemon.rs:592`). With the systemd user unit `scuffed-stat-tracker.service` that is a stop then `systemctl --user start`. Without a unit the GUI stops any identity-checked tracker and spawns the daemon. The GUI stays open.
+Restart never restarts the GUI. Capture runs in a separate daemon (`scuffed-stat-tracker`). Start, Stop and Restart call `daemon::run_verb` (`daemon.rs:627`). With the systemd user unit `scuffed-stat-tracker.service` that is a stop then `systemctl --user start`. Without a unit the GUI stops any identity-checked tracker and spawns the daemon. The GUI stays open.
 
 ## A. Settings inventory (0.6 page)
 
