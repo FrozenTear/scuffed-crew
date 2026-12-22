@@ -886,6 +886,13 @@ pub(crate) async fn handle_capture(
                     captured_at,
                 ));
             }
+            daemon::board_heroes::submit_tab(
+                ctx.board_heroes.as_ref(),
+                &frame_img,
+                &staged.target_session,
+                Some(parsed.hero.as_str()),
+                player_row_idx,
+            );
             let split = staged.split;
             outcome = staged.outcome;
             let mut outcome_source = outcome_source_for_report(
@@ -1068,6 +1075,10 @@ pub(crate) async fn handle_capture(
             // swaps and the post-match scoreboard) append to the same session.
             parsed.session_id = target_session.clone();
             parsed.team_size = crate::rank_queue::stored_team_size(team_size);
+            parsed.teammate_heroes = ctx
+                .board_heroes
+                .as_ref()
+                .and_then(|feed| feed.current(&target_session));
             // The read before the gate, kept for the report kit's `ocr_v1`
             // field: this capture's fields with the stats as they were read
             // (Tesseract under ocr-v1, the digit reader under the new one).

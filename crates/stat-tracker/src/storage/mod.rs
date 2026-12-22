@@ -14,6 +14,7 @@ mod queue_title;
 mod rank_update;
 mod rows;
 mod rules;
+mod teammate_heroes;
 mod timeline;
 mod tombstones;
 mod upload_queue;
