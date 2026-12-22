@@ -139,6 +139,8 @@ pub(super) fn overview_tab(
         rows: breakdown_rows,
         queue: queue_filter,
         role: role_filter,
+        page_cursor,
+        cursor_history,
     } = breakdown;
     let role_err = roles.error.read().clone();
     let role_data = roles.data.read();
@@ -360,7 +362,13 @@ pub(super) fn overview_tab(
                     }
                 }
             }
-            {queue_role_section(breakdown_rows, queue_filter, role_filter)}
+            {queue_role_section(
+                breakdown_rows,
+                queue_filter,
+                role_filter,
+                page_cursor,
+                cursor_history,
+            )}
         }
     }
 }
@@ -498,6 +506,8 @@ mod tests {
             rows: resource_of(rows),
             queue: use_signal(|| None),
             role: use_signal(|| "all".to_string()),
+            page_cursor: use_signal(|| None),
+            cursor_history: use_signal(|| vec![None]),
         }
     }
 

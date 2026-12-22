@@ -2,7 +2,10 @@ use dioxus::prelude::*;
 
 use serde::Deserialize;
 
-use super::stats::queue_filter::{EMPTY_QUEUE, QueueSelect, with_queue};
+use super::stats::queue_filter::{
+    EMPTY_QUEUE, MAIN_QUEUES_NOTE, QueueSelect, summary_for_member, use_summary_for_member,
+    with_queue,
+};
 use super::stats::role::{
     RolePanel, hide_member_role_error, member_roles_path, role_aggs_from_rows, role_panel,
     role_result,
@@ -21,6 +24,7 @@ use crate::sample::{
 };
 use crate::state::use_auth;
 use crate::stats_privacy;
+use crate::util::encode_query;
 
 #[derive(Debug, Clone, Deserialize)]
 struct PersonalStats {
@@ -663,51 +667,69 @@ fn member_summary(season: Tally) -> Element {
 #[component]
 pub fn StatsMember(id: String) -> Element {
     let auth = use_auth();
-    let member_id = id.clone();
-    let member_id_h = id.clone();
-    let member_id_m = id.clone();
-    let member_id_r = id.clone();
+    // One component instance is reused across `:id` changes. The signal is
+    // what the fetch closures read, so a new member refetches every resource.
+    let mut member_id = use_signal(|| id.clone());
+    let mut page_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
+    let route_id = id.clone();
+    use_effect(use_reactive((&id,), move |(next,)| {
+        if member_id.peek().as_str() != next.as_str() {
+            member_id.set(next);
+            page_queue.set(None);
+        }
+    }));
 
     // Same saved season as My Stats and leaderboards, including the
     // "current" sentinel. Nothing saved stays all time.
     let season = use_stats_season();
-    let page_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
 
-    let stats = use_api_with::<PersonalStats>(move || {
-        season.fetch_path(&with_queue(
-            &format!("/api/stats/member/{member_id}"),
-            page_queue(),
-        ))
+    let stats = use_summary_for_member::<PersonalStats>(move || {
+        let id = member_id();
+        let queue = page_queue();
+        (
+            season.fetch_path(&with_queue(
+                &format!("/api/stats/member/{}", encode_query(&id)),
+                queue,
+            )),
+            id,
+            queue,
+        )
     });
 
     let heroes = use_api_with::<Vec<HeroStats>>(move || {
+        let id = member_id();
         season.fetch_path(&with_queue(
-            &format!("/api/stats/member/{member_id_h}/heroes"),
+            &format!("/api/stats/member/{}/heroes", encode_query(&id)),
             page_queue(),
         ))
     });
 
     let maps = use_api_with::<Vec<MapStats>>(move || {
+        let id = member_id();
         season.fetch_path(&with_queue(
-            &format!("/api/stats/member/{member_id_m}/maps"),
+            &format!("/api/stats/member/{}/maps", encode_query(&id)),
             page_queue(),
         ))
     });
 
     let roles = use_api_with::<Vec<scuffed_types::RoleStats>>(move || {
-        season.fetch_path(&with_queue(&member_roles_path(&member_id_r), page_queue()))
+        let id = member_id();
+        season.fetch_path(&with_queue(&member_roles_path(&id), page_queue()))
     });
 
     let mut tab = use_signal(|| MemberStatsTab::Overview);
     // Zero matches: the empty card is the whole panel. A queue with no games
     // uses the same gate so Roles, Heroes and Maps do not repeat the empty
     // copy under "No games in this queue".
-    let hide_tab_body = stats
-        .data
-        .read()
-        .as_ref()
-        .and_then(|d| d.as_ref())
-        .is_some_and(|s| s.total_matches == 0);
+    let hide_tab_body = {
+        let data = stats.data.read();
+        summary_for_member(
+            data.as_ref().and_then(|d| d.as_ref()),
+            &route_id,
+            page_queue(),
+        )
+        .is_some_and(|s| s.total_matches == 0)
+    };
 
     // A refused summary (private, members only, bad id) or a missing member
     // is the whole page's answer. Say so instead of showing tabs that never
@@ -753,7 +775,7 @@ pub fn StatsMember(id: String) -> Element {
         PageShell { width: PageWidth::Wide, class: "member-stats",
             PageHeader {
                 title: "Member stats",
-                lead: "Results from this member's uploaded games. A rate needs 10 decided games.",
+                lead: "Results from this member's uploaded games. Main averages leave Stadium out. A rate needs 10 decided games.",
             }
             div { class: "member-stats-head",
                 div { class: "chip-row is-scroll member-stats-tabs", role: "tablist", aria_label: "Stats sections",
@@ -801,6 +823,7 @@ pub fn StatsMember(id: String) -> Element {
                             page_queue.set(queue);
                         },
                     }
+                    p { class: "stats-view-note", "{MAIN_QUEUES_NOTE}" }
                 }
             }
 
@@ -812,7 +835,11 @@ pub fn StatsMember(id: String) -> Element {
                 tabindex: "0",
                 {
                     let data = stats.data.read();
-                    let s = data.as_ref().and_then(|d| d.as_ref());
+                    let s = summary_for_member(
+                        data.as_ref().and_then(|d| d.as_ref()),
+                        &route_id,
+                        page_queue(),
+                    );
                     match s {
                         None => member_pending(&auth(), &stats, "member stats"),
                         Some(s) if s.total_matches == 0 && page_queue().is_some() => rsx! {
@@ -854,7 +881,7 @@ pub fn StatsMember(id: String) -> Element {
                         rsx! {}
                     } else {
                         match tab() {
-                    MemberStatsTab::Overview => rsx! {
+                            MemberStatsTab::Overview => rsx! {
                         {
                             let err = roles.error.read().clone();
                             let data = roles.data.read();
@@ -938,10 +965,21 @@ pub fn StatsMember(id: String) -> Element {
                                     None if failed => stats_load_error("hero stats", heroes.error.read().clone(), heroes.refresh),
                                     None => rsx! { SkeletonBars { rows: 4 } },
                                     Some(list) if list.is_empty() => rsx! {
-                                        p { class: "stats-view-note",
-                                            if page_queue().is_some() {
-                                                "{EMPTY_QUEUE}"
-                                            } else {
+                                        if page_queue().is_some() {
+                                            EmptyCard {
+                                                title: "No games in this queue",
+                                                message: EMPTY_QUEUE,
+                                                actions: rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: btn_class(false),
+                                                        onclick: move |_| page_queue.set(None),
+                                                        "Show all queues"
+                                                    }
+                                                },
+                                            }
+                                        } else {
+                                            p { class: "stats-view-note",
                                                 "No hero stats yet. They show up once this member has tracked games."
                                             }
                                         }
@@ -1032,10 +1070,21 @@ pub fn StatsMember(id: String) -> Element {
                                     None if failed => stats_load_error("map stats", maps.error.read().clone(), maps.refresh),
                                     None => rsx! { SkeletonBars { rows: 4 } },
                                     Some(list) if list.is_empty() => rsx! {
-                                        p { class: "stats-view-note",
-                                            if page_queue().is_some() {
-                                                "{EMPTY_QUEUE}"
-                                            } else {
+                                        if page_queue().is_some() {
+                                            EmptyCard {
+                                                title: "No games in this queue",
+                                                message: EMPTY_QUEUE,
+                                                actions: rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: btn_class(false),
+                                                        onclick: move |_| page_queue.set(None),
+                                                        "Show all queues"
+                                                    }
+                                                },
+                                            }
+                                        } else {
+                                            p { class: "stats-view-note",
                                                 "No map stats yet. They show up once this member has tracked games."
                                             }
                                         }
@@ -1311,7 +1360,10 @@ mod tests {
         let page = include_str!("stats_member.rs");
         let prod = &page[..page.find("#[cfg(test)]").unwrap()];
         // Split needle: the season filter test counts this text file-wide.
-        assert_eq!(prod.matches(concat!("use_api_with", "::<")).count(), 4);
+        assert_eq!(prod.matches(concat!("use_api_with", "::<")).count(), 3);
+        assert!(prod.contains("use_summary_for_member"), "{prod}");
+        assert!(prod.contains("encode_query"), "{prod}");
+        assert!(prod.contains("member_id()"), "{prod}");
         assert!(prod.contains("id: \"member-stats-queue\""), "{prod}");
         assert!(prod.contains("with_queue("), "{prod}");
         assert!(!prod.contains("log_client_error("));

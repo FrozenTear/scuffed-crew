@@ -294,8 +294,10 @@ pub(super) fn my_matches_path(cursor: Option<&str>, queue: Option<BreakdownQueue
     path
 }
 
-pub(super) fn my_breakdown_path(queue: Option<BreakdownQueue>) -> String {
-    super::queue_filter::with_queue("/api/stats/me/breakdown?group_by=queue,role", queue)
+/// Unfiltered breakdown. Queue chips need every season bucket, so this path
+/// never takes `?queue=`. Season still comes from `fetch_path`.
+pub(super) fn my_breakdown_path() -> String {
+    "/api/stats/me/breakdown?group_by=queue,role".to_string()
 }
 
 /// Status line for this section only. Empty on failure so the error card
@@ -336,14 +338,18 @@ pub(super) struct BreakdownControls {
     pub rows: ApiResource<Vec<BreakdownStats>>,
     pub queue: Signal<Option<BreakdownQueue>>,
     pub role: Signal<String>,
+    pub page_cursor: Signal<Option<String>>,
+    pub cursor_history: Signal<Vec<Option<String>>>,
 }
 
-/// "By queue and role", full width under Role results. Its queue and role
-/// signals are its own: nothing here reads the History filters.
+/// "By queue and role", full width under Role results. Queue chips write the
+/// page queue and restart History paging, the same as a History chip.
 pub(super) fn queue_role_section(
     breakdown: ApiResource<Vec<BreakdownStats>>,
-    mut queue_filter: Signal<Option<BreakdownQueue>>,
+    queue_filter: Signal<Option<BreakdownQueue>>,
     mut role_filter: Signal<String>,
+    page_cursor: Signal<Option<String>>,
+    cursor_history: Signal<Vec<Option<String>>>,
 ) -> Element {
     let failed = breakdown.error.read().is_some();
     let guard = breakdown.data.read();
@@ -392,7 +398,14 @@ pub(super) fn queue_role_section(
                                 class: "chip".to_string(),
                                 label: "All".to_string(),
                                 pressed: selected_queue.is_none(),
-                                onclick: move |_| queue_filter.set(None),
+                                onclick: move |_| {
+                                    select_history_queue(
+                                        queue_filter,
+                                        page_cursor,
+                                        cursor_history,
+                                        None,
+                                    )
+                                },
                             }
                             for queue in queues {
                                 Fragment { key: "{queue.as_str()}",
@@ -405,7 +418,14 @@ pub(super) fn queue_role_section(
                                                 class: "chip".to_string(),
                                                 label: label,
                                                 pressed: selected_queue == Some(queue),
-                                                onclick: move |_| queue_filter.set(Some(queue)),
+                                                onclick: move |_| {
+                                                    select_history_queue(
+                                                        queue_filter,
+                                                        page_cursor,
+                                                        cursor_history,
+                                                        Some(queue),
+                                                    )
+                                                },
                                             }
                                         }
                                     }
@@ -453,7 +473,12 @@ pub(super) fn queue_role_section(
                             id: "breakdown-clear-filters",
                             class: "btn is-ghost",
                             onclick: move |_| {
-                                queue_filter.set(None);
+                                select_history_queue(
+                                    queue_filter,
+                                    page_cursor,
+                                    cursor_history,
+                                    None,
+                                );
                                 role_filter.set(ALL.to_string());
                                 focus_element_by_id_soon(breakdown_queue_chip_id(None));
                             },
@@ -765,13 +790,10 @@ mod tests {
             "/api/stats/me/matches?limit=25&queue=none"
         );
         assert_eq!(
-            my_breakdown_path(None),
+            my_breakdown_path(),
             "/api/stats/me/breakdown?group_by=queue,role"
         );
-        assert_eq!(
-            my_breakdown_path(Some(BreakdownQueue::Role5v5)),
-            "/api/stats/me/breakdown?group_by=queue,role&queue=role_5v5"
-        );
+        assert!(!my_breakdown_path().contains("queue="));
         assert_eq!(
             breakdown_status(true, false, 0, 0, false),
             "Loading queue and role breakdown"
@@ -826,6 +848,8 @@ mod tests {
                 resource_of(Some(sample_rows())),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
             )
         }
         let html = render(view);
@@ -882,6 +906,8 @@ mod tests {
                 )])),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
             )
         }
         let html = render(with_unknown);
@@ -895,6 +921,8 @@ mod tests {
                 resource_of(Some(sample_rows())),
                 use_signal(|| Some(BreakdownQueue::Open6v6)),
                 use_signal(|| "Tank".to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
             )
         }
         let html = render(filtered_away);
@@ -913,7 +941,10 @@ mod tests {
             handler.contains("focus_element_by_id_soon(breakdown_queue_chip_id(None))"),
             "{handler}"
         );
-        assert!(handler.contains("queue_filter.set(None)"), "{handler}");
+        assert!(
+            handler.contains("select_history_queue(") && handler.contains("None"),
+            "{handler}"
+        );
         assert!(
             handler.contains("role_filter.set(ALL.to_string())"),
             "{handler}"
@@ -928,6 +959,8 @@ mod tests {
                 resource_of(None::<Vec<BreakdownStats>>),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
             )
         }
         let html = render(loading);
@@ -944,6 +977,8 @@ mod tests {
                 resource_of(Some(Vec::new())),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
             )
         }
         let html = render(empty);
@@ -961,6 +996,8 @@ mod tests {
                 breakdown,
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
             )
         }
         let html = render(failed);

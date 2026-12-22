@@ -13,6 +13,7 @@ use super::{HeroStats, wr_bar_color, wr_text_class};
 use crate::sample::{
     HERO_RULE_NOTE, OTHER_HEROES, OTHER_RESULT_CLASS, Tally, fold_small, other_label,
 };
+use scuffed_types::BreakdownQueue;
 
 /// Sort key for the "Win %" sort: heroes with a win rate first (highest
 /// first), then record-only heroes by games played.
@@ -54,12 +55,20 @@ fn heroes_status(
 /// "No hero stats yet", with the next step: connect the tracker.
 /// A queue filter that matches nothing names the queue instead.
 #[component]
-fn HeroesEmpty(queue_filtered: bool) -> Element {
+fn HeroesEmpty(queue_filtered: bool, mut page_queue: Signal<Option<BreakdownQueue>>) -> Element {
     if queue_filtered {
         rsx! {
             EmptyCard {
                 title: "No games in this queue",
                 message: super::queue_filter::EMPTY_QUEUE,
+                actions: rsx! {
+                    button {
+                        r#type: "button",
+                        class: btn_class(false),
+                        onclick: move |_| page_queue.set(None),
+                        "Show all queues"
+                    }
+                },
             }
         }
     } else {
@@ -82,6 +91,7 @@ pub(super) fn heroes_tab(
     mut role_filter: Signal<&'static str>,
     mut sort_by: Signal<&'static str>,
     queue_filtered: bool,
+    page_queue: Signal<Option<BreakdownQueue>>,
 ) -> Element {
     let failed = heroes.error.read().is_some();
     let data = heroes.data.read();
@@ -108,7 +118,7 @@ pub(super) fn heroes_tab(
             stats_load_error("hero stats", heroes.error.read().clone(), heroes.refresh)
         }
         None => rsx! { SkeletonBars { rows: 4 } },
-        Some(list) if list.is_empty() => rsx! { HeroesEmpty { queue_filtered } },
+        Some(list) if list.is_empty() => rsx! { HeroesEmpty { queue_filtered, page_queue } },
         Some(_) => {
             // Under 3 games a hero folds into one "Other heroes" row.
             let (kept, folded) = fold_small(&filtered, |h| h.tally());
@@ -352,7 +362,8 @@ mod tests {
             ]));
             let role = use_signal(|| "All");
             let sort = use_signal(|| "matches");
-            heroes_tab(heroes, role, sort, false)
+            let page_queue = use_signal(|| None);
+            heroes_tab(heroes, role, sort, false, page_queue)
         }
         let html = render(view);
         assert!(!html.contains("<h1") && !html.contains("<main"), "{html}");
@@ -407,7 +418,8 @@ mod tests {
             // `resource_of(None)` resolves to no rows: the fetch is still open.
             let role = use_signal(|| "All");
             let sort = use_signal(|| "matches");
-            heroes_tab(heroes, role, sort, false)
+            let page_queue = use_signal(|| None);
+            heroes_tab(heroes, role, sort, false, page_queue)
         }
         let html = render(view);
         assert!(
