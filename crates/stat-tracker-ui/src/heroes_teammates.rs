@@ -220,8 +220,8 @@ pub fn pairings(games: &[&Game], own: &str) -> Vec<PairingRow> {
             continue;
         };
         let mut seen = std::collections::HashSet::new();
-        for slot in slots {
-            let Some(name) = slot.as_deref().and_then(slot_hero) else {
+        for slot in slots.slot_heroes() {
+            let Some(name) = slot.and_then(slot_hero) else {
                 continue;
             };
             if !seen.insert(hero_key(&name)) {
@@ -272,8 +272,8 @@ pub fn coverage(games: &[&Game], own: &str) -> Coverage {
             None => {}
             Some(slots) => {
                 c.read += 1;
-                for slot in slots {
-                    if slot.as_deref().and_then(slot_hero).is_none() {
+                for slot in slots.slot_heroes() {
+                    if slot.and_then(slot_hero).is_none() {
                         c.unread_slots += 1;
                     }
                 }

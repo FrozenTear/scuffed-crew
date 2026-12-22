@@ -15,6 +15,32 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.1-alpha.3
+
+0.7.1-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-22. A new opt-in setting, Read teammate heroes from the Tab board (Settings > Capture and reading > READERS), can read teammates' hero portraits from the Tab scoreboard. It keeps teammates' heroes only, never enemies and never player names. The setting starts off, and a change takes effect after restarting the tracker.
+
+### Highlights
+
+- Read teammate heroes from the Tab board stays off until you turn it on. After a tracker restart, Heroes cards can fill Top teammates from those Tab scoreboard portraits.
+- The reader stores teammates' heroes only. Enemy portraits and player names are never kept. If a stored list fails the privacy check, the game is still saved and that list is dropped.
+
+A 0.7.1-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- New `board-v1` Tab board hero recognizer. It reads portrait boxes on the Tab scoreboard and names a hero only when the match is sure enough. Names and BattleTags are not read (#1309).
+- When Read teammate heroes from the Tab board is on, each stored Tab or post-match scoreboard is handed to a background `board-v1` worker. Capture never waits. Teammate slots keep heroes only, with the member's own row left out. The last passing hero wins per slot (#1311).
+- Payload privacy validator in `stat-tracker-core` checks stored `teammate_heroes`: allowed reader tag, slot count, canonical hero keys, finite confidence, and a JSON key allowlist. A failed check logs a warning and drops `teammate_heroes`. The game is still recorded. The upload path runs the same check. This field stays on this computer; the site is unchanged (#1311).
+- Settings > Capture and reading > READERS has Read teammate heroes from the Tab board beside Read my hero from the HUD. Off by default. The tracker reads the key at start, so a change takes effect after restarting the tracker. `STAT_TRACKER_BOARD_HERO_RECOGNIZER` overrides the setting (#1311).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.3/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.3 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.1-alpha.2
 
 0.7.1-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-21. In the default top tabs layout, Heroes > Played > Cards shows the hero cards again. In 0.7.1-alpha.1 those cards collapsed to blank space.

@@ -14,6 +14,7 @@ mod queue_title;
 mod rank_update;
 mod rows;
 mod rules;
+mod teammate_heroes;
 mod timeline;
 mod tombstones;
 mod upload_queue;
@@ -361,6 +362,9 @@ mod tests;
 
 #[cfg(test)]
 mod tests_bans_picks;
+
+#[cfg(test)]
+mod tests_teammate_heroes;
 
 #[cfg(test)]
 mod tests_queue_title;

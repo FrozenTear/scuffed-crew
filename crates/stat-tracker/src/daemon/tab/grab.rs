@@ -886,6 +886,13 @@ pub(crate) async fn handle_capture(
                     captured_at,
                 ));
             }
+            daemon::board_heroes::submit_tab(
+                ctx.board_heroes.as_ref(),
+                &frame_img,
+                &staged.target_session,
+                Some(parsed.hero.as_str()),
+                player_row_idx,
+            );
             let split = staged.split;
             outcome = staged.outcome;
             let mut outcome_source = outcome_source_for_report(
@@ -1068,6 +1075,7 @@ pub(crate) async fn handle_capture(
             // swaps and the post-match scoreboard) append to the same session.
             parsed.session_id = target_session.clone();
             parsed.team_size = crate::rank_queue::stored_team_size(team_size);
+            // The persist lock at insert re-reads the latest worker result.
             // The read before the gate, kept for the report kit's `ocr_v1`
             // field: this capture's fields with the stats as they were read
             // (Tesseract under ocr-v1, the digit reader under the new one).
@@ -1262,8 +1270,12 @@ pub(crate) async fn handle_capture(
                     ..report
                 });
             }
-            let created_this_capture =
-                commit_capture_rows(store, data_dir, &staged, &parsed, now).await?;
+            let created_this_capture = if let Some(feed) = ctx.board_heroes.as_ref() {
+                feed.commit_stored_capture(store, data_dir, &staged, &mut parsed, now)
+                    .await?
+            } else {
+                commit_capture_rows(store, data_dir, &staged, &parsed, now).await?
+            };
             // Hero icon and stat digit training crops, only from a stored Tab.
             // Stat digits only from the new reader's own row verdict when it
             // names this row and is confirmed (Trust::Sure), and with this Tab's own hero

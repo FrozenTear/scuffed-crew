@@ -19,8 +19,29 @@ fn game(hero: &str, outcome: Outcome, day: u32, mates: Option<Vec<Option<&str>>>
     g.played_at = at(day);
     g.map_name = "Ilios".into();
     g.team_size = Some(5);
-    g.teammate_heroes =
-        mates.map(|slots| slots.into_iter().map(|s| s.map(str::to_string)).collect());
+    g.teammate_heroes = mates.map(|slots| {
+        let mut slots: Vec<_> = slots
+            .into_iter()
+            .map(|s| stat_tracker::teammate_heroes::BoardHeroSlot {
+                hero: s.and_then(scuffed_types::hero_key).map(str::to_string),
+                confidence: if s.is_some() { 0.9 } else { 0.0 },
+                reads: if s.is_some() { 1 } else { 0 },
+                frames: 1,
+            })
+            .collect();
+        while slots.len() < 4 {
+            slots.push(stat_tracker::teammate_heroes::BoardHeroSlot {
+                hero: None,
+                confidence: 0.0,
+                reads: 0,
+                frames: 1,
+            });
+        }
+        stat_tracker::teammate_heroes::BoardHeroes {
+            reader: "board-v1".into(),
+            slots,
+        }
+    });
     g
 }
 

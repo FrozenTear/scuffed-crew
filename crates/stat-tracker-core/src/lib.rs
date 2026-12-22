@@ -24,5 +24,6 @@ pub mod replace;
 pub mod sandbox;
 pub mod setup;
 pub mod suspect;
+pub mod teammate_heroes;
 pub mod unsure_rule;
 pub mod version;
