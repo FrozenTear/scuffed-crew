@@ -23,6 +23,27 @@ use stat_tracker::teammate_heroes::BoardHeroes;
 
 use crate::*;
 
+/// The running feed's aggregation and persist lock, so game close can
+/// store a best-guess row with the latest board read.
+static LIVE: Mutex<Option<LivePersist>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct LivePersist {
+    games: Arc<Mutex<HashMap<String, GameBoardHeroes>>>,
+    persist: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn live_persist() -> Option<LivePersist> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn install_live(feed: &BoardHeroFeed) {
+    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(LivePersist {
+        games: Arc::clone(&feed.games),
+        persist: Arc::clone(&feed.persist),
+    });
+}
+
 struct Job {
     session: String,
     image: RgbImage,
@@ -93,7 +114,11 @@ impl BoardHeroFeed {
                 }
             });
         match spawned {
-            Ok(_) => Some(Self { tx, games, persist }),
+            Ok(_) => {
+                let feed = Self { tx, games, persist };
+                install_live(&feed);
+                Some(feed)
+            }
             Err(e) => {
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
@@ -160,6 +185,23 @@ impl BoardHeroFeed {
         persist_latest_locked(&self.games, store, data_dir, &parsed.session_id).await;
         Ok(created)
     }
+}
+
+/// Store a close-time best-guess row with the latest cached board read.
+/// Same persist lock, `current()` re-read and attach as a stored Tab.
+pub(crate) async fn store_best_guess_row(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    row: &mut storage::PersonalMatch,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(live) = live_persist() else {
+        return store.insert_match(row.clone()).await;
+    };
+    let _guard = live.persist.lock().await;
+    row.teammate_heroes = current_of(&live.games, &row.session_id);
+    store.insert_match(row.clone()).await?;
+    persist_latest_locked(&live.games, store, data_dir, &row.session_id).await;
+    Ok(())
 }
 
 fn current_of(
@@ -307,6 +349,7 @@ mod feed_tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(session.to_string(), GameBoardHeroes::from_stored(&heroes));
+            install_live(self);
         }
     }
 
@@ -401,5 +444,38 @@ mod feed_tests {
 
     fn test_row(session: &str) -> PersonalMatch {
         crate::main_tests::test_match(session, "victory")
+    }
+
+    #[tokio::test]
+    async fn best_guess_close_keeps_the_cached_board_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::LocalStore::open(dir.path()).await.unwrap();
+        let feed = feed_for_test();
+        feed.install_for_test("g-guess", heroes(1, "ana"));
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g-guess").await;
+        assert!(
+            store
+                .get_session_snapshots("g-guess")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let now = Instant::now();
+        let mut g = crate::main_tests::game(detect::MatchOutcome::Victory, Some(1), now);
+        g.session_id = "g-guess".into();
+        g.session_created = false;
+        let mut guess = test_row("g-guess");
+        guess.teammate_heroes = None;
+        g.best_guess = Some(guess);
+        assert!(store_best_guess_on_close(&store, dir.path(), &mut g).await);
+        let snaps = store.get_session_snapshots("g-guess").await.unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(
+            snaps[0]
+                .teammate_heroes
+                .as_ref()
+                .and_then(|h| h.slots[0].hero.as_deref()),
+            Some("ana")
+        );
     }
 }
