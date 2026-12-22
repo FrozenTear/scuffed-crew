@@ -1,5 +1,4 @@
 //! The layering the stat-tracker lib split (0.6 N4) cuts along, pinned.
-//!
 //! The lib is to become six crates. Each module below belongs to one of them ([`CRATE_OF`]), and a crate may use only the crates under it:
 //!
 //! ```text
@@ -25,14 +24,12 @@
 //! counts where it is written: `crate::detect::MatchOutcome` from `parse`
 //! is a back-edge even though the type lives in `model`, because `parse`
 //! will not see `detect` once the crates are split.
-//!
 //! An extracted crate's modules keep their names: `scuffed-stat-tracker`
 //! re-exports each one at its old path ([`the_extracted_crates_are_reexported_at_their_old_paths`]),
 //! so `crate::config` written in this crate and in `stat-tracker-core` name
 //! the same module, and the walk joins both trees into one module map.
 //! The compiler now checks every path out of an extracted crate; the scan
 //! still checks the would-be crates that share this one.
-//!
 //! A new top-level module fails [`every_module_has_a_crate`] until it is
 //! given one here.
 
@@ -82,6 +79,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("sandbox", Crate::Core),
     ("setup", Crate::Core),
     ("suspect", Crate::Core),
+    ("teammate_heroes", Crate::Core),
     ("unsure_rule", Crate::Core),
     ("version", Crate::Core),
     ("boundary", Crate::Game),
@@ -101,6 +99,8 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("packs", Crate::Vision),
     ("report::blank", Crate::Vision),
     ("shadow", Crate::Vision),
+    ("board_hero_setting", Crate::Top),
+    ("board_heroes_game", Crate::Top),
     ("games", Crate::Top),
     ("query", Crate::Top),
     ("reader_apply", Crate::Top),

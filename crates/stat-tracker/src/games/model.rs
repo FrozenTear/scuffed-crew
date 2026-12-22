@@ -263,7 +263,7 @@ pub struct Game {
     /// ([`PersonalMatch::teammate_heroes`]). Heroes only, never player
     /// names. `None` when the reader is off or the slots were not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub teammate_heroes: Option<Vec<Option<String>>>,
+    pub teammate_heroes: Option<crate::teammate_heroes::BoardHeroes>,
 }
 
 /// [`crate::model::MatchTimes`] for display. Either edge is `None` when the

@@ -630,6 +630,7 @@ fn reading_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
     ];
     rows.extend(crate::settings_keys::rank_row(app, demo));
     rows.push(crate::hud_own_hero_setting::hud_hero_row(app, demo));
+    rows.push(crate::board_hero_setting::board_hero_row(app, demo));
     rows.push(crate::settings_cards::shadow_reader_row(app, demo));
     if ocr_card_blocks(app.ocr_switch.daemon_off).reading_model {
         rows.push(reading_model_row(app, demo));

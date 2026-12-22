@@ -464,7 +464,7 @@ pub(crate) async fn store_best_guess_on_close(
         settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
     }
     storage::append_match_log(data_dir, &row);
-    match store.insert_match(row.clone()).await {
+    match daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await {
         Ok(_) => {
             tracing::info!(
                 target: "scuffed_stat_tracker",

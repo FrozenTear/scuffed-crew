@@ -73,6 +73,10 @@ struct DaemonCtx {
     /// it on. `None` reads no frame and never opens or creates
     /// `<data_dir>/private/hud-own-hero`.
     hud_own_hero: Option<std::sync::Mutex<daemon::hud_own_hero::HudOwnHeroFeed>>,
+    /// The opt-in Tab board teammate hero reader
+    /// ([`daemon::board_heroes`]): `None` unless config `board_hero_reader`
+    /// or its env override turns it on.
+    board_heroes: Option<daemon::board_heroes::BoardHeroFeed>,
 }
 
 /// Per-capture parameters decided by the session state machine at Tab time.

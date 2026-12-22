@@ -255,6 +255,15 @@ pub struct Config {
     /// crate).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hud_own_hero_reader: bool,
+    /// Opt-in Tab board teammate hero reader ("Read teammate heroes from
+    /// the Tab board"): reads teammate hero portraits from the Tab board
+    /// and stores them on the game. Portraits only, never names. Off (also
+    /// when missing) and not written while off. The daemon reads it at
+    /// start. `STAT_TRACKER_BOARD_HERO_RECOGNIZER`, when set and not blank,
+    /// overrides it (`BoardHeroSetting::for_config` in the stat-tracker
+    /// crate).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub board_hero_reader: bool,
     /// Opt-in "Share stat pictures": upload the grayscale stat area after
     /// each game to help train the reader (no names, kept 30 days on the
     /// server). Separate from [`Self::share_report_pictures`]. Off (also when
@@ -419,6 +428,7 @@ impl Default for Config {
             live_upload: true,
             rank_reader: false,
             hud_own_hero_reader: false,
+            board_hero_reader: false,
             share_stat_pictures: false,
             share_report_pictures: false,
             capture_only_on_screen: true,
