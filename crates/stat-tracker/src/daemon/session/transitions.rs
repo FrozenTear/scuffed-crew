@@ -549,7 +549,9 @@ pub(crate) const FINISHED_GAME_TAB_MAX_GAP: std::time::Duration =
 /// ([`FINISHED_GAME_TAB_MAX_GAP`]), with a stored row, a trusted map, a
 /// result the tracker read itself ([`ActiveGame::outcome_locked`]), and no
 /// held fresh-match board, rejoin carry or restored result. Anything else
-/// opens the fresh session at the press, as before.
+/// still holds the session choice until the frame reports
+/// ([`tab_holds_until_frame`]), so a rank or end screen does not open an
+/// empty session at the press.
 pub(crate) fn finished_game_tab_probe(game: Option<&ActiveGame>, now: Instant) -> bool {
     let Some(g) = game else {
         return false;
@@ -569,21 +571,38 @@ pub(crate) fn finished_game_tab_probe(game: Option<&ActiveGame>, now: Instant) -
         && should_start_fresh_session(game, now)
 }
 
+/// Whether this Tab must wait for its frame before opening a session.
+///
+/// A Tab with no game open, or past the grace window of a finished game,
+/// used to open a session at the press. A rank or end screen then became
+/// an empty session that stole the finished game's rank reads. The frame
+/// decides: a result screen opens nothing, a board or a rejected frame
+/// with no result still starts the next game ([`settle_tab_probe`]).
+pub(crate) fn tab_holds_until_frame(game: Option<&ActiveGame>, now: Instant) -> bool {
+    match game {
+        None => true,
+        Some(g) if g.finished() => should_start_fresh_session(game, now),
+        Some(_) => false,
+    }
+}
+
 /// Whether the frame of a Tab past the grace window of a finished game
 /// ([`finished_game_tab_probe`]) was a result screen and not a board
 /// (#810): the capture took no board and gave no verdict, and a result word
 /// or the end title was read on the frame.
 ///
-/// That is the finished game's own rank or end screen. The probe only runs
-/// within [`FINISHED_GAME_TAB_MAX_GAP`] of that game's last board, and no
-/// other game can have ended since. So the game stays open and no session
-/// is opened ([`settle_tab_probe`]): a rank or end screen alone starts no
-/// game. On 2026-11-21 such a Tab, 93 s after a Defeat, closed the game and
-/// opened an empty session, which took the frame's Defeat and then the
-/// rank screen's crops as a report kit of its own.
+/// That is the finished game's own rank or end screen. The same rule runs
+/// for every Tab that [`tab_holds_until_frame`] held, including more than
+/// [`FINISHED_GAME_TAB_MAX_GAP`] after the last board and when the probe
+/// conditions (trusted map, tracker-read result) are missing. So the game
+/// stays open and no session is opened ([`settle_tab_probe`]): a rank or
+/// end screen alone starts no game.
 ///
 /// A rejected frame with no result on it (a menu, a Tab released early in
-/// the next game) still opens the fresh session, as before.
+/// the next game) still opens the fresh session, as before. An inherited
+/// pending result with no frame read is the same: the report's outcome can
+/// be that pending Defeat, and only a named `outcome_source` from the frame
+/// itself counts as a result screen.
 ///
 /// The `finished_game_tab.is_none()` check cannot be false at the one
 /// caller today, the `None` arm of [`settle_tab_probe`]. It stays so the
@@ -592,7 +611,10 @@ pub(crate) fn finished_game_tab_probe(game: Option<&ActiveGame>, now: Instant) -
 /// board, not a result screen, whatever its outcome field holds.
 pub(crate) fn probe_tab_shows_result_screen(result: &Result<CaptureReport, String>) -> bool {
     result.as_ref().is_ok_and(|report| {
-        report.finished_game_tab.is_none() && !report.board_taken() && report.outcome.is_decided()
+        report.finished_game_tab.is_none()
+            && !report.board_taken()
+            && report.outcome.is_decided()
+            && stat_tracker::model::named_outcome_source(report.outcome_source.as_deref()).is_some()
     })
 }
 

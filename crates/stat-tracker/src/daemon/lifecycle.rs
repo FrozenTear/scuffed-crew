@@ -689,6 +689,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let use_new_reader = new_reader_in_effect(&config, &ocr_switch.decision);
     if use_new_reader {
         shadow::init(&shadow::ReaderConfig::from_data_dir(&config.data_dir));
+        shadow::map_vote::install(&config.data_dir);
         tracing::info!(target: "scuffed_stat_tracker", "new scoreboard reader on for saved stats");
     }
 

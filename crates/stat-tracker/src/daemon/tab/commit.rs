@@ -451,6 +451,17 @@ pub(crate) async fn store_best_guess_on_close(
     data_dir: &std::path::Path,
     g: &mut ActiveGame,
 ) -> bool {
+    store_best_guess_on_close_with(store, data_dir, g, None).await
+}
+
+/// Same close store as [`store_best_guess_on_close`]. `feed` is the board
+/// reader whose cache to keep. `None` uses the process live feed.
+pub(crate) async fn store_best_guess_on_close_with(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    g: &mut ActiveGame,
+    feed: Option<&daemon::board_heroes::BoardHeroFeed>,
+) -> bool {
     if g.session_created {
         return false;
     }
@@ -464,7 +475,13 @@ pub(crate) async fn store_best_guess_on_close(
         settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
     }
     storage::append_match_log(data_dir, &row);
-    match daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await {
+    let stored = match feed {
+        Some(feed) => {
+            daemon::board_heroes::store_best_guess_row_for(feed, store, data_dir, &mut row).await
+        }
+        None => daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await,
+    };
+    match stored {
         Ok(_) => {
             tracing::info!(
                 target: "scuffed_stat_tracker",

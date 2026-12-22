@@ -17,11 +17,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let m = detect::match_start::gate_metrics(&rgb);
         let name = path.rsplit('/').next().unwrap_or(path);
         // Gate thresholds: vote navy>=0.40, ban red>=0.003+dark>=0.30,
-        // preferred layout (navy+orange bars+ready or cyan banner),
+        // preferred layout (navy chrome, role-icon NCC, Row-0 gutters),
         // select dark>=0.50+var>=2000 (each then needs OCR confirmation).
         let p = m.preferred_hero;
         println!(
-            "{name} phase={phase:?} outcome={signal:?} | navy={:.3} ban_red={:.3} ban_dark={:.3} sel_dark={:.3} sel_var={:.0} | pref={} top_navy={:.2} bot_navy={:.2}/{:.2} mid_var={:.0} orange={:.2} ready={:.2} cyan={:.2}/{:.2}",
+            "{name} phase={phase:?} outcome={signal:?} | navy={:.3} ban_red={:.3} ban_dark={:.3} sel_dark={:.3} sel_var={:.0} | pref={} top_navy={:.2} bot_navy={:.2}/{:.2} dimmed={:.1}/{:.1} ban={:.4} title={:.4} ncc={:.2}/{:.2}/{:.2} gutter={:.2} row0={:.1}",
             m.navy_ratio,
             m.ban_red_ratio,
             m.ban_dark_ratio,
@@ -31,11 +31,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             p.top_navy,
             p.bottom_navy_left,
             p.bottom_navy_right,
-            p.mid_variance,
-            p.orange_bar_span,
-            p.ready_button,
-            p.cyan_banner,
-            p.cyan_peak_row,
+            p.dimmed_top_mean_r,
+            p.dimmed_top_mean_b,
+            p.ban_red,
+            p.title_red,
+            p.role_icon_ncc[0],
+            p.role_icon_ncc[1],
+            p.role_icon_ncc[2],
+            p.min_gutter_cool_dark,
+            p.best_row0_contrast,
         );
     }
     Ok(())

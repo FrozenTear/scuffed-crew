@@ -14,8 +14,9 @@
 //!
 //! Vote `maps` are canonical `MAPS` display names from the latest tick,
 //! deduped, in first-seen order (order is not meaningful). The list can
-//! shrink within a sighting. They are filled only on the ocr-v1 route; the
-//! default reader always publishes an empty list.
+//! shrink within a sighting. ocr-v1 fills them from the vote OCR text. The
+//! default reader fills them from card art (`cv-v1`), and from that same
+//! text matcher when a card is low-margin and OCR is on.
 
 use std::path::Path;
 

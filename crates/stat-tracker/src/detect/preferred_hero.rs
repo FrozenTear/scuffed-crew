@@ -5,27 +5,27 @@
 //! All geometry is expressed as shares of the centered 16:9 game area
 //! ([`crate::frame::geometry::game_rect_16_9`]).
 //!
-//! Visual layout (2560x1440 reference):
-//! - Dark navy/indigo full-screen background (top header band and bottom chrome
-//!   margins flanking the READY button), unlike post-ban HeroSelect which has a
-//!   bright 3D map/hero-stage background and a horizontal hero strip along the
-//!   bottom.
-//! - Top-center title flanked by symmetric horizontal orange accent bars, with
-//!   no HeroBan bright-red header accent in the top sixth or title band.
-//! - Middle playfield with three hero portrait grids (non-role grids dimmed),
-//!   producing color variance well above flat dark screens.
-//! - Bottom-center brown/orange READY button.
-//! - On initial entry, a bright cyan horizontal banner may briefly overlay the
-//!   center of the hero grids.
+//! Hybrid detector (`cand_D2_hybrid_dimmed`):
+//! - Dark navy/indigo top and bottom chrome, with a dimmed-overlay fallback
+//!   when the `N`-key endorsement overlay darkens the header.
+//! - Center-only HeroBan red-accent veto that skips top-right map flags.
+//! - Three universal 16x16 role-icon NCC templates (tank, damage, support).
+//! - Row-0 hero portrait grid: cool-dark vertical gutters and nameplate
+//!   contrast above any initial-entry cyan banner.
 
 use image::RgbImage;
 
+use super::role_icons::{
+    NORM_DMG, NORM_SUP, NORM_TANK, TMPL_DMG, TMPL_SUP, TMPL_TANK, best_role_ncc,
+};
 use crate::frame::geometry::game_rect_16_9;
 
 /// Pixel-scan stride for area ratio boxes.
 const STRIDE: usize = 2;
+/// Stride for the dimmed-overlay mean R/B fallback.
+const DIMMED_STRIDE: usize = 4;
 
-/// Top header band (above the centered title and orange accent bars).
+/// Top header band (above the centered title).
 const TOP_NAVY_BOX: [f32; 4] = [0.0, 0.0, 1.0, 0.14];
 /// Lower margins flanking the bottom-center READY button. On post-ban
 /// HeroSelect this vertical band (`y: 0.85..0.95`) is occupied by the
@@ -33,58 +33,54 @@ const TOP_NAVY_BOX: [f32; 4] = [0.0, 0.0, 1.0, 0.14];
 const BOTTOM_LEFT_NAVY_BOX: [f32; 4] = [0.04, 0.85, 0.38, 0.95];
 const BOTTOM_RIGHT_NAVY_BOX: [f32; 4] = [0.62, 0.85, 0.96, 0.95];
 
-/// Top sixth red-accent veto band (matches `match_start::ban_ratios`).
-const BAN_RED_BOX: [f32; 4] = [0.0, 0.0, 1.0, 1.0 / 6.0];
-/// Centered title band for red-accent veto and horizontal orange accent bars.
-const TITLE_BAND_Y: (f32, f32) = (0.08, 0.24);
-const TITLE_RED_BOX: [f32; 4] = [0.08, TITLE_BAND_Y.0, 0.92, TITLE_BAND_Y.1];
-/// Left and right horizontal search spans for the orange flanking accent bars.
-const ORANGE_LEFT_X: (f32, f32) = (0.06, 0.45);
-const ORANGE_RIGHT_X: (f32, f32) = (0.55, 0.94);
-/// Maximum vertical offset (share of game height) between the left and right
-/// flanking orange accent bars.
-const ORANGE_BAR_LEVEL: f32 = 0.03;
+/// Center-only top-sixth red-accent veto. Skips the top-right map-flag
+/// corner (for example Lijiang Tower) that previously vetoed real frames.
+const BAN_RED_BOX: [f32; 4] = [0.15, 0.0, 0.82, 1.0 / 6.0];
+/// Centered title band for the HeroBan red-accent veto.
+const TITLE_RED_BOX: [f32; 4] = [0.08, 0.08, 0.92, 0.24];
 
-/// Bottom-center brown/orange READY button region.
-const READY_BUTTON_BOX: [f32; 4] = [0.41, 0.85, 0.59, 0.96];
+/// Role-icon centers in 16:9 game coordinates.
+const TANK_ICON: (f32, f32) = (0.1935, 0.2865);
+const DMG_ICON: (f32, f32) = (0.3801, 0.2870);
+const SUP_ICON: (f32, f32) = (0.6503, 0.2874);
 
-/// Middle hero-portrait grid region (excludes the dimmed right-side ban-vote
-/// column and top/bottom chrome).
-const MID_GRID_BOX: [f32; 4] = [0.10, 0.25, 0.84, 0.83];
-
-/// Initial-entry bright cyan horizontal overlay banner region.
-const CYAN_BANNER_BOX: [f32; 4] = [0.12, 0.38, 0.88, 0.62];
+/// Vertical cool-dark gutters between the three role portrait grids.
+const GUTTER_BOXES: [[f32; 4]; 4] = [
+    [0.357, 0.305, 0.372, 0.415],
+    [0.628, 0.305, 0.642, 0.415],
+    [0.166, 0.305, 0.183, 0.415],
+    [0.818, 0.305, 0.850, 0.415],
+];
+/// Role columns used for Row-0 nameplate-vs-gap contrast.
+const ROLE_COLUMNS: [(f32, f32); 3] = [(0.190, 0.352), (0.377, 0.622), (0.647, 0.810)];
+const NAMEPLATE_Y: (f32, f32) = (0.375, 0.398);
+const GAP_Y: (f32, f32) = (0.401, 0.406);
 
 /// Minimum dark navy/indigo share in the top band.
 pub const TOP_NAVY_MIN: f32 = 0.40;
 /// Minimum dark navy/indigo share in each bottom flanking margin.
 pub const BOTTOM_NAVY_MIN: f32 = 0.50;
-/// Stronger navy thresholds used when the READY button is not warm orange
-/// (for example after the player clicks READY).
-const STRONG_TOP_NAVY_MIN: f32 = 0.50;
-const STRONG_BOTTOM_NAVY_MIN: f32 = 0.55;
+/// Dimmed-overlay fallback ceilings and blue-red gap on the top band.
+const DIMMED_MEAN_R_MAX: f32 = 25.0;
+const DIMMED_MEAN_B_MAX: f32 = 55.0;
+const DIMMED_MEAN_BR_MIN: f32 = 4.0;
 
-/// HeroBan red-accent ceiling in the top sixth (same cutoff as HeroBan gate).
+/// HeroBan red-accent ceiling in the center-only top band.
 pub const BAN_RED_MAX: f32 = 0.003;
 /// Red-accent ceiling in the title band.
 const TITLE_RED_MAX: f32 = 0.005;
 
-/// Minimum color variance across the middle playfield.
-pub const MID_VARIANCE_MIN: f64 = 800.0;
+/// At least two of three role icons must be this strong.
+const ROLE_NCC_MID_MIN: f32 = 0.80;
+/// The weakest role icon must still be above garbage.
+const ROLE_NCC_MIN_MIN: f32 = 0.35;
 
-/// Minimum flanking orange accent bar run (share of game width) on each side
-/// when paired with the bottom-center warm READY button.
-pub const ORANGE_BAR_MIN: f32 = 0.015;
-/// Minimum flanking orange accent bar run (share of game width) on each side
-/// when confirming without the READY button color (post-READY click).
-const STRONG_ORANGE_BAR_MIN: f32 = 0.030;
-/// Minimum warm brown/orange pixel share in the READY button region.
-pub const READY_BUTTON_MIN: f32 = 0.10;
-
-/// Minimum overall cyan share and peak single-row cyan share in the center
-/// banner box for the initial-entry cyan wipe banner.
-pub const CYAN_BANNER_MIN: f32 = 0.12;
-pub const CYAN_PEAK_ROW_MIN: f32 = 0.40;
+/// Minimum cool-dark share in every Row-0 vertical gutter.
+const GUTTER_COOL_DARK_MIN: f32 = 0.80;
+/// Minimum nameplate-minus-gap luma contrast in at least one role column.
+const ROW0_CONTRAST_MIN: f32 = 18.0;
+/// Gap strip must stay this dark for the contrast check to count.
+const ROW0_GAP_LUMA_MAX: f32 = 60.0;
 
 /// Layout/color/geometry measurements for the pre-ban Preferred Hero screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -94,20 +90,21 @@ pub struct PreferredHeroScores {
     /// Dark navy/indigo share in the bottom-left and bottom-right margins.
     pub bottom_navy_left: f32,
     pub bottom_navy_right: f32,
-    /// Bright-red share in the top sixth (HeroBan veto).
+    /// Mean red in the top header band (dimmed-overlay fallback).
+    pub dimmed_top_mean_r: f32,
+    /// Mean blue in the top header band (dimmed-overlay fallback).
+    pub dimmed_top_mean_b: f32,
+    /// Bright-red share in the center-only top band (HeroBan veto).
     pub ban_red: f32,
     /// Bright-red share in the title band (HeroBan veto).
     pub title_red: f32,
-    /// Best level horizontal orange bar span (share of game width) on each side.
-    pub orange_bar_span: f32,
-    /// Warm brown/orange pixel share in the bottom-center READY button box.
-    pub ready_button: f32,
-    /// Color variance across the middle hero-grid region.
-    pub mid_variance: f64,
-    /// Overall bright-cyan share in the center overlay band.
-    pub cyan_banner: f32,
-    /// Highest single-row bright-cyan share across the center overlay band.
-    pub cyan_peak_row: f32,
+    /// Role-icon NCC scores: tank, damage, support.
+    pub role_icon_ncc: [f32; 3],
+    /// Lowest cool-dark share across the four Row-0 vertical gutters.
+    pub min_gutter_cool_dark: f32,
+    /// Best Row-0 nameplate-minus-gap luma contrast among columns whose gap
+    /// stays below [`ROW0_GAP_LUMA_MAX`].
+    pub best_row0_contrast: f32,
 }
 
 impl PreferredHeroScores {
@@ -116,43 +113,43 @@ impl PreferredHeroScores {
         self.bottom_navy_left.min(self.bottom_navy_right)
     }
 
-    /// Dark navy/indigo top and bottom chrome with no HeroBan red accent.
+    /// Normal navy chrome, or the dimmed-overlay fallback on the top band.
     pub fn has_navy_chrome(&self) -> bool {
-        self.top_navy >= TOP_NAVY_MIN
-            && self.bottom_navy() >= BOTTOM_NAVY_MIN
-            && self.ban_red < BAN_RED_MAX
-            && self.title_red < TITLE_RED_MAX
+        let normal = self.top_navy >= TOP_NAVY_MIN && self.bottom_navy() >= BOTTOM_NAVY_MIN;
+        let dimmed = self.dimmed_top_mean_r < DIMMED_MEAN_R_MAX
+            && self.dimmed_top_mean_b < DIMMED_MEAN_B_MAX
+            && (self.dimmed_top_mean_b - self.dimmed_top_mean_r) >= DIMMED_MEAN_BR_MIN;
+        normal || dimmed
     }
 
-    /// Steady screen chrome: flanking orange title bars plus bottom READY button.
-    pub fn has_steady_chrome(&self) -> bool {
-        self.orange_bar_span >= ORANGE_BAR_MIN && self.ready_button >= READY_BUTTON_MIN
+    /// Center-only HeroBan red veto.
+    pub fn has_ban_red_veto(&self) -> bool {
+        self.ban_red >= BAN_RED_MAX || self.title_red >= TITLE_RED_MAX
     }
 
-    /// Post-READY state where the button color may change but strong navy chrome
-    /// and clear symmetric orange flanking bars remain.
-    pub fn has_strong_orange_bars(&self) -> bool {
-        self.top_navy >= STRONG_TOP_NAVY_MIN
-            && self.bottom_navy() >= STRONG_BOTTOM_NAVY_MIN
-            && self.orange_bar_span >= STRONG_ORANGE_BAR_MIN
+    /// At least two role icons strong, and the third not garbage.
+    pub fn has_role_icons(&self) -> bool {
+        let mut ncc = self.role_icon_ncc;
+        ncc.sort_by(|a, b| a.total_cmp(b));
+        ncc[1] >= ROLE_NCC_MID_MIN && ncc[0] >= ROLE_NCC_MIN_MIN
     }
 
-    /// Initial-entry bright cyan horizontal banner overlaying the center grids.
-    pub fn has_entry_banner(&self) -> bool {
-        self.cyan_banner >= CYAN_BANNER_MIN && self.cyan_peak_row >= CYAN_PEAK_ROW_MIN
+    /// Row-0 gutters and nameplate contrast.
+    pub fn has_row0_grid(&self) -> bool {
+        self.min_gutter_cool_dark >= GUTTER_COOL_DARK_MIN
+            && self.best_row0_contrast >= ROW0_CONTRAST_MIN
     }
 
     /// Whether the layout/color/geometry measurements identify PreferredHero.
     pub fn is_preferred_hero(&self) -> bool {
         self.has_navy_chrome()
-            && self.mid_variance >= MID_VARIANCE_MIN
-            && (self.has_steady_chrome()
-                || self.has_strong_orange_bars()
-                || self.has_entry_banner())
+            && !self.has_ban_red_veto()
+            && self.has_role_icons()
+            && self.has_row0_grid()
     }
 }
 
-fn is_navy_indigo([r, g, b]: [u8; 3]) -> bool {
+fn is_navy([r, g, b]: [u8; 3]) -> bool {
     r < 65 && g < 75 && (26..=135).contains(&b) && (i16::from(b) - i16::from(r)) >= 10 && b >= g
 }
 
@@ -160,31 +157,12 @@ fn is_red_accent([r, g, b]: [u8; 3]) -> bool {
     r > 150 && g < 80 && b < 80
 }
 
-fn is_orange_accent([r, g, b]: [u8; 3]) -> bool {
-    r >= 135
-        && (60..=210).contains(&g)
-        && b <= 105
-        && (i16::from(r) - i16::from(b)) >= 65
-        && (i16::from(r) - i16::from(g)) >= 12
-        && (i16::from(g) - i16::from(b)) >= 18
+fn is_cool_dark([r, g, b]: [u8; 3]) -> bool {
+    r < 65 && g < 75 && b <= 135 && (i16::from(b) - i16::from(r)) >= 4 && b >= g
 }
 
-fn is_warm_button([r, g, b]: [u8; 3]) -> bool {
-    r >= 85
-        && g >= 40
-        && b <= 115
-        && r > g
-        && g > b
-        && (i16::from(r) - i16::from(b)) >= 28
-        && (i16::from(r) - i16::from(g)) >= 10
-}
-
-fn is_cyan_banner([r, g, b]: [u8; 3]) -> bool {
-    b >= 170
-        && g >= 145
-        && r <= 145
-        && (i16::from(b) - i16::from(r)) >= 60
-        && (i16::from(g) - i16::from(r)) >= 40
+fn rgb_luma([r, g, b]: [u8; 3]) -> f32 {
+    (f32::from(r) + f32::from(g) + f32::from(b)) / 3.0
 }
 
 struct Area {
@@ -213,13 +191,23 @@ impl Area {
     }
 
     fn share(&self, rgb: &RgbImage, b: [f32; 4], hit: fn([u8; 3]) -> bool) -> f32 {
+        self.share_stride(rgb, b, STRIDE, hit)
+    }
+
+    fn share_stride(
+        &self,
+        rgb: &RgbImage,
+        b: [f32; 4],
+        stride: usize,
+        hit: fn([u8; 3]) -> bool,
+    ) -> f32 {
         let x0 = self.x(b[0]);
         let x1 = self.x(b[2]).min(rgb.width());
         let y0 = self.y(b[1]);
         let y1 = self.y(b[3]).min(rgb.height());
         let (mut n, mut total) = (0u32, 0u32);
-        for y in (y0..y1).step_by(STRIDE) {
-            for x in (x0..x1).step_by(STRIDE) {
+        for y in (y0..y1).step_by(stride) {
+            for x in (x0..x1).step_by(stride) {
                 total += 1;
                 n += u32::from(hit(rgb.get_pixel(x, y).0));
             }
@@ -231,147 +219,72 @@ impl Area {
         }
     }
 
-    /// Longest contiguous run of warm-orange samples on row `y` across `x0..x1`
-    /// (tolerating a single non-orange sample gap for anti-aliasing), returned
-    /// as a share of `self.gw`.
-    fn row_orange_run(&self, rgb: &RgbImage, y: u32, x0: u32, x1: u32) -> f32 {
-        let mut best = 0u32;
-        let mut cur = 0u32;
-        let mut gap = 0u32;
-        for x in (x0..x1).step_by(STRIDE) {
-            if is_orange_accent(rgb.get_pixel(x, y).0) {
-                cur += 1;
-                gap = 0;
-                if cur > best {
-                    best = cur;
-                }
-            } else if cur > 0 && gap == 0 {
-                gap = 1;
-            } else {
-                cur = 0;
-                gap = 0;
+    fn mean_rb(&self, rgb: &RgbImage, b: [f32; 4], stride: usize) -> (f32, f32) {
+        let x0 = self.x(b[0]);
+        let x1 = self.x(b[2]).min(rgb.width());
+        let y0 = self.y(b[1]);
+        let y1 = self.y(b[3]).min(rgb.height());
+        let (mut sum_r, mut sum_b, mut total) = (0u32, 0u32, 0u32);
+        for y in (y0..y1).step_by(stride) {
+            for x in (x0..x1).step_by(stride) {
+                let [r, _, b] = rgb.get_pixel(x, y).0;
+                sum_r += u32::from(r);
+                sum_b += u32::from(b);
+                total += 1;
             }
         }
-        (best * STRIDE as u32) as f32 / self.gw as f32
+        if total == 0 {
+            (0.0, 0.0)
+        } else {
+            (sum_r as f32 / total as f32, sum_b as f32 / total as f32)
+        }
     }
 
-    /// Largest symmetric orange bar span (min of left and right runs) whose
-    /// rows sit within [`ORANGE_BAR_LEVEL`] of each other vertically.
-    fn symmetric_orange_bar_span(&self, rgb: &RgbImage) -> f32 {
-        let y0 = self.y(TITLE_BAND_Y.0);
-        let y1 = self.y(TITLE_BAND_Y.1).min(rgb.height());
-        if y1 <= y0 {
-            return 0.0;
+    fn mean_luma(&self, rgb: &RgbImage, b: [f32; 4], stride: usize) -> f32 {
+        let x0 = self.x(b[0]);
+        let x1 = self.x(b[2]).min(rgb.width());
+        let y0 = self.y(b[1]);
+        let y1 = self.y(b[3]).min(rgb.height());
+        let mut sum = 0.0f32;
+        let mut total = 0u32;
+        for y in (y0..y1).step_by(stride) {
+            for x in (x0..x1).step_by(stride) {
+                sum += rgb_luma(rgb.get_pixel(x, y).0);
+                total += 1;
+            }
         }
-        let lx0 = self.x(ORANGE_LEFT_X.0);
-        let lx1 = self.x(ORANGE_LEFT_X.1).min(rgb.width());
-        let rx0 = self.x(ORANGE_RIGHT_X.0);
-        let rx1 = self.x(ORANGE_RIGHT_X.1).min(rgb.width());
+        if total == 0 { 0.0 } else { sum / total as f32 }
+    }
 
-        let rows = (y1 - y0) as usize;
-        let mut left = Vec::with_capacity(rows);
-        let mut right = Vec::with_capacity(rows);
-        for y in y0..y1 {
-            left.push(self.row_orange_run(rgb, y, lx0, lx1));
-            right.push(self.row_orange_run(rgb, y, rx0, rx1));
-        }
+    fn min_gutter_cool_dark(&self, rgb: &RgbImage) -> f32 {
+        GUTTER_BOXES
+            .iter()
+            .map(|&b| self.share(rgb, b, is_cool_dark))
+            .fold(1.0f32, f32::min)
+    }
 
-        let tol = ((ORANGE_BAR_LEVEL * self.gh as f32).round() as usize).max(1);
+    fn best_row0_contrast(&self, rgb: &RgbImage) -> f32 {
         let mut best = 0.0f32;
-        for (i, &l) in left.iter().enumerate() {
-            if l <= best {
-                continue;
-            }
-            let lo = i.saturating_sub(tol);
-            let hi = (i + tol).min(rows - 1);
-            let mut r_max = 0.0f32;
-            for &r in &right[lo..=hi] {
-                if r > r_max {
-                    r_max = r;
+        for &(xa, xb) in &ROLE_COLUMNS {
+            let nameplate = self.mean_luma(rgb, [xa, NAMEPLATE_Y.0, xb, NAMEPLATE_Y.1], 2);
+            let gap = self.mean_luma(rgb, [xa, GAP_Y.0, xb, GAP_Y.1], 1);
+            if gap < ROW0_GAP_LUMA_MAX {
+                let contrast = nameplate - gap;
+                if contrast > best {
+                    best = contrast;
                 }
-            }
-            let pair = l.min(r_max);
-            if pair > best {
-                best = pair;
             }
         }
         best
     }
+}
 
-    fn cyan_banner_stats(&self, rgb: &RgbImage) -> (f32, f32) {
-        let x0 = self.x(CYAN_BANNER_BOX[0]);
-        let x1 = self.x(CYAN_BANNER_BOX[2]).min(rgb.width());
-        let y0 = self.y(CYAN_BANNER_BOX[1]);
-        let y1 = self.y(CYAN_BANNER_BOX[3]).min(rgb.height());
-        let (mut total_hits, mut total_samples) = (0u32, 0u32);
-        let mut peak_row = 0.0f32;
-        for y in (y0..y1).step_by(STRIDE) {
-            let (mut row_hits, mut row_samples) = (0u32, 0u32);
-            for x in (x0..x1).step_by(STRIDE) {
-                row_samples += 1;
-                row_hits += u32::from(is_cyan_banner(rgb.get_pixel(x, y).0));
-            }
-            if row_samples > 0 {
-                let share = row_hits as f32 / row_samples as f32;
-                if share > peak_row {
-                    peak_row = share;
-                }
-                total_hits += row_hits;
-                total_samples += row_samples;
-            }
-        }
-        let overall = if total_samples == 0 {
-            0.0
-        } else {
-            total_hits as f32 / total_samples as f32
-        };
-        (overall, peak_row)
-    }
-
-    fn mid_variance(&self, rgb: &RgbImage) -> f64 {
-        let x0 = self.x(MID_GRID_BOX[0]);
-        let x1 = self.x(MID_GRID_BOX[2]).min(rgb.width());
-        let y0 = self.y(MID_GRID_BOX[1]);
-        let y1 = self.y(MID_GRID_BOX[3]).min(rgb.height());
-        let bw = x1.saturating_sub(x0);
-        let bh = y1.saturating_sub(y0);
-        if bw < 30 || bh < 16 {
-            return 0.0;
-        }
-        let step_x = (bw / 30).max(1);
-        let step_y = (bh / 16).max(1);
-        let mut colors = Vec::with_capacity(30 * 16);
-        for sy in 0..16 {
-            let y = y0 + sy * step_y;
-            if y >= y1 {
-                break;
-            }
-            for sx in 0..30 {
-                let x = x0 + sx * step_x;
-                if x >= x1 {
-                    break;
-                }
-                colors.push(rgb.get_pixel(x, y).0);
-            }
-        }
-        if colors.len() < 64 {
-            return 0.0;
-        }
-        let n = colors.len() as f64;
-        let avg_r = colors.iter().map(|c| c[0] as f64).sum::<f64>() / n;
-        let avg_g = colors.iter().map(|c| c[1] as f64).sum::<f64>() / n;
-        let avg_b = colors.iter().map(|c| c[2] as f64).sum::<f64>() / n;
-        colors
-            .iter()
-            .map(|c| {
-                let dr = c[0] as f64 - avg_r;
-                let dg = c[1] as f64 - avg_g;
-                let db = c[2] as f64 - avg_b;
-                dr * dr + dg * dg + db * db
-            })
-            .sum::<f64>()
-            / n
-    }
+fn role_icon_nccs(rgb: &RgbImage) -> [f32; 3] {
+    [
+        best_role_ncc(rgb, TANK_ICON.0, TANK_ICON.1, &TMPL_TANK, NORM_TANK),
+        best_role_ncc(rgb, DMG_ICON.0, DMG_ICON.1, &TMPL_DMG, NORM_DMG),
+        best_role_ncc(rgb, SUP_ICON.0, SUP_ICON.1, &TMPL_SUP, NORM_SUP),
+    ]
 }
 
 /// Measure all PreferredHero layout/color/geometry signals on `rgb` without OCR.
@@ -379,46 +292,46 @@ pub fn scores(rgb: &RgbImage) -> PreferredHeroScores {
     let Some(area) = Area::from_rgb(rgb) else {
         return PreferredHeroScores::default();
     };
-    let top_navy = area.share(rgb, TOP_NAVY_BOX, is_navy_indigo);
-    let bottom_navy_left = area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy_indigo);
-    let bottom_navy_right = area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy_indigo);
-    let ban_red = area.share(rgb, BAN_RED_BOX, is_red_accent);
-    let title_red = area.share(rgb, TITLE_RED_BOX, is_red_accent);
-    let orange_bar_span = area.symmetric_orange_bar_span(rgb);
-    let ready_button = area.share(rgb, READY_BUTTON_BOX, is_warm_button);
-    let mid_variance = area.mid_variance(rgb);
-    let (cyan_banner, cyan_peak_row) = area.cyan_banner_stats(rgb);
+    let (dimmed_top_mean_r, dimmed_top_mean_b) = area.mean_rb(rgb, TOP_NAVY_BOX, DIMMED_STRIDE);
     PreferredHeroScores {
-        top_navy,
-        bottom_navy_left,
-        bottom_navy_right,
-        ban_red,
-        title_red,
-        orange_bar_span,
-        ready_button,
-        mid_variance,
-        cyan_banner,
-        cyan_peak_row,
+        top_navy: area.share(rgb, TOP_NAVY_BOX, is_navy),
+        bottom_navy_left: area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy),
+        bottom_navy_right: area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy),
+        dimmed_top_mean_r,
+        dimmed_top_mean_b,
+        ban_red: area.share(rgb, BAN_RED_BOX, is_red_accent),
+        title_red: area.share(rgb, TITLE_RED_BOX, is_red_accent),
+        role_icon_ncc: role_icon_nccs(rgb),
+        min_gutter_cool_dark: area.min_gutter_cool_dark(rgb),
+        best_row0_contrast: area.best_row0_contrast(rgb),
     }
 }
 
 /// Fast pixel/layout check for the pre-ban Preferred Hero screen (no OCR).
-/// Short-circuits on the cheap navy/red chrome gates before scanning bars or
-/// variance so non-matching gameplay frames cost almost nothing.
+/// Short-circuits on the cheap navy/red chrome gates before scoring role
+/// icons or the Row-0 grid so non-matching gameplay frames cost almost nothing.
 pub fn is_preferred_hero(rgb: &RgbImage) -> bool {
     let Some(area) = Area::from_rgb(rgb) else {
         return false;
     };
-    let top_navy = area.share(rgb, TOP_NAVY_BOX, is_navy_indigo);
-    if top_navy < TOP_NAVY_MIN {
-        return false;
-    }
-    let bottom_navy_left = area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy_indigo);
-    if bottom_navy_left < BOTTOM_NAVY_MIN {
-        return false;
-    }
-    let bottom_navy_right = area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy_indigo);
-    if bottom_navy_right < BOTTOM_NAVY_MIN {
+    let top_navy = area.share(rgb, TOP_NAVY_BOX, is_navy);
+    let bottom_navy_left = area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy);
+    let bottom_navy_right = area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy);
+    let (dimmed_top_mean_r, dimmed_top_mean_b) =
+        if top_navy >= TOP_NAVY_MIN && bottom_navy_left.min(bottom_navy_right) >= BOTTOM_NAVY_MIN {
+            (0.0, 0.0)
+        } else {
+            area.mean_rb(rgb, TOP_NAVY_BOX, DIMMED_STRIDE)
+        };
+    let navy = PreferredHeroScores {
+        top_navy,
+        bottom_navy_left,
+        bottom_navy_right,
+        dimmed_top_mean_r,
+        dimmed_top_mean_b,
+        ..PreferredHeroScores::default()
+    };
+    if !navy.has_navy_chrome() {
         return false;
     }
     let ban_red = area.share(rgb, BAN_RED_BOX, is_red_accent);
@@ -429,24 +342,20 @@ pub fn is_preferred_hero(rgb: &RgbImage) -> bool {
     if title_red >= TITLE_RED_MAX {
         return false;
     }
-    let mid_variance = area.mid_variance(rgb);
-    if mid_variance < MID_VARIANCE_MIN {
-        return false;
-    }
-    let orange_bar_span = area.symmetric_orange_bar_span(rgb);
-    let ready_button = area.share(rgb, READY_BUTTON_BOX, is_warm_button);
-    let (cyan_banner, cyan_peak_row) = area.cyan_banner_stats(rgb);
+    let role_icon_ncc = role_icon_nccs(rgb);
+    let min_gutter_cool_dark = area.min_gutter_cool_dark(rgb);
+    let best_row0_contrast = area.best_row0_contrast(rgb);
     PreferredHeroScores {
         top_navy,
         bottom_navy_left,
         bottom_navy_right,
+        dimmed_top_mean_r,
+        dimmed_top_mean_b,
         ban_red,
         title_red,
-        orange_bar_span,
-        ready_button,
-        mid_variance,
-        cyan_banner,
-        cyan_peak_row,
+        role_icon_ncc,
+        min_gutter_cool_dark,
+        best_row0_contrast,
     }
     .is_preferred_hero()
 }
@@ -458,9 +367,9 @@ pub fn has_dark_navy_chrome(rgb: &RgbImage) -> bool {
     let Some(area) = Area::from_rgb(rgb) else {
         return false;
     };
-    area.share(rgb, TOP_NAVY_BOX, is_navy_indigo) >= TOP_NAVY_MIN
-        && area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy_indigo) >= BOTTOM_NAVY_MIN
-        && area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy_indigo) >= BOTTOM_NAVY_MIN
+    area.share(rgb, TOP_NAVY_BOX, is_navy) >= TOP_NAVY_MIN
+        && area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy) >= BOTTOM_NAVY_MIN
+        && area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy) >= BOTTOM_NAVY_MIN
         && area.share(rgb, BAN_RED_BOX, is_red_accent) < BAN_RED_MAX
 }
 

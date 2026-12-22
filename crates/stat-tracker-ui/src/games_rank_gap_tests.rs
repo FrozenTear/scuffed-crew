@@ -213,6 +213,7 @@ fn drawn_row(g: &Game, in_progress: bool) -> (Vec<String>, Vec<String>) {
         &cols,
         crate::games_rows::TabState::default(),
         in_progress,
+        in_progress,
         false,
         false,
     );
@@ -244,4 +245,91 @@ fn a_live_competitive_game_keeps_the_plain_dash() {
     let (texts, rank) = drawn_row(&g, true);
     assert!(texts.iter().any(|t| t == "Playing"), "{texts:?}");
     assert_eq!(rank, ["-"], "{texts:?}");
+}
+
+/// After the result is stored the row is no longer Playing, but the
+/// tracker still has the game open while the rank settles. The Rank cell
+/// keeps "-" until that session closes.
+#[test]
+fn a_finished_open_competitive_game_keeps_the_plain_dash_until_rank_settles() {
+    let g = game_with(Some("5V5 ROLE QUEUE"), None);
+    assert_eq!(g.outcome, Outcome::Win);
+    assert!(!rank_not_read(&g, true));
+    let (texts, rank) = drawn_row_waiting(&g, false, true);
+    assert!(
+        !texts.iter().any(|t| t == "Playing"),
+        "the result is stored: {texts:?}"
+    );
+    assert_eq!(rank, ["-"], "{texts:?}");
+    assert!(rank_not_read(&g, false), "once the session closes");
+}
+
+fn drawn_row_waiting(
+    g: &Game,
+    in_progress: bool,
+    rank_waiting: bool,
+) -> (Vec<String>, Vec<String>) {
+    use iced::Rectangle;
+    use iced::advanced::Layout;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::widget::operation::Operation;
+    use iced::advanced::widget::{Id, Tree};
+
+    struct Collect {
+        bounds: Rectangle,
+        all: Vec<String>,
+        in_rank: Vec<String>,
+    }
+    impl Operation<()> for Collect {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.all.push(text.to_string());
+            if self.bounds.contains(bounds.center()) {
+                self.in_rank.push(text.to_string());
+            }
+        }
+    }
+
+    fn row_node(node: &iced::advanced::layout::Node) -> &iced::advanced::layout::Node {
+        match node.children() {
+            [only] => row_node(only),
+            [] => panic!("no row under {:?}", node.bounds()),
+            _ => node,
+        }
+    }
+
+    let window = 1440.0;
+    let width = window - 2.0 * crate::theme::page_gutter(window);
+    let cols = columns(Grid::Wide);
+    let rank_at = cols
+        .iter()
+        .position(|(c, _)| *c == Col::Rank)
+        .expect("a Rank column");
+    let renderer = crate::games_bans_view::tests::headless();
+    let mut row = crate::games_table::game_row(
+        g,
+        &cols,
+        crate::games_rows::TabState::default(),
+        in_progress,
+        rank_waiting,
+        false,
+        false,
+    );
+    let mut tree = Tree::new(&row);
+    let node = row.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &Limits::new(iced::Size::ZERO, iced::Size::new(width, 400.0)),
+    );
+    let cells = row_node(&node).children();
+    let mut collect = Collect {
+        bounds: cells[rank_at].bounds(),
+        all: Vec::new(),
+        in_rank: Vec::new(),
+    };
+    row.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut collect);
+    (collect.all, collect.in_rank)
 }

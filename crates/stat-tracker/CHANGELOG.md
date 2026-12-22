@@ -17,12 +17,14 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## 0.7.1-alpha.3
 
-0.7.1-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-22. A new opt-in setting, Read teammate heroes from the Tab board (Settings > Capture and reading > READERS), can read teammates' hero portraits from the Tab scoreboard. It keeps teammates' heroes only, never enemies and never player names. The setting starts off, and a change takes effect after restarting the tracker.
+0.7.1-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-22. A new opt-in setting, Read teammate heroes from the Tab board, can read teammates' hero portraits from the Tab scoreboard, and it starts off until you turn it on. After a Competitive game the Rank cell stays "-" until the rank screen settles, and a Tab on a rank or end screen no longer opens an empty game.
 
 ### Highlights
 
-- Read teammate heroes from the Tab board stays off until you turn it on. After a tracker restart, Heroes cards can fill Top teammates from those Tab scoreboard portraits.
-- The reader stores teammates' heroes only. Enemy portraits and player names are never kept. If a stored list fails the privacy check, the game is still saved and that list is dropped.
+- Read teammate heroes from the Tab board stays off until you turn it on. After a tracker restart, Heroes cards can fill Top teammates from those Tab scoreboard portraits. Enemy portraits and player names are never kept.
+- After a Competitive result, Games Rank keeps "-" while the tracker still has that game open, instead of flashing "Rank not read".
+- A Tab on a rank or end screen leaves the finished game open, so a later rank read still belongs to it.
+- With New reader on, map vote cards can be named from card art. Read my rank after Comp games can also read 16:9 frames at 1080p as well as 1440p.
 
 A 0.7.1-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
 
@@ -32,6 +34,14 @@ Every change in this build:
 - When Read teammate heroes from the Tab board is on, each stored Tab or post-match scoreboard is handed to a background `board-v1` worker. Capture never waits. Teammate slots keep heroes only, with the member's own row left out. The last passing hero wins per slot (#1311).
 - Payload privacy validator in `stat-tracker-core` checks stored `teammate_heroes`: allowed reader tag, slot count, canonical hero keys, finite confidence, and a JSON key allowlist. A failed check logs a warning and drops `teammate_heroes`. The game is still recorded. The upload path runs the same check. This field stays on this computer; the site is unchanged (#1311).
 - Settings > Capture and reading > READERS has Read teammate heroes from the Tab board beside Read my hero from the HUD. Off by default. The tracker reads the key at start, so a change takes effect after restarting the tracker. `STAT_TRACKER_BOARD_HERO_RECOGNIZER` overrides the setting (#1311).
+- After a Competitive result is stored, the Games Rank cell keeps "-" while the tracker still has that game open and the rank screen can still settle, instead of flashing "Rank not read" and then the rank (#1099).
+- The faster poll after the accolade screen opens only after a confirmed result word, and only when rank-v1 can read the frame size, 16:9 at 1080p or 1440p (#1110, #1113).
+- A Tab on a rank or end screen no longer opens an empty session, including more than 120 s after the last board and when the map was not trusted. The finished game stays open so a later rank read still belongs to it. A board, or a rejected frame with no result read on that frame, still starts the next game, even when a result is only pending from an earlier poll (#923).
+- With New reader on, the map vote cards are named from card art (`cv-v1`, pack `map-vote-v1`) so the companion Map vote page can show the three maps. A card the art reader is not sure of still falls back to the vote OCR text when OCR is on. Classic `ocr-v1` is unchanged (#1318).
+- Read my rank after Comp games now reads 16:9 frames at 1080p as well as 1440p. Ultrawide and 16:10 stay unread (#1319).
+- SELECT A PREFERRED HERO is detected from role icons and the portrait grid, without OCR (#1314).
+- Play of the Game nameplate bands were retuned so the end-of-match scan is less likely to miss that screen (#1317).
+- The tracker reads the pre-game phase before end-of-match scans, so a leftover end screen is less likely to hide the next game's pre-game (#1324).
 
 ### Install
 
@@ -95,6 +105,7 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed
 ```
 
 Or extract the tarball and run `./install.sh`.
+
 
 ## 0.7.0
 

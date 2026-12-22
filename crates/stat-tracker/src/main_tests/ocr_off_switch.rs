@@ -1028,8 +1028,9 @@ async fn a_finished_game_tab_that_is_not_shown_to_be_the_same_game_opens_the_nex
         assert!(st.tab_probe.is_none(), "{case}");
     }
 
-    // The last board is more than 120 s old: no probe, the fresh
-    // session opens at the press as before.
+    // The last board is more than 120 s old: no board compare. The
+    // session choice waits for the frame; a next-game board still opens
+    // the fresh session when the report lands.
     let dir = tempfile::tempdir().unwrap();
     let ctx = o8_ctx(dir.path(), true).await;
     let synced = std::cell::Cell::new(0);
@@ -1037,16 +1038,19 @@ async fn a_finished_game_tab_that_is_not_shown_to_be_the_same_game_opens_the_nex
     // The last board was taken at `t0 + 71 s` (its report landed then).
     let press = t0 + Duration::from_secs(72) + FINISHED_GAME_TAB_MAX_GAP;
     assert!(!finished_game_tab_probe(st.active_game.as_ref(), press));
-    let req = tab_capture_request(&mut st, &ctx.store, &ctx.data_dir, press, || {
-        synced.set(synced.get() + 1);
-        std::future::ready(())
-    })
+    let verdict = r9_tab(
+        &mut st,
+        &ctx,
+        press,
+        Ok(r9_frame(r9_counters(10, 9, 4600), "Ilios")),
+        &synced,
+    )
     .await;
-    assert!(req.finished_game_probe.is_none());
-    assert!(st.tab_probe.is_none());
+    assert_eq!(verdict, None, "no board compare past 120 s");
     assert_ne!(st.active_game.as_ref().unwrap().session_id, "live");
-    assert_eq!(req.session_id, st.active_game.as_ref().unwrap().session_id);
+    assert_eq!(st.active_game.as_ref().unwrap().opened_at, press);
     assert_eq!(synced.get(), 1);
+    assert!(st.tab_probe.is_none());
 }
 
 /// R9-2 review (M4): a result the member set in the app is never
