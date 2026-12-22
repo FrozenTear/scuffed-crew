@@ -663,10 +663,17 @@ fn the_poll_loop_wires_the_feed_in_order() {
     // the held-back flag is this tick's: forgotten before the outcome
     // detector runs, asked after it, and passed to the read
     let holds = at("let rank_holds = rank_feed.as_ref().is_some_and(");
-    let forget = at("stability.forget_first_seen();");
-    let detect = at("detect::match_end::detect_outcome_signal_polled(");
-    let asked = at("stability.first_seen(detect::RANK_SCREEN_CONTEXT)");
-    assert!(holds < forget && forget < detect && detect < asked && asked < read);
+    let scan_call = at("scan_poll_tick(");
+    assert!(holds < scan_call && scan_call < read);
+    let scan = crate::main_tests::source_text::fn_source("scan_poll_tick_with");
+    let scan_at = |needle: &str| {
+        scan.find(needle)
+            .unwrap_or_else(|| panic!("scan_poll_tick_with must contain {needle:?}"))
+    };
+    let forget = scan_at("stability.forget_first_seen();");
+    let detect = scan_at("read_outcome(");
+    let asked = scan_at("stability.first_seen(detect::RANK_SCREEN_CONTEXT)");
+    assert!(forget < detect && detect < asked);
     // the held screen is the feed's own, not another flag
     let holds_stmt = &run_loop[holds..];
     let holds_stmt = &holds_stmt[..holds_stmt.find(';').expect("rank_holds ends")];
@@ -677,12 +684,12 @@ fn the_poll_loop_wires_the_feed_in_order() {
     // the flag is the one gate function, fed the held screen and the
     // first sighting, not an inline `&&` the loop could drift from
     const GATE: &str = "let rank_held_back = daemon::rank::rank_held_back(";
-    let gate = at(GATE);
+    let gate = scan_at(GATE);
     assert!(
         detect < gate && gate < asked,
         "the gate is built after the detector"
     );
-    let gate_call = &run_loop[gate + GATE.len()..];
+    let gate_call = &scan[gate + GATE.len()..];
     let gate_call = &gate_call[..gate_call.find(");").expect("the gate call ends")];
     let args: Vec<&str> = gate_call
         .split(',')
@@ -698,9 +705,18 @@ fn the_poll_loop_wires_the_feed_in_order() {
         "{gate_call}"
     );
     assert_eq!(
-        run_loop.matches("stability.first_seen(").count(),
+        scan.matches("stability.first_seen(").count(),
         1,
         "first_seen is asked only through the gate"
+    );
+    assert_eq!(
+        run_loop.matches("stability.first_seen(").count(),
+        0,
+        "the loop takes the held-back flag from the scan"
+    );
+    assert!(
+        run_loop.contains("let rank_held_back = scan.rank_held_back;"),
+        "the loop keeps the scan's held-back flag"
     );
     let call = &run_loop[read..];
     let call = &call[..call.find(");").expect("the read call ends")];
