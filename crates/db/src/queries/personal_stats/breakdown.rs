@@ -12,11 +12,11 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use surrealdb::types::Datetime as SurrealDatetime;
 use surrealdb_types::SurrealValue;
 
 use super::{
-    bind_stat_caps, season_filter, SeasonWindow, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
+    bind_queue_scope, bind_season, bind_stat_caps, queue_scope_sql, season_filter, SeasonWindow,
+    StatsQueueScope, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
 };
 use crate::{with_timeout, Database, DbResult};
 use scuffed_types::{
@@ -25,18 +25,6 @@ use scuffed_types::{
 
 const DAMAGE_INCLUDED_SQL: &str = "suspect_fields IS NONE OR NOT (suspect_fields CONTAINS 'dmg')";
 const HEALING_INCLUDED_SQL: &str = "suspect_fields IS NONE OR NOT (suspect_fields CONTAINS 'h')";
-
-/// No rank object, no queue field, or no queue string.
-/// `rank.queue.value IS NONE` covers a rank object whose queue was not read
-/// (`{value: null, confidence}`). A non-string value is the same bucket:
-/// [`BreakdownQueue::from_stored_queue_value`] ignores it.
-const QUEUE_NONE_SQL: &str = " AND (rank IS NONE OR rank.queue IS NONE OR rank.queue.value IS NONE OR type::is_string(rank.queue.value) = false)";
-
-/// A string `rank.queue.value` that is not one of the four known queues.
-const QUEUE_UNKNOWN_SQL: &str =
-    " AND type::is_string(rank.queue.value) AND rank.queue.value NOT IN $known_queues";
-
-const QUEUE_KNOWN_SQL: &str = " AND rank.queue.value = $queue";
 
 /// Filled role: a recognized stored role, or an empty/unrecognized one whose
 /// hero is currently that role. The three labels and the hero list are bound,
@@ -144,7 +132,7 @@ impl Totals {
 /// Inner row carries `queue_raw` as its own field so the outer `GROUP BY`
 /// key is that field. SurrealDB 3.2 collects a bare `rank.queue.value`
 /// projection into an array when it is not itself the group key.
-fn breakdown_sql(season: Option<SeasonWindow>) -> String {
+fn breakdown_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String {
     let sums = [
         sum_and_count("elims", ELIMS_PLAUSIBLE_SQL),
         sum_and_count("deaths", DEATHS_PLAUSIBLE_SQL),
@@ -175,11 +163,12 @@ fn breakdown_sql(season: Option<SeasonWindow>) -> String {
                 suspect_fields,
                 rank.queue.value AS queue_raw
             FROM personal_match
-            WHERE member_id = $mid{season}
+            WHERE member_id = $mid{season}{queue}
         )
         GROUP BY role, hero, queue_raw
         "#,
         season = season_filter(season),
+        queue = queue_scope_sql(scope),
     )
 }
 
@@ -230,15 +219,8 @@ fn fold_breakdown(
 
 fn queue_filter_sql(queue: Option<BreakdownQueue>) -> &'static str {
     match queue {
-        None => "",
-        Some(BreakdownQueue::None) => QUEUE_NONE_SQL,
-        Some(BreakdownQueue::Unknown) => QUEUE_UNKNOWN_SQL,
-        Some(
-            BreakdownQueue::Role5v5
-            | BreakdownQueue::Open5v5
-            | BreakdownQueue::Role6v6
-            | BreakdownQueue::Open6v6,
-        ) => QUEUE_KNOWN_SQL,
+        None => queue_scope_sql(StatsQueueScope::All),
+        Some(queue) => queue_scope_sql(StatsQueueScope::Only(queue)),
     }
 }
 
@@ -266,18 +248,16 @@ impl Database {
         member_id: &str,
         season: Option<SeasonWindow>,
         group_by: BreakdownGroupBy,
+        scope: StatsQueueScope,
     ) -> DbResult<Vec<BreakdownStats>> {
         with_timeout(async {
             let mut q = self
                 .client
-                .query(breakdown_sql(season))
+                .query(breakdown_sql(season, scope))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             let mut result = q.await?;
             let rows: Vec<BreakdownSourceRow> = result.take(0)?;
             Ok(fold_breakdown(rows, group_by))
@@ -306,28 +286,9 @@ impl Database {
                 .bind(("mid", member_id.to_string()))
                 .bind(("lim", fetch))
                 .bind(("off", offset));
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
             if let Some(queue) = queue {
-                match queue {
-                    BreakdownQueue::Unknown => {
-                        let known: Vec<String> = scuffed_types::known_rank_queue_wires()
-                            .into_iter()
-                            .map(str::to_string)
-                            .collect();
-                        q = q.bind(("known_queues", known));
-                    }
-                    BreakdownQueue::Role5v5
-                    | BreakdownQueue::Open5v5
-                    | BreakdownQueue::Role6v6
-                    | BreakdownQueue::Open6v6 => {
-                        q = q.bind(("queue", queue.as_str().to_string()));
-                    }
-                    BreakdownQueue::None => {}
-                }
+                q = bind_queue_scope(q, StatsQueueScope::Only(queue));
             }
             if let Some(role) = role {
                 q = q
@@ -606,7 +567,12 @@ mod tests {
         set_queue_value(&db, "sraw", "role_7v7").await;
 
         let both = db
-            .get_stats_breakdown_in(member, Some(window()), BreakdownGroupBy::QueueAndRole)
+            .get_stats_breakdown_in(
+                member,
+                Some(window()),
+                BreakdownGroupBy::QueueAndRole,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -635,7 +601,12 @@ mod tests {
         assert_eq!(row(&both, Some("role_6v6"), Some("Tank")).draws, 1);
 
         let by_queue = db
-            .get_stats_breakdown_in(member, Some(window()), BreakdownGroupBy::Queue)
+            .get_stats_breakdown_in(
+                member,
+                Some(window()),
+                BreakdownGroupBy::Queue,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert!(by_queue.iter().all(|r| r.role.is_none()));
@@ -652,12 +623,17 @@ mod tests {
         );
 
         let by_role = db
-            .get_stats_breakdown_in(member, Some(window()), BreakdownGroupBy::Role)
+            .get_stats_breakdown_in(
+                member,
+                Some(window()),
+                BreakdownGroupBy::Role,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert!(by_role.iter().all(|r| r.queue.is_none()));
         let plain = db
-            .get_filled_role_stats_in(member, Some(window()))
+            .get_filled_role_stats_in(member, Some(window()), StatsQueueScope::All)
             .await
             .unwrap();
         assert_eq!(by_role.len(), plain.len());
@@ -683,7 +659,7 @@ mod tests {
         );
 
         let all_time = db
-            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Role)
+            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Role, StatsQueueScope::All)
             .await
             .unwrap();
         assert_eq!(row(&all_time, None, Some("Support")).matches, 4);
@@ -692,7 +668,12 @@ mod tests {
             Utc.with_ymd_and_hms(2024, 6, 1, 0, 0, 0).unwrap(),
         ));
         assert!(db
-            .get_stats_breakdown_in(member, empty, BreakdownGroupBy::QueueAndRole)
+            .get_stats_breakdown_in(
+                member,
+                empty,
+                BreakdownGroupBy::QueueAndRole,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap()
             .is_empty());
@@ -786,7 +767,12 @@ mod tests {
 
         let season = Some(window());
         let both = db
-            .get_stats_breakdown_in(member, season, BreakdownGroupBy::QueueAndRole)
+            .get_stats_breakdown_in(
+                member,
+                season,
+                BreakdownGroupBy::QueueAndRole,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         let damage = row(&both, Some("role_5v5"), Some("Damage"));
@@ -800,7 +786,12 @@ mod tests {
         close(support.avg_elims, 0.0);
 
         let by_queue = db
-            .get_stats_breakdown_in(member, season, BreakdownGroupBy::Queue)
+            .get_stats_breakdown_in(
+                member,
+                season,
+                BreakdownGroupBy::Queue,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert_eq!(by_queue.len(), 1);
@@ -823,10 +814,13 @@ mod tests {
         );
 
         let by_role = db
-            .get_stats_breakdown_in(member, season, BreakdownGroupBy::Role)
+            .get_stats_breakdown_in(member, season, BreakdownGroupBy::Role, StatsQueueScope::All)
             .await
             .unwrap();
-        let plain = db.get_filled_role_stats_in(member, season).await.unwrap();
+        let plain = db
+            .get_filled_role_stats_in(member, season, StatsQueueScope::All)
+            .await
+            .unwrap();
         assert_eq!(by_role.len(), plain.len());
         for (got, expect) in by_role.iter().zip(plain.iter()) {
             assert_eq!(got.role.as_deref(), Some(expect.role.as_str()));
@@ -838,7 +832,7 @@ mod tests {
         }
 
         let all_time = db
-            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Queue)
+            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Queue, StatsQueueScope::All)
             .await
             .unwrap();
         assert_eq!(all_time[0].matches, 5);
@@ -967,7 +961,7 @@ mod tests {
         )
         .await
         .unwrap();
-        set_queue_value(&db, "raw-unknown", "stadium").await;
+        set_queue_value(&db, "raw-unknown", "role_7v7").await;
 
         let damage = Some(HeroRole::Damage);
         let queue = Some(BreakdownQueue::Role6v6);

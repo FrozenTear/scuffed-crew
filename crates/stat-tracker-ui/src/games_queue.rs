@@ -65,7 +65,15 @@ pub fn known_words(queue: RankQueue) -> Option<&'static str> {
         RankQueue::Open5v5 => Some(OPEN_5V5),
         RankQueue::Role6v6 => Some(ROLE_6V6),
         RankQueue::Open6v6 => Some(OPEN_6V6),
-        RankQueue::Unknown => None,
+        RankQueue::QuickPlayRole5v5
+        | RankQueue::QuickPlayOpen5v5
+        | RankQueue::QuickPlayRole6v6
+        | RankQueue::QuickPlayOpen6v6
+        | RankQueue::QuickPlay
+        | RankQueue::StadiumComp
+        | RankQueue::StadiumQp
+        | RankQueue::Stadium
+        | RankQueue::Unknown => None,
     }
 }
 

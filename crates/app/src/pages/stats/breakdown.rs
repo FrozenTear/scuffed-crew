@@ -25,11 +25,19 @@ use super::role::{known_role, role_result};
 use super::wr_text_class;
 
 /// Buckets in chip order. 5v5 and 6v6 stay separate.
-const QUEUE_ORDER: [BreakdownQueue; 6] = [
+const QUEUE_ORDER: [BreakdownQueue; 14] = [
     BreakdownQueue::Role5v5,
     BreakdownQueue::Open5v5,
     BreakdownQueue::Role6v6,
     BreakdownQueue::Open6v6,
+    BreakdownQueue::QuickPlayRole5v5,
+    BreakdownQueue::QuickPlayOpen5v5,
+    BreakdownQueue::QuickPlayRole6v6,
+    BreakdownQueue::QuickPlayOpen6v6,
+    BreakdownQueue::QuickPlay,
+    BreakdownQueue::StadiumComp,
+    BreakdownQueue::StadiumQp,
+    BreakdownQueue::Stadium,
     BreakdownQueue::Unknown,
     BreakdownQueue::None,
 ];
@@ -55,6 +63,14 @@ pub(super) fn breakdown_queue_from_rank(queue: Option<RankQueue>) -> BreakdownQu
         Some(RankQueue::Open5v5) => BreakdownQueue::Open5v5,
         Some(RankQueue::Role6v6) => BreakdownQueue::Role6v6,
         Some(RankQueue::Open6v6) => BreakdownQueue::Open6v6,
+        Some(RankQueue::QuickPlayRole5v5) => BreakdownQueue::QuickPlayRole5v5,
+        Some(RankQueue::QuickPlayOpen5v5) => BreakdownQueue::QuickPlayOpen5v5,
+        Some(RankQueue::QuickPlayRole6v6) => BreakdownQueue::QuickPlayRole6v6,
+        Some(RankQueue::QuickPlayOpen6v6) => BreakdownQueue::QuickPlayOpen6v6,
+        Some(RankQueue::QuickPlay) => BreakdownQueue::QuickPlay,
+        Some(RankQueue::StadiumComp) => BreakdownQueue::StadiumComp,
+        Some(RankQueue::StadiumQp) => BreakdownQueue::StadiumQp,
+        Some(RankQueue::Stadium) => BreakdownQueue::Stadium,
         Some(RankQueue::Unknown) => BreakdownQueue::Unknown,
         None => BreakdownQueue::None,
     }
@@ -67,6 +83,14 @@ pub(super) fn queue_label(queue: BreakdownQueue) -> &'static str {
         BreakdownQueue::Open5v5 => "Open Queue 5v5",
         BreakdownQueue::Role6v6 => "Role Queue 6v6",
         BreakdownQueue::Open6v6 => "Open Queue 6v6",
+        BreakdownQueue::QuickPlayRole5v5 => "Quick Play Role Queue 5v5",
+        BreakdownQueue::QuickPlayOpen5v5 => "Quick Play Open Queue 5v5",
+        BreakdownQueue::QuickPlayRole6v6 => "Quick Play Role Queue 6v6",
+        BreakdownQueue::QuickPlayOpen6v6 => "Quick Play Open Queue 6v6",
+        BreakdownQueue::QuickPlay => "Quick Play",
+        BreakdownQueue::StadiumComp => "Stadium Competitive",
+        BreakdownQueue::StadiumQp => "Stadium Quick Play",
+        BreakdownQueue::Stadium => "Stadium",
         BreakdownQueue::Unknown => "Queue not read",
         BreakdownQueue::None => "Not Competitive or older upload",
     }
