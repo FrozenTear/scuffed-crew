@@ -15,7 +15,9 @@
 # The export runs inside the site-server container, which has curl and the
 # SURREALDB_* variables. The database password is written to curl's config
 # on stdin (`-K -`). It is not a process argument. Row counts are counted
-# from that export, not from a second query against the live database.
+# by importing that export into a throwaway on the image of the running
+# SurrealDB container (the same reference the manifest records), not from
+# a second query against the live database.
 #
 # This script never writes to the live database. It only GETs /export.
 #
@@ -53,6 +55,9 @@
 #   SCUFFED_BACKUP_STAGE        Fixed staging directory. Default:
 #                               /var/lib/scuffed-crew/backup-stage
 #   SCUFFED_BACKUP_WDAY         1-7, Monday-Sunday. Tests only. Unset on the server.
+#   SCUFFED_THROWAWAY_MEMORY    Podman memory cap for the count container.
+#                               Default 2g. --memory-swap is set equal to it
+#                               (no swap). See docs/deploy.md.
 #   COMPOSE_FILE                Honoured if a command here calls compose.
 #                               This script does not call compose.
 
@@ -546,7 +551,8 @@ echo "Leaving packs-data out of this snapshot (the copy of record is the pack bu
 EXPORT_FILE="${EXPORT_DIR}/${SURREAL_NS}_${SURREAL_DB}.surql"
 EXPORT_TMP="${EXPORT_DIR}/.export.partial"
 COUNTS_FILE="${STAGE_ROOT}/counts.tsv"
-PINNED_IMAGE="docker.io/surrealdb/surrealdb:v3.2.3"
+# The throwaway imports into this same reference. The manifest records it
+# below, so after a 4.x cutover the count follows the export format.
 IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.ImageName}}' 2>/dev/null || true)"
 if [[ -z "${IMAGE_REF}" || "${IMAGE_REF}" == "<no value>" ]]; then
     IMAGE_REF="$(podman inspect "${SCUFFED_DB_CONTAINER}" --format '{{.Config.Image}}' 2>/dev/null || true)"
@@ -566,8 +572,8 @@ while true; do
         exit 1
     fi
     echo "Export saved ($(wc -c < "${EXPORT_FILE}" | tr -d '[:space:]') bytes)."
-    echo "Counting rows by importing the export into a throwaway SurrealDB..."
-    if ! surreal_throwaway_counts "${PINNED_IMAGE}" "${EXPORT_FILE}" "${SURREAL_NS}" "${SURREAL_DB}" "${COUNTS_FILE}" "scuffed-backup-count-$$"; then
+    echo "Counting rows by importing the export into a throwaway SurrealDB (${IMAGE_REF})..."
+    if ! surreal_throwaway_counts "${IMAGE_REF}" "${EXPORT_FILE}" "${SURREAL_NS}" "${SURREAL_DB}" "${COUNTS_FILE}" "scuffed-backup-count-$$"; then
         echo "error: could not count the export on a throwaway SurrealDB." >&2
         exit 1
     fi
