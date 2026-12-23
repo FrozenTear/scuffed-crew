@@ -865,10 +865,6 @@ const SHELL_CSS: &str = r#"
     nav.site-group-subnav.has-more-start {
         mask-image: linear-gradient(to left, black calc(100% - var(--space-10)), transparent);
     }
-    nav.site-group-subnav.has-more-start.has-more-end {
-        mask-image: linear-gradient(to right, transparent, black var(--space-10),
-            black calc(100% - var(--space-10)), transparent);
-    }
     :dir(rtl) nav.site-group-subnav.has-more-end,
     nav.site-group-subnav.has-more-end:dir(rtl),
     [dir="rtl"] nav.site-group-subnav.has-more-end,
@@ -880,6 +876,11 @@ const SHELL_CSS: &str = r#"
     [dir="rtl"] nav.site-group-subnav.has-more-start,
     nav.site-group-subnav.has-more-start[dir="rtl"] {
         mask-image: linear-gradient(to right, black calc(100% - var(--space-10)), transparent);
+    }
+    /* Same specificity as the RTL single-edge rules, so this must follow them. */
+    nav.site-group-subnav.has-more-start.has-more-end {
+        mask-image: linear-gradient(to right, transparent, black var(--space-10),
+            black calc(100% - var(--space-10)), transparent);
     }
 
     /* Phone drawer: a solid --bg panel, never see-through */
@@ -3704,6 +3705,23 @@ mod tests {
         assert!(
             !SHELL_CSS.contains("to inline-end") && !SHELL_CSS.contains("to inline-start"),
             "group strip fades must not use invalid logical gradient sides"
+        );
+        let rtl_start_at = SHELL_CSS
+            .find("nav.site-group-subnav.has-more-start[dir=\"rtl\"] {")
+            .expect("rtl start fade rule");
+        let both_at = SHELL_CSS
+            .find("nav.site-group-subnav.has-more-start.has-more-end {")
+            .expect("both-edges fade rule");
+        assert!(
+            both_at > rtl_start_at,
+            "both-edges fade must follow the RTL single-edge rules so it wins in RTL"
+        );
+        let both = &SHELL_CSS[both_at..];
+        let both = &both[..both.find('}').unwrap()];
+        assert!(
+            both.contains("transparent, black var(--space-10)")
+                && both.contains("black calc(100% - var(--space-10)), transparent"),
+            "both-edges fade keeps a dual mask: {both}"
         );
     }
 
