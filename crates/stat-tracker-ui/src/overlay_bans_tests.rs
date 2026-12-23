@@ -373,6 +373,107 @@ fn empty_companion_keeps_the_unread_map_line() {
 }
 
 #[test]
+fn more_maps_opens_renders_and_next_leaves_the_page() {
+    let games = crate::fixtures_companion::sample_games();
+    let closed = build_page(&games, Some("Circuit Royal"), true, false);
+    assert!(!page_strings(&closed).iter().any(|s| s == THIS_MAP));
+    let open = build_page(&games, Some("Circuit Royal"), true, true);
+    let strings = page_strings(&open);
+    assert!(strings.iter().any(|s| s == MORE_MAPS), "{strings:?}");
+    assert!(strings.iter().any(|s| s == THIS_MAP), "{strings:?}");
+    assert!(strings.iter().any(|s| s == "Havana"), "{strings:?}");
+    let _ = view(&open);
+    assert!(body_height(&open) > body_height(&closed));
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = crate::cli::Cli {
+        data_dir: dir.path().to_path_buf(),
+        fixture: Some(FixtureKind::Sample),
+        seasons_url: None,
+        companion: true,
+        help: false,
+        version: false,
+        replace: false,
+    };
+    let mut app = crate::overlay::OverlayApp::load(&cli);
+    assert_eq!(app.model.pages.page, Page::BansAndPicks);
+    assert!(!app.model.pages.more_maps_open);
+    let opened = crate::overlay_pages::next_page(app.model.pages);
+    crate::companion_keys::save_page_state(dir.path(), opened).unwrap();
+    app.refresh();
+    assert_eq!(app.model.pages.page, Page::BansAndPicks);
+    assert!(app.model.pages.more_maps_open);
+    assert!(app.model.bans_picks.more_maps_open);
+    assert!(
+        page_strings(&app.model.bans_picks)
+            .iter()
+            .any(|s| s == THIS_MAP)
+    );
+    let _ = crate::overlay::view(&app.model);
+    let matchup = crate::overlay_pages::next_page(app.model.pages);
+    crate::companion_keys::save_page_state(dir.path(), matchup).unwrap();
+    app.refresh();
+    assert_eq!(app.model.pages.page, Page::Matchup);
+    assert!(!app.model.pages.more_maps_open);
+}
+
+#[test]
+fn long_map_intros_and_reader_off_empty_budget_wrapped_lines() {
+    for map in [
+        "Watchpoint: Gibraltar",
+        "Watchpoint: Grímsvötn",
+        "Wuxing University - Water College",
+    ] {
+        let intro = hint_intro(map);
+        let lines = wrapped_meta_lines(&intro, (360 - 48) as f32);
+        assert!(lines >= 3, "{map}: {intro} wrapped to {lines} lines");
+        let games = play("w", "Widowmaker", map, 5, 3);
+        let p = page(&games, Some(map));
+        assert_eq!(p.hint_intro.as_deref(), Some(intro.as_str()));
+        let short = page(&play("c", "Widowmaker", "Ilios", 5, 3), Some("Ilios"));
+        assert!(
+            body_height(&p) >= body_height(&short) + 18,
+            "{map}: long intro must add at least one extra line"
+        );
+    }
+    let games = play("w", "Widowmaker", "Circuit Royal", 5, 3);
+    let on = build_page(&games, Some("Circuit Royal"), true, false);
+    let off = build_page(&games, Some("Circuit Royal"), false, false);
+    let empty = off.empty.as_deref().expect("reader off empty");
+    let lines = wrapped_meta_lines(empty, (360 - 48) as f32);
+    assert!(lines >= 2, "{empty} wrapped to {lines} lines");
+    assert!(body_height(&off) >= body_height(&on) + 18);
+}
+
+#[test]
+fn more_maps_keeps_an_under_floor_locked_map_when_five_others_have_rates() {
+    let mut games = banned("lock", "Circuit Royal", "kiriko", "own", 2, 1);
+    for (i, map) in [
+        "Havana",
+        "King's Row",
+        "Numbani",
+        "Dorado",
+        "Rialto",
+        "Junkertown",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        games.extend(banned(&format!("m{i}"), map, "kiriko", "enemy", 4, 1));
+    }
+    let p = build_page(&games, Some("Circuit Royal"), true, true);
+    assert!(p.more_maps.len() <= MORE_MAPS_MAX, "{:?}", p.more_maps);
+    let this = p
+        .more_maps
+        .iter()
+        .find(|m| m.this_map)
+        .expect("locked map stays in More maps");
+    assert_eq!(this.map, "Circuit Royal");
+    assert_eq!(this.value, "Not enough games (3 of 5)");
+    assert!(page_strings(&p).iter().any(|s| s == THIS_MAP));
+}
+
+#[test]
 fn hero_pill_helper_is_the_map_vote_pill() {
     let h = crate::per_map::HeroOnMap {
         hero: "Widowmaker".into(),

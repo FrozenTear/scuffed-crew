@@ -160,6 +160,7 @@ pub fn load_page_keys(data_dir: &Path) -> PageKeys {
 pub fn start_companion_pages(data_dir: &Path) -> PageState {
     let state = PageState {
         page: overlay_pages::Page::Tonight,
+        more_maps_open: false,
         ..load_page_state(data_dir)
     };
     if let Err(e) = save_page_state(data_dir, state) {

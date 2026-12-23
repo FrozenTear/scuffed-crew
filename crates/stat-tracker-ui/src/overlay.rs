@@ -1310,7 +1310,12 @@ fn bans_page(input: BansPageInput<'_>) -> crate::overlay_bans::BansPicksPage {
         input.poll,
     );
     let hint = hint_games(input.games, input.fixture, input.seasons, input.season);
-    crate::overlay_bans::build_page(&hint, locked.as_deref(), input.reader_on, false)
+    crate::overlay_bans::build_page(
+        &hint,
+        locked.as_deref(),
+        input.reader_on,
+        input.model.pages.more_maps_open,
+    )
 }
 
 /// Layer-shell runner. Needs a Wayland compositor; this Cloud Agent VM does not

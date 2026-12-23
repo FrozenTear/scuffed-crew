@@ -275,6 +275,24 @@ fn maps_for_hero(games: &[&Game], hero: &str) -> Vec<(String, Record)> {
     out
 }
 
+/// Keep the top [`MORE_MAPS_MAX`] maps, and always keep the locked map so
+/// the list can mark it `This map` even when it is under the floor.
+fn cap_more_maps(mut maps: Vec<(String, Record)>, locked: &str) -> Vec<(String, Record)> {
+    rank_more_maps(&mut maps);
+    let locked_row = maps.iter().find(|(m, _)| m == locked).cloned();
+    let mut top: Vec<(String, Record)> = maps.into_iter().take(MORE_MAPS_MAX).collect();
+    if let Some(row) = locked_row
+        && !top.iter().any(|(m, _)| m == locked)
+    {
+        if top.len() == MORE_MAPS_MAX {
+            top.pop();
+        }
+        top.push(row);
+        rank_more_maps(&mut top);
+    }
+    top
+}
+
 fn rank_more_maps(rows: &mut [(String, Record)]) {
     rows.sort_by(|a, b| {
         let ar = rate_on(&a.1, BAN_MIN);
@@ -312,9 +330,8 @@ pub fn map_context(
         .iter()
         .find(|(m, r)| m != locked && rate_on(r, BAN_MIN).is_some())
         .map(|(m, _)| format!("Elsewhere: {hero} is highest on {m}."));
-    let more: Vec<MoreMapRow> = maps
+    let more: Vec<MoreMapRow> = cap_more_maps(maps, locked)
         .into_iter()
-        .take(MORE_MAPS_MAX)
         .map(|(map, record)| {
             let this_map = map == locked;
             let value = match rate_on(&record, BAN_MIN) {
@@ -718,6 +735,36 @@ pub fn view(page: &BansPicksPage) -> Element<'_, OverlayViewMessage> {
     col.into()
 }
 
+/// Inner width of copy in the hints card: 360 less the overlay pad and
+/// the card pad on both sides.
+const HINTS_TEXT_W: f32 = (360 - 2 * 12 - 2 * 12) as f32;
+/// One wrapped Urbanist 13 px line, matching the Map vote intro budget.
+const META_LINE_H: u32 = 18;
+
+/// Word-wrap line count for Urbanist Medium at [`SIZE_META`]. Unknown
+/// glyphs use the wide fallback, so the count is never short.
+pub(crate) fn wrapped_meta_lines(text: &str, max_w: f32) -> u32 {
+    let mut lines = 1u32;
+    let mut used = 0.0;
+    let space = overlay_map_vote::text_width(" ", false);
+    for word in text.split_whitespace() {
+        let w = overlay_map_vote::text_width(word, false);
+        if used > 0.0 && used + space + w > max_w {
+            lines += 1;
+            used = w;
+        } else if used > 0.0 {
+            used += space + w;
+        } else {
+            used = w;
+        }
+    }
+    lines.max(1)
+}
+
+fn wrapped_meta_height(text: &str) -> u32 {
+    wrapped_meta_lines(text, HINTS_TEXT_W) * META_LINE_H
+}
+
 /// Height of [`view`], for the layer surface.
 pub fn body_height(page: &BansPicksPage) -> u32 {
     if page.missing_map.is_some() {
@@ -731,9 +778,12 @@ pub fn body_height(page: &BansPicksPage) -> u32 {
         let rows = overlay_map_vote::pill_rows(&page.picks).max(1);
         h += rows * overlay_map_vote::PILL_H + (rows - 1) * overlay_map_vote::PILL_GAP;
     }
-    h += 12 + 24 + 16 + 36;
-    if page.empty.is_some() {
-        h += 18;
+    h += 12 + 24 + 16;
+    if let Some(intro) = &page.hint_intro {
+        h += wrapped_meta_height(intro);
+    }
+    if let Some(empty) = &page.empty {
+        h += wrapped_meta_height(empty);
     }
     for row in &page.hints {
         h += 8 + 52;

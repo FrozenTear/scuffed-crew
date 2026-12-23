@@ -153,6 +153,10 @@ pub struct PageState {
     /// or the next [`Stage::MapVote`]. While set, [`Stage::MapLocked`] does
     /// not auto-advance.
     pub in_match: bool,
+    /// On Bans and picks, the More maps list is open. Next-page opens it
+    /// first; a further next-page goes to Matchup. Prev closes it.
+    #[serde(default)]
+    pub more_maps_open: bool,
 }
 
 fn lenient_stage<'de, D>(deserializer: D) -> Result<Stage, D::Error>
@@ -203,12 +207,24 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
         held: state.held,
         stage,
         in_match,
+        more_maps_open: page == Page::BansAndPicks
+            && state.page == Page::BansAndPicks
+            && state.more_maps_open,
     }
 }
 
 /// The next-page key: clears the hold and steps to the next in-match page,
 /// from Matchup back round to Tonight. From Tip it goes to Tonight.
+/// On Bans and picks, the first press opens More maps and stays; the next
+/// press goes on to Matchup (companion-spec.md section 4).
 pub fn next_page(state: PageState) -> PageState {
+    if state.page == Page::BansAndPicks && !state.more_maps_open {
+        return PageState {
+            held: false,
+            more_maps_open: true,
+            ..state
+        };
+    }
     let page = match state.page.dot() {
         Some(i) => Page::IN_MATCH[(i + 1) % Page::IN_MATCH.len()],
         None => Page::Tonight,
@@ -216,17 +232,26 @@ pub fn next_page(state: PageState) -> PageState {
     PageState {
         page,
         held: false,
+        more_maps_open: false,
         ..state
     }
 }
 
 /// The previous-page key: steps back, from Tonight round to Matchup. While
 /// the hold is on, Tonight stays (only next page or a clear lifts it). From
-/// Tip it goes to Tonight.
+/// Tip it goes to Tonight. On Bans and picks, prev closes More maps if it
+/// is open.
 pub fn previous_page(state: PageState) -> PageState {
     if state.held {
         return PageState {
             page: Page::Tonight,
+            more_maps_open: false,
+            ..state
+        };
+    }
+    if state.page == Page::BansAndPicks && state.more_maps_open {
+        return PageState {
+            more_maps_open: false,
             ..state
         };
     }
@@ -235,7 +260,11 @@ pub fn previous_page(state: PageState) -> PageState {
         Some(i) => Page::IN_MATCH[(i + n - 1) % n],
         None => Page::Tonight,
     };
-    PageState { page, ..state }
+    PageState {
+        page,
+        more_maps_open: false,
+        ..state
+    }
 }
 
 /// The safe-page key: Tonight, held.
@@ -243,6 +272,7 @@ pub fn safe_page(state: PageState) -> PageState {
     PageState {
         page: Page::Tonight,
         held: true,
+        more_maps_open: false,
         ..state
     }
 }
@@ -410,17 +440,18 @@ mod tests {
     fn next_and_previous_wrap_over_the_four_pages() {
         let mut s = PageState::default();
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             s = next_page(s);
-            seen.push(s.page);
+            seen.push((s.page, s.more_maps_open));
         }
         assert_eq!(
             seen,
             [
-                Page::MapVote,
-                Page::BansAndPicks,
-                Page::Matchup,
-                Page::Tonight
+                (Page::MapVote, false),
+                (Page::BansAndPicks, false),
+                (Page::BansAndPicks, true),
+                (Page::Matchup, false),
+                (Page::Tonight, false)
             ]
         );
         assert_eq!(previous_page(PageState::default()).page, Page::Matchup);
@@ -430,6 +461,27 @@ mod tests {
         };
         assert_eq!(next_page(tip).page, Page::Tonight);
         assert_eq!(previous_page(tip).page, Page::Tonight);
+    }
+
+    #[test]
+    fn more_maps_opens_on_next_and_closes_on_prev() {
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        let open = next_page(bans);
+        assert_eq!(open.page, Page::BansAndPicks);
+        assert!(open.more_maps_open);
+        let closed = previous_page(open);
+        assert_eq!(closed.page, Page::BansAndPicks);
+        assert!(!closed.more_maps_open);
+        let open = next_page(closed);
+        let matchup = next_page(open);
+        assert_eq!(matchup.page, Page::Matchup);
+        assert!(!matchup.more_maps_open);
+        let back = previous_page(matchup);
+        assert_eq!(back.page, Page::BansAndPicks);
+        assert!(!back.more_maps_open);
     }
 
     #[test]

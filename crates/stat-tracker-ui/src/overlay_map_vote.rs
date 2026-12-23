@@ -475,7 +475,7 @@ fn urbanist_units(c: char) -> (u32, u32) {
 
 /// Width of `s` in Urbanist Medium (`bold` false) or Bold (`bold` true) at
 /// `SIZE_META`, from the advance table.
-fn text_width(s: &str, bold: bool) -> f32 {
+pub(crate) fn text_width(s: &str, bold: bool) -> f32 {
     let units: u32 = s
         .chars()
         .map(|c| {
