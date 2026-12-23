@@ -1773,7 +1773,9 @@ pub fn Stats() -> Element {
                         }
                         Link { to: Route::Leaderboards {}, class: btn_class(false), "Leaderboards" }
                     }
-                    p { class: "stats-view-note", "{MAIN_QUEUES_NOTE}" }
+                    if page_queue().is_none() {
+                        p { class: "stats-view-note", "{MAIN_QUEUES_NOTE}" }
+                    }
                 }
 
                 // The one tabpanel: the summary tiles, then the selected tab.
@@ -3277,7 +3279,10 @@ mod shell_tests {
         assert!(page.contains(">All main queues</option>"), "{page}");
         assert!(page.contains(">Competitive</option>"), "{page}");
         assert!(page.contains("value=\"competitive\""), "{page}");
-        assert!(page.contains(MAIN_QUEUES_NOTE), "{page}");
+        assert!(
+            !page.contains(MAIN_QUEUES_NOTE),
+            "the Stadium note belongs to All main queues: {page}"
+        );
         assert!(page.contains("<optgroup label=\"Competitive\">"), "{page}");
         // The page-level control is the shared button, with a name.
         assert!(page.contains(">Leaderboards</a>"), "{page}");
