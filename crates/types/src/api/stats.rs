@@ -1424,19 +1424,42 @@ pub fn parse_filled_role_query(raw: &str) -> Option<crate::strategy::HeroRole> {
     }
 }
 
-/// Lowercased display names and pack stems for heroes whose current role is
-/// `role`. `GET /api/stats/me/matches` binds this list when `role` is set, so
-/// an empty or unrecognized stored role still matches the filled role.
+/// Lowercased display names, pack stems, portrait stems, and folded aliases
+/// for heroes whose current role is `role`. `GET /api/stats/me/matches` binds
+/// this list when `role` is set, so an empty or unrecognized stored role still
+/// matches the filled role.
+///
+/// The SQL comparison is lowercase plus trim only. [`crate::filled_role_label`]
+/// also accepts folded aliases such as `Soldier 76`, `wrecking_ball`, and
+/// `Lucio`, so those spellings are included here.
 pub fn filled_role_hero_keys(role: crate::strategy::HeroRole) -> Vec<String> {
     let mut names = BTreeSet::new();
     for hero in crate::heroes::HERO_NAMES {
         if hero.role != role {
             continue;
         }
-        names.insert(hero.display.to_lowercase());
-        names.insert(hero.file.trim_end_matches(".png").to_lowercase());
+        insert_filled_role_hero_keys(&mut names, hero);
     }
     names.into_iter().collect()
+}
+
+fn insert_filled_role_hero_keys(names: &mut BTreeSet<String>, hero: &crate::heroes::HeroName) {
+    let display = hero.display.to_lowercase();
+    names.insert(display.clone());
+    let stem = crate::heroes::pack_file_stem(hero.file).to_lowercase();
+    names.insert(stem.clone());
+    names.insert(stem.replace('-', "_"));
+    // Colon and dot dropped, spaces kept: `Soldier: 76` becomes `soldier 76`.
+    let alias = display
+        .chars()
+        .filter(|c| *c != ':' && *c != '.')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !alias.is_empty() {
+        names.insert(alias);
+    }
 }
 
 /// One row of `GET /api/stats/me/breakdown`.
@@ -1449,6 +1472,11 @@ pub fn filled_role_hero_keys(role: crate::strategy::HeroRole) -> Vec<String> {
 /// drops a dimension, sums and counts are added first and then divided, so
 /// each average is the mean of the games.
 /// Order is matches descending, then queue ascending, then role ascending.
+///
+/// Rows carry no per-stat included counts. A client that rebuilds a mean as
+/// `avg_* * matches` counts games the server left out of that average. Use
+/// `group_by=queue` or `group_by=role` for rolled-up averages, and never
+/// re-weight `avg_* * matches`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BreakdownStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2785,8 +2813,14 @@ mod tests {
         assert!(damage.contains(&"reaper".to_string()));
         assert!(damage.contains(&"soldier: 76".to_string()));
         assert!(damage.contains(&"soldier-76".to_string()));
+        assert!(damage.contains(&"soldier_76".to_string()));
+        assert!(damage.contains(&"soldier 76".to_string()));
         assert!(!damage.contains(&"ana".to_string()));
         assert!(!damage.contains(&"reinhardt".to_string()));
+        let tank = filled_role_hero_keys(crate::strategy::HeroRole::Tank);
+        assert!(tank.contains(&"wrecking ball".to_string()));
+        assert!(tank.contains(&"wrecking-ball".to_string()));
+        assert!(tank.contains(&"wrecking_ball".to_string()));
     }
 
     #[test]

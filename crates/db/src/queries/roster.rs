@@ -1684,8 +1684,9 @@ mod tests {
             .expect("set joined_at check");
     }
 
-    /// Pin join order with out-of-id-order timestamps and an id/member_id tie
-    /// break. Edge keys are `3_bob_t1`, `5_alice_t1`, `5_carol_t1`.
+    /// Pin join order with out-of-id-order timestamps and opposing
+    /// edge-id vs member_id tie breaks. Bob's edge is `5_bob_t1` and
+    /// Carol's is `3_carol_t1`, so `id ASC` and `member_id ASC` disagree.
     #[tokio::test]
     async fn roster_queries_order_by_joined_at_then_id() {
         let db = seeded_db().await;
@@ -1700,38 +1701,58 @@ mod tests {
             .check()
             .expect("seed carol and t2 check");
 
-        db.add_to_roster("bob", "t1", TeamRole::Player)
-            .await
-            .expect("add bob");
         db.add_to_roster("alice", "t1", TeamRole::Player)
             .await
             .expect("add alice");
-        db.add_to_roster("carol", "t1", TeamRole::Player)
-            .await
-            .expect("add carol");
         db.add_to_roster("alice", "t2", TeamRole::Player)
             .await
             .expect("add alice t2");
+        // Custom keys so edge-id order (`3_carol_t1` then `5_bob_t1`) is the
+        // reverse of member_id order (`bob` then `carol`).
+        seed_legacy_edge(
+            &db,
+            "5_bob_t1",
+            "bob",
+            "t1",
+            "player",
+            "2026-01-02T00:00:00Z",
+            true,
+        )
+        .await;
+        seed_legacy_edge(
+            &db,
+            "3_carol_t1",
+            "carol",
+            "t1",
+            "player",
+            "2026-01-02T00:00:00Z",
+            true,
+        )
+        .await;
 
-        // Alice joined first. Bob and Carol share a later timestamp, so the
-        // tie breaks on edge id (`3_bob_t1` before `5_carol_t1`) even though
-        // bob was added first and carol's member id sorts after alice.
+        // Alice joined first. Bob and Carol share a later timestamp.
         set_joined_at(&db, "alice", "t1", "2026-01-01T00:00:00Z").await;
-        set_joined_at(&db, "bob", "t1", "2026-01-02T00:00:00Z").await;
-        set_joined_at(&db, "carol", "t1", "2026-01-02T00:00:00Z").await;
         // Alice's t2 edge is earlier than t1, and `5_alice_t1` < `5_alice_t2`,
         // so id order would reverse join order.
         set_joined_at(&db, "alice", "t2", "2025-12-01T00:00:00Z").await;
 
         let roster = db.get_team_roster("t1").await.expect("roster");
         let roster_members: Vec<&str> = roster.iter().map(|e| e.member_id.as_str()).collect();
-        assert_eq!(roster_members, ["alice", "bob", "carol"]);
+        assert_eq!(
+            roster_members,
+            ["alice", "carol", "bob"],
+            "same joined_at breaks ties on edge id ASC"
+        );
         let roster_ids: Vec<&str> = roster.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(roster_ids, ["5_alice_t1", "3_bob_t1", "5_carol_t1"]);
+        assert_eq!(roster_ids, ["5_alice_t1", "3_carol_t1", "5_bob_t1"]);
 
         let named = db.get_team_roster_named("t1").await.expect("named");
         let named_members: Vec<&str> = named.iter().map(|e| e.member_id.as_str()).collect();
-        assert_eq!(named_members, ["alice", "bob", "carol"]);
+        assert_eq!(
+            named_members,
+            ["alice", "bob", "carol"],
+            "same joined_at breaks ties on member_id ASC"
+        );
 
         let teams = db.get_member_teams("alice").await.expect("member teams");
         let team_ids: Vec<&str> = teams.iter().map(|e| e.team_id.as_str()).collect();

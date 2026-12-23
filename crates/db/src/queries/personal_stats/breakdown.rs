@@ -386,6 +386,19 @@ mod tests {
             .unwrap();
     }
 
+    async fn set_queue_numeric(db: &Database, sid: &str, value: i64) {
+        db.client
+            .query(
+                "UPDATE personal_match SET rank = { queue: { value: $q, confidence: 1.0 } } WHERE session_id = $sid",
+            )
+            .bind(("q", value))
+            .bind(("sid", sid.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+
     fn window() -> SeasonWindow {
         (
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
@@ -1026,5 +1039,163 @@ mod tests {
             .unwrap();
         assert_eq!(sids(&plain), sids(&scoped));
         assert_eq!(plain.len(), 8);
+    }
+
+    /// Empty stored role plus a folded hero alias still matches `?role=`.
+    /// `Soldier 76` fills Damage and `wrecking_ball` fills Tank, the same
+    /// way `/me/roles` counts them.
+    #[tokio::test]
+    async fn match_list_role_filter_matches_folded_hero_aliases() {
+        let db = test_db().await;
+        let member = "alias";
+        let at = |hour: u32| Utc.with_ymd_and_hms(2026, 7, 1, hour, 0, 0).unwrap();
+        db.upsert_personal_matches(
+            member,
+            &[
+                game(
+                    member,
+                    "soldier-alias",
+                    "Soldier 76",
+                    "",
+                    "victory",
+                    1,
+                    1,
+                    1,
+                    0,
+                    at(20),
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+                game(
+                    member,
+                    "wrecking-alias",
+                    "wrecking_ball",
+                    "",
+                    "victory",
+                    1,
+                    1,
+                    1,
+                    0,
+                    at(19),
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+                game(
+                    member,
+                    "ana-support",
+                    "Ana",
+                    "",
+                    "victory",
+                    1,
+                    1,
+                    1,
+                    0,
+                    at(18),
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let damage = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::All,
+                Some(HeroRole::Damage),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&damage), vec!["soldier-alias"]);
+
+        let tank = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::All,
+                Some(HeroRole::Tank),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&tank), vec!["wrecking-alias"]);
+
+        let support = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::All,
+                Some(HeroRole::Support),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&support), vec!["ana-support"]);
+    }
+
+    /// A numeric `rank.queue.value` is not a queue string, so the
+    /// `type::is_string(...) = false` arm puts the game in `none`.
+    #[tokio::test]
+    async fn numeric_queue_value_lands_in_none() {
+        let db = test_db().await;
+        let member = "numq";
+        let at = in_season();
+        db.upsert_personal_matches(
+            member,
+            &[
+                game(
+                    member,
+                    "numeric-queue",
+                    "Ana",
+                    "Support",
+                    "victory",
+                    4,
+                    1,
+                    100,
+                    200,
+                    at,
+                    None,
+                ),
+                game(
+                    member,
+                    "string-queue",
+                    "Reaper",
+                    "Damage",
+                    "defeat",
+                    3,
+                    2,
+                    80,
+                    0,
+                    at,
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+        set_queue_numeric(&db, "numeric-queue", 5).await;
+
+        let none = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::None),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&none), vec!["numeric-queue"]);
+
+        let both = db
+            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Queue, StatsQueueScope::All)
+            .await
+            .unwrap();
+        assert_eq!(row(&both, Some("none"), None).matches, 1);
+        assert_eq!(row(&both, Some("role_5v5"), None).matches, 1);
     }
 }
