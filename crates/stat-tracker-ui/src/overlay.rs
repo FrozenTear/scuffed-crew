@@ -394,6 +394,8 @@ pub struct OverlayModel {
     pub map_stats: Vec<crate::per_map::MapStats>,
     /// The Map vote page from the read vote names and [`Self::map_stats`].
     pub map_vote: crate::overlay_map_vote::MapVotePage,
+    /// The Bans and picks page for the locked map, or the unread-map line.
+    pub bans_picks: crate::overlay_bans::BansPicksPage,
 }
 
 impl OverlayModel {
@@ -467,6 +469,12 @@ pub fn build_model(
         list_unreadable: false,
         map_stats: crate::per_map::map_stats(&in_window),
         map_vote: Default::default(),
+        bans_picks: crate::overlay_bans::build_page(
+            &in_window.iter().copied().cloned().collect::<Vec<_>>(),
+            None,
+            true,
+            false,
+        ),
     }
 }
 
@@ -494,6 +502,9 @@ pub fn content_height(model: &OverlayModel) -> u32 {
         h += 36 + 16;
         if model.pages.page == Page::MapVote {
             h += GRID_GAP as u32 + crate::overlay_map_vote::body_height(&model.map_vote);
+        }
+        if model.pages.page == Page::BansAndPicks {
+            h += GRID_GAP as u32 + crate::overlay_bans::body_height(&model.bans_picks);
         }
         if model.hotkey_hint.is_some() {
             h += 22;
@@ -660,10 +671,14 @@ pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
     let mut body = column![page_indicator(&model.pages)]
         .spacing(GRID_GAP)
         .width(Fill);
-    // Tonight and Map vote have content; the other pages show the indicator
-    // and the footer. Nothing hint-related is ever drawn on Tonight.
+    // Tonight, Map vote and Bans and picks have content; Matchup and Tip
+    // show the indicator and the footer. Nothing hint-related is ever
+    // drawn on Tonight.
     if model.pages.page == Page::MapVote {
         body = body.push(crate::overlay_map_vote::view(&model.map_vote));
+    }
+    if model.pages.page == Page::BansAndPicks {
+        body = body.push(crate::overlay_bans::view(&model.bans_picks));
     }
     if model.pages.page == Page::Tonight {
         body = body.push(header_row(model));
@@ -1137,6 +1152,20 @@ impl OverlayApp {
         model.list_unreadable = loaded.unreadable.is_some();
         let poll = config.auto_detect.poll_interval(config.reader.is_new());
         model.map_vote = vote_page(&cli.data_dir, &model, poll);
+        if cli.fixture == Some(FixtureKind::Sample) {
+            model.pages.page = overlay_pages::Page::BansAndPicks;
+            let _ = crate::companion_keys::save_page_state(&cli.data_dir, model.pages);
+        }
+        model.bans_picks = bans_page(BansPageInput {
+            data_dir: &cli.data_dir,
+            fixture: cli.fixture,
+            model: &model,
+            poll,
+            games: &games,
+            seasons: &seasons.seasons,
+            season: &season,
+            reader_on: config.bans_picks_reader,
+        });
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
@@ -1200,6 +1229,24 @@ impl OverlayApp {
         }
         self.model.pages = crate::companion_keys::load_page_state(&self.data_dir);
         self.model.map_vote = vote_page(&self.data_dir, &self.model, self.poll);
+        let loaded = snapshot::load_with_status(&self.data_dir);
+        let games = games_from_snapshot(&loaded.snapshot);
+        let seasons = seasons::load_cache(&self.data_dir);
+        let persisted = seasons::load_ui_state(&self.data_dir);
+        let season = seasons::resolve_selection(persisted, &seasons.seasons);
+        let reader_on = stat_tracker::config::Config::load()
+            .unwrap_or_default()
+            .bans_picks_reader;
+        self.model.bans_picks = bans_page(BansPageInput {
+            data_dir: &self.data_dir,
+            fixture: self.fixture,
+            model: &self.model,
+            poll: self.poll,
+            games: &games,
+            seasons: &seasons.seasons,
+            season: &season,
+            reader_on,
+        });
         self.model.safe_bind = keys.safe_bind;
         self.model.hotkey_hint = hint;
     }
@@ -1215,6 +1262,55 @@ fn vote_page(
     let now = Utc::now().timestamp();
     let names = crate::overlay_map_vote::vote_names(data_dir, &model.pages, now, poll);
     crate::overlay_map_vote::build_page(&model.map_stats, names.as_deref())
+}
+
+/// Games the Bans and picks page counts: the snapshot, plus the sample
+/// companion history when that fixture is on, in the season window.
+fn hint_games(
+    games: &[Game],
+    fixture: Option<FixtureKind>,
+    seasons: &[Season],
+    season: &SeasonSel,
+) -> Vec<Game> {
+    let mut all = games.to_vec();
+    if fixture == Some(FixtureKind::Sample) {
+        all.extend(crate::fixtures_companion::sample_games());
+    }
+    let window = seasons::window_for(season, seasons);
+    crate::aggregate::filter_games(
+        &all,
+        &crate::aggregate::GameFilter {
+            window,
+            ..Default::default()
+        },
+    )
+    .into_iter()
+    .cloned()
+    .collect()
+}
+
+struct BansPageInput<'a> {
+    data_dir: &'a Path,
+    fixture: Option<FixtureKind>,
+    model: &'a OverlayModel,
+    poll: Duration,
+    games: &'a [Game],
+    seasons: &'a [Season],
+    season: &'a SeasonSel,
+    reader_on: bool,
+}
+
+fn bans_page(input: BansPageInput<'_>) -> crate::overlay_bans::BansPicksPage {
+    let now = Utc::now().timestamp();
+    let locked = crate::overlay_bans::locked_map_name(
+        input.data_dir,
+        &input.model.pages,
+        input.fixture,
+        now,
+        input.poll,
+    );
+    let hint = hint_games(input.games, input.fixture, input.seasons, input.season);
+    crate::overlay_bans::build_page(&hint, locked.as_deref(), input.reader_on, false)
 }
 
 /// Layer-shell runner. Needs a Wayland compositor; this Cloud Agent VM does not
