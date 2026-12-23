@@ -1164,15 +1164,16 @@ pub struct TokenCheckResponse {
     pub display_name: String,
 }
 
-/// Queue bucket for `GET /api/stats/me/breakdown` and `?queue=` on the
-/// stats endpoints.
+/// Queue bucket for `GET /api/stats/me/breakdown` and individual `?queue=`
+/// values on the stats endpoints.
 ///
 /// Wire strings are the [`RankQueue`] values plus `none`. `unknown` is a
 /// queue string [`RankQueue`] does not know, including the stored value
 /// `unknown`. `none` is a game with no `rank`, no `rank.queue`, or no
 /// string in `rank.queue.value`. Known queues stay separate, so 5v5 and
 /// 6v6, Competitive and Quick Play, and Stadium splits are different
-/// buckets.
+/// buckets. `competitive` is a `?queue=` group, not a bucket: see
+/// [`StatsQueueQuery`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BreakdownQueue {
     #[serde(rename = "role_5v5")]
@@ -1205,9 +1206,38 @@ pub enum BreakdownQueue {
     None,
 }
 
-/// HTTP 400 `error` when `?queue=` is present and is not a [`BreakdownQueue`]
-/// wire.
-pub const QUEUE_QUERY_ERROR: &str = "queue must be role_5v5, open_5v5, role_6v6, open_6v6, quick_play_role_5v5, quick_play_open_5v5, quick_play_role_6v6, quick_play_open_6v6, quick_play, stadium_comp, stadium_qp, stadium, unknown, or none";
+/// HTTP 400 `error` when `?queue=` is present and is not a [`StatsQueueQuery`]
+/// value.
+pub const QUEUE_QUERY_ERROR: &str = "queue must be competitive, role_5v5, open_5v5, role_6v6, open_6v6, quick_play_role_5v5, quick_play_open_5v5, quick_play_role_6v6, quick_play_open_6v6, quick_play, stadium_comp, stadium_qp, stadium, unknown, or none";
+
+/// Query group wire for the four Competitive queues. Not a stored
+/// `rank.queue` value and not a [`BreakdownQueue`] bucket.
+pub const COMPETITIVE_QUEUE_QUERY: &str = "competitive";
+
+/// A `?queue=` filter: one [`BreakdownQueue`] bucket, or the Competitive group.
+///
+/// [`Self::Competitive`] matches `role_5v5`, `open_5v5`, `role_6v6` and
+/// `open_6v6`. It does not match Quick Play, Stadium, `unknown`, or a
+/// missing queue. `competitive` is not stored on a match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsQueueQuery {
+    /// One breakdown bucket.
+    Bucket(BreakdownQueue),
+    /// The four Competitive queues.
+    Competitive,
+}
+
+impl StatsQueueQuery {
+    /// Parse a `?queue=` value. Surrounding spaces are ignored. Any other
+    /// text is rejected. [`BreakdownQueue::parse`] does not accept
+    /// [`COMPETITIVE_QUEUE_QUERY`].
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            COMPETITIVE_QUEUE_QUERY => Some(Self::Competitive),
+            other => BreakdownQueue::parse(other).map(Self::Bucket),
+        }
+    }
+}
 
 impl BreakdownQueue {
     /// Wire string for this bucket.
@@ -1230,8 +1260,9 @@ impl BreakdownQueue {
         }
     }
 
-    /// Parse a `?queue=` value. Surrounding spaces are ignored. Any other
-    /// text is rejected.
+    /// Parse a `?queue=` bucket. Surrounding spaces are ignored. Any other
+    /// text is rejected, including the Competitive group wire
+    /// [`COMPETITIVE_QUEUE_QUERY`].
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "role_5v5" => Some(Self::Role5v5),
@@ -1311,6 +1342,16 @@ pub fn stadium_rank_queue_wires() -> [&'static str; 3] {
         BreakdownQueue::StadiumComp.as_str(),
         BreakdownQueue::StadiumQp.as_str(),
         BreakdownQueue::Stadium.as_str(),
+    ]
+}
+
+/// Competitive wires matched by `?queue=competitive`.
+pub fn competitive_rank_queue_wires() -> [&'static str; 4] {
+    [
+        BreakdownQueue::Role5v5.as_str(),
+        BreakdownQueue::Open5v5.as_str(),
+        BreakdownQueue::Role6v6.as_str(),
+        BreakdownQueue::Open6v6.as_str(),
     ]
 }
 
@@ -2538,6 +2579,8 @@ mod tests {
         assert_eq!(BreakdownQueue::parse("role_7v7"), None);
         assert_eq!(BreakdownQueue::parse("None"), None);
         assert_eq!(BreakdownQueue::parse(""), None);
+        assert_eq!(BreakdownQueue::parse(COMPETITIVE_QUEUE_QUERY), None);
+        assert_eq!(RankQueue::parse(COMPETITIVE_QUEUE_QUERY), None);
 
         let bucket = |raw: serde_json::Value| BreakdownQueue::from_stored_queue_value(Some(&raw));
         assert_eq!(
@@ -2637,6 +2680,11 @@ mod tests {
             stadium_rank_queue_wires(),
             ["stadium_comp", "stadium_qp", "stadium"]
         );
+        assert_eq!(
+            competitive_rank_queue_wires(),
+            ["role_5v5", "open_5v5", "role_6v6", "open_6v6"]
+        );
+        assert!(QUEUE_QUERY_ERROR.contains("competitive"));
         assert!(QUEUE_QUERY_ERROR.contains("quick_play"));
         assert!(QUEUE_QUERY_ERROR.contains("stadium_comp"));
         assert!(QUEUE_QUERY_ERROR.contains("none"));
@@ -2647,6 +2695,31 @@ mod tests {
         assert!(BreakdownQueue::Role5v5.is_known());
         assert!(!BreakdownQueue::Unknown.is_known());
         assert!(!BreakdownQueue::None.is_known());
+    }
+
+    #[test]
+    fn stats_queue_query_parses_competitive_group() {
+        assert_eq!(
+            StatsQueueQuery::parse(COMPETITIVE_QUEUE_QUERY),
+            Some(StatsQueueQuery::Competitive)
+        );
+        assert_eq!(
+            StatsQueueQuery::parse("  competitive  "),
+            Some(StatsQueueQuery::Competitive)
+        );
+        assert_eq!(
+            StatsQueueQuery::parse("role_5v5"),
+            Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5))
+        );
+        assert_eq!(
+            StatsQueueQuery::parse("  none  "),
+            Some(StatsQueueQuery::Bucket(BreakdownQueue::None))
+        );
+        assert_eq!(StatsQueueQuery::parse("Competitive"), None);
+        assert_eq!(StatsQueueQuery::parse("COMPETITIVE"), None);
+        assert_eq!(StatsQueueQuery::parse("arcade"), None);
+        assert_eq!(StatsQueueQuery::parse(""), None);
+        assert_eq!(StatsQueueQuery::parse("role_7v7"), None);
     }
 
     #[test]

@@ -12,13 +12,13 @@ use scuffed_db::{
     PersonalStats, RoleStats, StatsQueueScope,
 };
 use scuffed_types::api::{
-    BreakdownGroupBy, BreakdownQueue, BreakdownStats, CreateDaemonTokenRequest,
-    CreateDaemonTokenResponse, CursorResponse, DaemonConfigResponse, MemberSettingsResponse,
-    NAME_RECOGNIZER_ID_ERROR, PaginationParams, QUEUE_QUERY_ERROR, RECOGNIZER_ID_ERROR,
-    SUSPECT_FIELDS_ERROR, SeasonQuery, StatsHiddenError, StatsUploadBody, StatsUploadResponse,
-    StatsVisibility, TokenCheckResponse, UPLOAD_HERO_UNKNOWN, is_upload_hero_unknown,
-    parse_filled_role_query, resolve_bans_picks, resolve_name_recognizer, resolve_rank,
-    resolve_recognizer, resolve_suspect_fields, validate_deleted_session, validate_upload_entry,
+    BreakdownGroupBy, BreakdownStats, CreateDaemonTokenRequest, CreateDaemonTokenResponse,
+    CursorResponse, DaemonConfigResponse, MemberSettingsResponse, NAME_RECOGNIZER_ID_ERROR,
+    PaginationParams, QUEUE_QUERY_ERROR, RECOGNIZER_ID_ERROR, SUSPECT_FIELDS_ERROR, SeasonQuery,
+    StatsHiddenError, StatsQueueQuery, StatsUploadBody, StatsUploadResponse, StatsVisibility,
+    TokenCheckResponse, UPLOAD_HERO_UNKNOWN, is_upload_hero_unknown, parse_filled_role_query,
+    resolve_bans_picks, resolve_name_recognizer, resolve_rank, resolve_recognizer,
+    resolve_suspect_fields, validate_deleted_session, validate_upload_entry,
 };
 use scuffed_types::{
     STATS_UPLOAD_MAX_DELETED_SESSIONS, STATS_UPLOAD_MAX_MATCHES, hero_key_to_name,
@@ -349,41 +349,51 @@ pub(crate) async fn upload_stats(
 /// Optional `queue` on stats reads. Omitted means the route default.
 #[derive(Debug, Default, Deserialize)]
 pub struct QueueQuery {
-    /// Queue bucket. Omitted means every queue, or main averages without Stadium.
+    /// Queue bucket or the Competitive group. Omitted means every queue, or
+    /// main averages without Stadium.
     pub queue: Option<String>,
 }
 
 fn parse_queue_filter(
     raw: Option<&str>,
-) -> Result<Option<BreakdownQueue>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Option<StatsQueueQuery>, (StatusCode, Json<ErrorResponse>)> {
     match raw {
         None => Ok(None),
-        Some(raw) => BreakdownQueue::parse(raw)
+        Some(raw) => StatsQueueQuery::parse(raw)
             .map(Some)
             .ok_or_else(|| invalid_query(QUEUE_QUERY_ERROR)),
     }
 }
 
-/// Main averages: omitted `?queue=` drops Stadium. An explicit bucket is kept.
-fn aggregate_scope(queue: Option<BreakdownQueue>) -> StatsQueueScope {
+fn query_scope(queue: StatsQueueQuery) -> StatsQueueScope {
+    match queue {
+        StatsQueueQuery::Competitive => StatsQueueScope::Competitive,
+        StatsQueueQuery::Bucket(queue) => StatsQueueScope::Only(queue),
+    }
+}
+
+/// Main averages: omitted `?queue=` drops Stadium. An explicit bucket or the
+/// Competitive group is kept.
+fn aggregate_scope(queue: Option<StatsQueueQuery>) -> StatsQueueScope {
     match queue {
         None => StatsQueueScope::Main,
-        Some(queue) => StatsQueueScope::Only(queue),
+        Some(queue) => query_scope(queue),
     }
 }
 
 /// Match lists and breakdown: omitted `?queue=` keeps every queue, Stadium included.
-fn list_scope(queue: Option<BreakdownQueue>) -> StatsQueueScope {
+fn list_scope(queue: Option<StatsQueueQuery>) -> StatsQueueScope {
     match queue {
         None => StatsQueueScope::All,
-        Some(queue) => StatsQueueScope::Only(queue),
+        Some(queue) => query_scope(queue),
     }
 }
 
 /// GET /api/stats/me — personal stats overview (session auth)
 ///
 /// Query: `?season=<id>` and optional `?queue=`. Omitted `queue` is main
-/// averages and leaves Stadium out. An unknown `queue` is 400.
+/// averages and leaves Stadium out. `queue=competitive` keeps the four
+/// Competitive queues. An unknown `queue` is 400.
 pub async fn my_stats(
     State(state): State<AppState>,
     member: OrgMember,
@@ -410,7 +420,7 @@ pub async fn my_stats(
 /// Optional `queue` and `role` on `GET /api/stats/me/matches`.
 #[derive(Debug, Default, Deserialize)]
 pub struct MatchListQuery {
-    /// Queue bucket. Omitted means every queue.
+    /// Queue bucket or the Competitive group. Omitted means every queue.
     pub queue: Option<String>,
     /// Filled role label (`Tank`, `Damage`, or `Support`). Omitted means every role.
     pub role: Option<String>,
@@ -440,8 +450,8 @@ fn invalid_query(error: &str) -> (StatusCode, Json<ErrorResponse>) {
 /// the list keeps `""`. The stored row is not changed.
 ///
 /// Optional `queue` and `role` filter the list in SQL before paging. Omitting
-/// both is the unfiltered list. A value that is not a queue bucket or a filled
-/// role label is 400.
+/// both is the unfiltered list. `queue=competitive` keeps the four Competitive
+/// queues. A value that is not a queue filter or a filled role label is 400.
 pub async fn my_matches(
     State(state): State<AppState>,
     member: OrgMember,
@@ -461,7 +471,14 @@ pub async fn my_matches(
     };
     let mut items = state
         .db
-        .list_personal_matches_scoped(&member.member.id, limit, offset, season, queue, role)
+        .list_personal_matches_scoped(
+            &member.member.id,
+            limit,
+            offset,
+            season,
+            list_scope(queue),
+            role,
+        )
         .await
         .map_err(|_e| {
             (
@@ -584,8 +601,8 @@ pub async fn my_role_stats(
 /// Query: `?season=<id>`, the same window as [`my_role_stats`],
 /// `?group_by=queue,role` (the default when omitted), `queue`, or `role`,
 /// and optional `?queue=`. Omitted `queue` keeps every bucket, Stadium
-/// included, so Site can show Stadium counts. Any other `group_by` or
-/// `queue` is 400.
+/// included, so Site can show Stadium counts. `queue=competitive` keeps the
+/// four Competitive buckets. Any other `group_by` or `queue` is 400.
 ///
 /// Response: a JSON array of [`BreakdownStats`]. `queue` is present when the
 /// group includes queue, and `role` when it includes role. The role is the
@@ -894,7 +911,7 @@ pub(crate) async fn member_matches(
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
     let mut items = state
         .db
-        .list_personal_matches_scoped(&member_id, limit, offset, season, queue, None)
+        .list_personal_matches_scoped(&member_id, limit, offset, season, list_scope(queue), None)
         .await
         .map_err(|e| {
             tracing::error!(
@@ -4656,6 +4673,44 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{qp}");
         assert_eq!(qp["total_matches"], 1);
 
+        let (status, competitive) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me?queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{competitive}");
+        assert_eq!(
+            competitive["total_matches"], 1,
+            "competitive keeps Role5v5 and drops Quick Play, Stadium, and none"
+        );
+
+        let (status, heroes_competitive) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/heroes?queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{heroes_competitive}");
+        assert_eq!(heroes_competitive.as_array().unwrap().len(), 1);
+        assert_eq!(heroes_competitive[0]["hero"], "Ana");
+
+        let (status, matches_competitive) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/matches?limit=20&queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{matches_competitive}");
+        assert_eq!(matches_competitive["data"].as_array().unwrap().len(), 1);
+        assert_eq!(matches_competitive["data"][0]["session_id"], "comp");
+
         let (status, heroes) = json_call(
             app.clone(),
             "GET",
@@ -4736,6 +4791,18 @@ mod tests {
         assert_eq!(breakdown_qp.as_array().unwrap().len(), 1);
         assert_eq!(breakdown_qp[0]["queue"], "quick_play");
 
+        let (status, breakdown_competitive) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/breakdown?group_by=queue&queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{breakdown_competitive}");
+        assert_eq!(breakdown_competitive.as_array().unwrap().len(), 1);
+        assert_eq!(breakdown_competitive[0]["queue"], "role_5v5");
+
         let (status, member_overview) = json_call(
             app.clone(),
             "GET",
@@ -4780,6 +4847,7 @@ mod tests {
             "/api/stats/me/maps?queue=arcade",
             "/api/stats/me/breakdown?queue=arcade",
             "/api/stats/me/matches?queue=arcade",
+            "/api/stats/me?queue=Competitive",
         ] {
             let (status, body) =
                 json_call(app.clone(), "GET", uri, Some(&session_token), None).await;

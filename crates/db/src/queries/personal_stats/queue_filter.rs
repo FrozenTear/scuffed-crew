@@ -433,7 +433,7 @@ async fn queue_filter_covers_overview_heroes_roles_maps_and_breakdown() {
     assert_eq!(breakdown_stadium[0].matches, 1);
 
     let listed = db
-        .list_personal_matches_scoped(member, 20, 0, season, None, None)
+        .list_personal_matches_scoped(member, 20, 0, season, StatsQueueScope::All, None)
         .await
         .unwrap();
     assert_eq!(
@@ -441,4 +441,266 @@ async fn queue_filter_covers_overview_heroes_roles_maps_and_breakdown() {
         7,
         "omitted queue on the match list keeps Stadium"
     );
+}
+
+/// `?queue=competitive` keeps the four Competitive wires and drops Quick
+/// Play, Stadium, unknown, and missing queue rows. Omitted `?queue=` on
+/// main averages still drops Stadium.
+#[tokio::test]
+async fn competitive_queue_filter_keeps_four_comp_queues_only() {
+    let db = test_db().await;
+    let member = "cq";
+    db.upsert_personal_matches(
+        member,
+        &[
+            game(
+                member,
+                "role-5",
+                "Ana",
+                "Oasis",
+                "Support",
+                "victory",
+                10,
+                in_season(),
+                Some(queue_rank(RankQueue::Role5v5)),
+            ),
+            game(
+                member,
+                "open-5",
+                "Mercy",
+                "Ilios",
+                "Support",
+                "defeat",
+                8,
+                in_season(),
+                Some(queue_rank(RankQueue::Open5v5)),
+            ),
+            game(
+                member,
+                "role-6",
+                "Reaper",
+                "Lijiang Tower",
+                "Damage",
+                "victory",
+                12,
+                in_season(),
+                Some(queue_rank(RankQueue::Role6v6)),
+            ),
+            game(
+                member,
+                "open-6",
+                "Cassidy",
+                "Nepal",
+                "Damage",
+                "draw",
+                6,
+                in_season(),
+                Some(queue_rank(RankQueue::Open6v6)),
+            ),
+            game(
+                member,
+                "qp-role",
+                "Tracer",
+                "Oasis",
+                "Damage",
+                "victory",
+                9,
+                in_season(),
+                Some(queue_rank(RankQueue::QuickPlayRole5v5)),
+            ),
+            game(
+                member,
+                "qp-open",
+                "Genji",
+                "Ilios",
+                "Damage",
+                "defeat",
+                7,
+                in_season(),
+                Some(queue_rank(RankQueue::QuickPlayOpen5v5)),
+            ),
+            game(
+                member,
+                "qp-role-6",
+                "Soldier: 76",
+                "Busan",
+                "Damage",
+                "victory",
+                11,
+                in_season(),
+                Some(queue_rank(RankQueue::QuickPlayRole6v6)),
+            ),
+            game(
+                member,
+                "qp-open-6",
+                "Pharah",
+                "Nepal",
+                "Damage",
+                "defeat",
+                5,
+                in_season(),
+                Some(queue_rank(RankQueue::QuickPlayOpen6v6)),
+            ),
+            game(
+                member,
+                "qp",
+                "Junkrat",
+                "Oasis",
+                "Damage",
+                "victory",
+                4,
+                in_season(),
+                Some(queue_rank(RankQueue::QuickPlay)),
+            ),
+            game(
+                member,
+                "stadium",
+                "Winston",
+                "Busan",
+                "Tank",
+                "victory",
+                20,
+                in_season(),
+                Some(queue_rank(RankQueue::Stadium)),
+            ),
+            game(
+                member,
+                "stadium-comp",
+                "D.Va",
+                "Nepal",
+                "Tank",
+                "defeat",
+                6,
+                in_season(),
+                Some(queue_rank(RankQueue::StadiumComp)),
+            ),
+            game(
+                member,
+                "stadium-qp",
+                "Roadhog",
+                "Ilios",
+                "Tank",
+                "victory",
+                3,
+                in_season(),
+                Some(queue_rank(RankQueue::StadiumQp)),
+            ),
+            game(
+                member,
+                "stored-unknown",
+                "Kiriko",
+                "Oasis",
+                "Support",
+                "defeat",
+                5,
+                in_season(),
+                Some(queue_rank(RankQueue::Unknown)),
+            ),
+            game(
+                member,
+                "none",
+                "Lucio",
+                "Oasis",
+                "Support",
+                "victory",
+                3,
+                in_season(),
+                None,
+            ),
+            game(
+                member,
+                "raw-unknown",
+                "Baptiste",
+                "Oasis",
+                "Support",
+                "defeat",
+                2,
+                in_season(),
+                None,
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    set_queue_value(&db, "raw-unknown", "role_7v7").await;
+    let season = Some(window());
+
+    let competitive = db
+        .get_personal_stats_in(member, season, StatsQueueScope::Competitive)
+        .await
+        .unwrap();
+    assert_eq!(competitive.total_matches, 4);
+    assert_eq!(
+        (competitive.wins, competitive.losses, competitive.draws),
+        (2, 1, 1)
+    );
+
+    let main = db
+        .get_personal_stats_in(member, season, StatsQueueScope::Main)
+        .await
+        .unwrap();
+    assert_eq!(
+        main.total_matches, 12,
+        "omitted queue on main averages still drops Stadium"
+    );
+
+    let heroes = db
+        .get_hero_stats_in(member, season, StatsQueueScope::Competitive)
+        .await
+        .unwrap();
+    assert_eq!(hero_matches(&heroes, "Ana"), 1);
+    assert_eq!(hero_matches(&heroes, "Mercy"), 1);
+    assert_eq!(hero_matches(&heroes, "Reaper"), 1);
+    assert_eq!(hero_matches(&heroes, "Cassidy"), 1);
+    assert_eq!(hero_matches(&heroes, "Tracer"), 0);
+    assert_eq!(hero_matches(&heroes, "Winston"), 0);
+    assert_eq!(hero_matches(&heroes, "Kiriko"), 0);
+    assert_eq!(hero_matches(&heroes, "Lucio"), 0);
+    assert_eq!(heroes.len(), 4);
+
+    let roles = db
+        .get_filled_role_stats_in(member, season, StatsQueueScope::Competitive)
+        .await
+        .unwrap();
+    assert_eq!(role_matches(&roles, "Support"), 2);
+    assert_eq!(role_matches(&roles, "Damage"), 2);
+    assert_eq!(role_matches(&roles, "Tank"), 0);
+
+    let maps = db
+        .get_map_stats_in(member, season, StatsQueueScope::Competitive)
+        .await
+        .unwrap();
+    assert_eq!(map_matches(&maps, "Oasis"), 1);
+    assert_eq!(map_matches(&maps, "Ilios"), 1);
+    assert_eq!(map_matches(&maps, "Lijiang Tower"), 1);
+    assert_eq!(map_matches(&maps, "Nepal"), 1);
+    assert_eq!(map_matches(&maps, "Busan"), 0);
+
+    let breakdown = db
+        .get_stats_breakdown_in(
+            member,
+            season,
+            BreakdownGroupBy::Queue,
+            StatsQueueScope::Competitive,
+        )
+        .await
+        .unwrap();
+    let queues: Vec<_> = breakdown.iter().map(|row| row.queue).collect();
+    assert_eq!(breakdown.iter().map(|row| row.matches).sum::<u32>(), 4);
+    assert!(queues.contains(&Some(BreakdownQueue::Role5v5)));
+    assert!(queues.contains(&Some(BreakdownQueue::Open5v5)));
+    assert!(queues.contains(&Some(BreakdownQueue::Role6v6)));
+    assert!(queues.contains(&Some(BreakdownQueue::Open6v6)));
+    assert!(!queues.contains(&Some(BreakdownQueue::QuickPlay)));
+    assert!(!queues.contains(&Some(BreakdownQueue::Stadium)));
+    assert!(!queues.contains(&Some(BreakdownQueue::Unknown)));
+    assert!(!queues.contains(&Some(BreakdownQueue::None)));
+
+    let listed = db
+        .list_personal_matches_scoped(member, 20, 0, season, StatsQueueScope::Competitive, None)
+        .await
+        .unwrap();
+    let mut sids: Vec<_> = listed.iter().map(|row| row.session_id.as_str()).collect();
+    sids.sort_unstable();
+    assert_eq!(sids, vec!["open-5", "open-6", "role-5", "role-6"]);
 }

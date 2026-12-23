@@ -220,7 +220,9 @@ fn season_filter(season: Option<SeasonWindow>) -> &'static str {
 /// Match lists and breakdown use [`Self::All`] when `?queue=` is omitted, so
 /// Stadium stays visible. Main averages use [`Self::Main`] when `?queue=` is
 /// omitted, which drops Stadium (`stadium`, `stadium_comp`, `stadium_qp`).
-/// [`Self::Only`] keeps one [`BreakdownQueue`] bucket.
+/// [`Self::Only`] keeps one [`BreakdownQueue`] bucket. [`Self::Competitive`]
+/// keeps the four Competitive queues (`role_5v5`, `open_5v5`, `role_6v6`,
+/// `open_6v6`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatsQueueScope {
     /// Every stored queue, including Stadium.
@@ -230,6 +232,8 @@ pub enum StatsQueueScope {
     Main,
     /// One breakdown bucket.
     Only(BreakdownQueue),
+    /// The four Competitive queues.
+    Competitive,
 }
 
 /// No rank object, no queue field, or no queue string.
@@ -248,10 +252,15 @@ pub(super) const QUEUE_KNOWN_SQL: &str = " AND rank.queue.value = $queue";
 pub(super) const QUEUE_EXCLUDE_STADIUM_SQL: &str =
     " AND (rank.queue.value IS NONE OR rank.queue.value NOT IN $stadium_queues)";
 
+/// `?queue=competitive`: the four Competitive wires. Missing, unknown, Quick
+/// Play and Stadium values are out.
+pub(super) const QUEUE_COMPETITIVE_SQL: &str = " AND rank.queue.value IN $competitive_queues";
+
 pub(super) fn queue_scope_sql(scope: StatsQueueScope) -> &'static str {
     match scope {
         StatsQueueScope::All => "",
         StatsQueueScope::Main => QUEUE_EXCLUDE_STADIUM_SQL,
+        StatsQueueScope::Competitive => QUEUE_COMPETITIVE_SQL,
         StatsQueueScope::Only(BreakdownQueue::None) => QUEUE_NONE_SQL,
         StatsQueueScope::Only(BreakdownQueue::Unknown) => QUEUE_UNKNOWN_SQL,
         StatsQueueScope::Only(_) => QUEUE_KNOWN_SQL,
@@ -270,6 +279,13 @@ pub(super) fn bind_queue_scope(
                 .map(str::to_string)
                 .collect();
             q.bind(("stadium_queues", stadium))
+        }
+        StatsQueueScope::Competitive => {
+            let competitive: Vec<String> = scuffed_types::competitive_rank_queue_wires()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            q.bind(("competitive_queues", competitive))
         }
         StatsQueueScope::Only(BreakdownQueue::Unknown) => {
             let known: Vec<String> = scuffed_types::known_rank_queue_wires()
@@ -786,8 +802,15 @@ impl Database {
         offset: u32,
         season: Option<SeasonWindow>,
     ) -> DbResult<Vec<PersonalMatch>> {
-        self.list_personal_matches_scoped(member_id, limit, offset, season, None, None)
-            .await
+        self.list_personal_matches_scoped(
+            member_id,
+            limit,
+            offset,
+            season,
+            StatsQueueScope::All,
+            None,
+        )
+        .await
     }
 
     /// One of `member_id`'s games by its record key (the `id` on the match
