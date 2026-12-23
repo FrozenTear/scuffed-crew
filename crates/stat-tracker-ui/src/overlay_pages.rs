@@ -9,11 +9,15 @@
 //!   current hero ban; a current hero select is no stage). A vote whose
 //!   three maps were not read does not advance.
 //! - Auto-return to Tonight at match start, always, whatever the hold or
-//!   the setting says. Match start also sets an in-match flag. While that
-//!   flag is set, a later locked-map stage does not auto-advance (a hero ban
-//!   read mid-match must not put Bans and picks up on stream). Match end
-//!   or the next map-vote stage clears the flag, so the next game can
-//!   auto-advance again, with or without a vote read in between.
+//!   the setting says. Match start sets an in-match flag only after a ban
+//!   (`MapLocked`) has been applied since the last vote or match end. A
+//!   stale Preferred Hero (`hero_select`) before any ban still returns to
+//!   Tonight, but leaves the flag clear, so the ban that follows can still
+//!   jump to Bans and picks. While the flag is set, a later locked-map
+//!   stage does not auto-advance (a hero ban read mid-match must not put
+//!   Bans and picks up on stream). Match end or the next map-vote stage
+//!   clears the flag, so the next game can auto-advance again, with or
+//!   without a vote read in between.
 //! - Match end also returns to Tonight (once, on the change).
 //! - The safe-page key jumps to Tonight and holds there, suppressing
 //!   auto-advance, until the next next-page press or the hold is cleared.
@@ -48,8 +52,9 @@
 //!   Detect publishes no loading or live-match phase (its loading-screen
 //!   check feeds only the opt-in screen saves), so the select or ban
 //!   screen going away with no known screen after it is the match start.
-//!   That errs toward Tonight: a gap between pre-game screens returns
-//!   early.
+//!   That errs toward Tonight: a gap between Preferred Hero and the ban
+//!   returns early. The in-match flag stays clear until a ban has been
+//!   applied, so that ban can still jump.
 //! - `in_game`: [`Stage::MatchStart`] (not produced by detect yet).
 //! - `match_end`, current: [`Stage::MatchEnd`].
 //! - any other stage no longer current: [`Stage::None`].
@@ -141,9 +146,12 @@ pub struct PageState {
     /// the hold and the in-match flag still load.
     #[serde(default, deserialize_with = "lenient_stage")]
     pub stage: Stage,
-    /// Set at [`Stage::MatchStart`], cleared at [`Stage::MatchEnd`] or the
-    /// next [`Stage::MapVote`]. While set, [`Stage::MapLocked`] does not
-    /// auto-advance.
+    /// Set at [`Stage::MatchStart`] only after a [`Stage::MapLocked`] has
+    /// been applied (or when the flag is already set). A match start from
+    /// a stale hero select before any ban leaves this clear, so the
+    /// following ban can still auto-advance. Cleared at [`Stage::MatchEnd`]
+    /// or the next [`Stage::MapVote`]. While set, [`Stage::MapLocked`] does
+    /// not auto-advance.
     pub in_match: bool,
 }
 
@@ -169,8 +177,12 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
     {
         return state;
     }
+    // A stale hero select before any ban is treated as match start so
+    // Tonight comes back (Quick Play has no ban). It must not set
+    // in_match: Preferred Hero can go stale for longer than the freshness
+    // bound before the ban screen is read, and that ban still has to jump.
     let in_match = match stage {
-        Stage::MatchStart => true,
+        Stage::MatchStart => state.in_match || matches!(state.stage, Stage::MapLocked { .. }),
         Stage::MapVote { .. } | Stage::MatchEnd => false,
         _ => state.in_match,
     };
@@ -463,9 +475,43 @@ mod tests {
         let s = run(&[VOTE, LOCKED, Stage::MatchStart, LOCKED], false);
         assert_eq!(s.page, Page::Tonight);
         assert!(s.in_match);
+        // A match start with no ban yet (stale Preferred Hero) leaves
+        // in_match clear, so the ban that follows can still jump.
         let s = run(&[Stage::MatchStart, LOCKED], false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
+    }
+
+    #[test]
+    fn stale_preferred_hero_before_the_ban_does_not_block_the_jump() {
+        let s = run(&[VOTE, Stage::MatchStart], false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(!s.in_match);
+        let s = on_stage(s, LOCKED, false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
+        // After that ban, match start sets the flag and a later lock
+        // does not jump again.
+        let s = on_stage(s, Stage::MatchStart, false);
         assert_eq!(s.page, Page::Tonight);
         assert!(s.in_match);
+        let s = on_stage(s, LOCKED, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(s.in_match);
+    }
+
+    #[test]
+    fn hold_still_blocks_the_ban_jump_after_a_stale_preferred_hero() {
+        let s = run(&[VOTE, Stage::MatchStart], false);
+        let held = safe_page(s);
+        let s = on_stage(held, LOCKED, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(s.held);
+        assert!(!s.in_match);
+        // Hold the stream page also suppresses the jump.
+        let s = on_stage(run(&[VOTE, Stage::MatchStart], false), LOCKED, true);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(!s.in_match);
     }
 
     #[test]
@@ -487,7 +533,7 @@ mod tests {
             ..PageState::default()
         };
         assert_eq!(on_stage(keyed, Stage::None, false), keyed);
-        let s = run(&[Stage::MatchStart], false);
+        let s = run(&[LOCKED, Stage::MatchStart], false);
         let s = on_stage(s, Stage::None, false);
         assert_eq!(s.stage, Stage::MatchStart);
         let s = on_stage(s, LOCKED, false);
