@@ -217,22 +217,15 @@ fn fold_breakdown(
     out
 }
 
-fn queue_filter_sql(queue: Option<BreakdownQueue>) -> &'static str {
-    match queue {
-        None => queue_scope_sql(StatsQueueScope::All),
-        Some(queue) => queue_scope_sql(StatsQueueScope::Only(queue)),
-    }
-}
-
 fn list_sql(
     season: Option<SeasonWindow>,
-    queue: Option<BreakdownQueue>,
+    scope: StatsQueueScope,
     role: Option<HeroRole>,
 ) -> String {
     format!(
         "SELECT * FROM personal_match WHERE member_id = $mid{season}{queue}{role} ORDER BY played_at DESC LIMIT $lim START $off",
         season = season_filter(season),
-        queue = queue_filter_sql(queue),
+        queue = queue_scope_sql(scope),
         role = if role.is_some() { ROLE_FILTER_SQL } else { "" },
     )
 }
@@ -265,31 +258,30 @@ impl Database {
         .await
     }
 
-    /// [`Database::list_personal_matches_in`] plus optional queue and filled
-    /// role filters. Both `None` is that query, including the extra row used
-    /// for paging. Filters are fixed SQL fragments with bound values, applied
-    /// before `LIMIT` / `START`.
+    /// [`Database::list_personal_matches_in`] plus a queue scope and an
+    /// optional filled role filter. [`StatsQueueScope::All`] with no role is
+    /// that query, including the extra row used for paging. Filters are
+    /// fixed SQL fragments with bound values, applied before `LIMIT` /
+    /// `START`.
     pub async fn list_personal_matches_scoped(
         &self,
         member_id: &str,
         limit: u32,
         offset: u32,
         season: Option<SeasonWindow>,
-        queue: Option<BreakdownQueue>,
+        scope: StatsQueueScope,
         role: Option<HeroRole>,
     ) -> DbResult<Vec<crate::types::PersonalMatch>> {
         with_timeout(async {
             let fetch = limit + 1;
             let mut q = self
                 .client
-                .query(list_sql(season, queue, role))
+                .query(list_sql(season, scope, role))
                 .bind(("mid", member_id.to_string()))
                 .bind(("lim", fetch))
                 .bind(("off", offset));
             q = bind_season(q, season);
-            if let Some(queue) = queue {
-                q = bind_queue_scope(q, StatsQueueScope::Only(queue));
-            }
+            q = bind_queue_scope(q, scope);
             if let Some(role) = role {
                 q = q
                     .bind(("role_label", role_label(role).to_string()))
@@ -964,7 +956,7 @@ mod tests {
         set_queue_value(&db, "raw-unknown", "role_7v7").await;
 
         let damage = Some(HeroRole::Damage);
-        let queue = Some(BreakdownQueue::Role6v6);
+        let queue = StatsQueueScope::Only(BreakdownQueue::Role6v6);
         let page = db
             .list_personal_matches_scoped(member, 2, 0, None, queue, damage)
             .await
@@ -988,17 +980,38 @@ mod tests {
         assert_eq!(sids(&tank), vec!["spaced-tank"]);
 
         let only_5 = db
-            .list_personal_matches_scoped(member, 10, 0, None, Some(BreakdownQueue::Role5v5), None)
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::Role5v5),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(sids(&only_5), vec!["other-queue"]);
         let none = db
-            .list_personal_matches_scoped(member, 10, 0, None, Some(BreakdownQueue::None), None)
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::None),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(sids(&none), vec!["no-rank"]);
         let unknown = db
-            .list_personal_matches_scoped(member, 10, 0, None, Some(BreakdownQueue::Unknown), None)
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::Unknown),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(sids(&unknown), vec!["raw-unknown"]);
@@ -1008,7 +1021,7 @@ mod tests {
             .await
             .unwrap();
         let scoped = db
-            .list_personal_matches_scoped(member, 20, 0, None, None, None)
+            .list_personal_matches_scoped(member, 20, 0, None, StatsQueueScope::All, None)
             .await
             .unwrap();
         assert_eq!(sids(&plain), sids(&scoped));

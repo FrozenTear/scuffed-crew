@@ -14,13 +14,13 @@ here).
 
 | Route | Query | Answers |
 |-------|-------|---------|
-| `GET /api/stats/me` | `season` | `PersonalStats` |
+| `GET /api/stats/me` | `season`, `queue` | `PersonalStats` |
 | `GET /api/stats/me/matches` | `season`, `cursor`, `limit`, `queue`, `role` | `{"data": [PersonalMatch, ...], "next_cursor": "..."}` |
 | `GET /api/stats/me/matches/{id}` | none | `PersonalMatch` |
-| `GET /api/stats/me/heroes` | `season` | `[HeroStats, ...]` |
-| `GET /api/stats/me/roles` | `season` | `[RoleStats, ...]` |
-| `GET /api/stats/me/breakdown` | `season`, `group_by` | `[BreakdownStats, ...]` |
-| `GET /api/stats/me/maps` | `season` | `[MapStats, ...]` |
+| `GET /api/stats/me/heroes` | `season`, `queue` | `[HeroStats, ...]` |
+| `GET /api/stats/me/roles` | `season`, `queue` | `[RoleStats, ...]` |
+| `GET /api/stats/me/breakdown` | `season`, `group_by`, `queue` | `[BreakdownStats, ...]` |
+| `GET /api/stats/me/maps` | `season`, `queue` | `[MapStats, ...]` |
 
 ## Who can call them
 
@@ -37,6 +37,38 @@ these routes (see [Stats privacy](stats-privacy.md)).
 A season matches games with `starts_at <= played_at < ends_at`. An id that
 does not exist is 404 `{"error":"Season not found"}`. The same rule is used
 by the leaderboards (`resolve_season_window`).
+
+## Queue filter
+
+`queue` is optional on every stats read except `GET /api/stats/me/matches/{id}`.
+A bad value is 400. Surrounding spaces are ignored. The match is case
+sensitive.
+
+Omitted `queue` keeps the route default:
+
+- Overview, heroes, roles and maps use main averages and leave Stadium out
+  (`stadium`, `stadium_comp`, `stadium_qp`). Quick Play, unknown, and
+  missing-queue games stay in.
+- Match lists and breakdown keep every stored queue, Stadium included.
+
+`queue=competitive` is a group filter, not a stored `rank.queue` value and
+not a breakdown bucket. It keeps games whose `rank.queue.value` is one of
+`role_5v5`, `open_5v5`, `role_6v6`, or `open_6v6`. It does not match Quick
+Play (`quick_play` and `quick_play_*`), Stadium (`stadium`, `stadium_comp`,
+`stadium_qp`), `unknown`, or a missing / `NONE` queue.
+
+Any other allowed value is one stored bucket: `role_5v5`, `open_5v5`,
+`role_6v6`, `open_6v6`, `quick_play_role_5v5`, `quick_play_open_5v5`,
+`quick_play_role_6v6`, `quick_play_open_6v6`, `quick_play`, `stadium_comp`,
+`stadium_qp`, `stadium`, `unknown`, or `none`. 5v5 and 6v6 stay separate.
+The queue string is `rank.queue.value`, because `rank.queue` is stored as
+`{value, confidence}`. `unknown` means that string is present and is not
+one of the known queues (the stored value `unknown` is this bucket).
+`none` means there is no `rank`, no `rank.queue`, or no string in
+`rank.queue.value`.
+
+The same `queue` values work on `GET /api/stats/member/{id}` and its
+`/heroes`, `/roles` and `/maps` routes, and on the officer match list.
 
 ## Paging
 
@@ -59,7 +91,7 @@ Every error body is `{"error":"..."}`.
 | 403 | `Membership inactive` | The member is not active |
 | 403 | `Account suspended` | The member is suspended |
 | 400 | `group_by must be queue,role, queue, or role` | `/me/breakdown` only, `group_by` is not one of those three |
-| 400 | `queue must be role_5v5, open_5v5, role_6v6, open_6v6, unknown, or none` | `/me/matches` only |
+| 400 | `queue must be competitive, role_5v5, open_5v5, role_6v6, open_6v6, quick_play_role_5v5, quick_play_open_5v5, quick_play_role_6v6, quick_play_open_6v6, quick_play, stadium_comp, stadium_qp, stadium, unknown, or none` | Any stats read that takes `queue` |
 | 400 | `role must be Tank, Damage, or Support` | `/me/matches` only |
 | 404 | `Season not found` | `season` names no season |
 | 404 | `Match not found` | `/me/matches/{id}` only, see below |
@@ -97,15 +129,11 @@ keeps `""`. The stored game is not changed.
 `queue` and `role` are optional filters. A bad value is 400. Leaving both
 off does not change the list.
 
-`queue` is one of `role_5v5`, `open_5v5`, `role_6v6`, `open_6v6`, `unknown`,
-or `none`. 5v5 and 6v6 are separate. The queue string is `rank.queue.value`,
-because `rank.queue` is stored as `{value, confidence}`. `unknown` means that
-string is present and is not one of the four known queues (the stored value
-`unknown` is this bucket). `none` means there is no `rank`, no `rank.queue`,
-or no string in `rank.queue.value`. The tracker sends Quick Play and Stadium
-values on `rank.queue` (`quick_play`, `quick_play_role_5v5`,
-`quick_play_open_5v5`, `quick_play_role_6v6`, `quick_play_open_6v6`,
-`stadium`, `stadium_comp`, `stadium_qp`) (#901).
+`queue` uses the values in [Queue filter](#queue-filter), including the
+`competitive` group. The tracker sends Quick Play and Stadium values on
+`rank.queue` (`quick_play`, `quick_play_role_5v5`, `quick_play_open_5v5`,
+`quick_play_role_6v6`, `quick_play_open_6v6`, `stadium`, `stadium_comp`,
+`stadium_qp`) (#901).
 
 `role` is `Tank`, `Damage`, or `Support`. Those are the labels `/me/roles`
 returns, and the same words as `RankRole` for those three roles. `Open` is
@@ -183,7 +211,8 @@ is omitted, or `queue`, or `role`. `queue, role` (with a space) and
 `queue` is left out of each object when `group_by` is `role`. `role` is left
 out when `group_by` is `queue`. When `role` is present it is the filled role
 from `/me/roles`, and `""` is the unknown-hero row. When `queue` is present
-it is one of the queue buckets from `/me/matches`.
+it is one of the stored queue buckets from `/me/matches`. `competitive` is
+not a breakdown bucket.
 
 Counts include every game in the group. The averages follow `/me/roles`.
 When `group_by` is `queue` or `role`, sums and counts are added across the
