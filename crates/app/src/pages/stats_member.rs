@@ -3,7 +3,8 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 
 use super::stats::queue_filter::{
-    EMPTY_QUEUE, MAIN_QUEUES_NOTE, QueueSelect, summary_for_member, use_summary_for_member,
+    EMPTY_QUEUE, MAIN_QUEUES_NOTE, MEMBER_STADIUM_ONLY_MESSAGE, MEMBER_STADIUM_ONLY_TITLE,
+    QueueSelect, SHOW_STADIUM, query_from_bucket, summary_for_member, use_summary_for_member,
     with_queue,
 };
 use super::stats::role::{
@@ -25,6 +26,7 @@ use crate::sample::{
 use crate::state::use_auth;
 use crate::stats_privacy;
 use crate::util::encode_query;
+use scuffed_types::{BreakdownQueue, StatsQueueQuery};
 
 #[derive(Debug, Clone, Deserialize)]
 struct PersonalStats {
@@ -609,6 +611,33 @@ fn member_view(summary_error: Option<&str>) -> MemberView {
     }
 }
 
+/// Stadium probe path. Empty when a queue is already selected, so the
+/// default All main queues empty card is the only caller.
+fn member_stadium_probe_url(id: &str, queue: Option<StatsQueueQuery>, path: String) -> String {
+    if queue.is_some() || id.is_empty() {
+        String::new()
+    } else {
+        path
+    }
+}
+
+/// First Stadium bucket whose probe summary has matches. Order matches
+/// Show Stadium: `stadium`, then `stadium_comp`, then `stadium_qp`.
+fn member_stadium_queue_with_games(
+    stadium: Option<&PersonalStats>,
+    stadium_comp: Option<&PersonalStats>,
+    stadium_qp: Option<&PersonalStats>,
+) -> Option<BreakdownQueue> {
+    [
+        (BreakdownQueue::Stadium, stadium),
+        (BreakdownQueue::StadiumComp, stadium_comp),
+        (BreakdownQueue::StadiumQp, stadium_qp),
+    ]
+    .into_iter()
+    .find(|(_, stats)| stats.is_some_and(|stats| stats.total_matches > 0))
+    .map(|(queue, _)| queue)
+}
+
 /// The zero-game card's message. All time has no season to name.
 fn member_no_games_message(season: Option<&str>) -> &'static str {
     match season {
@@ -692,7 +721,46 @@ pub fn StatsMember(id: String) -> Element {
                 queue,
             )),
             id,
+            season.selected_id(),
             queue,
+        )
+    });
+
+    // Member stats has no breakdown route. When All main queues is empty,
+    // probe the three Stadium buckets so a Stadium-only member is not told
+    // they have no games. Show Stadium picks stadium, then stadium_comp,
+    // then stadium_qp.
+    let stadium = use_api_with::<PersonalStats>(move || {
+        let id = member_id();
+        member_stadium_probe_url(
+            &id,
+            page_queue(),
+            season.fetch_path(&with_queue(
+                &format!("/api/stats/member/{}", encode_query(&id)),
+                Some(StatsQueueQuery::Bucket(BreakdownQueue::Stadium)),
+            )),
+        )
+    });
+    let stadium_comp = use_api_with::<PersonalStats>(move || {
+        let id = member_id();
+        member_stadium_probe_url(
+            &id,
+            page_queue(),
+            season.fetch_path(&with_queue(
+                &format!("/api/stats/member/{}", encode_query(&id)),
+                Some(StatsQueueQuery::Bucket(BreakdownQueue::StadiumComp)),
+            )),
+        )
+    });
+    let stadium_qp = use_api_with::<PersonalStats>(move || {
+        let id = member_id();
+        member_stadium_probe_url(
+            &id,
+            page_queue(),
+            season.fetch_path(&with_queue(
+                &format!("/api/stats/member/{}", encode_query(&id)),
+                Some(StatsQueueQuery::Bucket(BreakdownQueue::StadiumQp)),
+            )),
         )
     });
 
@@ -726,6 +794,7 @@ pub fn StatsMember(id: String) -> Element {
         summary_for_member(
             data.as_ref().and_then(|d| d.as_ref()),
             &route_id,
+            season.selected_id().as_deref(),
             page_queue(),
         )
         .is_some_and(|s| s.total_matches == 0)
@@ -823,7 +892,9 @@ pub fn StatsMember(id: String) -> Element {
                             page_queue.set(queue);
                         },
                     }
-                    p { class: "stats-view-note", "{MAIN_QUEUES_NOTE}" }
+                    if page_queue().is_none() {
+                        p { class: "stats-view-note", "{MAIN_QUEUES_NOTE}" }
+                    }
                 }
             }
 
@@ -838,6 +909,7 @@ pub fn StatsMember(id: String) -> Element {
                     let s = summary_for_member(
                         data.as_ref().and_then(|d| d.as_ref()),
                         &route_id,
+                        season.selected_id().as_deref(),
                         page_queue(),
                     );
                     match s {
@@ -860,13 +932,51 @@ pub fn StatsMember(id: String) -> Element {
                                 },
                             }
                         },
-                        Some(s) if s.total_matches == 0 => rsx! {
-                            EmptyCard {
-                                title: "No games tracked yet",
-                                message: member_no_games_message(season.selected_id().as_deref()),
-                                actions: rsx! {
-                                    Link { to: Route::Leaderboards {}, class: btn_class(true), "See the leaderboards" }
-                                },
+                        Some(s) if s.total_matches == 0 && page_queue().is_none() => {
+                            let stadium_queue = member_stadium_queue_with_games(
+                                stadium.data.read().as_ref().and_then(|d| d.as_ref()),
+                                stadium_comp.data.read().as_ref().and_then(|d| d.as_ref()),
+                                stadium_qp.data.read().as_ref().and_then(|d| d.as_ref()),
+                            );
+                            let probes_pending = stadium.data.read().as_ref().and_then(|d| d.as_ref()).is_none()
+                                || stadium_comp.data.read().as_ref().and_then(|d| d.as_ref()).is_none()
+                                || stadium_qp.data.read().as_ref().and_then(|d| d.as_ref()).is_none();
+                            let probes_failed = stadium.error.read().is_some()
+                                || stadium_comp.error.read().is_some()
+                                || stadium_qp.error.read().is_some();
+                            if stadium_queue.is_some() {
+                                rsx! {
+                                    EmptyCard {
+                                        title: MEMBER_STADIUM_ONLY_TITLE,
+                                        message: MEMBER_STADIUM_ONLY_MESSAGE,
+                                        actions: rsx! {
+                                            button {
+                                                r#type: "button",
+                                                id: "member-stats-queue-stadium",
+                                                class: btn_class(true),
+                                                onclick: move |_| {
+                                                    let mut page_queue = page_queue;
+                                                    if let Some(queue) = stadium_queue {
+                                                        page_queue.set(query_from_bucket(Some(queue)));
+                                                    }
+                                                },
+                                                "{SHOW_STADIUM}"
+                                            }
+                                        },
+                                    }
+                                }
+                            } else if probes_pending && !probes_failed {
+                                member_pending(&auth(), &stats, "member stats")
+                            } else {
+                                rsx! {
+                                    EmptyCard {
+                                        title: "No games tracked yet",
+                                        message: member_no_games_message(season.selected_id().as_deref()),
+                                        actions: rsx! {
+                                            Link { to: Route::Leaderboards {}, class: btn_class(true), "See the leaderboards" }
+                                        },
+                                    }
+                                }
                             }
                         },
                         Some(s) => {
@@ -881,7 +991,7 @@ pub fn StatsMember(id: String) -> Element {
                         rsx! {}
                     } else {
                         match tab() {
-                            MemberStatsTab::Overview => rsx! {
+                    MemberStatsTab::Overview => rsx! {
                         {
                             let err = roles.error.read().clone();
                             let data = roles.data.read();
@@ -1360,7 +1470,7 @@ mod tests {
         let page = include_str!("stats_member.rs");
         let prod = &page[..page.find("#[cfg(test)]").unwrap()];
         // Split needle: the season filter test counts this text file-wide.
-        assert_eq!(prod.matches(concat!("use_api_with", "::<")).count(), 3);
+        assert_eq!(prod.matches(concat!("use_api_with", "::<")).count(), 6);
         assert!(prod.contains("use_summary_for_member"), "{prod}");
         assert!(prod.contains("encode_query"), "{prod}");
         assert!(prod.contains("member_id()"), "{prod}");
@@ -1371,6 +1481,32 @@ mod tests {
             "{prod}"
         );
         assert!(prod.contains("page_queue.set(None)"), "{prod}");
+        assert!(
+            prod.contains("if page_queue().is_none()"),
+            "the Stadium note belongs to All main queues: {prod}"
+        );
+        assert!(prod.contains("MEMBER_STADIUM_ONLY_TITLE"), "{prod}");
+        assert!(prod.contains("member-stats-queue-stadium"), "{prod}");
+        assert_eq!(member_stadium_queue_with_games(None, None, None), None);
+        let stadium_only = PersonalStats {
+            member_id: "m".into(),
+            total_matches: 2,
+            wins: 1,
+            losses: 1,
+            draws: 0,
+        };
+        assert_eq!(
+            member_stadium_queue_with_games(Some(&stadium_only), None, None),
+            Some(BreakdownQueue::Stadium)
+        );
+        assert_eq!(
+            member_stadium_queue_with_games(None, Some(&stadium_only), Some(&stadium_only)),
+            Some(BreakdownQueue::StadiumComp)
+        );
+        assert_eq!(
+            member_stadium_probe_url("dev", Some(StatsQueueQuery::Competitive), "/x".into()),
+            ""
+        );
         assert!(!prod.contains("log_client_error("));
         assert!(!prod.contains("logged_message("));
         assert!(!prod.contains("can't see it"));
