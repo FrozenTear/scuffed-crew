@@ -92,7 +92,15 @@ struct ModeChip {
 }
 
 fn mode_chips(maps: &[MapStats]) -> Vec<ModeChip> {
-    const ORDER: &[&str] = &["Escort", "Hybrid", "Control", "Push", "Flashpoint", "Clash"];
+    const ORDER: &[&str] = &[
+        "Escort",
+        "Hybrid",
+        "Control",
+        "Push",
+        "Flashpoint",
+        "Clash",
+        "Stadium",
+    ];
     let mut out = Vec::new();
     for &mode in ORDER {
         let total = Tally::sum(

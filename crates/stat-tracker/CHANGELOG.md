@@ -17,6 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
+- With Read my rank after Comp games on, Quick Play, Unranked and Stadium games now send which queue they were played in (`rank.queue`), and Stadium games upload. Arcade and Custom still send no rank. Quick Play and Stadium queues never mix with Competitive rank slots (#901).
 - After a Competitive result is stored, the Games Rank cell keeps "-" while the tracker still has that game open and the rank screen can still settle, instead of flashing "Rank not read" and then the rank (#1099).
 - The faster poll after the accolade screen opens only after a confirmed result word, and only when rank-v1 can read the frame size, 16:9 at 1080p or 1440p (#1110, #1113).
 - A Tab on a rank or end screen no longer opens an empty session, including more than 120 s after the last board and when the map was not trusted. The finished game stays open so a later rank read still belongs to it. A board, or a rejected frame with no result read on that frame, still starts the next game, even when a result is only pending from an earlier poll (#923).

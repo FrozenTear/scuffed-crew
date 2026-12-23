@@ -1,4 +1,5 @@
-//! The queue a game was played in, as the Games view names it (#654, T14).
+//! The queue a game was played in, as the Games view names it (#654, T14,
+//! #901).
 //!
 //! The queue is the one the upload sends as `rank.queue` for the same game:
 //! [`Game::rank_slot`], which the tracker builds from the upload's own
@@ -8,15 +9,15 @@
 //!
 //! Words: a known queue is spelled in the game's capitals, as the queue
 //! title has been since the Rank column landed (#890): "5V5 ROLE QUEUE",
-//! "6V6 OPEN QUEUE". The size is always named, so a 5v5 role queue game and
-//! a 6v6 role queue game never read alike. An unknown queue is the
-//! tracker's own words in sentence case, like the Rank cell's "Role
-//! unknown", and says what is still known ([`unknown_words`]).
+//! "6V6 OPEN QUEUE", "QUICK PLAY", "STADIUM". The size is always named, so
+//! a 5v5 role queue game and a 6v6 role queue game never read alike. An
+//! unknown queue is the tracker's own words in sentence case, like the
+//! Rank cell's "Role unknown", and says what is still known
+//! ([`unknown_words`]).
 //!
 //! No queue at all (`rank_slot` is `None`) draws nothing: the readers are
-//! off (the default), the game is not Competitive (its title names QUICK,
-//! UNRANKED, ARCADE, STADIUM or CUSTOM), or nothing about it was
-//! Competitive evidence. The upload sends no `rank` for those games, and
+//! off (the default), the game is Arcade or Custom, or nothing about it
+//! was queue evidence. The upload sends no `rank` for those games, and
 //! the Rank cell already shows "-".
 
 use crate::model::Game;
@@ -30,6 +31,22 @@ pub const OPEN_5V5: &str = "5V5 OPEN QUEUE";
 pub const ROLE_6V6: &str = "6V6 ROLE QUEUE";
 /// Open queue, 6 per team.
 pub const OPEN_6V6: &str = "6V6 OPEN QUEUE";
+/// Quick Play / Unranked role queue, 5 per team.
+pub const QP_ROLE_5V5: &str = "QUICK PLAY 5V5 ROLE QUEUE";
+/// Quick Play / Unranked open queue, 5 per team.
+pub const QP_OPEN_5V5: &str = "QUICK PLAY 5V5 OPEN QUEUE";
+/// Quick Play / Unranked role queue, 6 per team.
+pub const QP_ROLE_6V6: &str = "QUICK PLAY 6V6 ROLE QUEUE";
+/// Quick Play / Unranked open queue, 6 per team.
+pub const QP_OPEN_6V6: &str = "QUICK PLAY 6V6 OPEN QUEUE";
+/// Quick Play / Unranked when Role/Open or team size is not confident.
+pub const QUICK_PLAY: &str = "QUICK PLAY";
+/// Competitive Stadium.
+pub const STADIUM_COMP: &str = "STADIUM COMPETITIVE";
+/// Quick Play / Unranked Stadium.
+pub const STADIUM_QP: &str = "STADIUM QUICK PLAY";
+/// Stadium with no Comp/QP distinction.
+pub const STADIUM: &str = "STADIUM";
 /// An open queue title, but no team size the upload could use (none in
 /// the title and none from the board, or the two disagree).
 pub const OPEN_SIZE_UNKNOWN: &str = "Open queue, size unknown";
@@ -46,11 +63,19 @@ pub const UNKNOWN_6V6: &str = "6V6 queue unknown";
 
 /// Every label, for tests that measure or compare them all.
 #[cfg(test)]
-pub const ALL: [&str; 9] = [
+pub const ALL: [&str; 17] = [
     ROLE_5V5,
     OPEN_5V5,
     ROLE_6V6,
     OPEN_6V6,
+    QP_ROLE_5V5,
+    QP_OPEN_5V5,
+    QP_ROLE_6V6,
+    QP_OPEN_6V6,
+    QUICK_PLAY,
+    STADIUM_COMP,
+    STADIUM_QP,
+    STADIUM,
     OPEN_SIZE_UNKNOWN,
     ROLE_SIZE_UNKNOWN,
     UNKNOWN,
@@ -65,15 +90,15 @@ pub fn known_words(queue: RankQueue) -> Option<&'static str> {
         RankQueue::Open5v5 => Some(OPEN_5V5),
         RankQueue::Role6v6 => Some(ROLE_6V6),
         RankQueue::Open6v6 => Some(OPEN_6V6),
-        RankQueue::QuickPlayRole5v5
-        | RankQueue::QuickPlayOpen5v5
-        | RankQueue::QuickPlayRole6v6
-        | RankQueue::QuickPlayOpen6v6
-        | RankQueue::QuickPlay
-        | RankQueue::StadiumComp
-        | RankQueue::StadiumQp
-        | RankQueue::Stadium
-        | RankQueue::Unknown => None,
+        RankQueue::QuickPlayRole5v5 => Some(QP_ROLE_5V5),
+        RankQueue::QuickPlayOpen5v5 => Some(QP_OPEN_5V5),
+        RankQueue::QuickPlayRole6v6 => Some(QP_ROLE_6V6),
+        RankQueue::QuickPlayOpen6v6 => Some(QP_OPEN_6V6),
+        RankQueue::QuickPlay => Some(QUICK_PLAY),
+        RankQueue::StadiumComp => Some(STADIUM_COMP),
+        RankQueue::StadiumQp => Some(STADIUM_QP),
+        RankQueue::Stadium => Some(STADIUM),
+        RankQueue::Unknown => None,
     }
 }
 

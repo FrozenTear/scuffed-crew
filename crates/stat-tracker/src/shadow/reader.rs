@@ -2160,7 +2160,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tracked, scuffed_types::MapName::ALL.len());
+        assert_eq!(tracked + 1, scuffed_types::MapName::ALL.len()); // Serenza has no banner
     }
 
     #[test]

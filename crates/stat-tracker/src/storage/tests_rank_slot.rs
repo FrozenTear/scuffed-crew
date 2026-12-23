@@ -42,8 +42,8 @@ async fn a_title_that_changes_no_uploaded_byte_does_not_requeue() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
     let cases = [
-        ("qp", "ROLE QUEUE: QUICK PLAY", false),
-        ("qp6", "OPEN QUEUE: 6V6 QUICK PLAY", false),
+        ("qp", "ROLE QUEUE: QUICK PLAY", true),
+        ("qp6", "OPEN QUEUE: 6V6 QUICK PLAY", true),
         ("arcade", "ARCADE: OPEN QUEUE", false),
         ("comp", "COMPETITIVE", false),
         ("role", "ROLE QUEUE", true),
@@ -83,8 +83,8 @@ async fn a_set_aside_game_is_not_retried_for_a_title_that_changes_nothing() {
         .await
         .unwrap();
     assert!(store.get_unsynced().await.unwrap().is_empty());
-    let quick = title("ROLE QUEUE: QUICK PLAY");
-    assert!(store.attach_queue_title("qp", &quick).await.unwrap());
+    let arcade = title("ARCADE: OPEN QUEUE");
+    assert!(store.attach_queue_title("qp", &arcade).await.unwrap());
     assert!(store.get_unsynced().await.unwrap().is_empty());
     let row = &store.get_session_snapshots("qp").await.unwrap()[0];
     assert!(row.upload_rejection().is_some(), "the reason is kept");

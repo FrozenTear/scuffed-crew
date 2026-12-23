@@ -27,6 +27,7 @@ const MODE_ORDER: &[&str] = &[
     "Clash",
     "Payload Race",
     "Assault",
+    "Stadium",
 ];
 
 /// Label used for a row whose map name is blank.

@@ -37,6 +37,7 @@ const MODE_ORDER: &[&str] = &[
     "Push",
     "Flashpoint",
     "Clash",
+    "Stadium",
     "Other",
 ];
 

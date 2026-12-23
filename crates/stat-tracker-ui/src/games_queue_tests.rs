@@ -119,6 +119,14 @@ fn want_words(rank: &serde_json::Value, team_size: Option<u8>) -> &'static str {
         "open_5v5" => "5V5 OPEN QUEUE",
         "role_6v6" => "6V6 ROLE QUEUE",
         "open_6v6" => "6V6 OPEN QUEUE",
+        "quick_play_role_5v5" => "QUICK PLAY 5V5 ROLE QUEUE",
+        "quick_play_open_5v5" => "QUICK PLAY 5V5 OPEN QUEUE",
+        "quick_play_role_6v6" => "QUICK PLAY 6V6 ROLE QUEUE",
+        "quick_play_open_6v6" => "QUICK PLAY 6V6 OPEN QUEUE",
+        "quick_play" => "QUICK PLAY",
+        "stadium_comp" => "STADIUM COMPETITIVE",
+        "stadium_qp" => "STADIUM QUICK PLAY",
+        "stadium" => "STADIUM",
         "unknown" => match (title.map(title_kind), team_size) {
             (Some(Some("open")), _) => "Open queue, size unknown",
             (Some(Some("role")), _) => "Role queue, size unknown",
@@ -180,8 +188,13 @@ fn cases() -> Vec<PersonalMatch> {
         Some("ROLE OPEN QUEUE"),
         Some("ROLE QUEUE: QUICK PLAY"),
         Some("OPEN QUEUE: 6V6 QUICK PLAY"),
+        Some("OPEN QUEUE: QUICK PLAY"),
         Some("UNRANKED: ROLE QUEUE"),
+        Some("QUICK PLAY"),
         Some("ARCADE"),
+        Some("STADIUM"),
+        Some("STADIUM COMPETITIVE"),
+        Some("STADIUM QUICK PLAY"),
         Some("STADIUM: OPEN QUEUE"),
         Some("CUSTOM GAME: ROLE QUEUE"),
     ];
@@ -312,13 +325,14 @@ fn games_tells_each_queue_apart() {
     assert!(all.windows(2).all(|w| w[0] != w[1]), "{all:?}");
 }
 
-/// A title naming a mode that is not Competitive shows no queue, even with
-/// a rank screen read and a board size, and the Rank cell shows "-" for
-/// it as before. The readers off (no title, no rank) show nothing at all:
-/// no chip and no warning.
+/// Arcade and Custom show no queue, even with a rank screen read and a
+/// board size, and the Rank cell shows "-" for them. Quick Play and
+/// Stadium show their own queue and still hide Competitive rank. The
+/// readers off (no title, no rank) show nothing at all: no chip and no
+/// warning.
 #[test]
-fn no_queue_for_other_modes_or_with_the_readers_off() {
-    for word in ["QUICK", "UNRANKED", "ARCADE", "STADIUM", "CUSTOM"] {
+fn no_queue_for_arcade_or_custom_or_with_the_readers_off() {
+    for word in ["ARCADE", "CUSTOM"] {
         for t in [
             format!("ROLE QUEUE: {word} PLAY"),
             format!("OPEN QUEUE: 6V6 {word} PLAY"),
@@ -333,6 +347,33 @@ fn no_queue_for_other_modes_or_with_the_readers_off() {
                 assert!(RankShown::from_game(&g).is_none(), "{t} {size:?}");
             }
         }
+    }
+    for (t, size, words) in [
+        (
+            "ROLE QUEUE: QUICK PLAY",
+            Some(5),
+            "QUICK PLAY 5V5 ROLE QUEUE",
+        ),
+        (
+            "OPEN QUEUE: 6V6 QUICK PLAY",
+            Some(6),
+            "QUICK PLAY 6V6 OPEN QUEUE",
+        ),
+        ("UNRANKED: ROLE QUEUE", Some(6), "QUICK PLAY 6V6 ROLE QUEUE"),
+        ("QUICK PLAY", Some(5), "QUICK PLAY"),
+        ("STADIUM", Some(5), "STADIUM"),
+        ("STADIUM COMPETITIVE", Some(5), "STADIUM COMPETITIVE"),
+        ("STADIUM QUICK PLAY", Some(5), "STADIUM QUICK PLAY"),
+    ] {
+        let m = stored_with(Some(title(t, 0.95)), size, Some(rank(Some("Tank"), 0.9)));
+        let g = Game::from_match(&m);
+        assert_eq!(queue_value(&g), Some(words), "{t} {size:?}");
+        assert!(RankShown::from_game(&g).is_none(), "{t} {size:?}");
+        assert!(
+            g.rank_slot
+                .is_some_and(|s| !s.queue.is_competitive_slot() && !s.tier_read),
+            "{t}: Quick Play and Stadium never join a Competitive rank slot"
+        );
     }
     // A rank read whose only field the upload drops sends no `rank`: no
     // queue, as the upload, even on a 6-a-side board.
@@ -535,6 +576,14 @@ fn the_words_for_each_queue() {
     assert_eq!(known_words(RankQueue::Open5v5), Some(OPEN_5V5));
     assert_eq!(known_words(RankQueue::Role6v6), Some(ROLE_6V6));
     assert_eq!(known_words(RankQueue::Open6v6), Some(OPEN_6V6));
+    assert_eq!(known_words(RankQueue::QuickPlayRole5v5), Some(QP_ROLE_5V5));
+    assert_eq!(known_words(RankQueue::QuickPlayOpen5v5), Some(QP_OPEN_5V5));
+    assert_eq!(known_words(RankQueue::QuickPlayRole6v6), Some(QP_ROLE_6V6));
+    assert_eq!(known_words(RankQueue::QuickPlayOpen6v6), Some(QP_OPEN_6V6));
+    assert_eq!(known_words(RankQueue::QuickPlay), Some(QUICK_PLAY));
+    assert_eq!(known_words(RankQueue::StadiumComp), Some(STADIUM_COMP));
+    assert_eq!(known_words(RankQueue::StadiumQp), Some(STADIUM_QP));
+    assert_eq!(known_words(RankQueue::Stadium), Some(STADIUM));
     assert_eq!(known_words(RankQueue::Unknown), None);
     for size in [None, Some(4), Some(5), Some(6)] {
         assert_eq!(unknown_words(Some("OPEN QUEUE"), size), OPEN_SIZE_UNKNOWN);
@@ -559,6 +608,14 @@ pub(crate) fn set_label(g: &mut Game, words: &str) {
         RankQueue::Open5v5,
         RankQueue::Role6v6,
         RankQueue::Open6v6,
+        RankQueue::QuickPlayRole5v5,
+        RankQueue::QuickPlayOpen5v5,
+        RankQueue::QuickPlayRole6v6,
+        RankQueue::QuickPlayOpen6v6,
+        RankQueue::QuickPlay,
+        RankQueue::StadiumComp,
+        RankQueue::StadiumQp,
+        RankQueue::Stadium,
         RankQueue::Unknown,
     ];
     for queue in queues {

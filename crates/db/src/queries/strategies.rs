@@ -65,6 +65,7 @@ fn parse_game_mode(s: &str) -> GameMode {
         "clash" => GameMode::Clash,
         "payload_race" => GameMode::PayloadRace,
         "assault" => GameMode::Assault,
+        "stadium" => GameMode::Stadium,
         _ => GameMode::Control,
     }
 }
@@ -79,6 +80,7 @@ fn game_mode_to_string(gm: GameMode) -> String {
         GameMode::Clash => "clash",
         GameMode::PayloadRace => "payload_race",
         GameMode::Assault => "assault",
+        GameMode::Stadium => "stadium",
     }
     .to_string()
 }

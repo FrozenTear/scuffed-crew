@@ -21,10 +21,10 @@ pub struct UploadEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     bans_picks: Option<UploadBansPicks>,
     /// What the `rank-v1` readers read for the game ([`upload_rank`]),
-    /// including the decided Competitive queue. Left out when they read
-    /// nothing and the game has no queue to send, so an older server, a
-    /// game with the readers off and a game that is not Competitive see
-    /// the same body as before.
+    /// including the decided queue. Left out when they read nothing and
+    /// the game has no queue to send, so an older server, a game with the
+    /// readers off and an Arcade or Custom game see the same body as
+    /// before. Quick Play, Unranked and Stadium send `rank.queue` (#901).
     #[serde(skip_serializing_if = "Option::is_none")]
     rank: Option<UploadRank>,
 }
@@ -73,9 +73,11 @@ pub struct UploadRank {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_title: Option<UploadRankField<String>>,
     /// The queue the game was played in ([`upload_queue`]). Sent for
-    /// Competitive games only, next to the other rank fields. A game with
-    /// no rank screen read still sends this (and the queue title) when
-    /// the title names role or open queue.
+    /// Competitive games next to the other rank fields, and for Quick
+    /// Play, Unranked and Stadium with only `queue`, `queue_title` and
+    /// `rank_recognizer` (#901). A Competitive game with no rank screen
+    /// read still sends this (and the queue title) when the title names
+    /// role or open queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<UploadQueueField>,
     /// The reader id ([`RANK_RECOGNIZER_ID`]), sent with any field.
@@ -97,10 +99,13 @@ pub const RANK_RECOGNIZER_ID: &str = crate::model::RANK_RECOGNIZER_ID;
 
 /// The game's `rank` object as the upload sends it: each field only when
 /// the reader read it, plus `queue` on a Competitive game, and `None` (no
-/// key, the old body) when no field is set. A title-only object is sent
-/// only when the title names ROLE or OPEN. A confident title that names a
-/// mode that is not Competitive (QUICK, UNRANKED, ARCADE, STADIUM or
-/// CUSTOM) sends no object at all, rank screen fields or not (#889).
+/// key, the old body) when no field is set. A title-only Competitive
+/// object is sent only when the title names ROLE or OPEN. A confident
+/// Quick Play, Unranked or Stadium title, or a Stadium map, sends only
+/// `queue`, `queue_title` and `rank_recognizer` (#901). Arcade and Custom
+/// send no object at all, rank screen fields or not. A Stadium map with a
+/// confident Arcade or Custom title is left off the upload entirely
+/// ([`row_held_off_upload`]), so it never lands with `rank` missing.
 ///
 /// The local `QueueTitle::mode_hint` is not sent as `rank.next_mode_hint`:
 /// that site field belongs to the game whose rank screen was read (the
@@ -110,8 +115,11 @@ pub const RANK_RECOGNIZER_ID: &str = crate::model::RANK_RECOGNIZER_ID;
 /// (`PersonalMatch::rank_update`).
 pub(super) fn upload_rank(m: &PersonalMatch) -> Option<UploadRank> {
     let confident_title = m.queue_title.as_ref().and_then(|t| t.confident_value());
-    if confident_title.is_some_and(crate::rank_queue::title_rules_out_competitive) {
+    if confident_title.is_some_and(crate::rank_queue::title_is_arcade_or_custom) {
         return None;
+    }
+    if queue_only_rank(m, confident_title) {
+        return Some(upload_queue_only_rank(m));
     }
     let queue_title = m.queue_title.as_ref().and_then(|t| {
         Some(UploadRankField {
@@ -161,10 +169,48 @@ pub(super) fn upload_rank(m: &PersonalMatch) -> Option<UploadRank> {
     }
 }
 
-/// The decided `rank.queue` for a Competitive game that already has a
-/// `rank` object (a title that names ROLE or OPEN, a rank screen field,
-/// or both). A title or board size that does not map is `unknown` with
-/// no confidence; the game is still uploaded.
+/// Quick Play, Unranked or Stadium: the upload sends a queue-only `rank`
+/// object and never Competitive rank-screen fields.
+fn queue_only_rank(m: &PersonalMatch, confident_title: Option<&str>) -> bool {
+    if confident_title.is_some_and(|t| {
+        crate::rank_queue::title_is_quick_play(t) || crate::rank_queue::title_is_stadium(t)
+    }) {
+        return true;
+    }
+    crate::rank_queue::mode_names_stadium(&m.game_mode)
+        || crate::parse::map_mode(m.display_map_name()) == Some("Stadium")
+}
+
+/// `rank` with only the decided queue, the confident title when there is
+/// one, and the recognizer. Rank-screen fields stay off (#901).
+fn upload_queue_only_rank(m: &PersonalMatch) -> UploadRank {
+    let queue_title = m.queue_title.as_ref().and_then(|t| {
+        Some(UploadRankField {
+            value: t.confident_value()?.to_string(),
+            confidence: t.confidence,
+        })
+    });
+    UploadRank {
+        role: None,
+        role_rank: None,
+        division: None,
+        progress_pct: None,
+        progress_change: None,
+        change_tags: None,
+        higher_than_pct: None,
+        hero_sr: None,
+        hero_sr_change: None,
+        next_mode_hint: None,
+        queue_title,
+        queue: Some(upload_queue(m)),
+        rank_recognizer: RANK_RECOGNIZER_ID,
+    }
+}
+
+/// The decided `rank.queue` for a game that already has a `rank` object.
+/// A Competitive title or board size that does not map is `unknown` with
+/// no confidence; a Quick Play title that does not map is `quick_play`.
+/// The game is still uploaded.
 fn upload_queue(m: &PersonalMatch) -> UploadQueueField {
     // The stored title and role line, each only when sure. The decision
     // takes the role line only to fall back on a role icon (Tank, Damage,
@@ -188,6 +234,7 @@ fn upload_queue(m: &PersonalMatch) -> UploadQueueField {
         m.team_size,
         role,
         role_confidence,
+        Some(m.game_mode.as_str()),
     );
     UploadQueueField {
         value: decided.value,
@@ -201,7 +248,8 @@ fn upload_queue(m: &PersonalMatch) -> UploadQueueField {
 /// site gets. A game the upload holds back for review still has its slot
 /// here; it is the same once the game is sent from the same newest row.
 /// `None` when that `rank` object is not sent: not Competitive evidence, a
-/// title naming a mode that is not Competitive, or the readers off.
+/// title naming Arcade or Custom, or the readers off. Quick Play and
+/// Stadium games have a slot whose queue is never a Competitive value.
 pub fn rank_slot(m: &PersonalMatch) -> Option<crate::rank_queue::RankSlot> {
     let rank = upload_rank(m)?;
     let rank_read = rank.has_rank_screen_field();
@@ -223,13 +271,15 @@ pub fn rank_slot(m: &PersonalMatch) -> Option<crate::rank_queue::RankSlot> {
 
 /// Whether storing `title` on `m` changes the `rank` object the upload
 /// sends for it. A warning changes no uploaded byte, and neither does a
-/// confident title naming a mode that is not Competitive, or naming neither
+/// confident Arcade or Custom title, or a Competitive title naming neither
 /// ROLE nor OPEN, on a game with no rank screen read: the store leaves that
-/// game's upload state as it is. On a game with a rank screen read the same
-/// titles do change the body (a mode that is not Competitive drops the
-/// whole `rank` object; a title naming neither adds `rank.queue_title`), so
-/// they re-queue it. Decided on the whole `rank` object, never on
-/// [`rank_slot`]: a title can change the body and leave the slot as it was.
+/// game's upload state as it is. A Quick Play or Stadium title adds a
+/// queue-only `rank` object, so it re-queues. On a game with a rank screen
+/// read those titles do change the body (Arcade or Custom drops the whole
+/// `rank` object; Quick Play or Stadium replaces it with queue-only
+/// fields), so they re-queue it. Decided on the whole `rank` object, never
+/// on [`rank_slot`]: a title can change the body and leave the slot as it
+/// was.
 pub(crate) fn queue_title_changes_upload(
     m: &PersonalMatch,
     title: &crate::model::QueueTitle,
@@ -405,6 +455,27 @@ pub fn row_needs_review(row: &PersonalMatch) -> bool {
         .is_empty()
 }
 
+/// A Stadium map whose confident title names Arcade or Custom. Stadium
+/// maps upload, and Arcade or Custom send no `rank` object, so uploading
+/// the row would omit `rank.queue` and leak into omitted-`?queue=` main
+/// averages. Arcade or Custom on a Stadium map stays on the machine.
+pub fn row_is_arcade_or_custom_on_stadium(row: &PersonalMatch) -> bool {
+    let stadium = crate::rank_queue::mode_names_stadium(&row.game_mode)
+        || crate::parse::map_mode(row.display_map_name()) == Some("Stadium");
+    stadium
+        && row
+            .queue_title
+            .as_ref()
+            .and_then(|t| t.confident_value())
+            .is_some_and(crate::rank_queue::title_is_arcade_or_custom)
+}
+
+/// True when [`upload_request`] leaves this row out: it needs review, or
+/// it is Arcade or Custom on a Stadium map.
+pub fn row_held_off_upload(row: &PersonalMatch) -> bool {
+    row_needs_review(row) || row_is_arcade_or_custom_on_stadium(row)
+}
+
 /// The JSON body `upload_matches` posts. A pure function so tests can pin
 /// the exact bytes (for example, that shadow mode leaves them unchanged).
 ///
@@ -416,7 +487,7 @@ pub fn row_needs_review(row: &PersonalMatch) -> bool {
 pub fn upload_request(matches: &[PersonalMatch], deleted_sessions: &[String]) -> UploadRequest {
     let entries: Vec<UploadEntry> = matches
         .iter()
-        .filter(|m| !row_needs_review(m))
+        .filter(|m| !row_held_off_upload(m))
         // Upload the effective (corrected-if-present, else OCR) values so
         // server aggregates and the leaderboard reflect manual fixes, and
         // flag edited rows for the site badge. The immutable OCR reads stay

@@ -1,10 +1,10 @@
-//! Tests of `rank.queue` on the upload (T15, #654): the five values, a
-//! game with no rank screen read still sends a rank object that holds the
-//! queue when the title names role or open queue, a failed queue read is
-//! `unknown` and never drops the game, and Quick Play / a game with the
-//! readers off still omit `rank`. A title that names a mode that is not
-//! Competitive omits `rank` even with rank screen fields, and an Open role
-//! line decides no queue (#905 R1, R2).
+//! Tests of `rank.queue` on the upload (T15, #654, #901): the Competitive
+//! values, a game with no rank screen read still sends a rank object that
+//! holds the queue when the title names role or open queue, a failed queue
+//! read is `unknown` and never drops the game, Quick Play / Unranked /
+//! Stadium send a queue-only `rank`, Arcade / Custom / a game with the
+//! readers off still omit `rank`, and an Open role line decides no queue
+//! (#905 R1, R2).
 
 use super::tests_wire::row;
 use super::wire::{UploadQueueField, upload_rank};
@@ -231,17 +231,15 @@ fn an_open_role_line_with_no_title_decides_no_queue() {
 }
 
 #[test]
-fn a_title_naming_a_mode_that_is_not_competitive_sends_no_rank() {
+fn arcade_and_custom_titles_send_no_rank() {
     // With or without a rank screen field, and whatever the size: the
-    // game is uploaded with no `rank` key at all (#889).
+    // game is uploaded with no `rank` key at all.
     let screen = RankUpdate {
         role: t("Tank", 0.9),
         hero_sr: n(3412, 0.85),
         ..RankUpdate::default()
     };
-    for word in ["QUICK", "UNRANKED", "ARCADE", "STADIUM", "CUSTOM"] {
-        // The game's own order ("ROLE QUEUE: QUICK PLAY", "OPEN QUEUE:
-        // 6V6 QUICK PLAY") and the mode word first.
+    for word in ["ARCADE", "CUSTOM"] {
         for title in [
             format!("ROLE QUEUE: {word} PLAY"),
             format!("OPEN QUEUE: 6V6 {word} PLAY"),
@@ -253,13 +251,145 @@ fn a_title_naming_a_mode_that_is_not_competitive_sends_no_rank() {
                     let m = game(Some(queue(&title)), size, update);
                     assert!(upload_rank(&m).is_none(), "{title} {size:?}");
                     let body = body_of(&m);
-                    assert!(!body.contains("rank"), "{title}: {body}");
+                    assert!(!body.contains("\"rank\""), "{title}: {body}");
                     let parsed: StatsUploadBody = serde_json::from_str(&body).unwrap();
                     assert_eq!(parsed.matches.len(), 1, "{title}");
                 }
             }
         }
     }
+}
+
+fn assert_queue_only(rank: &Value, queue: &str, title: &str) {
+    assert_eq!(rank["queue"]["value"], json!(queue), "{title}: {rank}");
+    assert_eq!(
+        rank["queue_title"]["value"],
+        json!(title),
+        "{title}: {rank}"
+    );
+    assert_eq!(rank["rank_recognizer"], json!("rank-v1"), "{title}: {rank}");
+    for field in [
+        "role",
+        "role_rank",
+        "division",
+        "progress_pct",
+        "progress_change",
+        "change_tags",
+        "higher_than_pct",
+        "hero_sr",
+        "hero_sr_change",
+        "next_mode_hint",
+    ] {
+        assert!(rank.get(field).is_none(), "{title} leaked {field}: {rank}");
+    }
+    let keys = rank.as_object().expect("rank object").len();
+    assert_eq!(keys, 3, "{title}: {rank}");
+}
+
+#[test]
+fn quick_play_and_stadium_send_queue_only_rank() {
+    let screen = RankUpdate {
+        role: t("Tank", 0.9),
+        role_rank: t("Diamond", 0.9),
+        hero_sr: n(3412, 0.85),
+        division: n(2, 0.9),
+        ..RankUpdate::default()
+    };
+    let cases = [
+        ("ROLE QUEUE: QUICK PLAY", Some(5), "quick_play_role_5v5"),
+        ("ROLE QUEUE: QUICK PLAY", Some(6), "quick_play_role_6v6"),
+        ("OPEN QUEUE: 6V6 QUICK PLAY", Some(6), "quick_play_open_6v6"),
+        ("UNRANKED: OPEN QUEUE", Some(5), "quick_play_open_5v5"),
+        ("QUICK PLAY", Some(5), "quick_play"),
+        ("QUICK PLAY: ROLE QUEUE", None, "quick_play"),
+        ("STADIUM COMPETITIVE", Some(5), "stadium_comp"),
+        ("STADIUM QUICK PLAY", Some(5), "stadium_qp"),
+        ("STADIUM UNRANKED", Some(6), "stadium_qp"),
+        ("STADIUM", Some(5), "stadium"),
+        ("STADIUM: OPEN QUEUE", Some(6), "stadium"),
+    ];
+    for (title, size, want) in cases {
+        for update in [None, Some(screen.clone())] {
+            let m = game(Some(queue(title)), size, update);
+            let rank = sent(&m);
+            assert_queue_only(&rank, want, title);
+            let parsed: StatsUploadBody = serde_json::from_str(&body_of(&m)).unwrap();
+            assert_eq!(parsed.matches.len(), 1, "{title}");
+            let slot = crate::sync::rank_slot(&m).expect("a queue slot");
+            assert!(!slot.queue.is_competitive_slot(), "{title}");
+            assert!(!slot.tier_read, "{title}");
+            assert!(!slot.rank_read, "{title}");
+        }
+    }
+}
+
+#[test]
+fn a_stadium_map_without_a_title_sends_stadium() {
+    let mut m = game(None, Some(5), None);
+    m.map_name = "Arena Victoriae".into();
+    m.game_mode = "Stadium".into();
+    let rank = sent(&m);
+    assert_eq!(rank["queue"]["value"], json!("stadium"));
+    assert!(rank.get("queue_title").is_none(), "{rank}");
+    assert!(rank.get("role_rank").is_none(), "{rank}");
+}
+
+fn stadium_game(title: Option<QueueTitle>, team_size: Option<u8>) -> crate::storage::PersonalMatch {
+    let mut m = game(title, team_size, None);
+    m.map_name = "Arena Victoriae".into();
+    m.game_mode = "Stadium".into();
+    m
+}
+
+/// Arcade or Custom on a Stadium map must never upload with `rank` left
+/// off: a missing `rank.queue` is kept in omitted-`?queue=` main averages.
+#[test]
+fn arcade_or_custom_on_a_stadium_map_never_uploads_with_rank_none() {
+    for word in ["ARCADE", "CUSTOM"] {
+        for title in [
+            word.to_string(),
+            format!("{word}: ROLE QUEUE"),
+            format!("ROLE QUEUE: {word} PLAY"),
+        ] {
+            let m = stadium_game(Some(queue(&title)), Some(5));
+            let body: Value = serde_json::from_str(&body_of(&m)).unwrap();
+            let matches = body["matches"].as_array().expect("matches");
+            for entry in matches {
+                assert!(
+                    !entry.get("rank").unwrap_or(&Value::Null).is_null(),
+                    "{title}: uploaded Stadium Arcade/Custom with rank=None: {entry}"
+                );
+                assert!(
+                    entry["rank"].get("queue").is_some(),
+                    "{title}: uploaded Stadium Arcade/Custom with no rank.queue: {entry}"
+                );
+            }
+            assert!(
+                matches.is_empty(),
+                "{title}: Arcade/Custom on a Stadium map must stay off the upload"
+            );
+        }
+    }
+}
+
+#[test]
+fn competitive_or_quick_play_titles_on_a_stadium_map_send_stadium_queues() {
+    let cases = [
+        ("COMPETITIVE: ROLE QUEUE", "stadium_comp"),
+        ("COMPETITIVE", "stadium_comp"),
+        ("QUICK PLAY: ROLE QUEUE", "stadium_qp"),
+    ];
+    for (title, want) in cases {
+        let m = stadium_game(Some(queue(title)), Some(5));
+        let rank = sent(&m);
+        assert_queue_only(&rank, want, title);
+        let parsed: StatsUploadBody = serde_json::from_str(&body_of(&m)).unwrap();
+        assert_eq!(parsed.matches.len(), 1, "{title}");
+    }
+    let missing = stadium_game(None, Some(5));
+    let rank = sent(&missing);
+    assert_eq!(rank["queue"]["value"], json!("stadium"));
+    assert!(rank.get("queue_title").is_none(), "{rank}");
 }
 
 #[test]
@@ -331,8 +461,6 @@ fn a_title_that_does_not_name_role_or_open_omits_the_rank_object() {
         "ROLEQUEUE",
         "OPENQUEUE 6V6",
         "6V6 COMPETITIVE PLAY",
-        "QUICK PLAY",
-        "6V6 QUICK PLAY",
         "ARCADE",
     ] {
         let m = game(Some(queue(title)), Some(6), None);
