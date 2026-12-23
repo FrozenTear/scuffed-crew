@@ -9,7 +9,7 @@ use crate::pages::stats_member::{
 
 use super::{MapStats, map_game_mode, wr_bar_color, wr_text_class};
 use crate::sample::{MAP_RULE_NOTE, TOO_FEW_GAMES, Tally, best_and_worst};
-use scuffed_types::BreakdownQueue;
+use scuffed_types::StatsQueueQuery;
 
 /// One map bar: the win rate from 10 decided games; below that an empty bar
 /// with "Too few games" and the record, or "No games" for an empty map.
@@ -118,7 +118,7 @@ fn maps_status(loaded: Option<usize>, failed: bool, queue_filtered: bool) -> Str
 /// "No map stats yet", with the next step: connect the tracker.
 /// A queue filter that matches nothing names the queue instead.
 #[component]
-fn MapsEmpty(queue_filtered: bool, mut page_queue: Signal<Option<BreakdownQueue>>) -> Element {
+fn MapsEmpty(queue_filtered: bool, mut page_queue: Signal<Option<StatsQueueQuery>>) -> Element {
     if queue_filtered {
         rsx! {
             EmptyCard {
@@ -164,7 +164,7 @@ fn map_callout(kind: &'static str, m: &MapStats, wr: f64) -> Element {
 pub(super) fn maps_tab(
     maps: ApiResource<Vec<MapStats>>,
     queue_filtered: bool,
-    page_queue: Signal<Option<BreakdownQueue>>,
+    page_queue: Signal<Option<StatsQueueQuery>>,
 ) -> Element {
     let failed = maps.error.read().is_some();
     let data = maps.data.read();

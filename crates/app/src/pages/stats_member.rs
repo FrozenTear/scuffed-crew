@@ -670,7 +670,7 @@ pub fn StatsMember(id: String) -> Element {
     // One component instance is reused across `:id` changes. The signal is
     // what the fetch closures read, so a new member refetches every resource.
     let mut member_id = use_signal(|| id.clone());
-    let mut page_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
+    let mut page_queue = use_signal(|| Option::<scuffed_types::StatsQueueQuery>::None);
     let route_id = id.clone();
     use_effect(use_reactive((&id,), move |(next,)| {
         if member_id.peek().as_str() != next.as_str() {
@@ -1366,6 +1366,11 @@ mod tests {
         assert!(prod.contains("member_id()"), "{prod}");
         assert!(prod.contains("id: \"member-stats-queue\""), "{prod}");
         assert!(prod.contains("with_queue("), "{prod}");
+        assert!(
+            prod.contains("Option::<scuffed_types::StatsQueueQuery>::None"),
+            "{prod}"
+        );
+        assert!(prod.contains("page_queue.set(None)"), "{prod}");
         assert!(!prod.contains("log_client_error("));
         assert!(!prod.contains("logged_message("));
         assert!(!prod.contains("can't see it"));

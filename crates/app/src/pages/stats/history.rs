@@ -9,7 +9,7 @@ use crate::pages::stats_member::{
     STATS_VIEWS_CSS, STATS_VIEWS_CSS_ID, stats_load_error, status_or_refusal,
 };
 
-use scuffed_types::{BreakdownQueue, BreakdownStats};
+use scuffed_types::{BreakdownQueue, BreakdownStats, StatsQueueQuery};
 
 use super::MatchPage;
 use super::bans_picks::{BANS_PICKS_CARD_CSS, bans_picks_line};
@@ -22,6 +22,7 @@ use super::history_filter::{
     ALL, HISTORY_CSS, Outcome, UNKNOWN_MAP, filter_rows, map_rows, map_table, mode_label,
     outcome_kind, page_modes,
 };
+use super::queue_filter::{bucket_from_query, query_from_bucket, queue_scope_label};
 use super::rank::{
     ChartFor, RANK_CSS, RankChart, RankWindow, chart_series, rank_badge_line,
     rank_series_with_outcomes,
@@ -437,7 +438,7 @@ pub(super) struct HistoryFilters {
     pub outcome: Signal<&'static str>,
     pub role: Signal<&'static str>,
     pub mode: Signal<String>,
-    pub queue: Signal<Option<BreakdownQueue>>,
+    pub queue: Signal<Option<StatsQueueQuery>>,
     pub breakdown: ApiResource<Vec<BreakdownStats>>,
 }
 
@@ -475,8 +476,8 @@ fn match_list_head() -> Element {
 
 fn history_queue_row(
     queues: Vec<BreakdownQueue>,
-    selected: Option<BreakdownQueue>,
-    queue_filter: Signal<Option<BreakdownQueue>>,
+    selected: Option<StatsQueueQuery>,
+    queue_filter: Signal<Option<StatsQueueQuery>>,
     page_cursor: Signal<Option<String>>,
     cursor_history: Signal<Vec<Option<String>>>,
 ) -> Element {
@@ -489,6 +490,8 @@ fn history_queue_row(
                     id: history_queue_chip_id(None),
                     class: "chip".to_string(),
                     label: "All".to_string(),
+                    // Competitive is not All main queues, so All stays unpressed
+                    // and History shows no Competitive chip, same as Overview.
                     pressed: selected.is_none(),
                     onclick: move |_| select_history_queue(
                         queue_filter,
@@ -507,12 +510,12 @@ fn history_queue_row(
                                     id: history_queue_chip_id(Some(queue)),
                                     class: "chip".to_string(),
                                     label,
-                                    pressed: selected == Some(queue),
+                                    pressed: selected == query_from_bucket(Some(queue)),
                                     onclick: move |_| select_history_queue(
                                         queue_filter,
                                         page_cursor,
                                         cursor_history,
-                                        Some(queue),
+                                        query_from_bucket(Some(queue)),
                                     ),
                                 }
                             }
@@ -561,7 +564,7 @@ pub(super) fn history_tab(
         .cloned()
         .unwrap_or_default();
     drop(breakdown_guard);
-    let queues = queue_chips(&breakdown_rows, qf);
+    let queues = queue_chips(&breakdown_rows, bucket_from_query(qf));
     let rows = match frame {
         HistoryFrame::Page => held
             .map(|page| filter_rows(&page.data, of, rf, &mf))
@@ -648,7 +651,7 @@ pub(super) fn history_tab(
                             window: RankWindow::Page(page_no),
                         player: chart_for.player.clone(),
                         past_season: chart_for.past_season,
-                        queue_scope: qf.map(|queue| queue_label(queue).to_string()),
+                        queue_scope: queue_scope_label(qf),
                         pending: list_pending,
                     }
                     }
@@ -1164,7 +1167,11 @@ mod tests {
                     outcome: use_signal(|| "all"),
                     role: use_signal(|| "all"),
                     mode: use_signal(|| "all".to_string()),
-                    queue: use_signal(|| Some(scuffed_types::BreakdownQueue::Role5v5)),
+                    queue: use_signal(|| {
+                        Some(scuffed_types::StatsQueueQuery::Bucket(
+                            scuffed_types::BreakdownQueue::Role5v5,
+                        ))
+                    }),
                     breakdown: resource_of(Some(vec![scuffed_types::BreakdownStats {
                         queue: Some(scuffed_types::BreakdownQueue::Role5v5),
                         role: Some("Tank".into()),
@@ -1199,6 +1206,95 @@ mod tests {
         assert!(
             !html.contains("No games on this page match these filters."),
             "{html}"
+        );
+    }
+
+    fn chip_open_tag<'a>(html: &'a str, id: &str) -> &'a str {
+        let needle = format!("id=\"{id}\"");
+        let at = html
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {id}: {html}"));
+        let start = html[..at].rfind("<button").expect("chip is a button");
+        let end = html[at..].find('>').expect("chip tag closes");
+        &html[start..at + end]
+    }
+
+    fn history_html_for_queue(queue: Option<StatsQueueQuery>) -> String {
+        thread_local! {
+            static QUEUE: std::cell::Cell<Option<StatsQueueQuery>> =
+                const { std::cell::Cell::new(None) };
+        }
+        QUEUE.with(|slot| slot.set(queue));
+        fn view() -> Element {
+            history_tab(
+                resource_of(Some(super::super::MatchPage {
+                    data: vec![row("g1", "ocr-v1", &[], "Ana", "Ilios", "control", 0)],
+                    next_cursor: None,
+                })),
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| QUEUE.with(|slot| slot.get())),
+                    breakdown: resource_of(Some(vec![BreakdownStats {
+                        queue: Some(BreakdownQueue::Role5v5),
+                        role: Some("Support".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn history_all_chip_is_pressed_only_for_all_main_queues() {
+        let all = history_html_for_queue(None);
+        assert!(
+            chip_open_tag(&all, "history-queue-all").contains("aria-pressed=\"true\""),
+            "{all}"
+        );
+        assert!(
+            chip_open_tag(&all, "history-queue-role_5v5").contains("aria-pressed=\"false\""),
+            "{all}"
+        );
+
+        let competitive = history_html_for_queue(Some(StatsQueueQuery::Competitive));
+        assert!(
+            chip_open_tag(&competitive, "history-queue-all").contains("aria-pressed=\"false\""),
+            "{competitive}"
+        );
+        assert!(
+            chip_open_tag(&competitive, "history-queue-role_5v5")
+                .contains("aria-pressed=\"false\""),
+            "{competitive}"
+        );
+        assert!(
+            !competitive.contains("history-queue-competitive"),
+            "History matches Overview: Competitive has no chip: {competitive}"
+        );
+
+        let bucket = history_html_for_queue(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
+        assert!(
+            chip_open_tag(&bucket, "history-queue-all").contains("aria-pressed=\"false\""),
+            "{bucket}"
+        );
+        assert!(
+            chip_open_tag(&bucket, "history-queue-role_5v5").contains("aria-pressed=\"true\""),
+            "{bucket}"
         );
     }
 
@@ -1868,10 +1964,10 @@ mod tests {
     fn history_tab_keeps_the_pager_while_a_queue_refetch_is_pending() {
         use std::cell::Cell;
         thread_local! {
-            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+            static QUEUE: Cell<Option<Signal<Option<StatsQueueQuery>>>> = const { Cell::new(None) };
         }
         fn view() -> Element {
-            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            let queue_filter = use_signal(|| Option::<StatsQueueQuery>::None);
             QUEUE.set(Some(queue_filter));
             let mut game = row("g1", "ocr-v1", &[], "ZzHeroHold", "ZzMapHold", "control", 0);
             game.outcome = "victory".into();
@@ -1953,7 +2049,7 @@ mod tests {
         // SSR has no document, so focus is checked in the browser.
         dom.in_scope(ScopeId::APP, || {
             let mut queue = QUEUE.get().expect("queue signal");
-            queue.set(Some(BreakdownQueue::Role5v5));
+            queue.set(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         let html = dioxus_ssr::render(&dom);
@@ -2026,12 +2122,12 @@ mod tests {
         thread_local! {
             static OUTCOME: Cell<&'static str> = const { Cell::new("all") };
             static GAMES: RefCell<Vec<super::super::PersonalMatch>> = const { RefCell::new(Vec::new()) };
-            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+            static QUEUE: Cell<Option<Signal<Option<StatsQueueQuery>>>> = const { Cell::new(None) };
         }
         OUTCOME.set(outcome);
         GAMES.with(|slot| *slot.borrow_mut() = games);
         fn view() -> Element {
-            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            let queue_filter = use_signal(|| Option::<StatsQueueQuery>::None);
             QUEUE.set(Some(queue_filter));
             let page = super::super::MatchPage {
                 data: GAMES.with(|slot| slot.borrow().clone()),
@@ -2081,7 +2177,7 @@ mod tests {
         let settled = dioxus_ssr::render(&dom);
         dom.in_scope(ScopeId::APP, || {
             let mut queue = QUEUE.get().expect("queue signal");
-            queue.set(Some(BreakdownQueue::Role5v5));
+            queue.set(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         let pending = dioxus_ssr::render(&dom);

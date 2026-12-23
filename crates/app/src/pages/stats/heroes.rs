@@ -13,7 +13,7 @@ use super::{HeroStats, wr_bar_color, wr_text_class};
 use crate::sample::{
     HERO_RULE_NOTE, OTHER_HEROES, OTHER_RESULT_CLASS, Tally, fold_small, other_label,
 };
-use scuffed_types::BreakdownQueue;
+use scuffed_types::StatsQueueQuery;
 
 /// Sort key for the "Win %" sort: heroes with a win rate first (highest
 /// first), then record-only heroes by games played.
@@ -55,7 +55,7 @@ fn heroes_status(
 /// "No hero stats yet", with the next step: connect the tracker.
 /// A queue filter that matches nothing names the queue instead.
 #[component]
-fn HeroesEmpty(queue_filtered: bool, mut page_queue: Signal<Option<BreakdownQueue>>) -> Element {
+fn HeroesEmpty(queue_filtered: bool, mut page_queue: Signal<Option<StatsQueueQuery>>) -> Element {
     if queue_filtered {
         rsx! {
             EmptyCard {
@@ -91,7 +91,7 @@ pub(super) fn heroes_tab(
     mut role_filter: Signal<&'static str>,
     mut sort_by: Signal<&'static str>,
     queue_filtered: bool,
-    page_queue: Signal<Option<BreakdownQueue>>,
+    page_queue: Signal<Option<StatsQueueQuery>>,
 ) -> Element {
     let failed = heroes.error.read().is_some();
     let data = heroes.data.read();
