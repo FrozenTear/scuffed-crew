@@ -133,7 +133,8 @@ fn games_text(n: u32) -> String {
 /// then role results, top heroes and mode results, then the full-width queue
 /// and role breakdown. `on_history` opens the History tab. `player` is the
 /// signed-in name the rank section's hidden summary and table caption use.
-/// The breakdown's queue and role signals are not the History filters.
+/// Breakdown queue chips and History queue chips both write `page_queue`.
+/// Breakdown role stays local to this section.
 pub(super) fn overview_tab(
     heroes: ApiResource<Vec<HeroStats>>,
     roles: ApiResource<Vec<RoleStats>>,
@@ -149,6 +150,7 @@ pub(super) fn overview_tab(
         role: role_filter,
         page_cursor,
         cursor_history,
+        season,
     } = breakdown;
     let role_err = roles.error.read().clone();
     let role_data = roles.data.read();
@@ -376,6 +378,7 @@ pub(super) fn overview_tab(
                 role_filter,
                 page_cursor,
                 cursor_history,
+                season,
             )}
         }
     }
@@ -516,6 +519,7 @@ mod tests {
             role: use_signal(|| "all".to_string()),
             page_cursor: use_signal(|| None),
             cursor_history: use_signal(|| vec![None]),
+            season: None,
         }
     }
 
@@ -693,8 +697,8 @@ mod tests {
             "overview and the queue breakdown each have one status line: {html}"
         );
         assert!(
-            html.contains("No games in this season."),
-            "an empty breakdown says the season has no games: {html}"
+            html.contains("No games logged yet."),
+            "an empty all-time breakdown does not say season: {html}"
         );
     }
 

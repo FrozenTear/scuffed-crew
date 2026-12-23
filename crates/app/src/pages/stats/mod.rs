@@ -1441,6 +1441,7 @@ pub fn Stats() -> Element {
                 &auth(),
                 season.fetch_path(&with_queue("/api/stats/me", page_queue())),
             ),
+            season.selected_id(),
             page_queue(),
         )
     });
@@ -1573,8 +1574,12 @@ pub fn Stats() -> Element {
     // loading (or failed) we show the slim row rather than flashing onboarding.
     let filtered_matches = {
         let data = stats.data.read();
-        summary_for_queue(data.as_ref().and_then(|d| d.as_ref()), page_queue())
-            .map(|s| s.total_matches)
+        summary_for_queue(
+            data.as_ref().and_then(|d| d.as_ref()),
+            season.selected_id().as_deref(),
+            page_queue(),
+        )
+        .map(|s| s.total_matches)
     };
     let queue_filtered = page_queue().is_some();
     let stadium_queue = {
@@ -1607,6 +1612,9 @@ pub fn Stats() -> Element {
         None => KdTile::Loading,
     };
     // "See all matches" under Recent form: the same as pressing the History tab.
+    // page_queue is shared by Overview, History, Breakdown and the page select,
+    // so this keeps the current queue. Clearing it would disagree with the
+    // select and with Recent form, which already used that queue.
     let open_history = use_callback(move |_: ()| {
         tab.set(StatsTab::History);
         page_cursor.set(None);
@@ -1656,6 +1664,7 @@ pub fn Stats() -> Element {
                     role: breakdown_role,
                     page_cursor,
                     cursor_history,
+                    season: season.selected_id(),
                 },
             ),
             StatsTab::Heroes => {
@@ -1789,6 +1798,7 @@ pub fn Stats() -> Element {
                         let data = stats.data.read();
                         let s = summary_for_queue(
                             data.as_ref().and_then(|d| d.as_ref()),
+                            season.selected_id().as_deref(),
                             page_queue(),
                         );
                         match (s, empty_kind) {
@@ -1813,6 +1823,8 @@ pub fn Stats() -> Element {
                                             "{SHOW_ALL_QUEUES}"
                                         }
                                         if let Some(queue) = stadium_queue {
+                                            // Show Stadium picks stadium, then
+                                            // stadium_comp, then stadium_qp.
                                             button {
                                                 r#type: "button",
                                                 id: "stats-queue-stadium",
@@ -3640,8 +3652,48 @@ mod shell_tests {
             stats_lead(Some("  "), Some(""), None),
             "Figures are from your main queues. Stadium is left out of these averages."
         );
+        assert_eq!(
+            stats_lead(
+                Some("Player01"),
+                None,
+                Some(scuffed_types::StatsQueueQuery::Bucket(
+                    scuffed_types::BreakdownQueue::Stadium
+                ))
+            ),
+            "Signed in as Player01. Figures are from Stadium."
+        );
+        assert_eq!(
+            stats_lead(
+                Some("Player01"),
+                Some("current"),
+                Some(scuffed_types::StatsQueueQuery::Bucket(
+                    scuffed_types::BreakdownQueue::QuickPlay
+                ))
+            ),
+            "Signed in as Player01. Figures are from Quick Play this season."
+        );
+        assert_eq!(
+            stats_lead(
+                Some("Player01"),
+                Some("season:abc"),
+                Some(scuffed_types::StatsQueueQuery::Bucket(
+                    scuffed_types::BreakdownQueue::Role5v5
+                ))
+            ),
+            "Signed in as Player01. Figures are from Role Queue 5v5 in the season you picked."
+        );
         assert!(
             !stats_lead(Some("Player01"), Some("season:abc"), competitive).contains("season:abc")
+        );
+        assert!(
+            !stats_lead(
+                Some("Player01"),
+                None,
+                Some(scuffed_types::StatsQueueQuery::Bucket(
+                    scuffed_types::BreakdownQueue::Stadium
+                ))
+            )
+            .contains("Stadium is left out")
         );
     }
 

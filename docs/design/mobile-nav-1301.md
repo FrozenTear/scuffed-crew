@@ -36,7 +36,7 @@ This pattern gives 1-tap landing plus 1-tap sibling switch. A shared `/scrims` o
 - Render once in `SiteShell` (`shell.rs`), in the existing `subnav` slot between `header.d1-top` and `main#main` (`div.site-subnav`). Public pages currently pass no `subnav` (`layouts/public.rs`). Admin keeps `nav.admin-subnav` on admin routes.
 - `.d1-top` is `position: sticky; top: 0; height: var(--nav-height-used); z-index: 100; background: var(--bg); border-bottom: 1px solid var(--nav-border)`.
 - Make the strip sticky: `position: sticky; top: var(--nav-height-used); z-index: 20`. That sits below `.d1-top` (`z-index: 100`) and drawers/modals, and above page content and Patch Notes `.pn-controls` (`z-index: 8` at `patch_notes.rs:637-640`).
-- Define shell CSS custom property `--group-subnav-height`. Default `0px` (including above `820px`, and whenever the strip is not rendered). At `@media (max-width: 820px)` when the strip is rendered, set it to the strip's exact height (`44px`).
+- Define shell CSS custom property `--group-subnav-height`. Default `0px` (including above `820px`, and whenever the strip is not rendered). At `@media (max-width: 820px)` when the strip is rendered, set it to `calc(var(--hit-target-min) + 1px)` (45px including the 1px border).
 - When the strip is visible, add `--group-subnav-height` to `html { scroll-padding-top }` and to `--shell-chrome-height`.
 - Show the strip only inside `@media (max-width: 820px)`. Hide it above `820px` (`display: none` by default, `display: flex` in the phone query).
 - Reuse the admin phone strip as the model: `nav.admin-subnav` rules in `shell.rs`, overflow fades in `layouts/admin.rs`. `reveal_subnav_tab` (`admin.rs:157-168`) is private and keyed to `#admin-subnav`. Extract a small shared helper parameterized by container id (for example `#site-group-subnav` and `#admin-subnav`), or add an equivalent helper in `shell.rs`.
@@ -145,5 +145,6 @@ For Scuffed Site and Scuffed QA.
 ## 5. Site implementation notes
 
 - Build the strip from `nav_groups(ctx)` so guest, signed-in, relay-off, and Strategies-off lists stay in one place.
-- Add shell tests for: strip present on `/leaderboards` at phone width markup, strip absent on `/`, `/chat`, `/admin`, and Patch Notes when Strategies is off, strip `z-index: 20` below `.d1-top`, `--group-subnav-height` is `0px` when the strip is hidden and `44px` when it shows, Patch Notes sticky `top` includes `--group-subnav-height`.
+- Add shell tests for: strip present on `/leaderboards` at phone width markup, strip absent on `/`, `/chat`, `/admin`, and Patch Notes when Strategies is off, strip `z-index: 20` below `.d1-top`, `--group-subnav-height` is `0px` when the strip is hidden and `calc(var(--hit-target-min) + 1px)` when it shows, Patch Notes sticky `top` includes `--group-subnav-height`.
+- Shown height keys off `html:has(.site-group-subnav)`. `:has()` is baseline; no fallback hack is required.
 - QA pass: Playwright at `390x844`, `360x800`, `820x800`, and `821x800`, guest and signed-in, light and dark. Confirm Compete opens `/leaderboards` and each sibling is one tap from the strip. On `/patch-notes` with Strategies on, confirm the strip and `.pn-controls` stack with no overlap.
