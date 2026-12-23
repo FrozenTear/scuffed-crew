@@ -858,15 +858,28 @@ const SHELL_CSS: &str = r#"
     .site-group-subnav a:focus-visible {
         outline-offset: calc(var(--focus-ring-width) * -1);
     }
+    /* linear-gradient sides are physical. RTL flips start and end below. */
     nav.site-group-subnav.has-more-end {
-        mask-image: linear-gradient(to inline-end, black calc(100% - var(--space-10)), transparent);
+        mask-image: linear-gradient(to right, black calc(100% - var(--space-10)), transparent);
     }
     nav.site-group-subnav.has-more-start {
-        mask-image: linear-gradient(to inline-start, black calc(100% - var(--space-10)), transparent);
+        mask-image: linear-gradient(to left, black calc(100% - var(--space-10)), transparent);
     }
     nav.site-group-subnav.has-more-start.has-more-end {
-        mask-image: linear-gradient(to inline-end, transparent, black var(--space-10),
+        mask-image: linear-gradient(to right, transparent, black var(--space-10),
             black calc(100% - var(--space-10)), transparent);
+    }
+    :dir(rtl) nav.site-group-subnav.has-more-end,
+    nav.site-group-subnav.has-more-end:dir(rtl),
+    [dir="rtl"] nav.site-group-subnav.has-more-end,
+    nav.site-group-subnav.has-more-end[dir="rtl"] {
+        mask-image: linear-gradient(to left, black calc(100% - var(--space-10)), transparent);
+    }
+    :dir(rtl) nav.site-group-subnav.has-more-start,
+    nav.site-group-subnav.has-more-start:dir(rtl),
+    [dir="rtl"] nav.site-group-subnav.has-more-start,
+    nav.site-group-subnav.has-more-start[dir="rtl"] {
+        mask-image: linear-gradient(to right, black calc(100% - var(--space-10)), transparent);
     }
 
     /* Phone drawer: a solid --bg panel, never see-through */
@@ -3647,16 +3660,50 @@ mod tests {
         let fade = &fade[..fade.find('}').unwrap()];
         assert!(fade.contains("var(--space-10)"), "{fade}");
         assert!(
-            fade.contains("to inline-end"),
-            "end fade follows inline direction: {fade}"
+            fade.contains("to right"),
+            "LTR end fade uses a valid physical side: {fade}"
+        );
+        assert!(
+            !fade.contains("to inline-end") && !fade.contains("to inline-start"),
+            "logical gradient sides are invalid CSS Images 3: {fade}"
         );
         let start_fade = SHELL_CSS
             .split("nav.site-group-subnav.has-more-start {")
             .nth(1)
             .expect("start fade");
+        let start_fade = &start_fade[..start_fade.find('}').unwrap()];
         assert!(
-            start_fade[..start_fade.find('}').unwrap()].contains("to inline-start"),
-            "{start_fade}"
+            start_fade.contains("to left"),
+            "LTR start fade uses a valid physical side: {start_fade}"
+        );
+        assert!(
+            !start_fade.contains("to inline-end") && !start_fade.contains("to inline-start"),
+            "logical gradient sides are invalid CSS Images 3: {start_fade}"
+        );
+        assert!(
+            SHELL_CSS.contains(":dir(rtl) nav.site-group-subnav.has-more-end")
+                && SHELL_CSS.contains("[dir=\"rtl\"] nav.site-group-subnav.has-more-end"),
+            "RTL end fade selector is present"
+        );
+        let rtl_end = SHELL_CSS
+            .split("nav.site-group-subnav.has-more-end[dir=\"rtl\"] {")
+            .nth(1)
+            .expect("rtl end fade");
+        assert!(
+            rtl_end[..rtl_end.find('}').unwrap()].contains("to left"),
+            "RTL end fade flips to the physical left: {rtl_end}"
+        );
+        let rtl_start = SHELL_CSS
+            .split("nav.site-group-subnav.has-more-start[dir=\"rtl\"] {")
+            .nth(1)
+            .expect("rtl start fade");
+        assert!(
+            rtl_start[..rtl_start.find('}').unwrap()].contains("to right"),
+            "RTL start fade flips to the physical right: {rtl_start}"
+        );
+        assert!(
+            !SHELL_CSS.contains("to inline-end") && !SHELL_CSS.contains("to inline-start"),
+            "group strip fades must not use invalid logical gradient sides"
         );
     }
 
