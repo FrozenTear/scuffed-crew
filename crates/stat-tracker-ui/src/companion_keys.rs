@@ -265,8 +265,10 @@ pub fn consume_page_triggers(data_dir: &Path, last: &mut TriggerMtimes) -> Optio
 /// select or hero ban that is no longer
 /// [`stat_tracker::companion_stage::stage_is_current`] (the screen went
 /// away and no known screen followed) is `MatchStart`, and the page goes
-/// back to Tonight. Any other stage that is no longer current is `None`. A
-/// current `match_end` is `MatchEnd`.
+/// back to Tonight. A stale hero select before any ban does not set the
+/// in-match flag, so a later current hero ban can still jump. Any other
+/// stage that is no longer current is `None`. A current `match_end` is
+/// `MatchEnd`.
 ///
 /// How late that return is: `seen` trails the last tick that saw the
 /// screen by up to 4 s ([`stat_tracker::companion_stage::SEEN_REFRESH_SECS`]
