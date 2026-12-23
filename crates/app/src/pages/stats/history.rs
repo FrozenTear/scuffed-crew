@@ -476,7 +476,7 @@ fn match_list_head() -> Element {
 
 fn history_queue_row(
     queues: Vec<BreakdownQueue>,
-    selected: Option<BreakdownQueue>,
+    selected: Option<StatsQueueQuery>,
     queue_filter: Signal<Option<StatsQueueQuery>>,
     page_cursor: Signal<Option<String>>,
     cursor_history: Signal<Vec<Option<String>>>,
@@ -490,6 +490,8 @@ fn history_queue_row(
                     id: history_queue_chip_id(None),
                     class: "chip".to_string(),
                     label: "All".to_string(),
+                    // Competitive is not All main queues, so All stays unpressed
+                    // and History shows no Competitive chip, same as Overview.
                     pressed: selected.is_none(),
                     onclick: move |_| select_history_queue(
                         queue_filter,
@@ -508,7 +510,7 @@ fn history_queue_row(
                                     id: history_queue_chip_id(Some(queue)),
                                     class: "chip".to_string(),
                                     label,
-                                    pressed: selected == Some(queue),
+                                    pressed: selected == query_from_bucket(Some(queue)),
                                     onclick: move |_| select_history_queue(
                                         queue_filter,
                                         page_cursor,
@@ -658,7 +660,7 @@ pub(super) fn history_tab(
                         div { class: "stats-view-toolbar",
                             {history_queue_row(
                                 queues.clone(),
-                                bucket_from_query(qf),
+                                qf,
                                 queue_filter,
                                 page_cursor,
                                 cursor_history,
@@ -1204,6 +1206,95 @@ mod tests {
         assert!(
             !html.contains("No games on this page match these filters."),
             "{html}"
+        );
+    }
+
+    fn chip_open_tag<'a>(html: &'a str, id: &str) -> &'a str {
+        let needle = format!("id=\"{id}\"");
+        let at = html
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {id}: {html}"));
+        let start = html[..at].rfind("<button").expect("chip is a button");
+        let end = html[at..].find('>').expect("chip tag closes");
+        &html[start..at + end]
+    }
+
+    fn history_html_for_queue(queue: Option<StatsQueueQuery>) -> String {
+        thread_local! {
+            static QUEUE: std::cell::Cell<Option<StatsQueueQuery>> =
+                const { std::cell::Cell::new(None) };
+        }
+        QUEUE.with(|slot| slot.set(queue));
+        fn view() -> Element {
+            history_tab(
+                resource_of(Some(super::super::MatchPage {
+                    data: vec![row("g1", "ocr-v1", &[], "Ana", "Ilios", "control", 0)],
+                    next_cursor: None,
+                })),
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| QUEUE.with(|slot| slot.get())),
+                    breakdown: resource_of(Some(vec![BreakdownStats {
+                        queue: Some(BreakdownQueue::Role5v5),
+                        role: Some("Support".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn history_all_chip_is_pressed_only_for_all_main_queues() {
+        let all = history_html_for_queue(None);
+        assert!(
+            chip_open_tag(&all, "history-queue-all").contains("aria-pressed=\"true\""),
+            "{all}"
+        );
+        assert!(
+            chip_open_tag(&all, "history-queue-role_5v5").contains("aria-pressed=\"false\""),
+            "{all}"
+        );
+
+        let competitive = history_html_for_queue(Some(StatsQueueQuery::Competitive));
+        assert!(
+            chip_open_tag(&competitive, "history-queue-all").contains("aria-pressed=\"false\""),
+            "{competitive}"
+        );
+        assert!(
+            chip_open_tag(&competitive, "history-queue-role_5v5")
+                .contains("aria-pressed=\"false\""),
+            "{competitive}"
+        );
+        assert!(
+            !competitive.contains("history-queue-competitive"),
+            "History matches Overview: Competitive has no chip: {competitive}"
+        );
+
+        let bucket = history_html_for_queue(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
+        assert!(
+            chip_open_tag(&bucket, "history-queue-all").contains("aria-pressed=\"false\""),
+            "{bucket}"
+        );
+        assert!(
+            chip_open_tag(&bucket, "history-queue-role_5v5").contains("aria-pressed=\"true\""),
+            "{bucket}"
         );
     }
 
