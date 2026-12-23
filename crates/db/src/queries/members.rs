@@ -624,11 +624,16 @@ impl Database {
     }
 
     /// List members who have a Nostr pubkey (NIP-05). Projection omits secrets.
+    ///
+    /// Order is `org_role ASC, id ASC`, matching the v3.2.3 planner winner
+    /// (`member_active_role_idx`). NIP-05 lookup takes the first row whose
+    /// normalized display name matches, so this order is the collision winner.
     pub async fn list_nostr_identities(&self) -> DbResult<Vec<Member>> {
         with_timeout(async {
             let q = format!(
                 "SELECT {MEMBER_SAFE_COLS} FROM member \
-                 WHERE is_active = true AND nostr_pubkey != NONE LIMIT 2000"
+                 WHERE is_active = true AND nostr_pubkey != NONE \
+                 ORDER BY org_role ASC, id ASC LIMIT 2000"
             );
             let mut result = self.client.query(&q).await?;
             let members: Vec<DbMember> = result.take(0)?;
@@ -1359,5 +1364,53 @@ mod tests {
         assert_eq!(active.get(&alice.id).map(String::as_str), Some("Alice"));
         let all = db.member_display_names(&ids).await.unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    /// Pin NIP-05 list order to `(org_role ASC, id ASC)`, including two
+    /// display names that normalize to the same local part.
+    #[tokio::test]
+    async fn list_nostr_identities_orders_by_org_role_then_id() {
+        let db = test_db_with_crypto().await;
+        // Inserted out of the intended order. `Soot` and `S.o.o.t` both
+        // normalize to NIP-05 `soot`. Display-name order would put
+        // `S.o.o.t` (officer, aaa) first; `(org_role, id)` puts admin `zzz`
+        // first.
+        let rows = [
+            ("zzz", "u-zzz", "Soot", "admin", Some("pk-zzz"), true),
+            ("aaa", "u-aaa", "S.o.o.t", "officer", Some("pk-aaa"), true),
+            ("mmm", "u-mmm", "Alpha", "member", Some("pk-mmm"), true),
+            ("bbb", "u-bbb", "NoKey", "admin", None, true),
+            ("ccc", "u-ccc", "Gone", "admin", Some("pk-ccc"), false),
+        ];
+        for (id, user_id, name, role, pubkey, active) in rows {
+            let key = crate::display_name_key(name).expect("display name key");
+            db.client
+                .query(
+                    "CREATE $rid SET \
+                     user_id = $uid, org_role = $role, display_name = $name, \
+                     display_name_key = $key, is_active = $active, nostr_pubkey = $pk",
+                )
+                .bind(("rid", RecordId::new("member", id)))
+                .bind(("uid", user_id))
+                .bind(("role", role))
+                .bind(("name", name))
+                .bind(("key", key))
+                .bind(("active", active))
+                .bind(("pk", pubkey.map(str::to_string)))
+                .await
+                .expect("create member")
+                .check()
+                .expect("create member check");
+        }
+
+        let listed = db.list_nostr_identities().await.expect("list");
+        let ids: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["zzz", "mmm", "aaa"],
+            "org_role ASC, id ASC; inactive and missing pubkey dropped"
+        );
+        assert_eq!(listed[0].display_name, "Soot");
+        assert_eq!(listed[2].display_name, "S.o.o.t");
     }
 }

@@ -151,7 +151,7 @@ fn is_plays_on_pair_conflict_text(text: &str) -> bool {
         || msg.contains("already contains")
         || msg.contains("indexexists")
         || (msg.contains("database record `plays_on:") && msg.contains("already exists"))
-        || msg.contains("can be retried")
+        || (msg.contains("transaction conflict") && msg.contains("can be retried"))
         || msg.contains("write conflict")
 }
 
@@ -433,8 +433,11 @@ pub(crate) async fn migrate_plays_on_pair_index(client: &Surreal<Any>) -> DbResu
 /// not have an active ban. `moderation_action.member_id` is the bare key, so
 /// compare it with `meta::id(in)` (same normalisation as `count_actionable_admins`).
 /// A suspension is not a ban: those members stay active and stay on the roster.
+///
+/// `$order` is the ORDER BY clause, required so every caller picks a stable
+/// order.
 macro_rules! roster_select {
-    ($select:literal) => {
+    ($select:literal, $order:literal) => {
         concat!(
             $select,
             " AND is_active = true ",
@@ -444,7 +447,8 @@ macro_rules! roster_select {
             "WHERE is_active = true ",
             "AND action_type = 'ban' ",
             "AND (expires_at IS NONE OR expires_at > time::now()) ",
-            ")"
+            ") ",
+            $order
         )
     };
 }
@@ -580,7 +584,8 @@ impl Database {
                 .query(roster_select!(
                     r#"SELECT *, meta::id(id) as id, <string>in as in, <string>out as out
                        FROM plays_on
-                       WHERE out = $team_rid"#
+                       WHERE out = $team_rid"#,
+                    "ORDER BY joined_at ASC, id ASC"
                 ))
                 .bind(("team_rid", team_rid(team_id)))
                 .await?;
@@ -606,7 +611,8 @@ impl Database {
                     r#"SELECT <string>in AS member_id, team_role, joined_at,
                        in.display_name AS member_name, in.avatar_url AS avatar_url
                        FROM plays_on
-                       WHERE out = $team_rid"#
+                       WHERE out = $team_rid"#,
+                    "ORDER BY joined_at ASC, member_id ASC"
                 ))
                 .bind(("team_rid", team_rid(team_id)))
                 .await?;
@@ -632,7 +638,8 @@ impl Database {
             let mut result = self
                 .client
                 .query(roster_select!(
-                    "SELECT <string>in AS member_id, <string>out AS team_id FROM plays_on WHERE true"
+                    "SELECT <string>in AS member_id, <string>out AS team_id FROM plays_on WHERE true",
+                    "ORDER BY member_id ASC, team_id ASC"
                 ))
                 .await?;
             let rows: Vec<Pair> = result.take(0)?;
@@ -657,7 +664,8 @@ impl Database {
                 .query(
                     r#"SELECT *, meta::id(id) as id, <string>in as in, <string>out as out
                        FROM plays_on
-                       WHERE in = $member_rid AND is_active = true"#,
+                       WHERE in = $member_rid AND is_active = true
+                       ORDER BY joined_at ASC, id ASC"#,
                 )
                 .bind(("member_rid", member_rid(member_id)))
                 .await?;
@@ -1369,6 +1377,11 @@ mod tests {
             "db7 injected write failure"
         ));
         assert!(!is_plays_on_pair_conflict_text("Operation timed out"));
+        assert!(!is_plays_on_pair_conflict_text("can be retried"));
+        assert!(!is_plays_on_pair_conflict_text(
+            "found value 'this can be retried later'"
+        ));
+        assert!(!is_plays_on_pair_conflict_text("transaction conflict"));
     }
 
     #[test]
@@ -1658,5 +1671,83 @@ mod tests {
             Some("keep_b")
         );
         assert!(plays_on_pair_index_exists(&db.client).await.unwrap());
+    }
+
+    async fn set_joined_at(db: &Database, member_id: &str, team_id: &str, when: &str) {
+        db.client
+            .query("UPDATE $rid SET joined_at = <datetime>$joined")
+            .bind(("rid", pair_edge_rid(member_id, team_id)))
+            .bind(("joined", when.to_string()))
+            .await
+            .expect("set joined_at")
+            .check()
+            .expect("set joined_at check");
+    }
+
+    /// Pin join order with out-of-id-order timestamps and an id/member_id tie
+    /// break. Edge keys are `3_bob_t1`, `5_alice_t1`, `5_carol_t1`.
+    #[tokio::test]
+    async fn roster_queries_order_by_joined_at_then_id() {
+        let db = seeded_db().await;
+        db.client
+            .query(
+                "CREATE member:carol SET user_id = 'uc', org_role = 'member', \
+                 display_name = 'Carol'; \
+                 CREATE team:t2 SET name = 'T2', game_id = 'g1'",
+            )
+            .await
+            .expect("seed carol and t2")
+            .check()
+            .expect("seed carol and t2 check");
+
+        db.add_to_roster("bob", "t1", TeamRole::Player)
+            .await
+            .expect("add bob");
+        db.add_to_roster("alice", "t1", TeamRole::Player)
+            .await
+            .expect("add alice");
+        db.add_to_roster("carol", "t1", TeamRole::Player)
+            .await
+            .expect("add carol");
+        db.add_to_roster("alice", "t2", TeamRole::Player)
+            .await
+            .expect("add alice t2");
+
+        // Alice joined first. Bob and Carol share a later timestamp, so the
+        // tie breaks on edge id (`3_bob_t1` before `5_carol_t1`) even though
+        // bob was added first and carol's member id sorts after alice.
+        set_joined_at(&db, "alice", "t1", "2026-01-01T00:00:00Z").await;
+        set_joined_at(&db, "bob", "t1", "2026-01-02T00:00:00Z").await;
+        set_joined_at(&db, "carol", "t1", "2026-01-02T00:00:00Z").await;
+        // Alice's t2 edge is earlier than t1, and `5_alice_t1` < `5_alice_t2`,
+        // so id order would reverse join order.
+        set_joined_at(&db, "alice", "t2", "2025-12-01T00:00:00Z").await;
+
+        let roster = db.get_team_roster("t1").await.expect("roster");
+        let roster_members: Vec<&str> = roster.iter().map(|e| e.member_id.as_str()).collect();
+        assert_eq!(roster_members, ["alice", "bob", "carol"]);
+        let roster_ids: Vec<&str> = roster.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(roster_ids, ["5_alice_t1", "3_bob_t1", "5_carol_t1"]);
+
+        let named = db.get_team_roster_named("t1").await.expect("named");
+        let named_members: Vec<&str> = named.iter().map(|e| e.member_id.as_str()).collect();
+        assert_eq!(named_members, ["alice", "bob", "carol"]);
+
+        let teams = db.get_member_teams("alice").await.expect("member teams");
+        let team_ids: Vec<&str> = teams.iter().map(|e| e.team_id.as_str()).collect();
+        assert_eq!(team_ids, ["t2", "t1"]);
+        let team_edge_ids: Vec<&str> = teams.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(team_edge_ids, ["5_alice_t2", "5_alice_t1"]);
+
+        let pairs = db.list_active_roster_pairs().await.expect("pairs");
+        assert_eq!(
+            pairs,
+            [
+                ("alice".into(), "t1".into()),
+                ("alice".into(), "t2".into()),
+                ("bob".into(), "t1".into()),
+                ("carol".into(), "t1".into()),
+            ]
+        );
     }
 }

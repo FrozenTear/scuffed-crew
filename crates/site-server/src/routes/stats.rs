@@ -4877,4 +4877,170 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"], scuffed_types::QUEUE_QUERY_ERROR);
     }
+
+    /// `?queue=` combines with `?season=`, and `stadium_qp` is a real bucket.
+    #[tokio::test]
+    async fn stats_queue_and_season_filters_include_stadium_qp() {
+        let (state, member_id, _daemon, session_token) = member_reader().await;
+        let season = state
+            .db
+            .create_season(
+                "July window",
+                Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap(),
+                Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).unwrap(),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let mut in_season_comp = ranked_game(
+            &member_id,
+            "season-comp",
+            "Ana",
+            "Support",
+            20,
+            Some(scuffed_types::RankQueue::Role5v5),
+        );
+        in_season_comp.played_at = Utc.with_ymd_and_hms(2026, 7, 10, 12, 0, 0).unwrap();
+
+        let mut in_season_stadium_qp = ranked_game(
+            &member_id,
+            "season-stadium-qp",
+            "Tracer",
+            "Damage",
+            18,
+            Some(scuffed_types::RankQueue::StadiumQp),
+        );
+        in_season_stadium_qp.played_at = Utc.with_ymd_and_hms(2026, 7, 11, 12, 0, 0).unwrap();
+
+        let mut out_of_season_stadium_qp = ranked_game(
+            &member_id,
+            "old-stadium-qp",
+            "Genji",
+            "Damage",
+            16,
+            Some(scuffed_types::RankQueue::StadiumQp),
+        );
+        out_of_season_stadium_qp.played_at = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+
+        state
+            .db
+            .upsert_personal_matches(
+                &member_id,
+                &[
+                    in_season_comp,
+                    in_season_stadium_qp,
+                    out_of_season_stadium_qp,
+                ],
+            )
+            .await
+            .unwrap();
+        let app = create_router(state);
+        let season_q = format!("season={}", season.id);
+
+        let (status, overview) = json_call(
+            app.clone(),
+            "GET",
+            &format!("/api/stats/me?{season_q}&queue=stadium_qp"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{overview}");
+        assert_eq!(
+            overview["total_matches"], 1,
+            "season window drops the June stadium_qp game"
+        );
+
+        let (status, heroes) = json_call(
+            app.clone(),
+            "GET",
+            &format!("/api/stats/me/heroes?{season_q}&queue=stadium_qp"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{heroes}");
+        assert_eq!(heroes.as_array().unwrap().len(), 1);
+        assert_eq!(heroes[0]["hero"], "Tracer");
+
+        let (status, matches) = json_call(
+            app.clone(),
+            "GET",
+            &format!("/api/stats/me/matches?limit=20&{season_q}&queue=stadium_qp"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{matches}");
+        assert_eq!(matches["data"].as_array().unwrap().len(), 1);
+        assert_eq!(matches["data"][0]["session_id"], "season-stadium-qp");
+
+        let (status, omitted) = json_call(
+            app,
+            "GET",
+            &format!("/api/stats/me?{season_q}"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{omitted}");
+        assert_eq!(
+            omitted["total_matches"], 1,
+            "omitted queue still drops Stadium inside the season"
+        );
+    }
+
+    /// `group_by=queue,role` with the comma is the default grouping.
+    #[tokio::test]
+    async fn breakdown_group_by_queue_role_with_comma() {
+        let (state, member_id, _daemon, session_token) = member_reader().await;
+        state
+            .db
+            .upsert_personal_matches(
+                &member_id,
+                &[
+                    ranked_game(
+                        &member_id,
+                        "comma-6",
+                        "Reaper",
+                        "Damage",
+                        20,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "comma-5",
+                        "Ana",
+                        "Support",
+                        19,
+                        Some(scuffed_types::RankQueue::Role5v5),
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        let app = create_router(state);
+
+        let (status, rows) = json_call(
+            app,
+            "GET",
+            "/api/stats/me/breakdown?group_by=queue,role",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let rows = rows.as_array().expect("breakdown is an array");
+        assert!(
+            rows.iter()
+                .any(|row| row["queue"] == "role_6v6" && row["role"] == "Damage"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row["queue"] == "role_5v5" && row["role"] == "Support"),
+            "{rows:?}"
+        );
+    }
 }

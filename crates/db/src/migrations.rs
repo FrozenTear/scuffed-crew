@@ -23,11 +23,11 @@ pub(crate) const STEP_CROP_KIND: &str = "hero_icon kind backfill";
 
 /// True for SurrealDB's optimistic transaction conflict, which it reports as
 /// retryable. Unique-index rejections and other errors are not retried.
+/// Both phrases are required so a user value that only echoes
+/// "can be retried" is not treated as a conflict.
 fn text_is_transaction_conflict(text: &str) -> bool {
     let msg = text.to_ascii_lowercase();
-    msg.contains("transaction conflict")
-        || msg.contains("resource busy")
-        || msg.contains("can be retried")
+    msg.contains("transaction conflict") && msg.contains("can be retried")
 }
 
 fn is_transaction_conflict(err: &DbError) -> bool {
@@ -1163,6 +1163,14 @@ mod tests {
         ));
         assert!(!text_is_transaction_conflict(
             "Database index `plays_on_member_team_idx` already contains [member:a, team:t]"
+        ));
+        assert!(!text_is_transaction_conflict("can be retried"));
+        assert!(!text_is_transaction_conflict(
+            "found value 'this can be retried later'"
+        ));
+        assert!(!text_is_transaction_conflict("transaction conflict"));
+        assert!(text_is_transaction_conflict(
+            "TRANSACTION CONFLICT: Resource busy. This transaction CAN BE RETRIED"
         ));
         assert!(!is_transaction_conflict(&DbError::Timeout));
     }
