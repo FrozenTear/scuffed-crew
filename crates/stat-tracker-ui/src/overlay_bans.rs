@@ -735,9 +735,9 @@ pub fn view(page: &BansPicksPage) -> Element<'_, OverlayViewMessage> {
     col.into()
 }
 
-/// Inner width of copy in the hints card: 360 less the overlay pad and
-/// the card pad on both sides.
-const HINTS_TEXT_W: f32 = (360 - 2 * 12 - 2 * 12) as f32;
+/// Inner width of copy in the hints card: 360 less the overlay pad, the
+/// card pad, and the 1 px borders on both sides.
+const HINTS_TEXT_W: f32 = (360 - 2 * 12 - 2 * 12 - 2) as f32;
 /// One wrapped Urbanist 13 px line, matching the Map vote intro budget.
 const META_LINE_H: u32 = 18;
 
@@ -794,16 +794,35 @@ pub fn body_height(page: &BansPicksPage) -> u32 {
             h += 16;
         }
     }
-    if page.elsewhere.is_some() {
-        h += 18;
+    if let Some(line) = &page.elsewhere {
+        h += wrapped_meta_height(line);
     }
     if page.more_maps_hero.is_some() {
         h += 18;
     }
     if page.more_maps_open {
-        h += page.more_maps.len() as u32 * 20;
+        for row in &page.more_maps {
+            h += more_map_row_height(row);
+        }
     }
     h
+}
+
+/// Height of one More maps row: the map name may wrap beside the value
+/// and the optional This map tag.
+pub(crate) fn more_map_row_height(row: &MoreMapRow) -> u32 {
+    let mut reserved = overlay_map_vote::text_width(&row.value, true) + 8.0;
+    if row.this_map {
+        reserved += overlay_map_vote::text_width(THIS_MAP, true) + 16.0 + 2.0 + 8.0;
+    }
+    let name_w = (HINTS_TEXT_W - reserved).max(48.0);
+    let lines = wrapped_meta_lines(&row.map, name_w);
+    let name_h = lines * META_LINE_H;
+    if row.this_map {
+        name_h.max(20)
+    } else {
+        name_h.max(META_LINE_H)
+    }
 }
 
 #[cfg(test)]

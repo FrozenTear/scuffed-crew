@@ -398,7 +398,7 @@ fn more_maps_opens_renders_and_next_leaves_the_page() {
     let mut app = crate::overlay::OverlayApp::load(&cli);
     assert_eq!(app.model.pages.page, Page::BansAndPicks);
     assert!(!app.model.pages.more_maps_open);
-    let opened = crate::overlay_pages::next_page(app.model.pages);
+    let opened = crate::overlay_pages::next_page_with_more_maps(app.model.pages, true);
     crate::companion_keys::save_page_state(dir.path(), opened).unwrap();
     app.refresh();
     assert_eq!(app.model.pages.page, Page::BansAndPicks);
@@ -410,7 +410,7 @@ fn more_maps_opens_renders_and_next_leaves_the_page() {
             .any(|s| s == THIS_MAP)
     );
     let _ = crate::overlay::view(&app.model);
-    let matchup = crate::overlay_pages::next_page(app.model.pages);
+    let matchup = crate::overlay_pages::next_page_with_more_maps(app.model.pages, true);
     crate::companion_keys::save_page_state(dir.path(), matchup).unwrap();
     app.refresh();
     assert_eq!(app.model.pages.page, Page::Matchup);
@@ -425,7 +425,7 @@ fn long_map_intros_and_reader_off_empty_budget_wrapped_lines() {
         "Wuxing University - Water College",
     ] {
         let intro = hint_intro(map);
-        let lines = wrapped_meta_lines(&intro, (360 - 48) as f32);
+        let lines = wrapped_meta_lines(&intro, HINTS_TEXT_W);
         assert!(lines >= 3, "{map}: {intro} wrapped to {lines} lines");
         let games = play("w", "Widowmaker", map, 5, 3);
         let p = page(&games, Some(map));
@@ -440,7 +440,7 @@ fn long_map_intros_and_reader_off_empty_budget_wrapped_lines() {
     let on = build_page(&games, Some("Circuit Royal"), true, false);
     let off = build_page(&games, Some("Circuit Royal"), false, false);
     let empty = off.empty.as_deref().expect("reader off empty");
-    let lines = wrapped_meta_lines(empty, (360 - 48) as f32);
+    let lines = wrapped_meta_lines(empty, HINTS_TEXT_W);
     assert!(lines >= 2, "{empty} wrapped to {lines} lines");
     assert!(body_height(&off) >= body_height(&on) + 18);
 }
@@ -471,6 +471,60 @@ fn more_maps_keeps_an_under_floor_locked_map_when_five_others_have_rates() {
     assert_eq!(this.map, "Circuit Royal");
     assert_eq!(this.value, "Not enough games (3 of 5)");
     assert!(page_strings(&p).iter().any(|s| s == THIS_MAP));
+}
+
+#[test]
+fn more_maps_rows_budget_wrapped_long_map_names() {
+    let gibraltar = MoreMapRow {
+        map: "Watchpoint: Gibraltar".into(),
+        value: "Not enough games (3 of 5)".into(),
+        this_map: true,
+    };
+    let wuxing = MoreMapRow {
+        map: "Wuxing University - Water College".into(),
+        value: "Not enough games (3 of 5)".into(),
+        this_map: false,
+    };
+    assert!(
+        more_map_row_height(&gibraltar) > 20,
+        "Gibraltar with This map and under-floor copy must wrap"
+    );
+    assert!(
+        more_map_row_height(&wuxing) > META_LINE_H,
+        "Wuxing University must wrap even without the tag"
+    );
+    let short = MoreMapRow {
+        map: "Ilios".into(),
+        value: "62%".into(),
+        this_map: false,
+    };
+    assert_eq!(more_map_row_height(&short), META_LINE_H);
+}
+
+#[test]
+fn elsewhere_line_budgets_wrapped_long_map_names() {
+    for map in ["Wuxing University - Water College", "Shambali Monastery"] {
+        let line = format!("Elsewhere: Kiriko is highest on {map}.");
+        let lines = wrapped_meta_lines(&line, HINTS_TEXT_W);
+        assert!(lines >= 2, "{line} wrapped to {lines} lines");
+        let mut page = BansPicksPage {
+            locked: Some(LockedMap {
+                name: "Circuit Royal".into(),
+                mode: "Escort",
+            }),
+            hint_intro: Some(hint_intro("Circuit Royal")),
+            elsewhere: Some(line),
+            missing_map: None,
+            ..BansPicksPage::default()
+        };
+        let tall = body_height(&page);
+        page.elsewhere = Some("Elsewhere: Kiriko is highest on Havana.".into());
+        let short = body_height(&page);
+        assert!(
+            tall >= short + 18,
+            "{map}: wrapped Elsewhere must add at least one line"
+        );
+    }
 }
 
 #[test]

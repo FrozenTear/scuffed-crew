@@ -102,8 +102,12 @@ pub enum PageCmd {
 
 impl PageCmd {
     pub fn apply(self, state: PageState) -> PageState {
+        self.apply_with_more_maps(state, false)
+    }
+
+    pub fn apply_with_more_maps(self, state: PageState, has_more_maps: bool) -> PageState {
         match self {
-            PageCmd::Next => overlay_pages::next_page(state),
+            PageCmd::Next => overlay_pages::next_page_with_more_maps(state, has_more_maps),
             PageCmd::Prev => overlay_pages::previous_page(state),
             PageCmd::Safe => overlay_pages::safe_page(state),
         }
@@ -323,10 +327,37 @@ pub fn apply_status(
     }
 }
 
+/// True when the Bans and picks card currently has a More maps list.
+fn companion_has_more_maps(app: &TrackerApp, state: PageState) -> bool {
+    if state.page != overlay_pages::Page::BansAndPicks {
+        return false;
+    }
+    let poll = app
+        .saved_config
+        .auto_detect
+        .poll_interval(app.saved_config.reader.is_new());
+    let now = chrono::Utc::now().timestamp();
+    let locked =
+        crate::overlay_bans::locked_map_name(&app.data_dir, &state, app.fixture, now, poll);
+    let mut games = app.games.clone();
+    if app.fixture == Some(crate::cli::FixtureKind::Sample) {
+        games.extend(crate::fixtures_companion::sample_games());
+    }
+    let page = crate::overlay_bans::build_page(
+        &games,
+        locked.as_deref(),
+        app.saved_config.bans_picks_reader,
+        false,
+    );
+    !page.more_maps.is_empty()
+}
+
 impl TrackerApp {
     /// Apply a page command and write the page file at once.
     pub(crate) fn apply_companion_page(&mut self, cmd: PageCmd) -> Task<Message> {
-        let state = cmd.apply(load_page_state(&self.data_dir));
+        let current = load_page_state(&self.data_dir);
+        let has_more_maps = companion_has_more_maps(self, current);
+        let state = cmd.apply_with_more_maps(current, has_more_maps);
         if let Err(e) = save_page_state(&self.data_dir, state) {
             tracing::warn!(error = %e, "failed to write companion_page.json");
         }

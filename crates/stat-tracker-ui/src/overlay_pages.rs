@@ -215,10 +215,18 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
 
 /// The next-page key: clears the hold and steps to the next in-match page,
 /// from Matchup back round to Tonight. From Tip it goes to Tonight.
-/// On Bans and picks, the first press opens More maps and stays; the next
-/// press goes on to Matchup (companion-spec.md section 4).
+/// Callers that know whether Bans and picks has a More maps list should
+/// use [`next_page_with_more_maps`]. This form treats that list as absent,
+/// so a press on Bans and picks advances to Matchup.
 pub fn next_page(state: PageState) -> PageState {
-    if state.page == Page::BansAndPicks && !state.more_maps_open {
+    next_page_with_more_maps(state, false)
+}
+
+/// Next-page, opening More maps first only when that list has rows
+/// (companion-spec.md section 4). A missing map or empty ban card has no
+/// list, so the press goes straight to Matchup.
+pub fn next_page_with_more_maps(state: PageState, has_more_maps: bool) -> PageState {
+    if state.page == Page::BansAndPicks && has_more_maps && !state.more_maps_open {
         return PageState {
             held: false,
             more_maps_open: true,
@@ -440,7 +448,7 @@ mod tests {
     fn next_and_previous_wrap_over_the_four_pages() {
         let mut s = PageState::default();
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..4 {
             s = next_page(s);
             seen.push((s.page, s.more_maps_open));
         }
@@ -449,7 +457,6 @@ mod tests {
             [
                 (Page::MapVote, false),
                 (Page::BansAndPicks, false),
-                (Page::BansAndPicks, true),
                 (Page::Matchup, false),
                 (Page::Tonight, false)
             ]
@@ -469,19 +476,33 @@ mod tests {
             page: Page::BansAndPicks,
             ..PageState::default()
         };
-        let open = next_page(bans);
+        let open = next_page_with_more_maps(bans, true);
         assert_eq!(open.page, Page::BansAndPicks);
         assert!(open.more_maps_open);
         let closed = previous_page(open);
         assert_eq!(closed.page, Page::BansAndPicks);
         assert!(!closed.more_maps_open);
-        let open = next_page(closed);
-        let matchup = next_page(open);
+        let open = next_page_with_more_maps(closed, true);
+        let matchup = next_page_with_more_maps(open, true);
         assert_eq!(matchup.page, Page::Matchup);
         assert!(!matchup.more_maps_open);
         let back = previous_page(matchup);
         assert_eq!(back.page, Page::BansAndPicks);
         assert!(!back.more_maps_open);
+    }
+
+    #[test]
+    fn next_page_skips_more_maps_when_the_list_is_absent() {
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        let next = next_page_with_more_maps(bans, false);
+        assert_eq!(next.page, Page::Matchup);
+        assert!(!next.more_maps_open);
+        let opened = next_page_with_more_maps(bans, true);
+        assert_eq!(opened.page, Page::BansAndPicks);
+        assert!(opened.more_maps_open);
     }
 
     #[test]
