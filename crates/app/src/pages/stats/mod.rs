@@ -33,8 +33,9 @@ use crate::state::{AuthState, use_auth, use_relay_availability_state};
 use crate::stats_privacy;
 
 use queue_filter::{
-    EMPTY_QUEUE, MAIN_QUEUES_NOTE, QueueSelect, SHOW_STADIUM, STADIUM_ONLY_MESSAGE,
-    STADIUM_ONLY_TITLE, stadium_queue_with_games, summary_for_queue, use_summary_for_queue,
+    EMPTY_QUEUE, EmptyStatsKind, MAIN_QUEUES_NOTE, QueueSelect, SHOW_ALL_QUEUES, SHOW_STADIUM,
+    STADIUM_ONLY_MESSAGE, STADIUM_ONLY_TITLE, default_my_stats_queue, empty_stats_kind,
+    query_from_bucket, stadium_queue_with_games, summary_for_queue, use_summary_for_queue,
     with_queue,
 };
 
@@ -370,19 +371,44 @@ fn no_logged_games_message(season: Option<&str>) -> &'static str {
 /// Lead under "Your stats": who is signed in and which games the figures
 /// cover. `season` is the picker value: `None` is all time, `current` follows
 /// the current season, anything else is one pinned season.
-fn stats_lead(username: Option<&str>, season: Option<&str>) -> String {
-    let scope = match season.map(str::trim).filter(|id| !id.is_empty()) {
-        None => "Figures are from your main queues. Stadium is left out of these averages.",
-        Some("current") => {
-            "Figures are from your main queues this season. Stadium is left out of these averages."
-        }
-        Some(_) => {
-            "Figures are from your main queues in the season you picked. Stadium is left out of these averages."
+fn stats_lead(
+    username: Option<&str>,
+    season: Option<&str>,
+    queue: Option<scuffed_types::StatsQueueQuery>,
+) -> String {
+    let window = season.map(str::trim).filter(|id| !id.is_empty());
+    let scope = match queue {
+        Some(scuffed_types::StatsQueueQuery::Competitive) => match window {
+            None => "Figures are from Competitive queues.".to_string(),
+            Some("current") => "Figures are from Competitive queues this season.".to_string(),
+            Some(_) => {
+                "Figures are from Competitive queues in the season you picked.".to_string()
+            }
+        },
+        None => match window {
+            None => "Figures are from your main queues. Stadium is left out of these averages."
+                .to_string(),
+            Some("current") => {
+                "Figures are from your main queues this season. Stadium is left out of these averages."
+                    .to_string()
+            }
+            Some(_) => {
+                "Figures are from your main queues in the season you picked. Stadium is left out of these averages."
+                    .to_string()
+            }
+        },
+        Some(scuffed_types::StatsQueueQuery::Bucket(bucket)) => {
+            let label = breakdown::queue_label(bucket);
+            match window {
+                None => format!("Figures are from {label}."),
+                Some("current") => format!("Figures are from {label} this season."),
+                Some(_) => format!("Figures are from {label} in the season you picked."),
+            }
         }
     };
     match username.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => format!("Signed in as {name}. {scope}"),
-        None => scope.to_string(),
+        None => scope,
     }
 }
 
@@ -1404,10 +1430,11 @@ pub fn Stats() -> Element {
     // rollover follows. Every season row is pinned by id, including the one
     // that is current now, an upcoming season, and a second flagged season.
     let season = use_stats_season();
-    // One queue for every tab. All main queues omits `?queue=`. History chips
-    // and the Overview breakdown chips write the same signal, so they cannot
-    // disagree with the page select.
-    let page_queue = use_signal(|| Option::<scuffed_types::BreakdownQueue>::None);
+    // One queue for every tab. My Stats opens on Competitive (issue 1229).
+    // All main queues omits `?queue=`. History chips and the Overview
+    // breakdown chips write the same signal, so they cannot disagree with
+    // the page select.
+    let page_queue = use_signal(default_my_stats_queue);
     let stats = use_summary_for_queue::<PersonalStats>(move || {
         (
             member_stats_url(
@@ -1544,10 +1571,10 @@ pub fn Stats() -> Element {
     // chrome collapses to one slim row. Zero-match members keep the full
     // onboarding cards; that's their primary UI. While the summary is still
     // loading (or failed) we show the slim row rather than flashing onboarding.
-    let has_matches = {
+    let filtered_matches = {
         let data = stats.data.read();
         summary_for_queue(data.as_ref().and_then(|d| d.as_ref()), page_queue())
-            .map(|s| s.total_matches > 0)
+            .map(|s| s.total_matches)
     };
     let queue_filtered = page_queue().is_some();
     let stadium_queue = {
@@ -1556,19 +1583,18 @@ pub fn Stats() -> Element {
             .and_then(|d| d.as_ref())
             .and_then(|rows| stadium_queue_with_games(rows))
     };
-    let breakdown_pending = page_queue().is_none()
-        && has_matches == Some(false)
-        && breakdown_rows
-            .data
-            .read()
-            .as_ref()
-            .and_then(|d| d.as_ref())
-            .is_none()
-        && breakdown_rows.error.read().is_none();
-    let stadium_only =
-        page_queue().is_none() && has_matches == Some(false) && stadium_queue.is_some();
-    let slim_tracker =
-        has_matches != Some(false) || queue_filtered || stadium_only || breakdown_pending;
+    let empty_kind = {
+        let data = breakdown_rows.data.read();
+        empty_stats_kind(
+            page_queue(),
+            filtered_matches,
+            data.as_ref().and_then(|d| d.as_ref()).map(Vec::as_slice),
+            breakdown_rows.error.read().is_some(),
+        )
+    };
+    // Full tracker onboarding only when no queue has logged games. A
+    // Competitive miss with Quick Play or Stadium games stays slim.
+    let slim_tracker = empty_kind != EmptyStatsKind::Onboarding;
     let mut setup_open = use_signal(|| false);
     let show_full_setup = !slim_tracker || setup_open();
 
@@ -1594,9 +1620,8 @@ pub fn Stats() -> Element {
     // Zero matches in this season window: the empty card is the overview.
     // A queue with no games is not "nothing logged yet": keep the slim
     // tracker row and show the queue empty card instead of onboarding.
-    let no_matches =
-        has_matches == Some(false) && !queue_filtered && !stadium_only && !breakdown_pending;
-    let queue_empty = has_matches == Some(false) && queue_filtered;
+    let no_matches = empty_kind == EmptyStatsKind::Onboarding;
+    let queue_empty = empty_kind == EmptyStatsKind::FilteredEmpty;
     // A season pinned by id that is not the current one: its newest game is
     // not the member's current rank, so the rank chart says "latest".
     let past_season = {
@@ -1663,6 +1688,7 @@ pub fn Stats() -> Element {
     let lead = stats_lead(
         auth().user.as_ref().map(|user| user.username.as_str()),
         season.selected_id().as_deref(),
+        page_queue(),
     );
 
     rsx! {
@@ -1763,9 +1789,11 @@ pub fn Stats() -> Element {
                             data.as_ref().and_then(|d| d.as_ref()),
                             page_queue(),
                         );
-                        match s {
-                            None => member_pending(&auth(), &stats, "stats"),
-                            Some(s) if s.total_matches == 0 && queue_filtered => rsx! {
+                        match (s, empty_kind) {
+                            (None, _) | (_, EmptyStatsKind::Loading) => {
+                                member_pending(&auth(), &stats, "stats")
+                            }
+                            (Some(_), EmptyStatsKind::FilteredEmpty) => rsx! {
                                 EmptyCard {
                                     title: "No games in this queue",
                                     message: EMPTY_QUEUE,
@@ -1780,15 +1808,26 @@ pub fn Stats() -> Element {
                                                 page_cursor.set(None);
                                                 cursor_history.set(vec![None]);
                                             },
-                                            "Show all queues"
+                                            "{SHOW_ALL_QUEUES}"
+                                        }
+                                        if let Some(queue) = stadium_queue {
+                                            button {
+                                                r#type: "button",
+                                                id: "stats-queue-stadium",
+                                                class: btn_class(true),
+                                                onclick: move |_| {
+                                                    let mut page_queue = page_queue;
+                                                    page_queue.set(query_from_bucket(Some(queue)));
+                                                    page_cursor.set(None);
+                                                    cursor_history.set(vec![None]);
+                                                },
+                                                "{SHOW_STADIUM}"
+                                            }
                                         }
                                     },
                                 }
                             },
-                            Some(s) if s.total_matches == 0 && breakdown_pending => {
-                                member_pending(&auth(), &stats, "stats")
-                            }
-                            Some(s) if s.total_matches == 0 && stadium_only => rsx! {
+                            (Some(_), EmptyStatsKind::StadiumOnly) => rsx! {
                                 EmptyCard {
                                     title: STADIUM_ONLY_TITLE,
                                     message: STADIUM_ONLY_MESSAGE,
@@ -1800,7 +1839,7 @@ pub fn Stats() -> Element {
                                             onclick: move |_| {
                                                 let mut page_queue = page_queue;
                                                 if let Some(queue) = stadium_queue {
-                                                    page_queue.set(Some(queue));
+                                                    page_queue.set(query_from_bucket(Some(queue)));
                                                 }
                                                 page_cursor.set(None);
                                                 cursor_history.set(vec![None]);
@@ -1810,7 +1849,7 @@ pub fn Stats() -> Element {
                                     },
                                 }
                             },
-                            Some(s) if s.total_matches == 0 => rsx! {
+                            (Some(_), EmptyStatsKind::Onboarding) => rsx! {
                                 EmptyCard {
                                     title: "No logged matches yet",
                                     message: no_logged_games_message(season.selected_id().as_deref()),
@@ -1820,7 +1859,7 @@ pub fn Stats() -> Element {
                                     },
                                 }
                             },
-                            Some(s) => summary_tiles(
+                            (Some(s), EmptyStatsKind::HasMatches) => summary_tiles(
                                 Tally::new(s.total_matches, s.wins, s.losses, s.draws),
                                 kd,
                             ),
@@ -2766,6 +2805,22 @@ mod signed_out_tests {
         ] {
             assert!(prod.contains(path), "missing member stats path {path}");
         }
+        assert!(
+            prod.contains("use_signal(default_my_stats_queue)"),
+            "My Stats must open on Competitive"
+        );
+        assert!(
+            prod.contains("season.fetch_path(&breakdown::my_breakdown_path())"),
+            "breakdown must stay unfiltered so queue chips stay populated"
+        );
+        assert!(
+            !prod.contains("BreakdownQueue::parse(\"competitive\")"),
+            "competitive is a StatsQueueQuery group, not a BreakdownQueue bucket"
+        );
+        assert!(
+            prod.contains("with_queue(\"/api/stats/me/matches?limit=10\", page_queue())"),
+            "Recent form must send the page queue"
+        );
     }
 }
 
@@ -3052,11 +3107,15 @@ mod tab_tests {
         );
         assert!(
             !prod.contains("StatsTab::Competitive"),
-            "the mixed default tab stays Overview"
+            "the default tab stays Overview"
+        );
+        assert_eq!(
+            default_my_stats_queue(),
+            Some(scuffed_types::StatsQueueQuery::Competitive)
         );
         assert!(
-            !prod.contains("issue 1229"),
-            "this change does not close 1229"
+            prod.contains("use_signal(default_my_stats_queue)"),
+            "My Stats must open on Competitive"
         );
     }
 
@@ -3178,7 +3237,7 @@ mod shell_tests {
         assert!(page.contains("<h1>Your stats</h1>"), "{page}");
         assert!(
             page.contains(
-                "<p class=\"page-lead\">Signed in as Player01. Figures are from your main queues. Stadium is left out of these averages.</p>"
+                "<p class=\"page-lead\">Signed in as Player01. Figures are from Competitive queues.</p>"
             ),
             "{page}"
         );
@@ -3213,10 +3272,11 @@ mod shell_tests {
         );
         assert!(page.contains("class=\"chip stats-tab active\""), "{page}");
         assert!(page.contains(">Overview</"), "{page}");
-        assert!(!page.contains(">Competitive</"), "{page}");
         assert!(page.contains("id=\"stats-queue\""), "{page}");
         assert!(page.contains("for=\"stats-queue\""), "{page}");
         assert!(page.contains(">All main queues</option>"), "{page}");
+        assert!(page.contains(">Competitive</option>"), "{page}");
+        assert!(page.contains("value=\"competitive\""), "{page}");
         assert!(page.contains(MAIN_QUEUES_NOTE), "{page}");
         assert!(page.contains("<optgroup label=\"Competitive\">"), "{page}");
         // The page-level control is the shared button, with a name.
@@ -3554,23 +3614,30 @@ mod shell_tests {
 
     #[test]
     fn lead_names_the_member_and_the_season_window() {
+        let competitive = default_my_stats_queue();
         assert_eq!(
-            stats_lead(Some("Player01"), None),
+            stats_lead(Some("Player01"), None, competitive),
+            "Signed in as Player01. Figures are from Competitive queues."
+        );
+        assert_eq!(
+            stats_lead(Some("Player01"), Some("current"), competitive),
+            "Signed in as Player01. Figures are from Competitive queues this season."
+        );
+        assert_eq!(
+            stats_lead(Some("Player01"), Some("season:abc"), competitive),
+            "Signed in as Player01. Figures are from Competitive queues in the season you picked."
+        );
+        assert_eq!(
+            stats_lead(Some("Player01"), None, None),
             "Signed in as Player01. Figures are from your main queues. Stadium is left out of these averages."
         );
         assert_eq!(
-            stats_lead(Some("Player01"), Some("current")),
-            "Signed in as Player01. Figures are from your main queues this season. Stadium is left out of these averages."
-        );
-        assert_eq!(
-            stats_lead(Some("Player01"), Some("season:abc")),
-            "Signed in as Player01. Figures are from your main queues in the season you picked. Stadium is left out of these averages."
-        );
-        assert_eq!(
-            stats_lead(Some("  "), Some("")),
+            stats_lead(Some("  "), Some(""), None),
             "Figures are from your main queues. Stadium is left out of these averages."
         );
-        assert!(!stats_lead(Some("Player01"), Some("season:abc")).contains("season:abc"));
+        assert!(
+            !stats_lead(Some("Player01"), Some("season:abc"), competitive).contains("season:abc")
+        );
     }
 
     #[test]

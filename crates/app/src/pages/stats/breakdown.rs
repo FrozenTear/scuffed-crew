@@ -12,7 +12,7 @@
 
 use dioxus::prelude::*;
 
-use scuffed_types::{BreakdownQueue, BreakdownStats, RankQueue};
+use scuffed_types::{BreakdownQueue, BreakdownStats, RankQueue, StatsQueueQuery};
 
 use crate::components::ui::inline_confirm::focus_element_by_id_soon;
 use crate::components::ui::{ChipButton, ChipRow, SkeletonBars};
@@ -239,19 +239,52 @@ pub(super) fn per_game_text(value: f64) -> String {
     }
 }
 
+/// Bucket chip for a page queue. Competitive and All main queues have none.
+fn bucket_from_query(queue: Option<StatsQueueQuery>) -> Option<BreakdownQueue> {
+    match queue {
+        Some(StatsQueueQuery::Bucket(queue)) => Some(queue),
+        _ => None,
+    }
+}
+
+/// Page queue for a breakdown chip.
+fn query_from_bucket(queue: Option<BreakdownQueue>) -> Option<StatsQueueQuery> {
+    queue.map(StatsQueueQuery::Bucket)
+}
+
+fn queue_wire(queue: Option<StatsQueueQuery>) -> Option<&'static str> {
+    match queue {
+        None => None,
+        Some(StatsQueueQuery::Competitive) => Some(scuffed_types::COMPETITIVE_QUEUE_QUERY),
+        Some(StatsQueueQuery::Bucket(queue)) => Some(queue.as_str()),
+    }
+}
+
+fn row_matches_queue(row_queue: Option<BreakdownQueue>, queue: Option<StatsQueueQuery>) -> bool {
+    match (queue, row_queue) {
+        (None, _) => true,
+        (Some(StatsQueueQuery::Competitive), Some(got)) => matches!(
+            got,
+            BreakdownQueue::Role5v5
+                | BreakdownQueue::Open5v5
+                | BreakdownQueue::Role6v6
+                | BreakdownQueue::Open6v6
+        ),
+        (Some(StatsQueueQuery::Competitive), None) => false,
+        (Some(StatsQueueQuery::Bucket(want)), Some(got)) => want == got,
+        (Some(StatsQueueQuery::Bucket(_)), None) => false,
+    }
+}
+
 /// Rows the table shows. Averages are the server's, unchanged.
 pub(super) fn visible_breakdown_rows<'a>(
     rows: &'a [BreakdownStats],
-    queue: Option<BreakdownQueue>,
+    queue: Option<StatsQueueQuery>,
     role: &str,
 ) -> Vec<&'a BreakdownStats> {
     rows.iter()
         .filter(|row| {
-            let queue_ok = match (queue, row.queue) {
-                (None, _) => true,
-                (Some(want), Some(got)) => want == got,
-                (Some(_), None) => false,
-            };
+            let queue_ok = row_matches_queue(row.queue, queue);
             let role_ok = role.eq_ignore_ascii_case(ALL)
                 || row
                     .role
@@ -262,7 +295,7 @@ pub(super) fn visible_breakdown_rows<'a>(
         .collect()
 }
 
-pub(super) fn filters_active(queue: Option<BreakdownQueue>, role: &str) -> bool {
+pub(super) fn filters_active(queue: Option<StatsQueueQuery>, role: &str) -> bool {
     queue.is_some() || !role.eq_ignore_ascii_case(ALL)
 }
 
@@ -282,14 +315,14 @@ pub(super) fn history_empty_line(page_local: bool) -> &'static str {
 
 /// Match list path. `queue` is applied before paging, so the cursor walks
 /// the filtered season.
-pub(super) fn my_matches_path(cursor: Option<&str>, queue: Option<BreakdownQueue>) -> String {
+pub(super) fn my_matches_path(cursor: Option<&str>, queue: Option<StatsQueueQuery>) -> String {
     let mut path = match cursor {
         Some(cursor) => format!("/api/stats/me/matches?limit=25&cursor={cursor}"),
         None => "/api/stats/me/matches?limit=25".to_string(),
     };
-    if let Some(queue) = queue {
+    if let Some(wire) = queue_wire(queue) {
         path.push_str("&queue=");
-        path.push_str(queue.as_str());
+        path.push_str(wire);
     }
     path
 }
@@ -336,7 +369,7 @@ fn reset_page(
 /// argument list stays within the clippy cap.
 pub(super) struct BreakdownControls {
     pub rows: ApiResource<Vec<BreakdownStats>>,
-    pub queue: Signal<Option<BreakdownQueue>>,
+    pub queue: Signal<Option<StatsQueueQuery>>,
     pub role: Signal<String>,
     pub page_cursor: Signal<Option<String>>,
     pub cursor_history: Signal<Vec<Option<String>>>,
@@ -346,7 +379,7 @@ pub(super) struct BreakdownControls {
 /// page queue and restart History paging, the same as a History chip.
 pub(super) fn queue_role_section(
     breakdown: ApiResource<Vec<BreakdownStats>>,
-    queue_filter: Signal<Option<BreakdownQueue>>,
+    queue_filter: Signal<Option<StatsQueueQuery>>,
     mut role_filter: Signal<String>,
     page_cursor: Signal<Option<String>>,
     cursor_history: Signal<Vec<Option<String>>>,
@@ -367,7 +400,7 @@ pub(super) fn queue_role_section(
             .cloned()
             .collect();
     let status = breakdown_status(loading, failed, rows.len(), visible.len(), filtered);
-    let queues = queue_chips(&rows, selected_queue);
+    let queues = queue_chips(&rows, bucket_from_query(selected_queue));
     let roles = role_chips(&rows);
     let notes: Vec<(BreakdownQueue, &'static str)> = queues
         .iter()
@@ -417,13 +450,13 @@ pub(super) fn queue_role_section(
                                                 id: breakdown_queue_chip_id(Some(queue)),
                                                 class: "chip".to_string(),
                                                 label: label,
-                                                pressed: selected_queue == Some(queue),
+                                                pressed: selected_queue == query_from_bucket(Some(queue)),
                                                 onclick: move |_| {
                                                     select_history_queue(
                                                         queue_filter,
                                                         page_cursor,
                                                         cursor_history,
-                                                        Some(queue),
+                                                        query_from_bucket(Some(queue)),
                                                     )
                                                 },
                                             }
@@ -535,10 +568,10 @@ pub(super) fn queue_role_section(
 /// History queue chip click: remember the bucket and start the filtered
 /// list again at the first page. The cursor belongs to the previous filter.
 pub(super) fn select_history_queue(
-    mut queue_filter: Signal<Option<BreakdownQueue>>,
+    mut queue_filter: Signal<Option<StatsQueueQuery>>,
     page_cursor: Signal<Option<String>>,
     cursor_history: Signal<Vec<Option<String>>>,
-    queue: Option<BreakdownQueue>,
+    queue: Option<StatsQueueQuery>,
 ) {
     queue_filter.set(queue);
     reset_page(page_cursor, cursor_history);
@@ -689,8 +722,25 @@ mod tests {
                 .all(|row| (row.avg_damage - forbidden).abs() > 1.0),
             "a folded mean would not equal any server row: {forbidden}"
         );
-        let tank = visible_breakdown_rows(&rows, Some(BreakdownQueue::Role5v5), "Tank");
+        let tank = visible_breakdown_rows(
+            &rows,
+            Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)),
+            "Tank",
+        );
         assert_eq!(tank.len(), 1);
+        let competitive = visible_breakdown_rows(&rows, Some(StatsQueueQuery::Competitive), ALL);
+        assert!(
+            competitive.iter().all(|row| matches!(
+                row.queue,
+                Some(
+                    BreakdownQueue::Role5v5
+                        | BreakdownQueue::Open5v5
+                        | BreakdownQueue::Role6v6
+                        | BreakdownQueue::Open6v6
+                )
+            )),
+            "{competitive:?}"
+        );
         assert_eq!(per_game_text(tank[0].avg_damage), "3000");
         assert_eq!(kd_text(tank[0].avg_elims, tank[0].avg_deaths), "2.50");
         assert_eq!(kd_text(4.0, 0.0), "-");
@@ -782,12 +832,19 @@ mod tests {
             "/api/stats/me/matches?limit=25"
         );
         assert_eq!(
-            my_matches_path(Some("abc"), Some(BreakdownQueue::Role5v5)),
+            my_matches_path(
+                Some("abc"),
+                Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5))
+            ),
             "/api/stats/me/matches?limit=25&cursor=abc&queue=role_5v5"
         );
         assert_eq!(
-            my_matches_path(None, Some(BreakdownQueue::None)),
+            my_matches_path(None, Some(StatsQueueQuery::Bucket(BreakdownQueue::None))),
             "/api/stats/me/matches?limit=25&queue=none"
+        );
+        assert_eq!(
+            my_matches_path(None, Some(StatsQueueQuery::Competitive)),
+            "/api/stats/me/matches?limit=25&queue=competitive"
         );
         assert_eq!(
             my_breakdown_path(),
@@ -919,7 +976,7 @@ mod tests {
         fn filtered_away() -> Element {
             queue_role_section(
                 resource_of(Some(sample_rows())),
-                use_signal(|| Some(BreakdownQueue::Open6v6)),
+                use_signal(|| Some(StatsQueueQuery::Bucket(BreakdownQueue::Open6v6))),
                 use_signal(|| "Tank".to_string()),
                 use_signal(|| None),
                 use_signal(|| vec![None]),
