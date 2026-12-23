@@ -1174,7 +1174,7 @@ pub struct TokenCheckResponse {
 /// 6v6, Competitive and Quick Play, and Stadium splits are different
 /// buckets. `competitive` is a `?queue=` group, not a bucket: see
 /// [`StatsQueueQuery`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum BreakdownQueue {
     #[serde(rename = "role_5v5")]
     Role5v5,
@@ -1200,10 +1200,22 @@ pub enum BreakdownQueue {
     StadiumQp,
     #[serde(rename = "stadium")]
     Stadium,
+    /// A queue string this enum does not know, including the stored value
+    /// `unknown`. Catch-all so a newer server never fails a breakdown decode.
     #[serde(rename = "unknown")]
     Unknown,
     #[serde(rename = "none")]
     None,
+}
+
+impl<'de> Deserialize<'de> for BreakdownQueue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse(&raw).unwrap_or(Self::Unknown))
+    }
 }
 
 /// HTTP 400 `error` when `?queue=` is present and is not a [`StatsQueueQuery`]
@@ -2580,6 +2592,15 @@ mod tests {
         assert_eq!(BreakdownQueue::parse("None"), None);
         assert_eq!(BreakdownQueue::parse(""), None);
         assert_eq!(BreakdownQueue::parse(COMPETITIVE_QUEUE_QUERY), None);
+        assert_eq!(
+            serde_json::from_value::<BreakdownQueue>(serde_json::json!("role_7v7")).unwrap(),
+            BreakdownQueue::Unknown,
+            "unknown wires deserialize as the catch-all bucket"
+        );
+        assert_eq!(
+            serde_json::from_value::<BreakdownQueue>(serde_json::json!("unknown")).unwrap(),
+            BreakdownQueue::Unknown
+        );
         assert_eq!(RankQueue::parse(COMPETITIVE_QUEUE_QUERY), None);
 
         let bucket = |raw: serde_json::Value| BreakdownQueue::from_stored_queue_value(Some(&raw));

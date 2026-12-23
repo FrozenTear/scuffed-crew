@@ -99,12 +99,18 @@ impl Database {
     }
 
     /// Get all active channels for a team.
+    ///
+    /// Order is `created_at ASC, id ASC`, so the public channel created first
+    /// is the default tab.
     pub async fn get_team_channels(&self, team_id: &str) -> DbResult<Vec<TeamChannel>> {
         let tid = team_id.to_string();
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM team_channel WHERE team_id = $tid AND is_active = true")
+                .query(
+                    "SELECT * FROM team_channel WHERE team_id = $tid AND is_active = true \
+                     ORDER BY created_at ASC, id ASC",
+                )
                 .bind(("tid", tid))
                 .await?;
             let channels: Vec<DbTeamChannel> = result.take(0)?;
@@ -243,5 +249,47 @@ impl Database {
             Ok(entries.into_iter().map(db_to_group_last_seen).collect())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::migrations::run_migrations;
+    use crate::Database;
+
+    async fn test_db() -> Database {
+        let db = Database::connect_memory().await.expect("mem db");
+        run_migrations(&db.client).await.expect("migrations");
+        db
+    }
+
+    /// Later-created channel has the lexicographically lower record id, so a
+    /// pass requires `created_at ASC` rather than id order.
+    #[tokio::test]
+    async fn get_team_channels_orders_by_created_at_then_id() {
+        let db = test_db().await;
+        db.client
+            .query(
+                "CREATE team_channel:zzz SET team_id = 't1', group_id = 'g-public', \
+                 group_type = 'public', relay_url = 'wss://relay.example', \
+                 is_active = true, created_at = d'2026-01-01T00:00:00Z'; \
+                 CREATE team_channel:aaa SET team_id = 't1', group_id = 'g-officer', \
+                 group_type = 'officer', relay_url = 'wss://relay.example', \
+                 is_active = true, created_at = d'2026-01-02T00:00:00Z'",
+            )
+            .await
+            .expect("seed channels")
+            .check()
+            .expect("seed channels check");
+
+        let channels = db.get_team_channels("t1").await.expect("list");
+        let ids: Vec<&str> = channels.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["zzz", "aaa"],
+            "created_at ASC wins over lexicographic id order"
+        );
+        assert_eq!(channels[0].group_id, "g-public");
+        assert_eq!(channels[1].group_id, "g-officer");
     }
 }
