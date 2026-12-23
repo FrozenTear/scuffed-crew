@@ -99,6 +99,26 @@ fn on_disk_templates_json_overrides_the_embedded_seed() {
     let dir = tempfile::tempdir().expect("temp");
     let pack_dir = dir.path().join(super::TEMPLATE_DIR);
     std::fs::create_dir_all(&pack_dir).unwrap();
+    let set = TemplateSet::embedded().unwrap();
+    std::fs::write(
+        pack_dir.join(super::PACK_FILE),
+        serde_json::to_string(&set).unwrap(),
+    )
+    .unwrap();
+    let loaded = TemplateSet::load(dir.path()).expect("on-disk pack");
+    assert_eq!(loaded.templates.len(), set.templates.len());
+    assert_eq!(
+        loaded.templates[0].i8.len(),
+        DIM,
+        "the on-disk pack keeps the templates.json layout"
+    );
+}
+
+#[test]
+fn a_truncated_on_disk_pack_falls_back_to_the_embedded_seed() {
+    let dir = tempfile::tempdir().expect("temp");
+    let pack_dir = dir.path().join(super::TEMPLATE_DIR);
+    std::fs::create_dir_all(&pack_dir).unwrap();
     let mut set = TemplateSet::embedded().unwrap();
     set.templates.truncate(1);
     std::fs::write(
@@ -106,11 +126,7 @@ fn on_disk_templates_json_overrides_the_embedded_seed() {
         serde_json::to_string(&set).unwrap(),
     )
     .unwrap();
-    let loaded = TemplateSet::load(dir.path()).expect("on-disk pack");
-    assert_eq!(loaded.templates.len(), 1);
-    assert_eq!(
-        loaded.templates[0].i8.len(),
-        DIM,
-        "the on-disk pack keeps the templates.json layout"
-    );
+    assert!(TemplateSet::load(dir.path()).is_err());
+    let pack = Pack::load_or_embedded(dir.path());
+    assert_eq!(pack.set.slugs().len(), STANDARD_MAPS);
 }

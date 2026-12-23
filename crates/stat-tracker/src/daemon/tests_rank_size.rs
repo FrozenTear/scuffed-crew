@@ -24,6 +24,17 @@ fn ultrawide_and_16_10_warn_that_the_rank_ui_is_unverified() {
 }
 
 #[test]
+fn a_few_rows_short_of_16_9_warns_as_a_non_16_9_client_frame() {
+    for (w, h) in [(1920, 1060), (2560, 1420)] {
+        assert!(!reads_frame_size(w, h), "{w}x{h}");
+        let msg = unsupported_size_warning(w, h).expect("a warning");
+        assert!(msg.contains("non-16:9 client"), "{w}x{h}: {msg}");
+        assert!(msg.contains("logged once per run"), "{w}x{h}: {msg}");
+        assert!(!msg.contains("Ultrawide and 16:10"), "{w}x{h}: {msg}");
+    }
+}
+
+#[test]
 fn other_16_9_heights_warn_that_only_1080p_and_1440p_are_read() {
     for (w, h) in [(1280, 720), (3840, 2160), (1600, 900)] {
         assert!(!reads_frame_size(w, h), "{w}x{h}");

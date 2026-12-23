@@ -145,6 +145,12 @@ impl TemplateSet {
         if self.templates.is_empty() {
             return Err("no templates".into());
         }
+        if self.slugs().len() < STANDARD_MAPS {
+            return Err(format!(
+                "pack covers {} maps, this build needs {STANDARD_MAPS}",
+                self.slugs().len()
+            ));
+        }
         for t in &self.templates {
             if t.slug.is_empty() {
                 return Err("empty slug".into());

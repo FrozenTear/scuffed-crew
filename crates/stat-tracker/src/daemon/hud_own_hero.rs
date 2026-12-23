@@ -18,7 +18,7 @@
 //! Learning: only from a hero the tracker already trusts, a Tab capture
 //! whose hero came from the career panel (ocr-v1) or the hero pack reads
 //! (new reader), as `HeroSource::is_authority` says ([`after_capture`]).
-//! The Tab overlay dims the HUD, so the Tab frame itself is never learned.
+//! The Tab overlay greys the HUD (chroma near 0), so the Tab frame itself is never learned.
 //! The live portrait read before the Tab and the first live portrait after
 //! it, each within [`LEARN_WINDOW`], must be the same picture (NCC at least
 //! [`SAME_VARIANT_SCORE`]); only then is the later one learned under that

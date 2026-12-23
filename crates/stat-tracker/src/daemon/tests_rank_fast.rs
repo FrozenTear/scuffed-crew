@@ -277,8 +277,9 @@ fn an_unconfirmed_result_word_does_not_open_the_window() {
     let ticked = tokio::time::Instant::now();
     let st = session(None, now);
     let feed = RankFeed::with_read(Arc::new(|_| None));
-    let unconfirmed = Some((None, true, true));
-    let none = Some((None, true, true));
+    let source = Some(OutcomeSource::ResultWord);
+    let unconfirmed = Some((source.filter(|_| false), true, true));
+    let confirmed = Some((source.filter(|_| true), true, true));
     let mut fast = RankFastPoll::default();
     assert_eq!(
         fast.sooner(&st, Some(&feed), unconfirmed, ticked, REGULAR, None),
@@ -286,9 +287,14 @@ fn an_unconfirmed_result_word_does_not_open_the_window() {
     );
     assert!(fast.last_accolade.is_none());
     assert_eq!(
-        fast.sooner(&st, Some(&feed), none, ticked, REGULAR, None),
+        fast.sooner(&st, Some(&feed), unconfirmed, ticked, REGULAR, None),
         None,
         "no confirmed accolade: the next tick stays regular"
+    );
+    let _ = fast.sooner(&st, Some(&feed), confirmed, ticked, REGULAR, None);
+    assert!(
+        fast.last_accolade.is_some(),
+        "a confirmed result word opens the window"
     );
 }
 

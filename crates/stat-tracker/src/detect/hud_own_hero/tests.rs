@@ -331,9 +331,8 @@ fn gate_passes_colour_and_rejects_grey_dim_and_flat() {
         reason(&dimmed(&live, 0.45)),
         Some(RejectReason::LowContrast)
     );
-    // Half bright is turned away too. Which check fires depends on how
-    // close this scene sits to the luma bar, so only the reject is pinned.
-    assert!(reason(&dimmed(&live, 0.5)).is_some());
+    // Half bright is turned away by the flat-detail check.
+    assert_eq!(reason(&dimmed(&live, 0.5)), Some(RejectReason::LowContrast));
     assert_eq!(
         reason(&flat([200.0, 50.0, 50.0])),
         Some(RejectReason::LowContrast)
@@ -354,7 +353,7 @@ fn gate_passes_colour_and_rejects_grey_dim_and_flat() {
 }
 
 #[test]
-fn match_config_defaults_are_the_v3_values() {
+fn match_config_defaults_keep_min_luma_40() {
     assert_eq!(
         MatchConfig::default(),
         MatchConfig {
@@ -432,8 +431,14 @@ fn dark_high_contrast_live_portrait_passes_and_half_dim_copies_reject() {
         luma_std: s,
     };
     assert_eq!(gate_reason(&p(56.5, 51.9, 51.5), &g), None);
-    assert!(gate_reason(&p(28.2, 26.0, 25.8), &g).is_some());
-    assert!(gate_reason(&p(26.6, 61.9, 35.1), &g).is_some());
+    assert_eq!(
+        gate_reason(&p(28.2, 26.0, 25.8), &g),
+        Some(RejectReason::TooDim)
+    );
+    assert_eq!(
+        gate_reason(&p(26.6, 61.9, 35.1), &g),
+        Some(RejectReason::LowContrast)
+    );
 }
 
 // ---- matcher ----
