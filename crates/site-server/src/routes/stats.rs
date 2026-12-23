@@ -4848,6 +4848,7 @@ mod tests {
             "/api/stats/me/breakdown?queue=arcade",
             "/api/stats/me/matches?queue=arcade",
             "/api/stats/me?queue=Competitive",
+            "/api/stats/me?queue=",
         ] {
             let (status, body) =
                 json_call(app.clone(), "GET", uri, Some(&session_token), None).await;
@@ -4876,6 +4877,183 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"], scuffed_types::QUEUE_QUERY_ERROR);
+    }
+
+    /// `?queue=competitive` keeps every Competitive wire and drops Stadium
+    /// Competitive and Quick Play. Covers roles, maps, member reads, and the
+    /// officer match list.
+    #[tokio::test]
+    async fn stats_competitive_queue_covers_roles_maps_member_and_officer_matches() {
+        let (state, member_id, _daemon, session_token) = member_reader().await;
+        crate::test_support::seed_user(&state, "queueofficer", "queueofficer").await;
+        state
+            .db
+            .create_member("queueofficer", "queueofficer", OrgRole::Officer)
+            .await
+            .unwrap();
+        let officer_token = "queue-officer-session".to_string();
+        state
+            .db
+            .create_session("queueofficer", &officer_token, 24)
+            .await
+            .unwrap();
+        state
+            .db
+            .upsert_personal_matches(
+                &member_id,
+                &[
+                    ranked_game(
+                        &member_id,
+                        "role-5",
+                        "Ana",
+                        "Support",
+                        20,
+                        Some(scuffed_types::RankQueue::Role5v5),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "open-5",
+                        "Mercy",
+                        "Support",
+                        19,
+                        Some(scuffed_types::RankQueue::Open5v5),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "role-6",
+                        "Reaper",
+                        "Damage",
+                        18,
+                        Some(scuffed_types::RankQueue::Role6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "open-6",
+                        "Cassidy",
+                        "Damage",
+                        17,
+                        Some(scuffed_types::RankQueue::Open6v6),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "stadium-comp",
+                        "Winston",
+                        "Tank",
+                        16,
+                        Some(scuffed_types::RankQueue::StadiumComp),
+                    ),
+                    ranked_game(
+                        &member_id,
+                        "qp",
+                        "Tracer",
+                        "Damage",
+                        15,
+                        Some(scuffed_types::RankQueue::QuickPlay),
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        let app = create_router(state);
+
+        let (status, overview) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me?queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{overview}");
+        assert_eq!(overview["total_matches"], 4);
+
+        let (status, roles) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/roles?queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{roles}");
+        let roles = roles.as_array().unwrap();
+        assert_eq!(roles.len(), 2);
+        assert!(
+            roles
+                .iter()
+                .any(|row| row["role"] == "Support" && row["matches"] == 2)
+        );
+        assert!(
+            roles
+                .iter()
+                .any(|row| row["role"] == "Damage" && row["matches"] == 2)
+        );
+        assert!(roles.iter().all(|row| row["role"] != "Tank"));
+
+        let (status, maps) = json_call(
+            app.clone(),
+            "GET",
+            "/api/stats/me/maps?queue=competitive",
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{maps}");
+        assert_eq!(maps.as_array().unwrap().len(), 1);
+        assert_eq!(maps[0]["map_name"], "Oasis");
+        assert_eq!(maps[0]["matches"], 4);
+
+        let (status, member_overview) = json_call(
+            app.clone(),
+            "GET",
+            &format!("/api/stats/member/{member_id}?queue=competitive"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{member_overview}");
+        assert_eq!(member_overview["total_matches"], 4);
+
+        let (status, member_heroes) = json_call(
+            app.clone(),
+            "GET",
+            &format!("/api/stats/member/{member_id}/heroes?queue=competitive"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{member_heroes}");
+        let heroes: Vec<&str> = member_heroes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["hero"].as_str().unwrap())
+            .collect();
+        assert_eq!(heroes.len(), 4);
+        assert!(heroes.contains(&"Ana"));
+        assert!(heroes.contains(&"Mercy"));
+        assert!(heroes.contains(&"Reaper"));
+        assert!(heroes.contains(&"Cassidy"));
+        assert!(!heroes.contains(&"Winston"));
+        assert!(!heroes.contains(&"Tracer"));
+
+        let (status, officer_matches) = json_call(
+            app,
+            "GET",
+            &format!("/api/stats/member/{member_id}/matches?limit=20&queue=competitive"),
+            Some(&officer_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{officer_matches}");
+        let mut sids: Vec<&str> = officer_matches["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        sids.sort_unstable();
+        assert_eq!(sids, vec!["open-5", "open-6", "role-5", "role-6"]);
     }
 
     /// `?queue=` combines with `?season=`, and `stadium_qp` is a real bucket.
@@ -4977,7 +5155,7 @@ mod tests {
         assert_eq!(matches["data"][0]["session_id"], "season-stadium-qp");
 
         let (status, omitted) = json_call(
-            app,
+            app.clone(),
             "GET",
             &format!("/api/stats/me?{season_q}"),
             Some(&session_token),
@@ -4988,6 +5166,21 @@ mod tests {
         assert_eq!(
             omitted["total_matches"], 1,
             "omitted queue still drops Stadium inside the season"
+        );
+
+        let (status, omitted_heroes) = json_call(
+            app,
+            "GET",
+            &format!("/api/stats/me/heroes?{season_q}"),
+            Some(&session_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{omitted_heroes}");
+        assert_eq!(omitted_heroes.as_array().unwrap().len(), 1);
+        assert_eq!(
+            omitted_heroes[0]["hero"], "Ana",
+            "omitted queue keeps the Competitive hero Ana"
         );
     }
 

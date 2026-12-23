@@ -40,9 +40,11 @@ by the leaderboards (`resolve_season_window`).
 
 ## Queue filter
 
-`queue` is optional on every stats read except `GET /api/stats/me/matches/{id}`.
-A bad value is 400. Surrounding spaces are ignored. The match is case
-sensitive.
+`queue` is optional on every stats read except
+`GET /api/stats/me/matches/{id}` and
+`GET /api/stats/member/{id}/matches/{match_id}`. Those two match-by-id
+routes take no `queue` parameter. A bad value is 400. Surrounding spaces
+are ignored. The match is case sensitive.
 
 Omitted `queue` keeps the route default:
 
@@ -140,8 +142,10 @@ returns, and the same words as `RankRole` for those three roles. `Open` is
 not a filled role and is rejected, and so is the lowercase form `tank`.
 The filter uses the filled role: the stored role when it is Tank, Damage, or
 Support in any case (surrounding spaces ignored), otherwise the current role
-of the hero. A hero that is not on the hero list does not match a role
-filter unless its stored role is already one of those three.
+of the hero. Hero matching uses the same folded aliases as the role fill, so
+an empty-role game stored as `Soldier 76` or `wrecking_ball` matches
+`?role=Damage` or `?role=Tank`. A hero that is not on the hero list does not
+match a role filter unless its stored role is already one of those three.
 
 `PersonalMatch` fields. Every field is always in the JSON.
 
@@ -218,6 +222,10 @@ Counts include every game in the group. The averages follow `/me/roles`.
 When `group_by` is `queue` or `role`, sums and counts are added across the
 dropped dimension and then divided, so each average is the mean of the games.
 Order is `matches` descending, then `queue` ascending, then `role` ascending.
+
+Rows carry no per-stat included counts. Do not rebuild a rolled-up mean as
+`avg_* * matches`: that product counts games the server left out of the
+average. Use `group_by=queue` or `group_by=role` for rolled-up averages.
 
 ```json
 [

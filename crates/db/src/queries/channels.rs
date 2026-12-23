@@ -264,7 +264,9 @@ mod tests {
     }
 
     /// Later-created channel has the lexicographically lower record id, so a
-    /// pass requires `created_at ASC` rather than id order.
+    /// pass requires `created_at ASC` rather than id order. A second team
+    /// shares one `created_at` across Public and Officer, which the unique
+    /// `(team_id, group_type)` index allows, so `id ASC` is the tie-break.
     #[tokio::test]
     async fn get_team_channels_orders_by_created_at_then_id() {
         let db = test_db().await;
@@ -275,7 +277,13 @@ mod tests {
                  is_active = true, created_at = d'2026-01-01T00:00:00Z'; \
                  CREATE team_channel:aaa SET team_id = 't1', group_id = 'g-officer', \
                  group_type = 'officer', relay_url = 'wss://relay.example', \
-                 is_active = true, created_at = d'2026-01-02T00:00:00Z'",
+                 is_active = true, created_at = d'2026-01-02T00:00:00Z'; \
+                 CREATE team_channel:zzz2 SET team_id = 't2', group_id = 'g-public-t2', \
+                 group_type = 'public', relay_url = 'wss://relay.example', \
+                 is_active = true, created_at = d'2026-01-03T00:00:00Z'; \
+                 CREATE team_channel:aaa2 SET team_id = 't2', group_id = 'g-officer-t2', \
+                 group_type = 'officer', relay_url = 'wss://relay.example', \
+                 is_active = true, created_at = d'2026-01-03T00:00:00Z'",
             )
             .await
             .expect("seed channels")
@@ -291,5 +299,15 @@ mod tests {
         );
         assert_eq!(channels[0].group_id, "g-public");
         assert_eq!(channels[1].group_id, "g-officer");
+
+        let tied = db.get_team_channels("t2").await.expect("tied list");
+        let tied_ids: Vec<&str> = tied.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            tied_ids,
+            ["aaa2", "zzz2"],
+            "equal created_at breaks ties on id ASC"
+        );
+        assert_eq!(tied[0].group_id, "g-officer-t2");
+        assert_eq!(tied[1].group_id, "g-public-t2");
     }
 }

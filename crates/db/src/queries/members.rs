@@ -1375,8 +1375,11 @@ mod tests {
         // normalize to NIP-05 `soot`. Display-name order would put
         // `S.o.o.t` (officer, aaa) first; `(org_role, id)` puts admin `zzz`
         // first.
+        // Two admins: `yyy` / Zulu and `zzz` / Soot. Display-name order would
+        // put Soot first; `id ASC` puts `yyy` first.
         let rows = [
             ("zzz", "u-zzz", "Soot", "admin", Some("pk-zzz"), true),
+            ("yyy", "u-yyy", "Zulu", "admin", Some("pk-yyy"), true),
             ("aaa", "u-aaa", "S.o.o.t", "officer", Some("pk-aaa"), true),
             ("mmm", "u-mmm", "Alpha", "member", Some("pk-mmm"), true),
             ("bbb", "u-bbb", "NoKey", "admin", None, true),
@@ -1407,10 +1410,11 @@ mod tests {
         let ids: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["zzz", "mmm", "aaa"],
+            ["yyy", "zzz", "mmm", "aaa"],
             "org_role ASC, id ASC; inactive and missing pubkey dropped"
         );
-        assert_eq!(listed[0].display_name, "Soot");
-        assert_eq!(listed[2].display_name, "S.o.o.t");
+        assert_eq!(listed[0].display_name, "Zulu");
+        assert_eq!(listed[1].display_name, "Soot");
+        assert_eq!(listed[3].display_name, "S.o.o.t");
     }
 }
