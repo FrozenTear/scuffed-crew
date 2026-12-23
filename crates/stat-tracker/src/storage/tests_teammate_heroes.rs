@@ -68,6 +68,22 @@ async fn a_later_insert_does_not_overwrite_a_newer_teammate_list() {
 }
 
 #[tokio::test]
+async fn attach_none_does_not_wipe_a_stored_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open store");
+    store.insert_match(snap("g1", 1)).await.unwrap();
+    store
+        .attach_teammate_heroes("g1", Some(heroes(2, "kiriko")))
+        .await
+        .unwrap();
+    store.attach_teammate_heroes("g1", None).await.unwrap();
+    let snaps = store.get_session_snapshots("g1").await.unwrap();
+    let stored = snaps[0].teammate_heroes.as_ref().expect("slots");
+    assert_eq!(stored.board_frames(), 2);
+    assert_eq!(stored.slots[0].hero.as_deref(), Some("kiriko"));
+}
+
+#[tokio::test]
 async fn attach_does_not_replace_a_newer_list_with_an_older_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");

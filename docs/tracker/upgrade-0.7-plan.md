@@ -15,11 +15,11 @@ This section records what shipped against the plan of 23 Nov. Everything below i
 
 **Where 0.7 stands.** 0.7.0 is shipping as alphas, not as a straight 0.7.0. FrozenTear picked the tag string `stat-tracker-v0.7.0-alpha.1` on 30 Nov (#881). Five alphas are tagged: alpha.1 (1 Dec, `0fdd468f`), alpha.2 (7 Dec, `685242da`), alpha.3 (8 Dec, `e5566d65`), alpha.4 (8 Dec, `8027b7c6`) and alpha.5 (9 Dec, `352c7295`). On 14 Dec #654 was closed as passing on alpha.5. On 15 Dec #1243 (#1238, the Tank rank role) merged, and #881 records no 0.7 code blockers left. What #881 lists as left for stable: nit PR B, this docs pass, then the stable bump, tag and AUR push on FrozenTear's go.
 
-**Every planned 0.7.0 item merged, except T8.**
+**Every planned 0.7.0 item merged, except T8. The stable bump (T16) is not done.**
 
 | # | Item | Shipped as | Merged (Oslo) |
 | --- | --- | --- | --- |
-| T1 | Stat Tracker CI on `wip/0.7` | #888, `bf36e628` | 23 Nov |
+| T1 | Stat Tracker CI on `wip/0.7` | #888, `bf36e628` | 24 Nov |
 | T2 | Copy the specs into `docs/design/` | #895, `78dfe5ac` | 27 Nov 12:13 |
 | T3 | What leaves your PC text clear of the scrollbar (#879) | #891, `6aeeb584` | 27 Nov 16:01 |
 | T4 | Keep the page scroll when a toast shows (#806) | #894, `a35fad48` | 24 Nov 22:05 |
@@ -46,7 +46,7 @@ Each question is either **decided** or **open for FrozenTear**. Q7 and Q10 are p
 | Q | Status | Decision or open question |
 | --- | --- | --- |
 | Q1 | **decided** (scheduling) | #783 is 0.7.2: FrozenTear's split of 30 Nov 10:26, and #783 carries the `0.7.2` label (#881, [0.7.2 section](https://github.com/FrozenTear/scuffed-crew/issues/881)). The tracker half does not matter before 0.9, where the tracker progress view is parked (FrozenTear, voice, 23 Nov 14:09, #881). Whether the tracker reuses #783's ranges and words is left for 0.9. |
-| Q2 | **open for FrozenTear** | Decided for the alpha: the shared rank words helper is not required for the alpha tag ([FrozenTear, 27 Nov 11:49](https://github.com/FrozenTear/scuffed-crew/issues/881#issuecomment-7216358325)). The helper does not exist at `4a54307e`: `rank_text`, `badge_parts` and `context_label` are still in both `crates/app/src/pages/stats/rank.rs` and `crates/stat-tracker-ui/src/games_rank.rs`, and not in `crates/types`. #907 is open. The T14 queue words were accepted as built for the alpha, "can change in later updates" (FrozenTear, 27 Nov 18:19, #881). Open: **Should the shared rank words helper land before 0.7 stable, or later?** |
+| Q2 | **open for FrozenTear** | Decided for the alpha: the shared rank words helper is not required for the alpha tag ([FrozenTear, 27 Nov 11:49](https://github.com/FrozenTear/scuffed-crew/issues/881#issuecomment-7216358325)). The helper does not exist at `4a54307e`: `rank_text`, `badge_parts` and `context_label` are still in both `crates/app/src/pages/stats/rank.rs` and `crates/stat-tracker-ui/src/games_rank.rs`, and not in `crates/types`. #907 is open. The T14 queue words were accepted as built for the alpha, "Wording can be adjusted in later updates" (FrozenTear, 27 Nov 18:19, #881). Open: **Should the shared rank words helper land before 0.7 stable, or later?** |
 | Q3 | **decided** | #911 may merge without #781, and #781 stays parked for 0.8 ([FrozenTear, 27 Nov 11:49](https://github.com/FrozenTear/scuffed-crew/issues/881#issuecomment-7216358325)). #911 merged the same day. The side note on teammates' picks in `bans_picks.picks` had no answer on GitHub that this pass found; it stays unanswered on GitHub. |
 | Q4 | **decided** | The `rank.queue` contract merged as #889 (`3ffb2399`), recorded on [#654, 24 Nov 08:31](https://github.com/FrozenTear/scuffed-crew/issues/654#issuecomment-7125092902). T15 shipped it as #905. |
 | Q5 | **decided** | The queue title reader stays off by default for now ([FrozenTear, 27 Nov 12:16](https://github.com/FrozenTear/scuffed-crew/issues/881#issuecomment-7216885645)). |
@@ -102,16 +102,16 @@ Each question is either **decided** or **open for FrozenTear**. Q7 and Q10 are p
 | R21 Alpha | The alpha is defined in the summary above (FrozenTear, 27 Nov 11:49). |
 | R22 Follow-ups | Listed under scope below, as far as verified. |
 | R23 #783 | See Q1. |
-| R24 #798 | Added to the older drafts below. #798 is 0.8 (FrozenTear, 7 Dec). |
+| R24 #798 | Added to the older drafts below. #798 moved to 0.8 on 7 Dec (FrozenTear). The `0.7.2` label and `wip/0.7.2` base stay until an 0.8 branch is cut. |
 | R25 #909 | Noted under Q11. |
 | R26 CHANGELOG rule | #890's missing line was added by #1031 (M3, #881). `## Unreleased` at `4a54307e` holds the lines since alpha.5. |
-| R27 Questions with no PR | Every planned PR has merged, so this no longer applies. The status table is the list. |
+| R27 Questions with no PR | Every planned 0.7.0 PR except the stable bump has merged. T8, C9 (#777) and C10 are not done. The status table is the list. |
 
 **Scope notes (R17 to R24).** On the 0.7 list and not done: #901 (queue type for every non-arcade queue, open), #807 (Tesseract test failures, if Vision or QA takes it). Follow-ups from merged 0.7 work that are still open include #907, #909, #912 (When banned in the classic sidebar), #917 and #919 (classic mid-game confirm is mouse only). The Monday nit passes clear the copy, docs and test nits: #1240 (pass A) merged on 15 Dec, and nit PR B is next.
 
 ## Summary and framing
 
-This is an upgrade of the tracker app that shipped as 0.6.0. The screens, flows and patterns that work today stay. Each item below is a small change on top of the current UI, in its own small PR. As of 15 Dec every 0.7.0 item except T8 has shipped, as the table above shows.
+This is an upgrade of the tracker app that shipped as 0.6.0. The screens, flows and patterns that work today stay. Each item below is a small change on top of the current UI, in its own small PR. As of 15 Dec every 0.7.0 item except T8 has shipped, as the table above shows. The stable bump is not done, and C9 (#777) and C10 have no merge.
 
 **0.7.0, as planned on 23 Nov.** Freeze Thu 3 Dec, bump Fri 4 Dec, tag Sun 6 or Mon 7 Dec. Hard deadline Tue 8 Dec 20:00 Oslo (19:00 UTC), when Season 6 starts with 6v6 role queue. What happened: the tag became alpha.1 on 1 Dec, and alpha.2 to alpha.5 followed from 7 to 9 Dec.
 
@@ -128,7 +128,7 @@ This is an upgrade of the tracker app that shipped as 0.6.0. The screens, flows 
 **What stays as it is**
 
 - The top tabs: Overview, Games, Heroes, Maps, Seasons, Settings. No new tab. The classic layout (`SCUFFED_TRACKER_LAYOUT=classic`) stays as a fallback. The pill, the Settings bar and the When banned view are top tabs only.
-- The Settings page and its instant switches ("Changes apply as you make them, except those tagged After restart."). FrozenTear confirmed instant switches on 27 Nov (Q7 = A).
+- The Settings page and its instant switches ("Changes apply as you make them. Some only take effect after a tracker restart; the bar at the bottom says when."). FrozenTear confirmed instant switches on 27 Nov (Q7 = A).
 - How the app starts and stops the tracker: `daemon::run_verb`, the systemd user unit, and the pid identity checks (`crates/stat-tracker-ui/src/daemon.rs`).
 - The Games table, the open game panel (Edit, the map and hero picker, Delete, Retry upload) and the bans and picks chips. UX Spec's a3b pass kept the chips as the default, which is FrozenTear's choice.
 - Heroes Cards and List, the Maps table with its Best and Worst cards, and the Seasons cards.
@@ -138,7 +138,7 @@ This is an upgrade of the tracker app that shipped as 0.6.0. The screens, flows 
 
 **Three findings that set the order (23 Nov, all resolved)**
 
-1. **Stat Tracker CI did not run on `wip/0.7`.** Fixed by #888 (`bf36e628`, 23 Nov). `.github/workflows/stat-tracker.yml` now lists `main`, `wip/0.6`, `wip/0.7` and `wip/0.7.1` for `push` and `pull_request`.
+1. **Stat Tracker CI did not run on `wip/0.7`.** Fixed by #888 (`bf36e628`, 24 Nov). `.github/workflows/stat-tracker.yml` now lists `main`, `wip/0.6`, `wip/0.7` and `wip/0.7.1` for `push` and `pull_request`.
 2. **The file-size guard left no room in `app.rs`.** It was pinned at 2911 lines. Moving the pill code into `status_pill.rs` and later shrinks brought it to 2819 lines, with `CAPS` at 2819 at `4a54307e`. New code still goes in new modules.
 3. **#806 was very likely not a Games bug.** Confirmed and fixed by #894: the root keeps its shape when a toast, the restart bar or a dialog comes and goes. #894 also added a keyboard trap for dialogs and Esc closing What leaves your PC.
 
@@ -347,7 +347,7 @@ The 23 Nov order, with the outcome added.
 
 | # | PR | Planned window | Outcome |
 | --- | --- | --- | --- |
-| T1 | ci: run Stat Tracker CI on wip/0.7 | Tue 24 Nov | #888, 23 Nov |
+| T1 | ci: run Stat Tracker CI on wip/0.7 | Tue 24 Nov | #888, 24 Nov |
 | T2 | docs: copy the specs into docs/design/ | Wed 25 Nov | #895, 27 Nov |
 | T3 | What leaves your PC text clear of the scrollbar (#879) | Thu 26 Nov | #891, 27 Nov |
 | T4 | keep the page scroll when a toast shows (#806) | Fri 27 Nov | #894, 24 Nov |
@@ -436,7 +436,7 @@ The questions Q1 to Q14 from 23 Nov are kept here as written. Their status is in
 ## Out of scope
 
 - **Parked for 0.9 (#881):** the rank progress screen in the app and its range picker.
-- **0.8:** #780 enemy heroes per game, #782 teammate hero pairings, #772 per-hero SR, #798 training crop export (FrozenTear, 7 Dec), #388 bench crop export (FrozenTear, 7 Dec).
+- **0.8:** #780 enemy heroes per game, #782 teammate hero pairings, #772 bring back the rank SR training crop with a text-over-digit guard (open, no milestone label, and not in #881's 0.8 section), #798 training crop export (FrozenTear, 7 Dec: moved to 0.8; the `0.7.2` label and `wip/0.7.2` base stay until an 0.8 branch is cut), #388 bench crop export (FrozenTear, 7 Dec).
 - **0.7.1:** #774 (open) and #749 (merged into `wip/0.7.1`, 14 Dec), both retargeted by FrozenTear on 30 Nov.
 - **0.7.2:** #783.
 - **Parked for 0.8:** #781 (FrozenTear, 27 Nov).
@@ -453,7 +453,7 @@ The questions Q1 to Q14 from 23 Nov are kept here as written. Their status is in
 | --- | --- |
 | Mon 23 Nov | `wip/0.7` cut at the 0.6.0 tag. This plan. |
 | Tue 24 Nov | #889, #890, #894 and #904 merged. |
-| Fri 27 Nov | Review CHANGES on this PR. FrozenTear decided Q3, Q5, Q7, Q10 and Q2 for the alpha, and Q14. T2, T3, T7, T9 to T15 merged. |
+| Fri 27 Nov | Review CHANGES on this PR. FrozenTear decided Q3 and Q5, the Settings half of Q7 for 0.7.0, and Q14. Q2, Q7 and Q10 stay open in the status table (Q2 and Q10 were decided only for the alpha tag). T2, T3, T7, T9 to T15 merged. |
 | Mon 30 Nov | Tag string `stat-tracker-v0.7.0-alpha.1` picked. #774 and #749 to 0.7.1, #783 to 0.7.2. |
 | Tue 1 Dec | alpha.1 tagged. #1030 window capture merged. |
 | Mon 7 Dec | alpha.2 tagged. Companion PRs merged into `wip/0.7.1`, brought into `wip/0.7` by #1175. |

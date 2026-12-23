@@ -30,9 +30,10 @@
 //!    border and the backdrop never count. The mask holds 5,054 of the
 //!    10,752 template pixels.
 //! 4. Gate ([`gate_reason`]): mean chroma (max minus min channel) below
-//!    15 is a grey or dead portrait, mean Rec.601 luma below 40 a dim one
-//!    (the Tab overlay), luma standard deviation below 40 a flat one. The
-//!    checks run in that order and the first that fails is the reason.
+//!    15 is a grey or dead portrait, mean Rec.601 luma below 40 a dim one,
+//!    luma standard deviation below 40 a flat one. Tab frames fail chroma
+//!    first (measured chroma 0.0). Dimmed bright portraits fail luma std.
+//!    The checks run in that order and the first that fails is the reason.
 //! 5. Score the masked RGB vector against every learned template by
 //!    normalised cross correlation ([`ncc`]). Each hero scores its best
 //!    variant. A hero is named only when its score is at least
@@ -53,28 +54,29 @@
 //!
 //! # Thresholds
 //!
-//! Measured on a private set of 13 real 2560x1440 frames across 8 heroes
-//! (the earlier 11 frames of 7 heroes, 4 of them seen twice, plus 2 frames
-//! of a dark Zenyatta skin) and a synthetic bilinear 1080p rendering of the
-//! earlier 11, each of those frames left out of the cache in turn:
+//! Measured on a private set of 11 real 2560x1440 frames across 7 heroes
+//! (4 of them seen twice) and a synthetic bilinear 1080p rendering of those
+//! 11, each frame left out of the cache in turn:
 //!
 //! * same hero: lowest score 0.990 at 1440p, 0.987 across 1440p and 1080p
 //!   in either direction;
 //! * wrong hero: highest score 0.500 at 1440p, 0.504 across resolutions;
 //! * all 8 frames with a learned pair matched, all 3 frames of an unlearned
 //!   hero rejected, no false accept;
-//! * gate signals of the 13 real frames: chroma at least 30.4, luma at
-//!   least 51.9, luma deviation at least 45.1. The dark Zenyatta skin sits
-//!   at luma 51.9. The luma bar of 40 sits under that darkest measured
-//!   portrait, so a darker hero or map may still need it lowered;
-//! * synthetic 50% dim copies of all 13 frames stay rejected by
-//!   [`MIN_LUMA_STD`] = 40.0 (max luma std 35.1, max luma 61.9). Real Tab
-//!   frames (5 measured) are rejected by chroma, luma and std (max chroma
-//!   0.0, max luma 32.0, max luma std 0.0). Synthetic dead and dimmed
-//!   copies of the earlier 11 frames are all turned away by the gate,
-//!   though score and margin alone would have accepted every one of them:
-//!   grey and 10% saturation (chroma at most 5.3), 35% bright (luma at
-//!   most 43.3) and 50% bright (luma at most 62.0, deviation at most 34.8).
+//! * gate signals of the 11 real frames: chroma at least 30.0, luma at
+//!   least 67.0, luma deviation at least 44.5. The luma bar of 40 sits
+//!   under the darkest of those portraits;
+//! * two later dark Zenyatta frames sit at luma 51.9, chroma 56.5, luma
+//!   std 51.5, so they pass the gate. Their 50% copies fail luma first
+//!   (luma 26.0);
+//! * synthetic 50% dim copies of the 11 frames stay rejected by
+//!   [`MIN_LUMA_STD`] = 40.0 (max luma std 34.8, max luma 62.0). Real Tab
+//!   frames (5 measured) fail chroma first (max chroma 0.0, max luma 32.0,
+//!   max luma std 0.0). Synthetic dead and dimmed copies of the 11 frames
+//!   are all turned away by the gate: grey and 10% saturation (chroma at
+//!   most 5.3), 35% bright copies of the brighter frames clear luma 40 and
+//!   reject as LowContrast, and 50% bright copies reject as LowContrast
+//!   (luma at most 62.0, deviation at most 34.8).
 //!
 //! # Geometry
 //!
@@ -495,7 +497,7 @@ impl HudReader {
 pub enum RejectReason {
     /// Mean chroma under [`GateConfig::min_chroma`]: grey, as when dead.
     GreyscaleOrDead,
-    /// Mean luma under [`GateConfig::min_luma`]: dimmed, as under Tab.
+    /// Mean luma under [`GateConfig::min_luma`]: a dim portrait.
     TooDim,
     /// Luma deviation under [`GateConfig::min_luma_std`]: no detail.
     LowContrast,

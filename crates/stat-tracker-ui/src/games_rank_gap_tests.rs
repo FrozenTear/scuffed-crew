@@ -271,6 +271,8 @@ fn a_finished_open_competitive_game_keeps_the_plain_dash_until_rank_settles() {
         "the result is stored: {texts:?}"
     );
     assert_eq!(rank, ["-"], "{texts:?}");
+    let (closed_texts, closed_rank) = drawn_row_waiting(&g, false, false);
+    assert_eq!(closed_rank, ["Rank not read"], "{closed_texts:?}");
     assert!(rank_not_read(&g, false), "once the session closes");
 }
 

@@ -203,6 +203,7 @@ pub(crate) async fn store_best_guess_row(
     store_best_guess_row_on(live_persist(), store, data_dir, row).await
 }
 
+#[cfg(test)]
 pub(crate) async fn store_best_guess_row_for(
     feed: &BoardHeroFeed,
     store: &storage::LocalStore,
@@ -312,6 +313,13 @@ fn run_job(
         return current_of(games, &job.session);
     };
     let mut map = games.lock().unwrap_or_else(|e| e.into_inner());
+    const MAX_BOARD_GAMES: usize = 32;
+    if map.len() >= MAX_BOARD_GAMES
+        && !map.contains_key(&job.session)
+        && let Some(old) = map.keys().next().cloned()
+    {
+        map.remove(&old);
+    }
     let game = map.entry(job.session.clone()).or_default();
     let stored = game.push(&read, job.own_hero.as_deref(), job.own_row);
     if stored.is_none() {
@@ -368,11 +376,15 @@ mod feed_tests {
     }
 
     impl BoardHeroFeed {
-        fn install_for_test(&self, session: &str, heroes: BoardHeroes) {
+        fn install_cache(&self, session: &str, heroes: BoardHeroes) {
             self.games
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(session.to_string(), GameBoardHeroes::from_stored(&heroes));
+        }
+
+        fn install_for_test(&self, session: &str, heroes: BoardHeroes) {
+            self.install_cache(session, heroes);
             install_live(self);
         }
     }
@@ -391,7 +403,7 @@ mod feed_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         let feed = feed_for_test();
-        feed.install_for_test("g1", heroes(1, "ana"));
+        feed.install_cache("g1", heroes(1, "ana"));
         persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
         assert!(store.get_session_snapshots("g1").await.unwrap().is_empty());
         let mut row = test_row("g1");
@@ -416,7 +428,7 @@ mod feed_tests {
         let mut first = test_row("g1");
         first.teammate_heroes = Some(heroes(1, "ana"));
         store.insert_match(first).await.unwrap();
-        feed.install_for_test("g1", heroes(2, "kiriko"));
+        feed.install_cache("g1", heroes(2, "kiriko"));
         persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
         let mut stale = test_row("g1");
         stale.elims = 2;
@@ -447,9 +459,9 @@ mod feed_tests {
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         store.insert_match(test_row("g1")).await.unwrap();
         let feed = feed_for_test();
-        feed.install_for_test("g1", heroes(1, "ana"));
+        feed.install_cache("g1", heroes(1, "ana"));
         persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
-        feed.install_for_test("g1", heroes(2, "kiriko"));
+        feed.install_cache("g1", heroes(2, "kiriko"));
         persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
         // A late write of the older list must not win.
         store
@@ -475,7 +487,7 @@ mod feed_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         let feed = feed_for_test();
-        feed.install_for_test("g-guess", heroes(1, "ana"));
+        feed.install_cache("g-guess", heroes(1, "ana"));
         persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g-guess").await;
         assert!(
             store
@@ -494,6 +506,31 @@ mod feed_tests {
         assert!(store_best_guess_on_close_with(&store, dir.path(), &mut g, Some(&feed)).await);
         let snaps = store.get_session_snapshots("g-guess").await.unwrap();
         assert_eq!(snaps.len(), 1);
+        assert_eq!(
+            snaps[0]
+                .teammate_heroes
+                .as_ref()
+                .and_then(|h| h.slots[0].hero.as_deref()),
+            Some("ana")
+        );
+    }
+
+    #[tokio::test]
+    async fn best_guess_close_reads_the_process_live_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::LocalStore::open(dir.path()).await.unwrap();
+        let feed = feed_for_test();
+        feed.install_for_test("g-live", heroes(1, "ana"));
+        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g-live").await;
+        let now = Instant::now();
+        let mut g = crate::main_tests::game(detect::MatchOutcome::Victory, Some(1), now);
+        g.session_id = "g-live".into();
+        g.session_created = false;
+        let mut guess = test_row("g-live");
+        guess.teammate_heroes = None;
+        g.best_guess = Some(guess);
+        assert!(store_best_guess_on_close(&store, dir.path(), &mut g).await);
+        let snaps = store.get_session_snapshots("g-live").await.unwrap();
         assert_eq!(
             snaps[0]
                 .teammate_heroes

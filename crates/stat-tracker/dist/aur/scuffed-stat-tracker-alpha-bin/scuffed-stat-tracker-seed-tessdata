@@ -5,7 +5,10 @@
 set -u
 src="${SEED_SRC:-/usr/share/scuffed-stat-tracker/tessdata}"
 dst="${XDG_DATA_HOME:-$HOME/.local/share}/scuffed-stat-tracker/tessdata"
-mkdir -p "$dst" || exit 0
+if ! mkdir -p "$dst"; then
+  echo "scuffed-stat-tracker-seed-tessdata: cannot create ${dst}" >&2
+  exit 1
+fi
 if [[ -f "$src/eng.traineddata" && ! -f "$dst/eng.traineddata" ]]; then
   install -m644 "$src/eng.traineddata" "$dst/eng.traineddata"
 fi

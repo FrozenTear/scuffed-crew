@@ -716,7 +716,8 @@ fn the_end_titles_go_through_the_reader_switch() {
         ),
         (
             "the poll tick makes its titles from the switch",
-            all.contains("detect::match_end::Titles::for_rgb"),
+            all.contains("detect::match_end::Titles::for_rgb")
+                && all.contains("detect::match_start::PhaseSource::for_reader(use_new_reader)"),
         ),
         (
             "the poll tick hands them to the outcome signal",

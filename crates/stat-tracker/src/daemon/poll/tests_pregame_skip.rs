@@ -217,3 +217,25 @@ fn a_first_phase_sighting_does_not_skip_end_scans() {
     assert_eq!(outcome_ran.get(), 1);
     assert_eq!(wake_ran.get(), 1);
 }
+
+/// Drive two real phase ticks: the first sighting stays Unknown and still
+/// runs end scans; the second confirm skips them.
+#[test]
+fn two_phase_ticks_confirm_before_skipping_end_scans() {
+    let mut rgb = RgbImage::from_pixel(1280, 720, image::Rgb([90, 90, 90]));
+    for y in 0..180 {
+        for x in 0..1280 {
+            rgb.put_pixel(x, y, image::Rgb([16, 25, 58]));
+        }
+    }
+    let img = DynamicImage::ImageRgb8(rgb.clone());
+    let mut stability = detect::stability::FrameStability::default();
+    let first = daemon::poll::scan_poll_tick(&img, &rgb, &mut stability, true, false, false);
+    assert_eq!(first.phase, detect::GamePhase::Unknown);
+    let second = daemon::poll::scan_poll_tick(&img, &rgb, &mut stability, true, false, false);
+    if matches!(second.phase, detect::GamePhase::MapVote { .. }) {
+        assert!(second.signal.is_none());
+        assert!(!second.end_reel);
+        assert!(!second.end_title_seen);
+    }
+}

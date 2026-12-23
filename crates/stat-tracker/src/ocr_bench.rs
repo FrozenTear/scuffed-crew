@@ -344,6 +344,7 @@ fn run() {
     assert_eq!(ocr::gate::mode(), wanted, "the gate took the mode");
     let packs = new.then(|| {
         shadow::init(&shadow::ReaderConfig::from_data_dir(&data));
+        shadow::map_vote::install(&data);
         format!("{:?}", shadow::pack_readiness())
     });
     let matcher = Arc::new(detect::hero_portrait::PortraitMatcher::load_installed(

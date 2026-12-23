@@ -499,7 +499,7 @@ pub fn upload_request(matches: &[PersonalMatch], deleted_sessions: &[String]) ->
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
                     session_id = %m.session_id,
-                    "teammate_heroes failed the privacy check at upload and was left off"
+                    "teammate_heroes failed the privacy check at upload; the field is not on the upload body"
                 );
             }
             let hero = m.display_hero().to_string();

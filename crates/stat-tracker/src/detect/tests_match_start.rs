@@ -580,7 +580,7 @@ fn reads(list: &[(Phrase, PhraseRead)]) -> impl Fn(Phrase, &RgbImage) -> Option<
 }
 
 #[test]
-fn under_words_a_sure_selecting_map_is_the_map_vote_and_no_ocr_runs() {
+fn under_words_a_sure_selecting_map_is_the_map_vote_ocr_may_fill_unread_cards() {
     let w = PhaseSource::Words;
     let vote = GamePhase::MapVote { maps: Vec::new() };
     let (sure, suspect, absent) = (
@@ -906,4 +906,17 @@ fn detect_ban_screen_rejects_flat_loading_and_combat() {
         }
     }
     assert!(!ban_screen_layout(&entering));
+}
+
+#[test]
+fn duplicate_sure_card_names_withhold_maps() {
+    let dup = vec![
+        "ilios".to_string(),
+        "ilios".to_string(),
+        "oasis".to_string(),
+    ];
+    assert!(
+        vote_maps_cv_from_sure(dup, || None).is_empty(),
+        "duplicate canonical names among sure cards must withhold maps"
+    );
 }

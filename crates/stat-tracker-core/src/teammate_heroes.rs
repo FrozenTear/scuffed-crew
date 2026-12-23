@@ -70,6 +70,7 @@ pub fn fresher_teammate_heroes(
     stored: Option<BoardHeroes>,
 ) -> Option<BoardHeroes> {
     match (incoming, stored) {
+        (None, Some(old)) => Some(old),
         (Some(new), Some(old)) if old.board_frames() > new.board_frames() => Some(old),
         (new, _) => new,
     }
@@ -405,6 +406,15 @@ mod tests {
         let mut v = valid_5v5();
         v.reader = "ocr-v1".into();
         assert_eq!(validate_board_heroes(&v), Err(BoardHeroesReject::Reader));
+    }
+
+    #[test]
+    fn incoming_none_keeps_the_stored_list() {
+        let stored = valid_5v5();
+        assert_eq!(
+            fresher_teammate_heroes(None, Some(stored.clone())),
+            Some(stored)
+        );
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub fn own_row_index(
             return Some(hits[0]);
         }
         if hits.len() > 1 {
-            return None;
+            return own_row_idx.filter(|&i| i < team);
         }
     }
     own_row_idx.filter(|&i| i < team)
@@ -268,6 +268,17 @@ mod tests {
         );
         assert!(out.slots.iter().all(|s| s.frames == 1 && s.reads == 1));
         crate::teammate_heroes::validate_board_heroes(&out).unwrap();
+    }
+
+    #[test]
+    fn ambiguous_own_hero_falls_back_to_own_row_idx() {
+        let read = board(
+            5,
+            &own_heroes(&["ana", "ana", "kiriko", "lucio", "mercy"]),
+            5,
+        );
+        assert_eq!(own_row_index(&read, Some("ana"), Some(1)), Some(1));
+        assert_eq!(own_row_index(&read, Some("ana"), None), None);
     }
 
     #[test]

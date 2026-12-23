@@ -121,8 +121,21 @@ fn sample(
             planes[3].push(p[3]);
         }
     }
-    let c = std::array::from_fn(|k| resize_plane(&planes[k], cw, ch, N));
-    let mask = resize_plane(&planes[3], cw, ch, N);
+    let mut c = std::array::from_fn(|k| resize_plane(&planes[k], cw, ch, N));
+    let mut mask = resize_plane(&planes[3], cw, ch, N);
+    // A destination pixel whose source window touches a missing row has
+    // mask under 1 after the area average. Drop it so attenuated colour
+    // cannot move a score near the gate.
+    if clipped {
+        for i in 0..mask.len() {
+            if mask[i] < 0.999 {
+                mask[i] = 0.0;
+                c[0][i] = 0.0;
+                c[1][i] = 0.0;
+                c[2][i] = 0.0;
+            }
+        }
+    }
     Some(Patch {
         n: N,
         c,

@@ -34,7 +34,10 @@ tarball="${DEST}/cargo-about.tar.gz"
 curl -fsSL --retry 3 --connect-timeout 30 --max-time 180 -o "${tarball}" "${URL}"
 # sha256sum must not write the OK line to stdout. Callers capture this
 # script's stdout as a directory for PATH.
-echo "${SHA}  ${tarball}" | sha256sum -c --status -
+if ! echo "${SHA}  ${tarball}" | sha256sum -c --status -; then
+    echo "cargo-about tarball hash mismatch: ${tarball}" >&2
+    exit 1
+fi
 tar -xzf "${tarball}" -C "${DEST}"
 [[ -x "${DEST}/cargo-about" ]] || {
     # Some archives nest one directory.

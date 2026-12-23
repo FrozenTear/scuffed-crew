@@ -247,7 +247,15 @@ pub(crate) fn unsupported_size_warning(width: u32, height: u32) -> Option<&'stat
         );
     }
     let aspect = width as f32 / height as f32;
-    if (aspect - 16.0 / 9.0).abs() > 0.02 {
+    let aspect_delta = (aspect - 16.0 / 9.0).abs();
+    let near_known_height = (height as i32 - 1080).unsigned_abs() * 50 <= 1080
+        || (height as i32 - 1440).unsigned_abs() * 50 <= 1440;
+    // A 16:9 client a few rows short stays near 16:9. Ultrawide does not.
+    if aspect_delta > 0.02 && aspect_delta <= 0.05 && near_known_height {
+        Some(
+            "rank update: this frame is a non-16:9 client size near 1080p or 1440p, so the rank screen is not read (logged once per run)",
+        )
+    } else if (aspect - 16.0 / 9.0).abs() > 0.02 {
         Some(
             "rank update: this frame is not 16:9, so the rank screen is not read. Ultrawide and 16:10 stay unread until the rank UI layout on those screens is verified (logged once per run)",
         )
