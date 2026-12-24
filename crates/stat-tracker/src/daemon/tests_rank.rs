@@ -741,11 +741,11 @@ fn the_poll_loop_wires_the_feed_in_order() {
         "{tick_call}"
     );
     assert!(
-        run_loop.contains("rank_seen, rank_held_back, pregame, postgame)"),
+        run_loop.contains("rank_seen, rank_held_back, pregame, postgame, locked_map)"),
         "the analysis returns the flag next to its read"
     );
     assert!(
-        run_loop.contains("None, None, None, false, None, None)"),
+        run_loop.contains("None, None, None, false, None, None, None)"),
         "a failed analysis holds nothing back"
     );
     let game = at("daemon::rank::rank_game(st.active_game.as_ref())");
