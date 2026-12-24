@@ -1,6 +1,7 @@
 pub mod hero_portrait;
 pub mod hud_own_hero;
 pub mod loading_screen;
+pub mod locked_map;
 pub mod match_end;
 pub mod match_start;
 pub mod names;
