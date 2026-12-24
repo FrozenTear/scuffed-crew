@@ -814,4 +814,36 @@ mod tests {
         assert_eq!(next.page, Page::Matchup);
         assert!(!next.more_maps_open);
     }
+
+    #[test]
+    fn more_maps_follows_the_live_locked_map_from_status() {
+        let (dir, mut app) = crate::fixtures::test_app();
+        app.fixture = None;
+        app.games = crate::fixtures_companion::sample_games();
+        app.season = crate::model::SeasonSel::AllTime;
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        let now = chrono::Utc::now().timestamp();
+        std::fs::write(dir.path().join("daemon.pid"), format!("{LIVE_PID}\n")).unwrap();
+        write_stage(
+            dir.path(),
+            LIVE_PID,
+            "hero_ban",
+            r#"["Circuit Royal"]"#,
+            now,
+        );
+        assert_eq!(
+            crate::overlay_bans::locked_map_name(dir.path(), &bans, None, now, poll()).as_deref(),
+            Some("Circuit Royal")
+        );
+        assert!(companion_has_more_maps(&app, bans));
+        write_stage(dir.path(), LIVE_PID, "hero_ban", "[]", now);
+        assert_eq!(
+            crate::overlay_bans::locked_map_name(dir.path(), &bans, None, now, poll()),
+            None
+        );
+        assert!(!companion_has_more_maps(&app, bans));
+    }
 }

@@ -665,6 +665,8 @@ pub(crate) async fn run_loop(
                                 rank_holds,
                             );
                             let phase = scan.phase;
+                            let locked_map =
+                                daemon::companion_stage::read_locked_map_frame(&phase, &img);
                             let words = scan.words;
                             let signal = scan.signal;
                             let rank_held_back = scan.rank_held_back;
@@ -749,7 +751,7 @@ pub(crate) async fn run_loop(
                                 postgame_want,
                                 signal.is_some() || end_reel,
                             );
-                            (signal, phase, accolade_map, end_reel, end_title_seen, stability, result_read, rank_pngs, rank_seen, rank_held_back, pregame, postgame)
+                            (signal, phase, accolade_map, end_reel, end_title_seen, stability, result_read, rank_pngs, rank_seen, rank_held_back, pregame, postgame, locked_map)
                         }),
                             stat_tracker::replace::shutdown_notified(),
                             stat_tracker::tab_retry::next_press(&mut kbd, &mut tabs),
@@ -771,7 +773,7 @@ pub(crate) async fn run_loop(
                         // nothing about the rank screen: the rank wiring
                         // skips it, so it is neither a read nor a miss.
                         let analysis_ok = matches!(&analyzed, Ok(Ok(_)));
-                        let (signal, phase, accolade_map, end_reel, end_title_seen, stability, result_read, rank_pngs, rank_seen, rank_held_back, pregame, postgame) = match analyzed {
+                        let (signal, phase, accolade_map, end_reel, end_title_seen, stability, result_read, rank_pngs, rank_seen, rank_held_back, pregame, postgame, locked_map) = match analyzed {
                             Err(()) => {
                                 shutdown_from_signal(
                                     &mut st,
@@ -787,7 +789,7 @@ pub(crate) async fn run_loop(
                                 return Ok(());
                             }
                             Ok(joined) => joined.unwrap_or_else(|_| {
-                                (None, detect::GamePhase::Unknown, None, false, false, detect::stability::FrameStability::default(), None, None, None, false, None, None)
+                                (None, detect::GamePhase::Unknown, None, false, false, detect::stability::FrameStability::default(), None, None, None, false, None, None, None)
                             }),
                         };
                         if stat_tracker::replace::shutdown_requested() {
@@ -883,7 +885,12 @@ pub(crate) async fn run_loop(
                             accolade_map,
                         );
 
-                        daemon::companion_stage::publish(data_dir, &phase, &tick);
+                        daemon::companion_stage::publish(
+                            data_dir,
+                            &phase,
+                            &tick,
+                            locked_map.as_deref(),
+                        );
                         // Boundaries live in `boundary::decide_poll`. A map vote
                         // or a hero ban after a board-followed hint splits and
                         // seals it. A hero select only arms. A confirmed word

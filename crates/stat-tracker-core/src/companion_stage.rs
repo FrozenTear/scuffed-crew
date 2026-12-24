@@ -15,8 +15,10 @@
 //!   `select_a_preferred_hero` mask (the detector falls back to its OCR
 //!   phrases while OCR is on), the same detector also confirms Assemble
 //!   Your Team, which can come after the ban or mid-match, and that is
-//!   published as `hero_select` too.
-//! - `hero_ban`: the hero ban vote (the map is still locked).
+//!   published as `hero_select` too. `maps` holds the locked map name
+//!   when that name was read, else it is empty.
+//! - `hero_ban`: the hero ban vote (the map is still locked). `maps`
+//!   holds the locked map name when that name was read, else it is empty.
 //! - `match_end`: a confirmed match result (two agreeing reads of an end
 //!   title, accolade or rank screen), on a tick with no known pre-game
 //!   phase. It carries no maps.
@@ -126,9 +128,11 @@ pub struct CompanionStage {
     pub kind: StageKind,
     /// Canonical map names (the `MAPS` display names) from the latest
     /// tick's read, deduped, order not meaningful. The list can shrink or
-    /// empty within one sighting if a later tick reads fewer names. Empty
-    /// on every stage but a vote, and on a vote where no name was read
-    /// (including every vote under the default reader).
+    /// empty within one sighting if a later tick reads fewer names. On a
+    /// vote, the candidate names, empty when none was read (including
+    /// every vote under a reader that does not name the cards). On
+    /// `hero_ban` and `hero_select`, the locked map as a single name when
+    /// it was read, else empty. Empty on `match_end` and `in_game`.
     pub maps: Vec<String>,
     /// When the daemon first saw this sighting, in Unix seconds. A stage
     /// that repeats within [`SIGHTING_GAP_SECS`] keeps this time, even if
@@ -426,6 +430,22 @@ mod tests {
         publish_tick(b.path(), vote.kind, vote.maps.clone(), vote.since);
         assert_eq!(read_companion_stage(a.path(), 0), Some(vote.clone()));
         assert_eq!(read_companion_stage(b.path(), 0), Some(vote));
+    }
+
+    #[test]
+    fn an_old_hero_ban_stage_without_maps_loads_with_an_empty_list() {
+        let old: CompanionStage =
+            serde_json::from_str(r#"{"kind":"hero_ban","since":4,"seen":4}"#).unwrap();
+        assert_eq!(old.kind, StageKind::HeroBan);
+        assert!(old.maps.is_empty());
+        let status: Status = serde_json::from_str(
+            r#"{"pid": 8, "companion_stage": {"kind": "hero_ban", "since": 4, "seen": 4}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            status.companion_stage.map(|s| s.maps),
+            Some(Vec::<String>::new())
+        );
     }
 
     #[test]

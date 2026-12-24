@@ -164,7 +164,7 @@ fn threshold_gate_rejects_low_score_and_low_margin() {
     assert!(reader.read_strip(&strip).is_none());
 }
 
-fn synth_frame(reader: &LockedMapReader, spelling: &str) -> DynamicImage {
+pub(crate) fn synth_frame(reader: &LockedMapReader, spelling: &str) -> DynamicImage {
     let set = reader.templates();
     let atlas = set.atlas();
     let variant = compose_one(&atlas, "synth", spelling, 1.0, set.gap, set.space)

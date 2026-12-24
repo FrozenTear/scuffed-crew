@@ -7,9 +7,10 @@
 //! plus an accent tint. Rates are historical hints, never a suggestion of
 //! who to ban.
 //!
-//! The tracker does not publish the locked map name yet. A missing or
-//! unknown map shows muted copy and no percents. `--fixture sample` pins
-//! Circuit Royal so QA can open the filled page.
+//! Live play reads the locked map name from the current hero ban or hero
+//! select stage in the status file. A missing, unknown, empty, stale or
+//! disagreeing name shows muted copy and no percents. `--fixture sample`
+//! pins Circuit Royal so QA can open the filled page.
 
 use std::path::Path;
 use std::time::Duration;
@@ -405,7 +406,10 @@ pub fn build_page(
 ///
 /// Sample fixture pins Circuit Royal. Live play reads a single known map
 /// from a current hero ban or hero select stage when the status file
-/// carries one. Anything else is unread.
+/// carries one. [`crate::companion_keys::companion_has_more_maps`] uses
+/// this same function, so More maps and the card stay on one source.
+/// Anything else (missing file, wrong pid, stale stage, empty list,
+/// unknown name, more than one name) is unread.
 pub fn locked_map_name(
     data_dir: &Path,
     pages: &PageState,

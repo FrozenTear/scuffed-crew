@@ -292,6 +292,118 @@ fn sample_fixture_page_matches_the_filled_hints() {
 }
 
 #[test]
+fn live_status_locked_map_is_read_and_unknown_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::BansAndPicks,
+        ..PageState::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    let poll = Duration::from_secs(1);
+    std::fs::write(dir.path().join("daemon.pid"), "7\n").unwrap();
+    let write = |maps: &str, seen: i64| {
+        std::fs::write(
+            stat_tracker::ocr_status::status_path(dir.path()),
+            format!(
+                r#"{{"pid":7,"companion_stage":{{"kind":"hero_ban","maps":{maps},"since":{seen},"seen":{seen}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    write(r#"["Circuit Royal"]"#, now);
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, poll).as_deref(),
+        Some("Circuit Royal")
+    );
+    write("[]", now);
+    assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
+    write(r#"[""]"#, now);
+    assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
+    write(r#"["Atlantis"]"#, now);
+    assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
+    write(r#"["Circuit Royal","Havana"]"#, now);
+    assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
+    let stale = now - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    write(r#"["Circuit Royal"]"#, stale);
+    assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
+}
+
+#[test]
+fn live_companion_bans_page_uses_the_status_locked_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    std::fs::write(dir.path().join("daemon.pid"), "7\n").unwrap();
+    std::fs::write(
+        stat_tracker::ocr_status::status_path(dir.path()),
+        format!(
+            r#"{{"pid":7,"companion_stage":{{"kind":"hero_ban","maps":["Circuit Royal"],"since":{now},"seen":{now}}}}}"#
+        ),
+    )
+    .unwrap();
+    crate::companion_keys::save_page_state(
+        dir.path(),
+        PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        },
+    )
+    .unwrap();
+    let cli = crate::cli::Cli {
+        data_dir: dir.path().to_path_buf(),
+        fixture: None,
+        seasons_url: None,
+        companion: true,
+        help: false,
+        version: false,
+        replace: false,
+    };
+    let mut app = crate::overlay::OverlayApp::load(&cli);
+    app.model.pages = PageState {
+        page: Page::BansAndPicks,
+        ..PageState::default()
+    };
+    crate::companion_keys::save_page_state(dir.path(), app.model.pages).unwrap();
+    // Live refresh reads games from the snapshot; seed the sample history
+    // so the filled card has picks and ban hints for Circuit Royal.
+    let games = crate::fixtures_companion::sample_games();
+    let hint = crate::overlay::hint_games(&games, None, &[], &crate::model::SeasonSel::AllTime);
+    let locked = locked_map_name(
+        dir.path(),
+        &app.model.pages,
+        None,
+        now,
+        Duration::from_secs(1),
+    );
+    assert_eq!(locked.as_deref(), Some("Circuit Royal"));
+    app.model.bans_picks = build_page(&hint, locked.as_deref(), true, false);
+    let page = &app.model.bans_picks;
+    let titled = page.locked.as_ref().expect("locked map from live status");
+    assert_eq!(titled.name, "Circuit Royal");
+    let strings = page_strings(page);
+    assert!(strings.iter().any(|s| s == "Circuit Royal"), "{strings:?}");
+    assert!(strings.iter().any(|s| s == "Kiriko"), "{strings:?}");
+    assert!(!strings.iter().any(|s| s == MAP_NOT_READ), "{strings:?}");
+
+    std::fs::write(
+        stat_tracker::ocr_status::status_path(dir.path()),
+        format!(
+            r#"{{"pid":7,"companion_stage":{{"kind":"hero_ban","maps":[],"since":{now},"seen":{now}}}}}"#
+        ),
+    )
+    .unwrap();
+    let unread = locked_map_name(
+        dir.path(),
+        &app.model.pages,
+        None,
+        now,
+        Duration::from_secs(1),
+    );
+    assert_eq!(unread, None);
+    let closed = build_page(&hint, unread.as_deref(), true, false);
+    assert_eq!(closed.missing_map.as_deref(), Some(MAP_NOT_READ));
+}
+
+#[test]
 fn sample_fixture_locks_circuit_royal_without_a_status_file() {
     let dir = tempfile::tempdir().unwrap();
     let pages = PageState {
