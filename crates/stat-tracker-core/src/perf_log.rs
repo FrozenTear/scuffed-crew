@@ -344,7 +344,7 @@ pub fn sample_line(
 }
 
 pub fn cpu_percent(ticks: u64, hz: u64, secs: f64) -> Option<f64> {
-    (secs > 0.0 && hz > 0).then(|| ticks as f64 / hz as f64 / secs * 100.0)
+    (secs > 0.0 && hz > 0).then_some(ticks as f64 / hz as f64 / secs * 100.0)
 }
 
 /// Longest CPU model kept, in characters.

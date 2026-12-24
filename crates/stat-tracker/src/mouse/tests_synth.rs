@@ -4,7 +4,7 @@ use super::bursts::{
     BurstClass, burst_features, bursts, classify, link_corrections, primary_sparc, settle_ms,
 };
 use super::signal::{smooth3, sparc, speed};
-use super::synth::{bins_of, path_flick, path_overshoot, path_track, window_slice};
+use super::tests_synth_paths::{bins_of, path_flick, path_overshoot, path_track, window_slice};
 use super::tremor::lateral_tremor_ratio;
 
 const POLLS: [f64; 7] = [125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];

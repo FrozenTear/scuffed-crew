@@ -17,9 +17,9 @@ mod types;
 #[cfg(test)]
 mod redlines_tests;
 #[cfg(test)]
-mod synth;
-#[cfg(test)]
 mod tests_synth;
+#[cfg(test)]
+mod tests_synth_paths;
 
 pub use capture::MouseCaptureHandle;
 pub use focus::{
