@@ -86,13 +86,16 @@ fn strip_map_mention(text: &str, map: &str) -> String {
     let lower = text.to_lowercase();
     let needle = map.to_lowercase();
     if let Some(at) = lower.find(&needle) {
+        // Slice the lowercased string. Lowercasing can change UTF-8 byte
+        // length (`İ` becomes two chars), so an index from `lower` is not
+        // a valid index into `text`.
         let mut out = String::new();
-        out.push_str(&text[..at]);
+        out.push_str(&lower[..at]);
         out.push(' ');
-        out.push_str(&text[at + needle.len()..]);
+        out.push_str(&lower[at + needle.len()..]);
         return out;
     }
-    text.to_string()
+    lower
 }
 
 /// Read the locked map from a pick, ban or select frame.
@@ -171,6 +174,17 @@ mod tests {
         assert_eq!(locked_map_from_text("BAN HEROES 12"), None);
         assert_eq!(locked_map_from_text("ATLANTIS"), None);
         assert_eq!(locked_map_from_text("CIRCUIT ROYAL HAVANA"), None);
+    }
+
+    #[test]
+    fn lowercase_byte_length_change_does_not_panic() {
+        // U+0130 lowercases to two chars, so a byte index from the
+        // lowercased text is past the end of the original.
+        assert_eq!(
+            locked_map_from_text("İ CIRCUIT ROYAL").as_deref(),
+            Some("Circuit Royal")
+        );
+        assert_eq!(locked_map_from_text("İ CIRCUIT ROYAL HAVANA"), None);
     }
 
     #[test]
