@@ -3,9 +3,13 @@
 //! After the map vote the name and mode sit in the top right of the 16:9
 //! playfield, the same spot on preferred hero, hero ban and hero select.
 //! The companion overlay is anchored bottom right so it does not cover
-//! that block. This reader crops the reserved top-right band, OCRs it,
-//! and keeps the name only when the text names exactly one known map.
-//! Anything else (OCR off, empty crop, unknown text, two names) is unread.
+//! that block. The locked-map-v1 title reader runs first and needs no
+//! Tesseract, so it still reads when `ocr = "off"`. If that reader returns
+//! nothing and OCR is on, the reserved top-right band is OCR'd and kept
+//! only when the text names exactly one known map. Anything else (blank
+//! frame, unknown text, two names) is unread. A Random-vote winner that
+//! was not on the three vote cards is still kept: this read does not
+//! filter against vote candidates.
 //!
 //! The crop is the reserved region in companion-spec.md section 7: the
 //! top 0.12 of the playfield, from 0.40 across to the right edge. That
@@ -100,9 +104,14 @@ fn strip_map_mention(text: &str, map: &str) -> String {
 
 /// Read the locked map from a pick, ban or select frame.
 ///
-/// OCR off, a missed crop, a failed OCR call, or text that does not name
+/// The locked-map-v1 title reader runs first, including when OCR is off.
+/// OCR is the fallback only when that reader returns nothing and OCR is
+/// on. A missed crop, a failed OCR call, or text that does not name
 /// exactly one known map: `None`. Never a guess.
 pub fn read_locked_map(img: &DynamicImage) -> Option<String> {
+    if let Some(read) = crate::shadow::locked_map::read_locked_map_title(img) {
+        return Some(read.map);
+    }
     if crate::ocr::gate::is_off() {
         return None;
     }
@@ -199,6 +208,42 @@ mod tests {
         assert_eq!(
             read_if_lock_screen(&crate::detect::GamePhase::Unknown, &img),
             None
+        );
+    }
+
+    #[test]
+    fn ocr_off_reads_the_locked_map_title_without_tesseract() {
+        let img = crate::shadow::locked_map::synth_title_frame_for_test("ILIOS");
+        let before = crate::ocr::gate::tesseract_calls_on_this_thread();
+        let _off = crate::ocr::gate::scoped(crate::ocr::gate::OcrMode::Off);
+        assert_eq!(read_locked_map(&img).as_deref(), Some("Ilios"));
+        assert_eq!(
+            read_if_lock_screen(&crate::detect::GamePhase::HeroBan, &img).as_deref(),
+            Some("Ilios")
+        );
+        assert_eq!(
+            read_if_lock_screen(&crate::detect::GamePhase::Unknown, &img),
+            None
+        );
+        assert_eq!(
+            crate::ocr::gate::tesseract_calls_on_this_thread(),
+            before,
+            "locked-map-v1 must not start Tesseract"
+        );
+        let blank = DynamicImage::ImageRgb8(RgbImage::from_pixel(2560, 1440, Rgb([18, 22, 40])));
+        assert_eq!(read_locked_map(&blank), None);
+    }
+
+    #[test]
+    fn a_random_vote_map_is_not_filtered_against_vote_cards() {
+        // Circuit Royal was not one of the three vote cards. The lock
+        // screen still names it, and this read keeps that name.
+        let img = crate::shadow::locked_map::synth_title_frame_for_test("CIRCUIT ROYAL");
+        let _off = crate::ocr::gate::scoped(crate::ocr::gate::OcrMode::Off);
+        assert_eq!(read_locked_map(&img).as_deref(), Some("Circuit Royal"));
+        assert_eq!(
+            locked_map_from_text("CIRCUIT ROYAL").as_deref(),
+            Some("Circuit Royal")
         );
     }
 }

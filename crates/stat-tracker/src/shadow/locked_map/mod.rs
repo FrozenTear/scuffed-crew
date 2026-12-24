@@ -146,6 +146,12 @@ pub fn read_locked_map_title(img: &image::DynamicImage) -> Option<LockedMapRead>
     current_reader().read(img)
 }
 
+/// Synthetic 1440p lock-screen frame for wiring tests.
+#[cfg(test)]
+pub(crate) fn synth_title_frame_for_test(spelling: &str) -> image::DynamicImage {
+    tests::synth_frame(&LockedMapReader::load_default(), spelling)
+}
+
 impl LockedMapReader {
     /// Embedded seed pack.
     pub fn load_default() -> Self {

@@ -228,6 +228,28 @@ fn hero_ban_publishes_the_locked_map_when_it_was_read() {
 }
 
 #[test]
+fn a_random_vote_winner_is_published_even_when_it_was_not_a_vote_card() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(
+        dir.path(),
+        &GamePhase::MapVote {
+            maps: vec!["HAVANA".into(), "ILIOS".into(), "BUSAN".into()],
+        },
+        &no_word(),
+        None,
+    );
+    publish(
+        dir.path(),
+        &GamePhase::HeroBan,
+        &no_word(),
+        Some("Circuit Royal"),
+    );
+    let held = written(dir.path()).unwrap();
+    assert_eq!(held.kind, StageKind::HeroBan);
+    assert_eq!(held.maps, vec!["Circuit Royal"]);
+}
+
+#[test]
 fn unread_or_unknown_locked_map_publishes_no_name() {
     let dir = tempfile::tempdir().unwrap();
     publish(dir.path(), &GamePhase::HeroBan, &no_word(), None);
