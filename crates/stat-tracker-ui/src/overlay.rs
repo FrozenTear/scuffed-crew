@@ -1266,7 +1266,7 @@ fn vote_page(
 
 /// Games the Bans and picks page counts: the snapshot, plus the sample
 /// companion history when that fixture is on, in the season window.
-fn hint_games(
+pub(crate) fn hint_games(
     games: &[Game],
     fixture: Option<FixtureKind>,
     seasons: &[Season],

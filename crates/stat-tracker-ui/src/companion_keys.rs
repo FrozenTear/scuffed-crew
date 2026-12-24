@@ -328,7 +328,8 @@ pub fn apply_status(
 }
 
 /// True when the Bans and picks card currently has a More maps list.
-fn companion_has_more_maps(app: &TrackerApp, state: PageState) -> bool {
+/// Uses the same season-filtered [`crate::overlay::hint_games`] as the overlay.
+pub(crate) fn companion_has_more_maps(app: &TrackerApp, state: PageState) -> bool {
     if state.page != overlay_pages::Page::BansAndPicks {
         return false;
     }
@@ -339,10 +340,8 @@ fn companion_has_more_maps(app: &TrackerApp, state: PageState) -> bool {
     let now = chrono::Utc::now().timestamp();
     let locked =
         crate::overlay_bans::locked_map_name(&app.data_dir, &state, app.fixture, now, poll);
-    let mut games = app.games.clone();
-    if app.fixture == Some(crate::cli::FixtureKind::Sample) {
-        games.extend(crate::fixtures_companion::sample_games());
-    }
+    let games =
+        crate::overlay::hint_games(&app.games, app.fixture, &app.seasons.seasons, &app.season);
     let page = crate::overlay_bans::build_page(
         &games,
         locked.as_deref(),
@@ -792,5 +791,27 @@ mod tests {
         assert_eq!(held, first, "the old file was rewritten in place");
         assert_eq!(load_page_state(dir.path()), second);
         assert!(!dir.path().join("companion_page.json.tmp").exists());
+    }
+
+    #[test]
+    fn more_maps_follows_the_selected_season_window() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.fixture = Some(crate::cli::FixtureKind::Sample);
+        app.games = Vec::new();
+        app.seasons.seasons = serde_json::from_str(crate::fixtures::sample_seasons_json()).unwrap();
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        // Sample companion bans sit in October 2026, inside season 17.
+        app.season = crate::model::SeasonSel::Season("season-17".into());
+        assert!(companion_has_more_maps(&app, bans));
+        // Season 16 has none of that ban history, so the card has no list.
+        app.season = crate::model::SeasonSel::Season("season-16".into());
+        assert!(!companion_has_more_maps(&app, bans));
+        let next =
+            overlay_pages::next_page_with_more_maps(bans, companion_has_more_maps(&app, bans));
+        assert_eq!(next.page, Page::Matchup);
+        assert!(!next.more_maps_open);
     }
 }
