@@ -102,8 +102,12 @@ pub enum PageCmd {
 
 impl PageCmd {
     pub fn apply(self, state: PageState) -> PageState {
+        self.apply_with_more_maps(state, false)
+    }
+
+    pub fn apply_with_more_maps(self, state: PageState, has_more_maps: bool) -> PageState {
         match self {
-            PageCmd::Next => overlay_pages::next_page(state),
+            PageCmd::Next => overlay_pages::next_page_with_more_maps(state, has_more_maps),
             PageCmd::Prev => overlay_pages::previous_page(state),
             PageCmd::Safe => overlay_pages::safe_page(state),
         }
@@ -160,6 +164,7 @@ pub fn load_page_keys(data_dir: &Path) -> PageKeys {
 pub fn start_companion_pages(data_dir: &Path) -> PageState {
     let state = PageState {
         page: overlay_pages::Page::Tonight,
+        more_maps_open: false,
         ..load_page_state(data_dir)
     };
     if let Err(e) = save_page_state(data_dir, state) {
@@ -322,10 +327,36 @@ pub fn apply_status(
     }
 }
 
+/// True when the Bans and picks card currently has a More maps list.
+/// Uses the same season-filtered [`crate::overlay::hint_games`] as the overlay.
+pub(crate) fn companion_has_more_maps(app: &TrackerApp, state: PageState) -> bool {
+    if state.page != overlay_pages::Page::BansAndPicks {
+        return false;
+    }
+    let poll = app
+        .saved_config
+        .auto_detect
+        .poll_interval(app.saved_config.reader.is_new());
+    let now = chrono::Utc::now().timestamp();
+    let locked =
+        crate::overlay_bans::locked_map_name(&app.data_dir, &state, app.fixture, now, poll);
+    let games =
+        crate::overlay::hint_games(&app.games, app.fixture, &app.seasons.seasons, &app.season);
+    let page = crate::overlay_bans::build_page(
+        &games,
+        locked.as_deref(),
+        app.saved_config.bans_picks_reader,
+        false,
+    );
+    !page.more_maps.is_empty()
+}
+
 impl TrackerApp {
     /// Apply a page command and write the page file at once.
     pub(crate) fn apply_companion_page(&mut self, cmd: PageCmd) -> Task<Message> {
-        let state = cmd.apply(load_page_state(&self.data_dir));
+        let current = load_page_state(&self.data_dir);
+        let has_more_maps = companion_has_more_maps(self, current);
+        let state = cmd.apply_with_more_maps(current, has_more_maps);
         if let Err(e) = save_page_state(&self.data_dir, state) {
             tracing::warn!(error = %e, "failed to write companion_page.json");
         }
@@ -760,5 +791,27 @@ mod tests {
         assert_eq!(held, first, "the old file was rewritten in place");
         assert_eq!(load_page_state(dir.path()), second);
         assert!(!dir.path().join("companion_page.json.tmp").exists());
+    }
+
+    #[test]
+    fn more_maps_follows_the_selected_season_window() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        app.fixture = Some(crate::cli::FixtureKind::Sample);
+        app.games = Vec::new();
+        app.seasons.seasons = serde_json::from_str(crate::fixtures::sample_seasons_json()).unwrap();
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        // Sample companion bans sit in October 2026, inside season 17.
+        app.season = crate::model::SeasonSel::Season("season-17".into());
+        assert!(companion_has_more_maps(&app, bans));
+        // Season 16 has none of that ban history, so the card has no list.
+        app.season = crate::model::SeasonSel::Season("season-16".into());
+        assert!(!companion_has_more_maps(&app, bans));
+        let next =
+            overlay_pages::next_page_with_more_maps(bans, companion_has_more_maps(&app, bans));
+        assert_eq!(next.page, Page::Matchup);
+        assert!(!next.more_maps_open);
     }
 }
