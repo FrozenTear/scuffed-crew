@@ -212,17 +212,22 @@ fn the_new_reader_takes_a_sure_banner_read_over_the_ocr_label() {
     // The banner read is a top-bar read: a session without a map stores
     // it as MapSource::TopBar, and a session map still wins.
     assert_eq!(
-        resolved_map(None, top.as_deref(), "Nepal", &[]),
+        resolved_map(None, top.as_deref(), "Nepal", &[], true),
         ("Ilios".to_string(), Some(boundary::MapSource::TopBar))
     );
     assert_eq!(
-        resolved_map(Some("Busan"), top.as_deref(), "", &[]),
+        resolved_map(Some("Busan"), top.as_deref(), "", &[], true),
         ("Busan".to_string(), None)
     );
-    // the vote-candidate veto still applies
+    // A sure banner outside the vote list is kept: Random can win the vote.
     let candidates = vec!["Oasis".to_string(), "Busan".to_string()];
     assert_eq!(
-        resolved_map(None, top.as_deref(), "Oasis", &candidates),
+        resolved_map(None, top.as_deref(), "Oasis", &candidates, true),
+        ("Ilios".to_string(), Some(boundary::MapSource::TopBar))
+    );
+    // OCR and text outside the list are still dropped as misreads.
+    assert_eq!(
+        resolved_map(None, top.as_deref(), "Oasis", &candidates, false),
         ("Oasis".to_string(), Some(boundary::MapSource::TextFallback))
     );
 }
@@ -1103,7 +1108,7 @@ fn a_banner_read_replaces_only_an_open_text_fallback_map() {
     assert!(banner_replaces_text_fallback(&req_none, &ilios, false).is_some());
 
     type Edit = fn(&mut ActiveGame);
-    let closed: [(&str, Edit); 9] = [
+    let closed: [(&str, Edit); 8] = [
         ("top bar", |g| {
             g.map_source = Some(boundary::MapSource::TopBar)
         }),
@@ -1115,9 +1120,6 @@ fn a_banner_read_replaces_only_an_open_text_fallback_map() {
         ("lock", |g| g.text_fallback_locked = true),
         ("reset streak", |g| g.reset_streak = 1),
         ("carried board", |g| g.deferred = Some(Counters::default())),
-        ("candidates", |g| {
-            g.map_candidates = vec!["Oasis".into(), "Busan".into()]
-        }),
         ("hint", |g| {
             g.result_mark = Some(boundary::ResultMark {
                 outcome: detect::MatchOutcome::Defeat,
@@ -1142,6 +1144,14 @@ fn a_banner_read_replaces_only_an_open_text_fallback_map() {
     assert!(
         banner_replaces_text_fallback(&req, &ilios, false).is_some(),
         "a candidate passes"
+    );
+    let mut random_vote = request_with_text_fallback().0;
+    random_vote.map_candidates = vec!["Oasis".into(), "Busan".into()];
+    let req = build_capture_request(&random_vote, false, now);
+    assert_eq!(
+        banner_replaces_text_fallback(&req, &ilios, false).as_deref(),
+        Some("Ilios"),
+        "a sure banner outside the vote list still replaces a text fallback"
     );
 
     // F252-3: a member's own map choice is never renamed
@@ -1204,7 +1214,7 @@ fn vote_candidates_constrain_but_never_become_the_map() {
     assert_eq!(resolve_map(None, Some("Ilios"), "Nepal", &[]), "Ilios");
     assert_eq!(resolve_map(None, None, "Nepal", &[]), "Nepal");
 
-    let (name, source) = resolved_map(Some("Busan"), Some("Busan"), "Ilios", &[]);
+    let (name, source) = resolved_map(Some("Busan"), Some("Busan"), "Ilios", &[], false);
     assert_eq!(name, "Busan");
     assert_eq!(
         source,
@@ -1212,7 +1222,7 @@ fn vote_candidates_constrain_but_never_become_the_map() {
         "a later top bar that agrees upgrades the stored source"
     );
     assert_eq!(
-        resolved_map(Some("Busan"), None, "Busan", &[]).1,
+        resolved_map(Some("Busan"), None, "Busan", &[], false).1,
         None,
         "full-board text that agrees does not upgrade the source"
     );

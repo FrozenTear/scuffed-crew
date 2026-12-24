@@ -97,7 +97,14 @@ fn row_on_map(row: &storage::PersonalMatch, map: &str) -> bool {
 
 /// The map this Tab read on its own top bar or banner; empty when none.
 fn tab_map(facts: &BoardFacts<'_>) -> String {
-    resolved_map(None, facts.map_from_panel, facts.parsed_map, &[]).0
+    resolved_map(
+        None,
+        facts.map_from_panel,
+        facts.parsed_map,
+        &[],
+        facts.panel_from_banner,
+    )
+    .0
 }
 
 /// The other game whose last stored board this capture shows, while the

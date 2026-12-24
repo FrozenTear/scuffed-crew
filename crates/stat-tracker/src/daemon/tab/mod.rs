@@ -8,6 +8,8 @@ mod plan;
 mod request;
 mod retry_rank;
 mod stat_reads;
+#[cfg(test)]
+mod tests_map_vote_gate;
 mod vision;
 
 pub(crate) use cells::*;
