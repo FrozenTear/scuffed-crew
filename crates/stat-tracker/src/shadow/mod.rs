@@ -48,6 +48,7 @@ pub mod board_heroes;
 pub mod confirm;
 pub mod digits;
 pub mod heroes;
+pub mod locked_map;
 pub mod log;
 pub mod map_vote;
 mod ncc;
