@@ -7,7 +7,7 @@
 //!      game      capture     store       vision
 //!   boundary,    capture/*   storage,    ocr, detect, shadow, names,
 //!   capture_gate,            sync        packs, pack_cutter, mapcrops, report::blank,
-//!   input,                               ocr_switch, frame
+//!   input, mouse,                        ocr_switch, frame
 //!   game_running
 //!          \        |          |           /
 //!     core: config, parse, perf, perf_log, setup, replace, proc_id, fs_mode, omp,
@@ -32,7 +32,6 @@
 //! still checks the would-be crates that share this one.
 //! A new top-level module fails [`every_module_has_a_crate`] until it is
 //! given one here.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -86,6 +85,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("capture_gate", Crate::Game),
     ("game_running", Crate::Game),
     ("input", Crate::Game),
+    ("mouse", Crate::Game),
     ("capture", Crate::Capture),
     ("storage", Crate::Store),
     ("sync", Crate::Store),
