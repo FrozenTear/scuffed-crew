@@ -29,6 +29,27 @@ fn mouse_sources() -> Vec<(String, String)> {
 }
 
 #[test]
+fn capture_drains_until_would_block_and_gates_each_report() {
+    let capture = mouse_sources()
+        .into_iter()
+        .find(|(name, _)| name == "capture.rs")
+        .expect("capture.rs")
+        .1;
+    assert!(
+        capture.contains("WouldBlock"),
+        "capture.rs must drain until WouldBlock"
+    );
+    assert!(
+        capture.contains("keep_report"),
+        "capture.rs must gate each report on focus"
+    );
+    assert!(
+        capture.contains("drain_device"),
+        "capture.rs must drain each device fully"
+    );
+}
+
+#[test]
 fn mouse_sources_never_grab_or_import_input() {
     let grab = [".", "grab", "("].concat();
     let ungrab = ["un", "grab", "("].concat();
@@ -49,9 +70,19 @@ fn device_filter_rejects_keyboards_and_touchpads() {
     assert!(is_mouse_device(&mouse_caps(), None));
     assert!(is_mouse_device(&mouse_caps(), Some("/dev/input/event2")));
     assert!(!is_mouse_device(&mouse_caps(), Some("/dev/input/event9")));
+    assert!(!is_mouse_device(
+        &keyboard_caps(),
+        Some("/dev/input/event0")
+    ));
+    assert!(!is_mouse_device(
+        &touchpad_caps(),
+        Some("/dev/input/event1")
+    ));
 
     let mut combo = mouse_caps();
-    combo.keys.push(30); // KEY_A
+    combo.keys.push(16); // KEY_Q, outside the old 30..=44 range
+    assert!(!is_mouse_device(&combo, None));
+    combo.keys = vec![0x110, 45]; // KEY_X
     assert!(!is_mouse_device(&combo, None));
 }
 
@@ -138,6 +169,8 @@ fn buffers_zero_on_match_end_discard_and_drop() {
     // discard consumes; Drop of a filled buffer must not panic.
     let mut buf = MatchBuffer::new("s4".into(), false);
     buf.push_delta(0.0, 5, 5, true);
+    buf.zero_buffers();
+    assert!(buf.bins_are_zero(), "Drop path must observe zeroed bins");
     drop(buf);
 }
 

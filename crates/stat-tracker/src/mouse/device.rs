@@ -21,13 +21,16 @@ pub struct DeviceCaps {
     pub direct: bool,
 }
 
-const KEY_A: u16 = 30;
-const KEY_Z: u16 = 44;
 const KEY_ENTER: u16 = 28;
 const KEY_TAB: u16 = 15;
 
+/// Linux letter keycodes are not contiguous: Q-P 16-25, A-L 30-38, Z-M 44-50.
 fn is_keyboard_key(code: u16) -> bool {
-    (KEY_A..=KEY_Z).contains(&code) || code == KEY_ENTER || code == KEY_TAB
+    (16..=25).contains(&code)
+        || (30..=38).contains(&code)
+        || (44..=50).contains(&code)
+        || code == KEY_ENTER
+        || code == KEY_TAB
 }
 
 /// True when this device is a mouse we may open for passive delta reads.
@@ -90,7 +93,7 @@ pub fn keyboard_caps() -> DeviceCaps {
         rel_x: false,
         rel_y: false,
         btn_left: false,
-        keys: vec![KEY_A, KEY_Z, KEY_ENTER, KEY_TAB],
+        keys: vec![16, 30, 44, KEY_ENTER, KEY_TAB],
         abs_mt_position_x: false,
         btn_tool_finger: false,
         buttonpad: false,

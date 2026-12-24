@@ -23,8 +23,8 @@ impl MatchBuffer {
     pub fn new(session_id: String, recovered: bool) -> Self {
         Self {
             session_id,
-            bx: Vec::new(),
-            by: Vec::new(),
+            bx: Vec::with_capacity(MAX_BINS),
+            by: Vec::with_capacity(MAX_BINS),
             quality: MouseQuality {
                 partial: recovered,
                 ..MouseQuality::default()

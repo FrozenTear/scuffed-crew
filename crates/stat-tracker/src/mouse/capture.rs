@@ -2,7 +2,8 @@
 
 use super::device::{caps_from_device, is_mouse_device};
 use super::focus::{FocusSnapshot, MouseFocusSource, evaluate_source, keep_samples};
-use super::reader::{KeptEvent, filter_event};
+use super::packet::{PacketOut, PacketState, keep_report};
+use super::reader::filter_event;
 use super::session::MatchBuffer;
 use super::types::{MatchMouseSummary, MouseTelemetryConfig};
 use evdev::raw_stream::RawDevice;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const POLL_MS: i32 = 1;
 const HOTPLUG: Duration = Duration::from_secs(2);
-const FOCUS_PERIOD: Duration = Duration::from_millis(50);
+const FOCUS_PERIOD: Duration = Duration::from_millis(1);
 const THREAD_NICE: i32 = 10;
 
 /// `_IOW('E', 0xa0, int)` on Linux.
@@ -38,6 +39,7 @@ enum Cmd {
 
 struct OpenMouse {
     device: RawDevice,
+    packet: PacketState,
 }
 
 /// Handle for the capture thread. Slice 2 owns daemon wiring.
@@ -95,7 +97,7 @@ impl MouseCaptureHandle {
         {
             return None;
         }
-        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+        rx.recv().ok().flatten()
     }
 
     pub fn match_discarded(&self, session_id: &str) {
@@ -143,8 +145,8 @@ fn capture_loop(
     let mut snapshot: Option<FocusSnapshot> = None;
     let mut last_focus = Instant::now() - FOCUS_PERIOD;
     let mut last_scan = Instant::now();
-    let mut pending_dx = 0i32;
-    let mut pending_dy = 0i32;
+    let mut confirmed_since_mono: Option<f64> = None;
+    let mut was_keep = false;
 
     loop {
         match rx.recv_timeout(Duration::from_millis(POLL_MS as u64)) {
@@ -158,8 +160,9 @@ fn capture_loop(
                 }
                 match_buf = Some(MatchBuffer::new(session_id, recovered));
                 match_start_mono = Some(monotonic_secs());
-                pending_dx = 0;
-                pending_dy = 0;
+                for mouse in &mut devices {
+                    mouse.packet = PacketState::default();
+                }
             }
             Ok(Cmd::MatchEnded { session_id, reply }) => {
                 let summary = match match_buf.take() {
@@ -189,6 +192,9 @@ fn capture_loop(
         }
 
         if last_scan.elapsed() >= HOTPLUG {
+            for mouse in &mut devices {
+                let _ = drain_device(mouse, false, None, None, None);
+            }
             devices = open_mice(config.device.as_deref());
             last_scan = Instant::now();
             if devices.is_empty()
@@ -206,6 +212,13 @@ fn capture_loop(
         }
 
         let keep = keep_samples(snapshot, Instant::now());
+        if keep && !was_keep {
+            confirmed_since_mono = Some(monotonic_secs());
+        }
+        if !keep {
+            confirmed_since_mono = None;
+        }
+        was_keep = keep;
         if let Some(buf) = match_buf.as_mut() {
             buf.tick(monotonic_ns(), keep);
         }
@@ -223,9 +236,6 @@ fn capture_loop(
             })
             .collect();
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_MS) };
-        if rc <= 0 {
-            // Still drain: a non-blocking fetch keeps the kernel queue empty.
-        }
 
         let mut lost = false;
         for (i, mouse) in devices.iter_mut().enumerate() {
@@ -233,35 +243,14 @@ fn capture_loop(
                 lost = true;
                 continue;
             }
-            match mouse.device.fetch_events() {
-                Ok(events) => {
-                    for event in events {
-                        let kept = filter_event(event.event_type().0, event.code(), event.value());
-                        match kept {
-                            KeptEvent::SynDropped => {
-                                if let Some(buf) = match_buf.as_mut() {
-                                    buf.note_syn_dropped();
-                                }
-                            }
-                            KeptEvent::RelX(v) => pending_dx = pending_dx.saturating_add(v),
-                            KeptEvent::RelY(v) => pending_dy = pending_dy.saturating_add(v),
-                            KeptEvent::SynReport => {
-                                let pending_t = event_mono_secs(&event);
-                                if let (Some(buf), Some(start)) =
-                                    (match_buf.as_mut(), match_start_mono)
-                                    && (pending_dx != 0 || pending_dy != 0)
-                                {
-                                    buf.push_delta(pending_t - start, pending_dx, pending_dy, keep);
-                                }
-                                pending_dx = 0;
-                                pending_dy = 0;
-                            }
-                            KeptEvent::Dropped => {}
-                        }
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => lost = true,
+            if drain_device(
+                mouse,
+                keep,
+                confirmed_since_mono,
+                match_start_mono,
+                match_buf.as_mut(),
+            ) {
+                lost = true;
             }
         }
         if lost {
@@ -293,6 +282,9 @@ fn open_mice(selector: Option<&str>) -> Vec<OpenMouse> {
             continue;
         }
         let path_str = path.to_string_lossy().into_owned();
+        if sysfs_rejects_node(name) {
+            continue;
+        }
         let Ok(device) = RawDevice::open(&path) else {
             continue;
         };
@@ -303,8 +295,13 @@ fn open_mice(selector: Option<&str>) -> Vec<OpenMouse> {
         if set_nonblocking(device.as_raw_fd()).is_err() {
             continue;
         }
-        let _ = set_monotonic_clock(device.as_raw_fd());
-        out.push(OpenMouse { device });
+        if set_monotonic_clock(device.as_raw_fd()).is_err() {
+            continue;
+        }
+        out.push(OpenMouse {
+            device,
+            packet: PacketState::default(),
+        });
     }
     out
 }
@@ -345,6 +342,97 @@ fn monotonic_ns() -> u64 {
 
 fn monotonic_secs() -> f64 {
     monotonic_ns() as f64 / 1_000_000_000.0
+}
+
+/// Drain one device until the kernel queue is empty. `evdev` 0.13 reads at
+/// most 32 events per `fetch_events` call.
+fn drain_device(
+    mouse: &mut OpenMouse,
+    keep: bool,
+    confirmed_since_mono: Option<f64>,
+    match_start_mono: Option<f64>,
+    mut match_buf: Option<&mut MatchBuffer>,
+) -> bool {
+    loop {
+        match mouse.device.fetch_events() {
+            Ok(events) => {
+                let batch: Vec<_> = events.collect();
+                if batch.is_empty() {
+                    return false;
+                }
+                for event in batch {
+                    let kept = filter_event(event.event_type().0, event.code(), event.value());
+                    match mouse.packet.push(kept) {
+                        PacketOut::SynDropped => {
+                            if let Some(buf) = match_buf.as_mut() {
+                                buf.note_syn_dropped();
+                            }
+                        }
+                        PacketOut::Report { dx, dy } => {
+                            let pending_t = event_mono_secs(&event);
+                            let keep_this = keep_report(keep, pending_t, confirmed_since_mono);
+                            if let (Some(buf), Some(start)) = (match_buf.as_mut(), match_start_mono)
+                            {
+                                buf.push_delta(pending_t - start, dx, dy, keep_this);
+                            }
+                        }
+                        PacketOut::None => {}
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return false,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return true,
+        }
+    }
+}
+
+/// Skip keyboard and touchpad nodes from sysfs before opening `/dev/input`.
+/// Missing sysfs falls through to the post-open capability filter.
+fn sysfs_rejects_node(event_name: &str) -> bool {
+    let base = format!("/sys/class/input/{event_name}/device");
+    let keys = read_sysfs_bits(&format!("{base}/capabilities/key"));
+    let rel = read_sysfs_bits(&format!("{base}/capabilities/rel"));
+    let abs = read_sysfs_bits(&format!("{base}/capabilities/abs"));
+    let props = read_sysfs_bits(&format!("{base}/properties"));
+    let (Some(keys), Some(rel), Some(abs), Some(props)) = (keys, rel, abs, props) else {
+        return false;
+    };
+    let has_rel = bit_set(&rel, 0) && bit_set(&rel, 1);
+    if !has_rel {
+        return true;
+    }
+    if (16..=25)
+        .chain(30..=38)
+        .chain(44..=50)
+        .any(|b| bit_set(&keys, b))
+        || bit_set(&keys, 28)
+        || bit_set(&keys, 15)
+    {
+        return true;
+    }
+    // ABS_MT_POSITION_X = 0x35, BTN_TOOL_FINGER = 0x145, INPUT_PROP_DIRECT = 1,
+    // INPUT_PROP_BUTTONPAD = 2.
+    bit_set(&abs, 0x35) || bit_set(&keys, 0x145) || bit_set(&props, 1) || bit_set(&props, 2)
+}
+
+fn read_sysfs_bits(path: &str) -> Option<Vec<u64>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut words: Vec<u64> = text
+        .split_whitespace()
+        .filter_map(|w| u64::from_str_radix(w, 16).ok())
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    words.reverse();
+    Some(words)
+}
+
+fn bit_set(words: &[u64], bit: u32) -> bool {
+    let idx = (bit / 64) as usize;
+    let off = bit % 64;
+    words.get(idx).is_some_and(|w| w & (1u64 << off) != 0)
 }
 
 fn event_mono_secs(event: &evdev::InputEvent) -> f64 {

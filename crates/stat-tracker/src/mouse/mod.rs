@@ -7,6 +7,7 @@ mod bursts;
 mod capture;
 mod device;
 mod focus;
+mod packet;
 mod reader;
 mod session;
 mod signal;
