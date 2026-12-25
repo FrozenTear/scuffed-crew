@@ -18,6 +18,7 @@ pub mod game_running;
 pub mod games;
 pub mod input;
 pub mod mapcrops;
+pub mod mouse;
 pub mod names;
 pub mod ocr;
 pub mod ocr_switch;
