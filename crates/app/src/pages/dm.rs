@@ -374,7 +374,7 @@ fn DmPageInner(selected_peer: Option<String>) -> Element {
             .and_then(|c| c.peer_display_name.clone());
         peer_label(pk, server_name.as_deref(), &member_list)
     };
-    let route_peer_label = selected_peer.as_deref().map(&label_for);
+    let route_peer_label = selected_peer.as_deref().map(label_for);
     // No label of its own: the route's title ("Messages", "Message") never
     // names the peer. Titles land in browser history, and who someone
     // messages is private (Vision nit 12 on PR 706).
