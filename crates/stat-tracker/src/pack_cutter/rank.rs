@@ -832,12 +832,12 @@ fn load(
     let mut unreadable = 0usize;
     for (line, row) in &rows {
         let here = |e: String| format!("{}:{line}: {e}", labels.display());
-        check_words(&row.labels).map_err(&here)?;
-        let day = day_of(&row.game).map_err(&here)?;
-        reject_name("game", &row.game).map_err(&here)?;
-        reject_name("file", &row.file).map_err(&here)?;
+        check_words(&row.labels).map_err(here)?;
+        let day = day_of(&row.game).map_err(here)?;
+        reject_name("game", &row.game).map_err(here)?;
+        reject_name("file", &row.file).map_err(here)?;
         let rel = Path::new(&row.game).join(&row.file);
-        let path = util::under_root(frames, &rel).map_err(&here)?;
+        let path = util::under_root(frames, &rel).map_err(here)?;
         let (width, height) = image::image_dimensions(&path).map_err(|e| {
             format!(
                 "{}:{line}: reading {}: {e}",

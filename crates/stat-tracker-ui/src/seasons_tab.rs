@@ -112,7 +112,7 @@ pub fn dates(s: &Season) -> String {
 /// Whole days until `ends_at`, rounded up; `None` once it has ended.
 pub fn days_left(ends_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<i64> {
     let secs = (ends_at - now).num_seconds();
-    (secs > 0).then(|| (secs + 86_399) / 86_400)
+    (secs > 0).then_some((secs + 86_399) / 86_400)
 }
 
 fn record_of(games: &[&Game]) -> Record {
