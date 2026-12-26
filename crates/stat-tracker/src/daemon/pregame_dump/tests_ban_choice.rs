@@ -76,6 +76,7 @@ impl Disk {
         checked.seen = match checked.seen {
             Seen::SelectTitle if !want.select_title => Seen::Other,
             Seen::BanResults if !want.ban_title => Seen::Other,
+            Seen::Roster if !want.roster => Seen::Other,
             seen => seen,
         };
         if checked.seen != Seen::BanResults {
@@ -226,6 +227,82 @@ fn a_loading_pass_after_the_results_saves_the_complete_frame() {
     assert!(disk.written("loading.png").is_empty());
     assert!(disk.staged.is_empty());
     assert!(disk.written(REJECTED).is_empty());
+}
+
+#[test]
+fn an_accepted_roster_after_the_results_saves_the_complete_frame() {
+    // 1.5 s polls need two roster samples. The first is not accepted, so
+    // it must not settle; the second is the next screen and saves.
+    let mut disk = Disk::after_ban();
+    disk.tick(3_000, results(THREE), 3);
+    disk.tick(4_500, results(ALL), 4);
+    disk.tick(6_000, Seen::Roster, 5);
+    assert!(
+        disk.tracker.holds_frame(),
+        "one roster sample is not accepted"
+    );
+    assert!(disk.written(BAN_RESULTS_NAME).is_empty());
+    disk.tick(7_500, Seen::Roster, 6);
+    assert_eq!(disk.written(BAN_RESULTS_NAME), [4]);
+    assert_eq!(disk.written(ROSTER_NAME), [6]);
+    assert!(disk.staged.iter().all(|(_, n, _)| *n != BAN_RESULTS_NAME));
+    assert!(disk.written(REJECTED).is_empty());
+}
+
+#[test]
+fn a_complete_held_frame_is_saved_when_the_window_runs_out() {
+    // Confirmed: a later plain frame, then no next screen.
+    let mut disk = Disk::after_ban();
+    disk.tick(3_000, results(THREE), 3);
+    disk.tick(4_500, results(ALL), 4);
+    disk.tick(6_000, Seen::Other, 5);
+    disk.tick(21_000, Seen::Other, 6);
+    assert_eq!(disk.written(BAN_RESULTS_NAME), [4]);
+    assert!(disk.written(REJECTED).is_empty());
+    assert!(!disk.tracker.holds_frame());
+
+    // Steady: the same four icons as the frame it replaced, never confirmed.
+    let mut disk = Disk::after_ban();
+    disk.tick(3_000, results(THREE), 3);
+    disk.tick(4_500, results(ALL), 4);
+    disk.tick(21_000, Seen::Other, 5);
+    assert_eq!(disk.written(BAN_RESULTS_NAME), [4]);
+    assert!(disk.written(REJECTED).is_empty());
+}
+
+#[test]
+fn a_complete_staged_frame_is_promoted_when_the_window_runs_out() {
+    let mut disk = Disk::after_ban();
+    disk.tick(3_000, results(THREE), 3);
+    disk.tick(4_500, results(ALL), 4);
+    disk.tick(6_000, results(THREE), 5);
+    assert!(disk.tracker.owes_frame());
+    disk.tick(21_000, Seen::Other, 6);
+    assert_eq!(disk.written(BAN_RESULTS_NAME), [4]);
+    assert_eq!(disk.written(REJECTED), [5]);
+    assert!(disk.staged.is_empty());
+    assert!(!disk.tracker.holds_frame());
+}
+
+#[test]
+fn an_incomplete_or_unconfirmed_candidate_is_dropped_when_the_window_runs_out() {
+    let mut disk = Disk::after_ban();
+    disk.tick(3_000, results(THREE), 3);
+    disk.tick(4_500, Seen::Other, 4);
+    disk.tick(21_000, Seen::Other, 5);
+    assert!(disk.written(BAN_RESULTS_NAME).is_empty());
+    assert_eq!(disk.written(REJECTED), [3]);
+    assert!(!disk.tracker.holds_frame());
+
+    // The replacement shows four bans, but its icons moved, so it is not
+    // steady and the timeout tick does not confirm it.
+    let mut disk = Disk::after_ban();
+    disk.tick(3_000, results(THREE), 3);
+    disk.tick(4_500, results_moved(ALL), 4);
+    disk.tick(21_000, Seen::Other, 5);
+    assert!(disk.written(BAN_RESULTS_NAME).is_empty());
+    assert_eq!(disk.written(REJECTED), [4]);
+    assert!(disk.staged.is_empty());
 }
 
 #[test]
