@@ -758,7 +758,7 @@ fn the_poll_loop_calls_the_window_where_these_tests_assume() {
     // the reused-frame skip: retried at the fast pace, then on to the
     // next tick
     let skip = at(
-        "log_reused_frame_skip();rank_fast.retry_after_skip(&st,&mutpoll_timer,&mutpost_regular_tick,ticked,poll_interval);continue;",
+        "log_reused_frame_skip();rank_fast.retry_after_skip(&st,&mutpoll_timer,&mutpost_regular_tick,ticked,poll_interval);pregame_fast.retry_after_skip(&st,&mutpoll_timer,&mutpost_regular_tick,ticked,poll_interval);continue;",
     );
     // after the post-game saves' request, merged with it, and the timer
     // and the regular tick it comes before set from the result; a tick

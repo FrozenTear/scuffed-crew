@@ -178,6 +178,7 @@ pub(crate) async fn run_loop(
     // regular tick it comes before ([`tick_brought_forward_too_soon`]).
     let mut post_regular_tick: Option<tokio::time::Instant> = None;
     let mut rank_fast = daemon::rank_fast::RankFastPoll::default();
+    let mut pregame_fast = daemon::pregame_fast::PregameFastPoll::default();
 
     // GUI command queue (manual outcome edits, session deletion), checked on
     // its own timer so edits apply even while no game is running.
@@ -584,6 +585,7 @@ pub(crate) async fn run_loop(
                         ) {
                             log_reused_frame_skip();
                             rank_fast.retry_after_skip(&st, &mut poll_timer, &mut post_regular_tick, ticked, poll_interval);
+                            pregame_fast.retry_after_skip(&st, &mut poll_timer, &mut post_regular_tick, ticked, poll_interval);
                             continue;
                         }
                         // Recorded only once this frame is read: a poll that
@@ -985,6 +987,8 @@ pub(crate) async fn run_loop(
                             || poll_divisor(&st, Instant::now(), capture::shot_route(), poll_interval) == 1,
                         );
                         let sooner = rank_fast.sooner(&st, rank_feed.as_ref(), analysis_ok.then(|| (tick.source.filter(|_| tick.signal_confirmed), captured.stream.is_some(), stat_tracker::shadow::rank::game::reads_frame_size(frame_size.0, frame_size.1))), ticked, poll_interval, sooner);
+                        let sighting = daemon::pregame_fast::Sighting::of_tick(analysis_ok, &phase, &st.ocr_stability);
+                        let sooner = pregame_fast.sooner(&st, analysis_ok.then(|| (sighting, captured.stream.is_some())), ticked, poll_interval, sooner);
                         if let Some(next) = sooner {
                             poll_timer.reset_after(next);
                             post_regular_tick = Some(ticked + poll_interval);

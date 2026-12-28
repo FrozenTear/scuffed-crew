@@ -3,8 +3,9 @@
 //! Settings live in `ui_state.json` with the hide bind, so they never count
 //! as changes waiting: they are not `config.toml` keys. The desktop app
 //! handles the evdev binds and the `companion_next`, `companion_prev` and
-//! `companion_safe` file triggers, writes `<data_dir>/companion_page.json`,
-//! and applies auto-advance and auto-return from the status file's
+//! `companion_safe` file triggers, and writes those steps to
+//! `<data_dir>/companion_page.json`. The overlay tick applies auto-advance
+//! and auto-return from the status file's
 //! `companion_stage` (the C3 shape), through `read_companion_stage` and the
 //! C3 freshness bound (see [`stage_from_status`]). A missing pid, a pid
 //! that does not match, a `seen` more than
@@ -37,8 +38,10 @@ pub const NEXT_TRIGGER: &str = "companion_next";
 pub const PREV_TRIGGER: &str = "companion_prev";
 pub const SAFE_TRIGGER: &str = "companion_safe";
 
-/// How often the companion re-reads the page file, so a key press is not
-/// a second late. Snapshot refresh still short-circuits on mtime.
+/// How often the companion overlay ticks: it re-reads the page file, applies
+/// the status-file stage to the page, and refreshes the snapshot when its
+/// mtime changed. Bans and picks rebuilds only when the snapshot mtime, the
+/// page, More maps or the companion stage changed.
 pub const COMPANION_TICK: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Next, previous and safe-page binds, plus "Hold the stream page".
@@ -363,29 +366,12 @@ impl TrackerApp {
         Task::none()
     }
 
-    /// File triggers and auto-advance from the status file.
+    /// File triggers for next, previous and safe page. The overlay tick
+    /// owns the status-file stage switch, so this tick does not write
+    /// auto-advance or auto-return.
     pub(crate) fn tick_companion_pages(&mut self) {
         if let Some(cmd) = consume_page_triggers(&self.data_dir, &mut self.page_triggers) {
             let _ = self.apply_companion_page(cmd);
-        }
-        let state = load_page_state(&self.data_dir);
-        let now = chrono::Utc::now().timestamp();
-        let poll = self
-            .saved_config
-            .auto_detect
-            .poll_interval(self.saved_config.reader.is_new());
-        let next = apply_status(
-            state,
-            &self.data_dir,
-            self.daemon.pid,
-            now,
-            poll,
-            self.page_keys.hold_stream_page,
-        );
-        if next != state
-            && let Err(e) = save_page_state(&self.data_dir, next)
-        {
-            tracing::warn!(error = %e, "failed to write companion_page.json");
         }
     }
 }

@@ -51,6 +51,7 @@ Or extract the tarball and run `./install.sh`.
 
 ## Unreleased
 
+- Companion Bans and picks opens sooner when hero bans start. The companion overlay switches to that page on its own quarter-second tick, and the tracker looks at the pre-game screens a bit more often so the second confirming read comes sooner. The two-read confirm is unchanged.
 - Monday Wave 2 tracker nit sweep: vacuum backup names, store `wal` mode, Companion and queue copy, and related tests.
 - After a Competitive result is stored, the Games Rank cell keeps "-" while the tracker still has that game open and the rank screen can still settle, instead of flashing "Rank not read" and then the rank (#1099).
 - The faster poll after the accolade screen opens only after a confirmed result word, and only when rank-v1 can read the frame size, 16:9 at 1080p or 1440p (#1110, #1113).

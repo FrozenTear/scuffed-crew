@@ -29,6 +29,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod companion_gate;
 pub mod companion_keys;
+pub(crate) mod companion_overlay;
 #[cfg(test)]
 mod companion_wiring;
 #[cfg(test)]
@@ -84,6 +85,7 @@ pub mod nav_fit;
 pub mod notes;
 pub mod overlay;
 mod overlay_bans;
+mod overlay_bans_refresh;
 mod overlay_map_vote;
 mod overlay_marks;
 pub mod overlay_pages;
@@ -141,6 +143,8 @@ mod winrate_bar;
 
 #[cfg(test)]
 mod tests_companion_autojump;
+#[cfg(test)]
+mod tests_companion_fast_page;
 #[cfg(test)]
 mod tests_dialog_scroll;
 #[cfg(test)]

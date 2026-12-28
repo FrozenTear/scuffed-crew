@@ -21,6 +21,7 @@ mod poll;
 pub(crate) mod postgame_dump;
 pub(crate) mod pregame_ban_title;
 pub(crate) mod pregame_dump;
+mod pregame_fast;
 mod pregame_focus;
 pub(crate) mod query_server;
 pub(crate) mod queue_title;
