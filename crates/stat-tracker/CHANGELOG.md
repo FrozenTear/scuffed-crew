@@ -21,10 +21,10 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ### Highlights
 
-- Companion Bans and picks now fills in real per-map ban and hero pick hints live when hero bans start, including when OCR is off (using the new zero-OCR `locked-map-v1` title reader) and when a Random map wins the map vote.
-- Fixed a Companion bug where a stale Preferred Hero screen could block the automatic jump to Bans and picks.
-- When Random wins the map vote, the scoreboard map reader now keeps sure top-bar map reads instead of dropping them all match.
-- Queue tracking now covers Quick Play, Stadium, and other non-arcade modes alongside Competitive.
+- Bans and picks titles the locked map and lists Picks on this map plus ban hints, using `locked-map-v1` when OCR is off.
+- A stale Preferred Hero screen no longer blocks the automatic jump to Bans and picks.
+- A sure top-bar map read is kept when Random wins, even if that map was not one of the three vote cards.
+- Quick Play and Stadium games send `rank.queue`. Live Quick Play and Stadium title reads still wait on Vision templates in `queue-title-v1`.
 
 A 0.7.1-alpha.3 install is offered this build only when Get alpha updates is on in Settings.
 
@@ -35,8 +35,8 @@ Every change in this build:
 - When Random wins the map vote, a sure top-bar map read is kept even when that map was not one of the three vote cards, including with OCR off (#1359, closes #1358).
 - New zero-OCR `locked-map-v1` title reader names the locked map from the top-right title, so the map can still be read when OCR is off (#1361).
 - The tracker publishes the live locked map name when hero bans start, so Companion Bans and picks can title the card and show per-map hints, including a Random map that was not on the vote cards (#1357).
-- Queue tracking now records Quick Play, Unranked, Stadium, and other non-arcade modes alongside Competitive. Arcade and Custom still send no rank (#1336, closes #901).
-- The desktop app Games queue labels now include the Quick Play and Stadium queue names (#1332).
+- Queue tracking now records Quick Play, Unranked, Stadium, and other non-arcade modes alongside Competitive. Arcade and Custom still send no rank. A confident Arcade or Custom title on a Stadium map stays on the machine. Live Quick Play and Stadium title reads still wait on Vision templates in `queue-title-v1` (#1336).
+- The desktop app Games queue labels now include the Quick Play and Stadium queue names (#1336).
 - Wave 1 nit sweep for docs, licenses, readers, and the Tab board (#1347).
 
 This branch also carries website and docs work that is not part of the tracker install: stats queue filters on the site and API (#1332, #1337, #1341, #1343, #1344), Wave 1 app and API nit sweeps (#1349, #1350), and moving tracker UX specs into docs/design (#1270).
@@ -51,7 +51,7 @@ Or extract the tarball and run `./install.sh`.
 
 ## Unreleased
 
-- With Read my rank after Comp games on, Quick Play, Unranked and Stadium games now send which queue they were played in (`rank.queue`), and Stadium games upload. Arcade and Custom still send no rank. Quick Play and Stadium queues never mix with Competitive rank slots (#901).
+- Monday Wave 2 tracker nit sweep: vacuum backup names, store `wal` mode, Companion and queue copy, and related tests.
 - After a Competitive result is stored, the Games Rank cell keeps "-" while the tracker still has that game open and the rank screen can still settle, instead of flashing "Rank not read" and then the rank (#1099).
 - The faster poll after the accolade screen opens only after a confirmed result word, and only when rank-v1 can read the frame size, 16:9 at 1080p or 1440p (#1110, #1113).
 - A Tab on a rank or end screen no longer opens an empty session, including more than 120 s after the last board and when the map was not trusted. The finished game stays open so a later rank read still belongs to it. A board, or a rejected frame with no result read on that frame, still starts the next game, even when a result is only pending from an earlier poll (#923).

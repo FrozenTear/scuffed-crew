@@ -390,18 +390,13 @@ if SST_SKIP_CARGO_ABOUT=1 \
 fi
 pass "a notice version is not a substring of a longer dpkg version"
 
-# Dropping one of the new native notices must fail staging.
-expat_src="$DIST/third-party/native/libexpat-2.4.7-copyright"
-expat_bak="$TMP/libexpat-2.4.7-copyright"
-mv "$expat_src" "$expat_bak"
-restore_expat() { [[ -f "$expat_bak" ]] && mv "$expat_bak" "$expat_src"; }
-trap 'restore_expat; rm -rf "$TMP"' EXIT
+# Dropping one of the new native notices must fail staging. Copy the
+# dist tree so the source notice stays in place.
+cp -a "$DIST" "$TMP/dist-missing-expat"
+rm "$TMP/dist-missing-expat/third-party/native/libexpat-2.4.7-copyright"
 if SST_SKIP_CARGO_ABOUT=1 \
     SST_RUST_NOTICES_FILE="$TMP/rust-notices.txt" \
-    bash "$DIST/stage-licenses.sh" "$TMP/stage-missing-expat"; then
-    restore_expat
+    bash "$TMP/dist-missing-expat/stage-licenses.sh" "$TMP/stage-missing-expat"; then
     fail "stage-licenses accepted a tree missing libexpat-2.4.7-copyright"
 fi
-restore_expat
-trap 'rm -rf "$TMP"' EXIT
 pass "a missing native notice fails stage-licenses"

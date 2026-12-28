@@ -180,7 +180,7 @@ impl LockedMapReader {
 
     /// Read the locked map title from a full capture frame.
     pub fn read(&self, img: &image::DynamicImage) -> Option<LockedMapRead> {
-        let rgb = img.to_rgb8();
+        let rgb = rgb_of(img);
         let strip = strip_from_frame(&rgb)?;
         self.read_strip(&strip)
     }
@@ -285,10 +285,12 @@ fn spellings(atlas: &HashMap<char, &Glyph>) -> Vec<(String, String)> {
         }
     };
     for m in crate::shadow::banner::MAPS {
+        let canonical = crate::parse::canonical_map(m.name).unwrap_or_else(|| m.name.to_string());
         for &sp in m.banner {
-            push(m.name, sp);
+            push(&canonical, sp);
         }
-        push(m.name, &m.name.to_uppercase());
+        push(&canonical, &m.name.to_uppercase());
+        push(&canonical, &canonical.to_uppercase());
     }
     for name in crate::parse::known_map_names() {
         push(name, &name.to_uppercase());
@@ -443,6 +445,14 @@ fn blit_glyph(cx: &mut [f32], cy: &mut [f32], canvas_w: usize, x0: usize, g: &Gl
                 cy[i] = ngy;
             }
         }
+    }
+}
+
+/// The frame as RGB, borrowed when it already is.
+fn rgb_of(frame: &image::DynamicImage) -> std::borrow::Cow<'_, RgbImage> {
+    match frame.as_rgb8() {
+        Some(rgb) => std::borrow::Cow::Borrowed(rgb),
+        None => std::borrow::Cow::Owned(frame.to_rgb8()),
     }
 }
 

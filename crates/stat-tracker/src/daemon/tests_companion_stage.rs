@@ -1,6 +1,6 @@
 //! Tests for `daemon/companion_stage.rs`.
 
-use super::companion_stage::{match_ended, publish, stage_of, tick_stage};
+use super::companion_stage::{hold_locked_map, match_ended, publish, stage_of, tick_stage};
 use crate::daemon::ResolvedWordTick;
 use crate::main_tests::fn_source;
 use stat_tracker::companion_stage::{CompanionStage, StageKind};
@@ -325,6 +325,53 @@ fn disagreeing_locked_map_reads_fail_closed() {
     publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Ilios"));
     publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Busan"));
     assert!(written(dir.path()).unwrap().maps.is_empty());
+}
+
+#[test]
+fn a_lock_sighting_gap_clears_the_held_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = 1_000;
+    assert_eq!(
+        hold_locked_map(dir.path(), &GamePhase::HeroBan, false, Some("Ilios"), t0).as_deref(),
+        Some("Ilios")
+    );
+    let gap = stat_tracker::companion_stage::SIGHTING_GAP_SECS;
+    assert_eq!(
+        hold_locked_map(dir.path(), &GamePhase::HeroBan, false, None, t0 + gap),
+        None,
+        "a lock screen after the sighting gap starts a new hold"
+    );
+    assert_eq!(
+        hold_locked_map(
+            dir.path(),
+            &GamePhase::HeroBan,
+            false,
+            Some("Busan"),
+            t0 + gap + 1
+        )
+        .as_deref(),
+        Some("Busan")
+    );
+}
+
+#[test]
+fn daemon_startup_installs_the_locked_map_pack() {
+    let lifecycle: String = include_str!("lifecycle.rs").split_whitespace().collect();
+    assert_eq!(
+        lifecycle.matches("shadow::locked_map::install").count(),
+        1,
+        "startup loads the locked-map pack once"
+    );
+    let install = lifecycle
+        .find("shadow::locked_map::install(&config.data_dir);")
+        .expect("install");
+    let new_reader = lifecycle
+        .find("ifuse_new_reader{")
+        .expect("new reader block");
+    assert!(
+        install > new_reader,
+        "locked-map install is not only inside the new-reader block"
+    );
 }
 
 #[test]

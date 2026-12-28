@@ -690,9 +690,11 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     if use_new_reader {
         shadow::init(&shadow::ReaderConfig::from_data_dir(&config.data_dir));
         shadow::map_vote::install(&config.data_dir);
-        shadow::locked_map::install(&config.data_dir);
         tracing::info!(target: "scuffed_stat_tracker", "new scoreboard reader on for saved stats");
     }
+    // locked-map-v1 reads the pick and ban title for both readers, including
+    // an explicit `reader = "ocr-v1"` run.
+    shadow::locked_map::install(&config.data_dir);
 
     let portrait_matcher = Arc::new(detect::hero_portrait::PortraitMatcher::load_installed(
         &config.data_dir,

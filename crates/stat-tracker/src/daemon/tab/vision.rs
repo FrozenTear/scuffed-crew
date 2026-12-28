@@ -955,10 +955,13 @@ pub(crate) struct TopBarChoice {
 ///
 /// With `reader = "new"` a sure banner read (`shadow::top_bar_map` over
 /// `banner()`: the map pack's glyph match, no OCR) is the top-bar map. It
-/// then goes through the same policy as the top-bar OCR: the session map, the
-/// vote-candidate veto, a hinted different-map split and the untracked-map
-/// rules. When the banner reader abstains (no pack, no banner, a flagged
-/// read, or a name the tracker would not store) the top-bar OCR is used.
+/// then goes through the session map, a hinted different-map split and the
+/// untracked-map rules. A sure map-pack read (`panel_from_banner`) can
+/// bypass the vote-candidate veto, so a Random winner that was not one of
+/// the three cards is still stored. Weak OCR and text reads still go
+/// through that veto. When the banner reader abstains (no pack, no banner,
+/// a flagged read, or a name the tracker would not store) the top-bar OCR
+/// is used.
 /// A panic in the banner reader is an abstain too: it never fails the Tab,
 /// the same isolation [`read_tab_board`] gives the board read (F251-2). With
 /// `reader = "ocr-v1"` the banner is never read and the OCR label is

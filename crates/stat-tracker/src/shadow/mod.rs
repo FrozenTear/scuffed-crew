@@ -41,6 +41,11 @@
 //! ([`read_board`]: every field with value, confidence and suspect flag). It
 //! adds the map banner ([`banner`]) and result word ([`result`]) readers, whose
 //! templates, like the hero icons, come from an optional local pack.
+//!
+//! The locked-map title reader ([`locked_map`], `locked-map-v1`) is a live
+//! recognizer for the pick and ban title. It needs no Tesseract. Daemon
+//! startup loads `<data_dir>/templates/locked-map-v1/templates.json` when
+//! that file is there, otherwise the embedded seed.
 
 pub mod banner;
 pub mod bans_picks;

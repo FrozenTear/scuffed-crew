@@ -67,16 +67,16 @@ impl Glyph {
         self.width.saturating_sub(2 * PAD)
     }
 
-    /// `gx` plane, row-major, `height * width`.
+    /// `gx` plane, row-major, `height * width`. Empty when `i8` is short.
     pub fn gx(&self) -> &[i8] {
-        let n = self.height * self.width;
-        &self.i8[..n]
+        let n = self.height.saturating_mul(self.width);
+        self.i8.get(..n).unwrap_or(&[])
     }
 
-    /// `gy` plane, row-major, `height * width`.
+    /// `gy` plane, row-major, `height * width`. Empty when `i8` is short.
     pub fn gy(&self) -> &[i8] {
-        let n = self.height * self.width;
-        &self.i8[n..]
+        let n = self.height.saturating_mul(self.width);
+        self.i8.get(n..).unwrap_or(&[])
     }
 }
 

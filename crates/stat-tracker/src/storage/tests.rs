@@ -115,6 +115,26 @@ fn store_dir_lock_is_exclusive_until_dropped() {
     let _second = lock_store_dir(dir.path()).expect("lock after release");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn open_tightens_the_store_wal_to_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open");
+    store.insert_match(snap("wal-mode", 1)).await.unwrap();
+    let wal = dir.path().join("stats.surrealkv").join("wal");
+    if wal.is_dir() {
+        let mode = std::fs::metadata(&wal).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "stats.surrealkv/wal must be owner-only");
+    }
+    let store_mode = std::fs::metadata(dir.path().join("stats.surrealkv"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(store_mode, 0o700);
+}
+
 #[tokio::test]
 async fn second_store_open_fails_until_the_first_drops() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -46,6 +46,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("nav.rs", include_str!("nav.rs")),
     ("nav_fit.rs", include_str!("nav_fit.rs")),
     ("overlay_bans.rs", include_str!("overlay_bans.rs")),
+    ("overlay_pages.rs", include_str!("overlay_pages.rs")),
     (
         "overlay_bans_tests.rs",
         include_str!("overlay_bans_tests.rs"),

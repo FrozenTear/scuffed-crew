@@ -802,4 +802,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_failed_portrait_is_one_unknown_slot() {
+        let ids: Vec<u32> = (1..=10).collect();
+        let (_dir, set) = load(&ids);
+        let mut img = board(&ids, 5, 88, [PURPLE, YELLOW]);
+        let hdr = find_header(View::rgb(&img)).unwrap();
+        let band = find_rows(View::rgb(&img), hdr, 5)[2];
+        let (x0, y0, x1, y1) = portrait_box(hdr, band);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if (x as u32) < img.width() && (y as u32) < img.height() {
+                    img.put_pixel(x as u32, y as u32, Rgb([8, 8, 8]));
+                }
+            }
+        }
+        let read = read_board_heroes(&img, &set).expect("board");
+        assert_eq!(read.slots[2].state, BoardSlotState::Unknown);
+        assert!(read.slots[2].hero.is_none(), "{:?}", read.slots[2]);
+        assert_eq!(read.slots[0].hero.as_deref(), Some("hero-1"));
+        assert_eq!(read.slots[1].hero.as_deref(), Some("hero-2"));
+    }
+
+    #[test]
+    fn pack_choice_uses_the_unpadded_crop_height() {
+        // A 1256 px 16:9 frame: unpadded crop is at most 881, padded 5v5
+        // crop is taller. Full-frame reads must pick the pack from the
+        // unpadded height, the same for 5v5 and 6v6.
+        let (_x, _y, _w, unpadded) = crate::ocr::preprocess::crop_scoreboard_rect(2232, 1256);
+        let padded = crate::ocr::preprocess::crop_scoreboard_rect_for(2232, 1256, 5).3;
+        assert!(
+            unpadded <= crate::shadow::heroes::MAX_1080_CROP_H,
+            "{unpadded}"
+        );
+        assert!(padded > unpadded, "5v5 pad {padded} vs unpadded {unpadded}");
+        assert!(
+            padded > crate::shadow::heroes::MAX_1080_CROP_H,
+            "padded {padded} would pick the 1440 pack"
+        );
+    }
 }

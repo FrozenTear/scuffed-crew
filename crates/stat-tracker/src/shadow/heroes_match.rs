@@ -417,3 +417,37 @@ impl Kernel {
         best
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbImage;
+
+    #[test]
+    fn mixed_clipped_rows_drop_partial_mask_pixels() {
+        // A 40 px box whose last rows hang past a 36 px image. The clipped
+        // path must zero any destination pixel whose source window touched
+        // a missing row, so attenuated colour cannot move a near-gate score.
+        let img = RgbImage::from_pixel(40, 36, image::Rgb([200, 40, 40]));
+        let view = super::View::rgb(&img);
+        let patch = prep_view(view, (0, 0, 40, 40)).expect("clipped patch");
+        assert!(!patch.opaque);
+        assert!(
+            patch.mask.contains(&0.0),
+            "partial rows must leave the mask"
+        );
+        assert!(
+            patch.mask.iter().any(|&m| m > 0.0),
+            "fully visible rows stay in the mask"
+        );
+        for (i, &m) in patch.mask.iter().enumerate() {
+            if m == 0.0 {
+                assert_eq!(patch.c[0][i], 0.0);
+                assert_eq!(patch.c[1][i], 0.0);
+                assert_eq!(patch.c[2][i], 0.0);
+            } else {
+                assert!(m >= 0.999, "kept mask {m} at {i}");
+            }
+        }
+    }
+}

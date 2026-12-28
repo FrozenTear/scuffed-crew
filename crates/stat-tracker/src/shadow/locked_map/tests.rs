@@ -129,7 +129,38 @@ fn synthetic_self_match_reads_standard_and_seasonal_spellings() {
             Some(canonical),
             "{spelling} canonical"
         );
+        assert!(
+            crate::parse::map_is_known(&read.map),
+            "{spelling} emitted {}",
+            read.map
+        );
     }
+}
+
+#[test]
+fn synthetic_self_match_reads_ilios_at_1080p_ultrawide_and_portrait() {
+    let reader = LockedMapReader::load_default();
+    for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920)] {
+        let img = synth_frame_at(&reader, "ILIOS", w, h);
+        let read = reader
+            .read(&img)
+            .unwrap_or_else(|| panic!("expected a sure read of ILIOS at {w}x{h}"));
+        assert_eq!(read.map, "Ilios", "{w}x{h}");
+        assert!(crate::parse::map_is_known(&read.map));
+    }
+}
+
+#[test]
+fn a_short_hand_built_glyph_does_not_panic() {
+    let g = super::templates::Glyph {
+        ch: 'A',
+        width: 4,
+        height: 4,
+        dim: 32,
+        i8: vec![1, 2, 3],
+    };
+    assert!(g.gx().is_empty());
+    assert!(g.gy().is_empty());
 }
 
 #[test]
@@ -165,6 +196,10 @@ fn threshold_gate_rejects_low_score_and_low_margin() {
 }
 
 pub(crate) fn synth_frame(reader: &LockedMapReader, spelling: &str) -> DynamicImage {
+    synth_frame_at(reader, spelling, 2560, 1440)
+}
+
+fn synth_frame_at(reader: &LockedMapReader, spelling: &str, fw: u32, fh: u32) -> DynamicImage {
     let set = reader.templates();
     let atlas = set.atlas();
     let variant = compose_one(&atlas, "synth", spelling, 1.0, set.gap, set.space)
@@ -182,11 +217,11 @@ pub(crate) fn synth_frame(reader: &LockedMapReader, spelling: &str) -> DynamicIm
             }
         }
     }
-    let (fw, fh) = (2560u32, 1440u32);
-    let x0c = super::py_round64(0.75000 * fw as f64) as u32;
-    let x1c = super::py_round64(0.98125 * fw as f64) as u32;
-    let y0c = super::py_round64(0.0361111 * fh as f64) as u32;
-    let y1c = super::py_round64(0.0763889 * fh as f64) as u32;
+    let (rx, ry, rw, rh) = crate::frame::geometry::game_rect_16_9(fw, fh);
+    let x0c = rx + super::py_round64(0.75000 * rw as f64) as u32;
+    let x1c = rx + super::py_round64(0.98125 * rw as f64) as u32;
+    let y0c = ry + super::py_round64(0.0361111 * rh as f64) as u32;
+    let y1c = ry + super::py_round64(0.0763889 * rh as f64) as u32;
     let cw = (x1c - x0c) as usize;
     let ch = (y1c - y0c) as usize;
     let up = super::resize_bilinear(&strip, W_STRIP, H_STRIP, cw, ch);

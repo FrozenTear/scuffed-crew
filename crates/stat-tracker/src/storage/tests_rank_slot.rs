@@ -33,10 +33,11 @@ fn queued(rows: &[PersonalMatch], session_id: &str) -> bool {
     rows.iter().any(|r| r.session_id == session_id)
 }
 
-/// A confident title the upload does not send as a `rank` object (a mode
-/// that is not Competitive, or one naming neither ROLE nor OPEN with no
-/// rank screen read) is stored but leaves a synced game synced. A title
-/// naming ROLE still re-queues it, as before.
+/// A confident title the upload does not send as a `rank` object (Arcade
+/// or Custom, or a Competitive title naming neither ROLE nor OPEN with no
+/// rank screen read) is stored but leaves a synced game synced. A Quick
+/// Play, Stadium, or ROLE title changes the uploaded `rank` object, so it
+/// re-queues.
 #[tokio::test]
 async fn a_title_that_changes_no_uploaded_byte_does_not_requeue() {
     let dir = tempfile::tempdir().expect("tempdir");

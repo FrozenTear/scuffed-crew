@@ -365,9 +365,16 @@ fn no_queue_for_arcade_or_custom_or_with_the_readers_off() {
         ("STADIUM COMPETITIVE", Some(5), "STADIUM COMPETITIVE"),
         ("STADIUM QUICK PLAY", Some(5), "STADIUM QUICK PLAY"),
     ] {
-        let m = stored_with(Some(title(t, 0.95)), size, Some(rank(Some("Tank"), 0.9)));
+        let mut m = stored_with(Some(title(t, 0.95)), size, Some(rank(Some("Tank"), 0.9)));
+        if t.starts_with("STADIUM") {
+            m.map_name = "Arena Victoriae".into();
+            m.game_mode = "Stadium".into();
+        }
         let g = Game::from_match(&m);
         assert_eq!(queue_value(&g), Some(words), "{t} {size:?}");
+        if t.starts_with("STADIUM") {
+            assert_eq!(map_chips(&g), ["Stadium", words], "{t} {size:?}");
+        }
         assert!(RankShown::from_game(&g).is_none(), "{t} {size:?}");
         assert!(
             g.rank_slot

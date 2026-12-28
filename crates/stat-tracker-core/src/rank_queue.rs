@@ -255,11 +255,7 @@ fn qp_from_kind_and_size(kind: QueueKind, size: u8, confidence: Option<f32>) -> 
         (QueueKind::Open, 6) => RankQueue::QuickPlayOpen6v6,
         _ => RankQueue::QuickPlay,
     };
-    if value == RankQueue::QuickPlay {
-        DecidedQueue::known(RankQueue::QuickPlay, usable_confidence(confidence))
-    } else {
-        DecidedQueue::known(value, usable_confidence(confidence))
-    }
+    DecidedQueue::known(value, usable_confidence(confidence))
 }
 
 fn stadium_from_words(words: &[String], confidence: Option<f32>) -> DecidedQueue {

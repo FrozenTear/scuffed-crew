@@ -2357,7 +2357,7 @@ mod tests {
     fn banner_table_modes_against_the_stored_mode() {
         use crate::parse::stored_game_mode;
         // Stadium maps: the banner table has the OverFast mode (Control or
-        // Push), the tracker files them as Stadium (kept local).
+        // Push), the tracker files them as Stadium and they can upload.
         // Deathmatch maps: the banner table has no single mode, the tracker
         // stores Deathmatch. Practice Range: the bucket is named Practice.
         const EXPECTED_MODE_DIFFS: &[&str] = &[

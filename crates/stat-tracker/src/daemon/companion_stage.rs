@@ -125,7 +125,7 @@ fn clear_held(data_dir: &Path) {
 
 /// Fold this tick's locked-map read into the hold for `data_dir`.
 /// Returns the name to publish, or `None` when unread or fail-closed.
-fn hold_locked_map(
+pub(crate) fn hold_locked_map(
     data_dir: &Path,
     phase: &GamePhase,
     ended: bool,
