@@ -27,12 +27,22 @@ fn team_fit(rows: &[HeroRead]) -> f64 {
     rows.iter().map(|r| (r.score.max(0.0)) as f64).sum::<f64>() / rows.len() as f64
 }
 
+const USAGE: &str = "usage: enemy_heroes <packroot> <outdir> [--crops] <image.png>...";
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a.len() < 3 {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
     let root = Path::new(&a[1]);
     let outdir = PathBuf::from(&a[2]);
     let save_crops = a.iter().any(|x| x == "--crops");
     let frames: Vec<&String> = a[3..].iter().filter(|x| !x.starts_with("--")).collect();
+    if frames.is_empty() {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
     std::fs::create_dir_all(&outdir).unwrap();
     let set = HeroSet::load_dirs(
         Some(&root.join("heroes-v1")),
@@ -50,8 +60,7 @@ fn main() {
         // (for example 1664x1007) is used as is.
         let is_full = w >= 1280 && h >= 720;
         let (cx, cy, board) = if is_full {
-            let (x, y, cw, ch) =
-                enemy_hero_example::ocr::preprocess::crop_scoreboard_rect(w, h);
+            let (x, y, cw, ch) = enemy_hero_example::ocr::preprocess::crop_scoreboard_rect(w, h);
             (x, y, img.crop_imm(x, y, cw, ch))
         } else {
             (0, 0, img.clone())
@@ -113,17 +122,15 @@ fn main() {
             let hero = r.accepted().map(|s| s.to_string());
             let class = format!("{:?}", r.class);
             let mut crop_name = None;
-            if save_crops {
-                if let Some(&(x0, y0, x1, y1)) = boxes.get(r.row) {
-                    let x1 = x1.min(bimg.width());
-                    let y1 = y1.min(bimg.height());
-                    if x1 > x0 && y1 > y0 {
-                        let name = format!("{stem}_enemy{slot}.png");
-                        bimg.crop_imm(x0, y0, x1 - x0, y1 - y0)
-                            .save(outdir.join(&name))
-                            .unwrap();
-                        crop_name = Some(name);
-                    }
+            if save_crops && let Some(&(x0, y0, x1, y1)) = boxes.get(r.row) {
+                let x1 = x1.min(bimg.width());
+                let y1 = y1.min(bimg.height());
+                if x1 > x0 && y1 > y0 {
+                    let name = format!("{stem}_enemy{slot}.png");
+                    bimg.crop_imm(x0, y0, x1 - x0, y1 - y0)
+                        .save(outdir.join(&name))
+                        .unwrap();
+                    crop_name = Some(name);
                 }
             }
             rows.push(serde_json::json!({

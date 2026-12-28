@@ -6,9 +6,12 @@ publish = false
 
 [workspace]
 
-# The library re-exports crates/stat-tracker's geometry.rs and heroes.rs via
+# The library includes crates/stat-tracker's geometry.rs and heroes.rs via
 # #[path]; their internal #[cfg(test)] suites depend on stat-tracker's own
 # test fixtures and run under `cargo test -p scuffed-stat-tracker`.
+# Under `--all-targets` Cargo still builds this lib in test mode as a bench
+# target, so the `#[cfg(not(test))]` guards in src/lib.rs are what skip those
+# suites. `[lib] test = false` only skips the lib unit-test harness.
 [lib]
 test = false
 
