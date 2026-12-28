@@ -39,23 +39,21 @@ impl PortraitMatcher {
         Self { references }
     }
 
-    /// Load references from the hero packs installed under `data_dir`.
-    ///
-    /// Those are the same folders [`crate::shadow::heroes::HeroSet`] reads
-    /// after pack sync: `templates/heroes` (heroes-v1), `templates/heroes-v2`,
-    /// and `templates/heroes-v2-1080`. The 1440p set is loaded first. The
-    /// 1080p set fills stems it does not already have. A crop saved under
-    /// [`portraits_dir`] fills a stem the pack does not have, and only when
-    /// a pack loaded.
-    ///
-    /// No pack means an empty matcher. [`Self::match_portrait`] then returns
-    /// no hero. Files left in [`portraits_dir`] by an older build are not a
-    /// substitute, so a missing pack is never a guess.
+    /// Load installed hero packs after the one-time seed migration.
+    /// Reload while the daemon runs uses [`Self::load_packs`].
+    /// No pack means an empty matcher; leftover files in [`portraits_dir`]
+    /// are not a substitute.
     pub fn load_installed(data_dir: &Path) -> Self {
         let local = portraits_dir(data_dir);
         if let Err(e) = invalidate_stale_seeds(&local) {
             tracing::warn!(error = %e, "could not move stale portrait seeds aside; will retry next start");
         }
+        Self::load_packs(data_dir)
+    }
+
+    /// Load installed hero packs. Does not move portrait seeds.
+    pub fn load_packs(data_dir: &Path) -> Self {
+        let local = portraits_dir(data_dir);
         let Some(set) = crate::shadow::heroes::HeroSet::load_data_dir(data_dir) else {
             tracing::info!("no hero pack installed; portrait matcher will not name a hero");
             return Self {

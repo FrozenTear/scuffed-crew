@@ -21,8 +21,8 @@
 //! `queue-title-v1.tar` ([`PackLayout::TemplatesJson`], one `templates.json`
 //! only) land in the folders the rank and queue title readers already load
 //! from ([`crate::shadow::rank::TEMPLATE_DIR`],
-//! [`crate::shadow::queue_title::TEMPLATE_DIR`]), loaded at daemon start
-//! only. Load check and keep: [`install_pack`], [`layout::needs_keep`].
+//! [`crate::shadow::queue_title::TEMPLATE_DIR`]), taken between games
+//! without a restart (`daemon::pack_reload`). Load check: [`install_pack`].
 //! Each pack has its own [`PackLayout`]; any path outside it refuses that
 //! pack only.
 //!
@@ -61,6 +61,7 @@ use crate::config::validate_sync_server_url;
 
 mod keeper_run;
 pub mod layout;
+mod staged;
 mod ustar;
 
 pub use keeper_run::{RECHECK_EVERY, RECHECK_JITTER, Recheck};
@@ -96,6 +97,8 @@ pub const PACK_NOT_LISTED: &str = "The site does not offer this reader pack yet.
 pub const PACK_TOO_BIG: &str = "The reader pack is too large to save.";
 pub const PACK_MISMATCH: &str =
     "The reader pack did not match the site. The installed pack was left in place.";
+pub const PACK_BYTES_MISMATCH: &str =
+    "The reader pack bytes did not match the site. The installed pack was left in place.";
 pub const PACK_UNSAFE: &str =
     "The reader pack was not safe to unpack. The installed pack was left in place.";
 pub const PACK_BAD_TEMPLATES: &str = "The reader pack did not load, so it was not saved.";
@@ -434,6 +437,7 @@ fn pid_jitter(pid: u32) -> Duration {
 fn is_fixed_refusal(message: &str) -> bool {
     [
         PACK_MISMATCH,
+        PACK_BYTES_MISMATCH,
         PACK_UNSAFE,
         PACK_TOO_BIG,
         PACK_BAD_TEMPLATES,
@@ -810,8 +814,7 @@ impl Tried {
 /// A pack refused for a fixed reason (size, sha256, layout, a pack that does
 /// not load, a keep that cannot happen) is downloaded once. It is fetched
 /// again only when the list shows another entry for it, or after a restart,
-/// or, for bytes that did not match the list, at the next check for newer
-/// packs ([`Recheck`]).
+/// or, for outer size or sha256 mismatch, at the next check ([`Recheck`]).
 ///
 /// The job stops once every pack is in place or not offered, unless it
 /// checks for newer packs ([`Self::check_for_updates`]); until then
@@ -1238,7 +1241,7 @@ async fn run_sync(
                 PackSync::Failed(message) if is_fixed_refusal(message) => {
                     // The bytes did not match what the list says: the list
                     // may have moved on since it was read.
-                    stale |= message == PACK_MISMATCH;
+                    stale |= message == PACK_MISMATCH || message == PACK_BYTES_MISMATCH;
                     refused.push((entry.clone(), message.clone()));
                 }
                 _ => {}
@@ -1451,8 +1454,8 @@ async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'stati
 }
 
 /// The file side of one download: check the bytes against the list, unpack
-/// into a staging folder, load a [`PackLayout::TemplatesJson`] pack with
-/// its reader ([`check_staged`]) and swap it in, keeping the old folder
+/// into a staging folder, load-check the staged pack
+/// ([`staged::check_staged`]) and swap it in, keeping the old folder
 /// when [`layout::needs_keep`] ([`layout::swap_keeping`]). Blocking; see
 /// [`off_runtime`]. `Ok` carries the sha256 of the inner manifest; an
 /// `Err` is the [`PackSync::Failed`] to report.
@@ -1468,7 +1471,7 @@ fn install_pack(
     let parent = pack_parent(data_dir, spec);
     // List size and sha256 are checked before any file is written.
     if bytes.len() as u64 != entry.size || sha256_hex(bytes) != entry.sha256 {
-        return Err(PackSync::Failed(PACK_MISMATCH.to_string()));
+        return Err(PackSync::Failed(PACK_BYTES_MISMATCH.to_string()));
     }
     let staging = parent.join(format!(".{}-next-{}", dir_label(&live), unique_suffix()));
     if std::fs::create_dir(&staging).is_err() {
@@ -1482,7 +1485,7 @@ fn install_pack(
                 return Err(PackSync::Failed(message.to_string()));
             }
         };
-    if let Err(message) = check_staged(spec, &staging) {
+    if let Err(message) = staged::check_staged(spec, &staging) {
         let _ = std::fs::remove_dir_all(&staging);
         tracing::warn!(pack = spec.name, error = %message, "reader pack did not load; it was not installed");
         return Err(PackSync::Failed(PACK_BAD_TEMPLATES.to_string()));
@@ -1509,22 +1512,6 @@ fn install_pack(
         layout::record_templates_hash(data_dir, spec.name, &live);
     }
     Ok(manifest_sha256)
-}
-
-/// A staged [`PackLayout::TemplatesJson`] pack must load with its reader's
-/// `TemplateSet::load_dir` or is refused before the swap; others pass.
-fn check_staged(spec: &PackSpec, staging: &Path) -> Result<(), String> {
-    match spec.name {
-        layout::RANK_PACK_NAME => crate::shadow::rank::templates::TemplateSet::load_dir(staging)
-            .map(drop)
-            .map_err(|err| err.to_string()),
-        layout::QUEUE_TITLE_PACK_NAME => {
-            crate::shadow::queue_title::templates::TemplateSet::load_dir(staging)
-                .map(drop)
-                .map_err(|err| err.to_string())
-        }
-        _ => Ok(()),
-    }
 }
 
 /// The folder a pack's live, staging and backup folders sit in.
@@ -2440,13 +2427,13 @@ mod tests {
     #[tokio::test]
     async fn synthetic_tar_unpacks_into_the_reader_layout() {
         let token = "pack-token";
-        let hero: &[u8] = b"synthetic-hero";
-        let special: &[u8] = b"synthetic-special";
-        let bytes = pack_bytes(
-            HEROES_PACK_NAME,
-            "1",
-            &[("ana.png", hero), ("special/placeholder_01.png", special)],
-        );
+        let hero = tiny_png(1);
+        let special = tiny_png(2);
+        let files = [
+            ("ana.png", hero.as_slice()),
+            ("special/placeholder_01.png", special.as_slice()),
+        ];
+        let bytes = pack_bytes(HEROES_PACK_NAME, "1", &files);
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let requested = requested_paths();
         let fake = Arc::new(Fake {
@@ -2608,7 +2595,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(heroes.join("keep.txt")).unwrap(), b"old");
         assert!(!heroes.join("ana.png").exists());
-        assert!(logs.contains(PACK_MISMATCH), "{logs}");
+        assert!(logs.contains(PACK_BYTES_MISMATCH), "{logs}");
         assert_eq!(
             logs.matches("reader packs are still missing").count(),
             1,
@@ -2794,7 +2781,8 @@ mod tests {
     #[tokio::test]
     async fn heroes_pack_is_downloaded_by_name_when_it_is_not_first() {
         let token = "pack-token";
-        let bytes = pack_bytes(HEROES_PACK_NAME, "1", &[("ana.png", b"named")]);
+        let named = tiny_png(3);
+        let bytes = pack_bytes(HEROES_PACK_NAME, "1", &[("ana.png", named.as_slice())]);
         let list = serde_json::to_vec(&serde_json::json!([
             {
                 "name": "other.tar",
@@ -3386,7 +3374,7 @@ mod tests {
         let report = sync(&served, dir.path()).await;
         for spec in PACKS {
             let expected = if spec.name == "bans-v1.tar" {
-                PackSync::Failed(PACK_MISMATCH.into())
+                PackSync::Failed(PACK_BYTES_MISMATCH.into())
             } else {
                 PackSync::Installed
             };
@@ -4050,7 +4038,7 @@ mod tests {
         let report = keeper.first_pass().await.report;
         assert_eq!(
             report.heroes(),
-            &PackSync::Failed(PACK_MISMATCH.to_string())
+            &PackSync::Failed(PACK_BYTES_MISMATCH.to_string())
         );
         assert!(
             report.packs[1..]
@@ -4825,7 +4813,12 @@ mod tests {
         assert_eq!(known(&other), None);
         assert_eq!(known_refusal(None, &was), None);
         // Only what the same bytes would get again counts as fixed.
-        for message in [PACK_MISMATCH, PACK_UNSAFE, PACK_TOO_BIG] {
+        for message in [
+            PACK_MISMATCH,
+            PACK_BYTES_MISMATCH,
+            PACK_UNSAFE,
+            PACK_TOO_BIG,
+        ] {
             assert!(is_fixed_refusal(message), "{message}");
         }
         for message in [PACK_FAILED, PACK_AUTH, PACK_FORBIDDEN, PACK_SIGN_IN] {
@@ -4860,7 +4853,12 @@ mod tests {
             );
         }
         // A refusal the same bytes would get again is kept apart.
-        for message in [PACK_MISMATCH, PACK_UNSAFE, PACK_TOO_BIG] {
+        for message in [
+            PACK_MISMATCH,
+            PACK_BYTES_MISMATCH,
+            PACK_UNSAFE,
+            PACK_TOO_BIG,
+        ] {
             let outcome = PackSync::Failed(message.to_string());
             assert!(!outcome.is_settled());
             assert!(outcome.is_fixed_refusal());
@@ -5393,7 +5391,7 @@ mod tests {
         assert!(said[0].contains(" WARN "), "{logs}");
         assert!(said[0].contains("missing=\"heroes-v2.tar\""), "{logs}");
         assert!(said[0].contains("refused=\"heroes-v2.tar\""), "{logs}");
-        assert!(said[0].contains(PACK_MISMATCH), "{logs}");
+        assert!(said[0].contains(PACK_BYTES_MISMATCH), "{logs}");
         assert!(lines_with(&logs, SAID_DONE).is_empty(), "{logs}");
         assert_no_secrets(&logs);
     }
@@ -5991,6 +5989,8 @@ mod tests {
     mod real_limit;
     #[path = "tests_recheck.rs"]
     mod recheck;
+    #[path = "tests_staged.rs"]
+    mod staged_load;
 
     fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)

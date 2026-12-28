@@ -504,8 +504,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             daemon::pack_reload::LIVE_PACKS.mark_installed(installed.name);
         });
         // Once settled, the keeper checks for newer packs about hourly.
-        // Only the start of a check waits for a game to end: a retry after
-        // a failed check, or a download already under way, can run mid game.
+        // Every try of a check, including retries, waits while a game is
+        // in progress.
         keeper.check_for_updates(stat_tracker::packs::Recheck::hourly(|| {
             daemon::pack_reload::LIVE_PACKS.game_on()
         }));

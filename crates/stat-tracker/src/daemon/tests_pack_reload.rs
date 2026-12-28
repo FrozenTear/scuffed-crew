@@ -68,6 +68,7 @@ fn env(dir: &Path) -> Env<'_> {
         rank_env: None,
         queue_env: None,
         loaders: FAKE,
+        running: false,
     }
 }
 
@@ -95,7 +96,7 @@ fn queue_dump(dir: &Path) -> Option<PregameDump> {
 fn wait_for_load(live: &LivePacks) {
     for _ in 0..2000 {
         let stage = live.stage.lock().unwrap();
-        if !matches!(&*stage, Stage::Loading(load) if !load.is_finished()) {
+        if !matches!(&*stage, Stage::Loading(flight) if !flight.load.is_finished()) {
             return;
         }
         drop(stage);
@@ -252,16 +253,27 @@ fn a_game_takes_reads_until_its_post_match_grace_ends_or_overwatch_closes() {
     use daemon::session::POST_MATCH_GRACE;
     let now = Instant::now();
     let long_ago = now - POST_MATCH_GRACE - Duration::from_secs(1);
+    let recent = now - Duration::from_secs(30);
     // no result yet: it is played
-    assert!(takes_reads(false, None, true, now));
+    assert!(takes_reads(false, None, recent, true, now));
     // a result just read: its post-match scoreboard still belongs to it
-    assert!(takes_reads(true, Some(now), true, now));
+    assert!(takes_reads(true, Some(now), recent, true, now));
     // past the grace the game waits for its quiet close, and the next
     // game's start screen opens the next game: a reload may run between
-    assert!(!takes_reads(true, Some(long_ago), true, now));
+    assert!(!takes_reads(true, Some(long_ago), recent, true, now));
     // Overwatch closed, with or without a result read
-    assert!(!takes_reads(false, None, false, now));
-    assert!(!takes_reads(true, Some(now), false, now));
+    assert!(!takes_reads(false, None, recent, false, now));
+    assert!(!takes_reads(true, Some(now), recent, false, now));
+}
+
+#[test]
+fn an_unfinished_game_idle_past_the_session_idle_does_not_hold_a_reload() {
+    use daemon::session::UNFINISHED_SESSION_IDLE;
+    let now = Instant::now();
+    let idle = now - UNFINISHED_SESSION_IDLE - Duration::from_secs(1);
+    let recent = now - UNFINISHED_SESSION_IDLE + Duration::from_secs(1);
+    assert!(takes_reads(false, None, recent, true, now));
+    assert!(!takes_reads(false, None, idle, true, now));
 }
 
 #[test]
@@ -625,6 +637,10 @@ async fn the_command_tick_holds_the_reload_while_the_open_game_takes_reads() {
         false
     ));
     assert!(!game_on_after_tick(&ctx, None, true));
+    // an unfinished game idle past UNFINISHED_SESSION_IDLE: reload may run
+    let mut idle = game(Unknown, None, now);
+    idle.last_activity = now - daemon::session::UNFINISHED_SESSION_IDLE - Duration::from_secs(1);
+    assert!(!game_on_after_tick(&ctx, Some(idle), true));
     assert!(matches!(*LIVE_PACKS.stage.lock().unwrap(), Stage::Idle));
 }
 
@@ -702,5 +718,153 @@ fn a_late_queue_title_pack_that_is_taken_logs_that_it_was_taken() {
     assert!(
         !all.iter().any(|l| l.contains("no saver could be made")),
         "{all:?}"
+    );
+}
+
+#[test]
+fn a_late_queue_title_feed_is_not_made_while_overwatch_runs_and_no_saver_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let live = LivePacks::new();
+    live.set_rank_reader(true);
+    publish(dir, "queue", "late queue");
+    live.mark_installed(QUEUE_TITLE_PACK_NAME);
+    let (mut dump, mut rank) = (None, None);
+    let running = Env {
+        running: true,
+        ..env(dir)
+    };
+    step(&live, &running, true, &mut dump, &mut rank);
+    wait_for_load(&live);
+    step(&live, &running, true, &mut dump, &mut rank);
+    assert!(
+        dump.is_none(),
+        "no saver while Overwatch runs and none exists"
+    );
+    assert_eq!(live.changed.load(Ordering::SeqCst), QUEUE_TITLE);
+
+    reload_between_games(&live, dir, &mut dump, &mut rank);
+    assert!(dump.as_ref().is_some_and(PregameDump::has_queue_reader));
+    assert_eq!(queue_of(&mut dump), "late queue");
+}
+
+#[test]
+fn a_panicked_reload_thread_re_marks_its_groups_once() {
+    fn boom(_: &Path) -> Result<RankReadFn, String> {
+        panic!("reload");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    publish(dir, "rank", "1");
+    let mut rank = Some(RankFeed::with_read(fake_rank(dir).unwrap()));
+    let mut dump = None;
+    let live = LivePacks::new();
+    live.mark_installed(RANK_PACK_NAME);
+    let panic_env = Env {
+        loaders: Loaders { rank: boom, ..FAKE },
+        ..env(dir)
+    };
+    step(&live, &panic_env, true, &mut dump, &mut rank);
+    wait_for_load(&live);
+    step(&live, &panic_env, true, &mut dump, &mut rank);
+    assert!(
+        matches!(*live.stage.lock().unwrap(), Stage::Loading(_)),
+        "retried once"
+    );
+    assert_eq!(rank_of(&rank), 1);
+
+    wait_for_load(&live);
+    step(&live, &panic_env, true, &mut dump, &mut rank);
+    assert_eq!(
+        live.changed.load(Ordering::SeqCst),
+        0,
+        "a second panic waits for a restart"
+    );
+    assert!(matches!(*live.stage.lock().unwrap(), Stage::Idle));
+}
+
+#[test]
+fn a_reload_thread_past_its_bound_is_abandoned_and_retried_once() {
+    fn slow(dir: &Path) -> Result<RankReadFn, String> {
+        std::thread::sleep(Duration::from_millis(250));
+        fake_rank(dir)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    publish(dir, "rank", "1");
+    let mut rank = Some(RankFeed::with_read(fake_rank(dir).unwrap()));
+    let mut dump = None;
+    let live = LivePacks::new();
+    *live.load_limit.lock().unwrap() = Duration::from_millis(20);
+    live.mark_installed(RANK_PACK_NAME);
+    let slow_env = Env {
+        loaders: Loaders { rank: slow, ..FAKE },
+        ..env(dir)
+    };
+    step(&live, &slow_env, true, &mut dump, &mut rank);
+    std::thread::sleep(Duration::from_millis(50));
+    step(&live, &slow_env, true, &mut dump, &mut rank);
+    assert!(
+        matches!(*live.stage.lock().unwrap(), Stage::Loading(_)),
+        "the timed-out load is retried once"
+    );
+    assert_eq!(rank_of(&rank), 1);
+}
+
+#[test]
+fn load_heroes_does_not_run_the_seed_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let portraits = dir.path().join("portraits");
+    std::fs::create_dir_all(&portraits).unwrap();
+    std::fs::write(portraits.join("ana.png"), b"old unpack").unwrap();
+    let pack = dir.path().join("templates").join("heroes");
+    std::fs::create_dir_all(&pack).unwrap();
+    RgbImage::from_pixel(32, 32, image::Rgb([200, 40, 40]))
+        .save(pack.join("ana.png"))
+        .unwrap();
+    assert!(load_heroes(dir.path()).is_ok());
+    assert!(
+        portraits.join("ana.png").exists(),
+        "reload does not move portrait seeds"
+    );
+}
+
+#[test]
+fn hero_folder_stamps_change_when_a_folder_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = dir.path().join("templates").join("heroes");
+    std::fs::create_dir_all(&pack).unwrap();
+    let before = hero_folder_stamps(dir.path());
+    let other = dir.path().join("templates").join("heroes-next");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::rename(&pack, dir.path().join("templates").join("heroes-old")).unwrap();
+    std::fs::rename(&other, &pack).unwrap();
+    assert_ne!(hero_folder_stamps(dir.path()), before);
+}
+
+#[test]
+fn pack_reload_is_wired_into_the_daemon_loop_hook_and_tab_capture() {
+    let event_loop = include_str!("event_loop.rs");
+    let lifecycle = include_str!("lifecycle.rs");
+    let grab = include_str!("tab/grab.rs");
+    assert!(
+        event_loop.contains("daemon::pack_reload::between_games"),
+        "the command tick applies pack reloads"
+    );
+    assert!(
+        lifecycle.contains("LIVE_PACKS.mark_installed(installed.name)"),
+        "the install hook marks reader packs"
+    );
+    assert!(
+        lifecycle.contains("LIVE_PACKS.game_on()"),
+        "the hourly check reads the game gate"
+    );
+    assert!(
+        lifecycle.contains("LIVE_PACKS.set_rank_reader(config.rank_reader)"),
+        "rank_reader is stored for a late pack"
+    );
+    assert!(
+        grab.contains("daemon::pack_reload::portrait_matcher"),
+        "Tab capture uses the matcher taken last"
     );
 }
