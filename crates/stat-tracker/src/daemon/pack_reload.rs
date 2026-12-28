@@ -364,7 +364,15 @@ fn step(
         Stage::Ready(loaded) => apply(live, env, loaded, pregame_dump, rank_feed),
         Stage::Loading(flight) => *stage = Stage::Loading(flight),
         Stage::Idle => {
-            let groups = live.changed.swap(0, Ordering::SeqCst);
+            let mut groups = live.changed.swap(0, Ordering::SeqCst);
+            // A late queue-title pack with no saver cannot see a pre-game
+            // screen. Keep the mark and skip the load until Overwatch
+            // closes or a saver exists, so the command tick does not
+            // reload every few seconds.
+            if env.running && pregame_dump.is_none() && groups & QUEUE_TITLE != 0 {
+                live.changed.fetch_or(QUEUE_TITLE, Ordering::SeqCst);
+                groups &= !QUEUE_TITLE;
+            }
             if groups != 0
                 && let Some(flight) =
                     start_load(live, env, groups, pregame_dump.as_ref(), rank_feed.as_ref())

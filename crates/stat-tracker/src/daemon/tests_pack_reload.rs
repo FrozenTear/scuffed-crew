@@ -735,17 +735,29 @@ fn a_late_queue_title_feed_is_not_made_while_overwatch_runs_and_no_saver_exists(
         ..env(dir)
     };
     step(&live, &running, true, &mut dump, &mut rank);
-    wait_for_load(&live);
-    step(&live, &running, true, &mut dump, &mut rank);
+    assert!(
+        matches!(*live.stage.lock().unwrap(), Stage::Idle),
+        "no load starts while Overwatch runs and no saver exists"
+    );
     assert!(
         dump.is_none(),
         "no saver while Overwatch runs and none exists"
     );
     assert_eq!(live.changed.load(Ordering::SeqCst), QUEUE_TITLE);
 
+    // another command tick while Overwatch is still running
+    step(&live, &running, true, &mut dump, &mut rank);
+    assert!(
+        matches!(*live.stage.lock().unwrap(), Stage::Idle),
+        "the next tick still does not start a load"
+    );
+    assert!(dump.is_none());
+    assert_eq!(live.changed.load(Ordering::SeqCst), QUEUE_TITLE);
+
     reload_between_games(&live, dir, &mut dump, &mut rank);
     assert!(dump.as_ref().is_some_and(PregameDump::has_queue_reader));
     assert_eq!(queue_of(&mut dump), "late queue");
+    assert_eq!(live.changed.load(Ordering::SeqCst), 0);
 }
 
 #[test]
