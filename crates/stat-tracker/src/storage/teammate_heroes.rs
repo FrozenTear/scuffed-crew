@@ -8,7 +8,8 @@ use super::{LocalStore, rewrite_match_log_session};
 
 impl LocalStore {
     /// Store `heroes` on every snapshot of `session_id`. `None` after a
-    /// failed privacy check. `false` when the game is unknown.
+    /// failed privacy check keeps the stored list (`fresher_teammate_heroes`).
+    /// `false` when the game is unknown.
     pub async fn attach_teammate_heroes(
         &self,
         session_id: &str,

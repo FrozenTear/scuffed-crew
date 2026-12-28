@@ -87,8 +87,8 @@ pub(crate) fn stats_regressed(
 /// is unknowable at vote time (recording candidates as the played map was
 /// wrong ~2/3 of the time with 2+ candidates). When candidates are known
 /// they still veto OCR and text reads that aren't among them. A sure
-/// map-pack read is not passed through this helper: tests that cover that
-/// path call [`resolved_map`] with `panel_from_banner`.
+/// map-pack read (`panel_from_banner`) can bypass that veto: tests that
+/// cover that path call [`resolved_map`] with `panel_from_banner`.
 #[cfg(test)]
 pub(crate) fn resolve_map(
     session_map: Option<&str>,

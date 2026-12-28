@@ -55,6 +55,62 @@ async fn deathmatch_rows_stay_local() {
     );
 }
 
+#[test]
+fn arcade_or_custom_on_stadium_is_local_only() {
+    let mut stadium = test_match("stadium-arcade", "victory");
+    stadium.map_name = "Arena Victoriae".into();
+    stadium.game_mode = "Stadium".into();
+    stadium.queue_title = Some(stat_tracker::model::QueueTitle {
+        value: Some("ARCADE".into()),
+        confidence: 0.95,
+        ..stat_tracker::model::QueueTitle::default()
+    });
+    assert!(row_is_local_only(&stadium));
+    stadium.queue_title = Some(stat_tracker::model::QueueTitle {
+        value: Some("STADIUM".into()),
+        confidence: 0.95,
+        ..stat_tracker::model::QueueTitle::default()
+    });
+    assert!(!row_is_local_only(&stadium));
+}
+
+#[tokio::test]
+async fn try_sync_keeps_arcade_on_stadium_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let mut stadium = test_match("stadium-arcade", "victory");
+    stadium.map_name = "Arena Victoriae".into();
+    stadium.game_mode = "Stadium".into();
+    stadium.queue_title = Some(stat_tracker::model::QueueTitle {
+        value: Some("CUSTOM".into()),
+        confidence: 0.95,
+        ..stat_tracker::model::QueueTitle::default()
+    });
+    store.insert_match(stadium).await.unwrap();
+    let mut busan = test_match("busan-row", "victory");
+    busan.map_name = "Busan".into();
+    busan.game_mode = "Control".into();
+    store.insert_match(busan).await.unwrap();
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_upload = std::sync::Arc::clone(&seen);
+    try_sync_with(&store, dir.path(), None, move |matches, _| {
+        let seen_upload = std::sync::Arc::clone(&seen_upload);
+        async move {
+            *seen_upload.lock().unwrap() = matches.into_iter().map(|row| row.session_id).collect();
+            Ok(upload_ok())
+        }
+    })
+    .await;
+    assert_eq!(*seen.lock().unwrap(), vec!["busan-row".to_string()]);
+    let rows = store.get_all_matches().await.unwrap();
+    let arcade = rows
+        .iter()
+        .find(|row| row.session_id == "stadium-arcade")
+        .unwrap();
+    assert!(arcade.synced, "Arcade on Stadium is marked synced locally");
+}
+
 #[tokio::test]
 async fn arcade_rows_stay_local_and_stadium_uploads() {
     let dir = tempfile::tempdir().unwrap();

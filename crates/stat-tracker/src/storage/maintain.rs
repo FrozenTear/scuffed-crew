@@ -60,6 +60,19 @@ pub fn dir_size(path: &Path) -> u64 {
     entries.flatten().map(|e| dir_size(&e.path())).sum()
 }
 
+/// Backup directory for this vacuum. Milliseconds plus a counter keep two
+/// runs in the same second from colliding on the same path.
+pub fn next_pre_vacuum_backup_path(data_dir: &Path) -> PathBuf {
+    let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
+    let mut path = data_dir.join(format!("{PRE_VACUUM_BACKUP_PREFIX}{stamp}"));
+    let mut n = 2u32;
+    while path.exists() {
+        path = data_dir.join(format!("{PRE_VACUUM_BACKUP_PREFIX}{stamp}_{n}"));
+        n = n.saturating_add(1);
+    }
+    path
+}
+
 /// Path of the live store under `data_dir`.
 pub fn store_live_path(data_dir: &Path) -> PathBuf {
     data_dir.join(STORE_DIR_NAME)
@@ -85,7 +98,8 @@ pub fn list_pre_vacuum_backups(data_dir: &Path) -> Vec<PathBuf> {
                 .is_some_and(|n| n.starts_with(PRE_VACUUM_BACKUP_PREFIX))
         })
         .collect();
-    // Stamp is sortable ISO-like `YYYYMMDD_HHMMSS` — reverse name = newest first.
+    // Stamp is sortable ISO-like `YYYYMMDD_HHMMSS` plus optional millis and
+    // a collision suffix. Reverse name is newest first.
     backups.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     backups
 }
@@ -346,10 +360,10 @@ impl LocalStore {
             }
         }
 
-        let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
-        let backup = data_dir.join(format!("stats.surrealkv.pre-vacuum-{stamp}"));
+        let backup = next_pre_vacuum_backup_path(data_dir);
         std::fs::rename(&live_path, &backup)?;
         std::fs::rename(fresh_dir.join("stats.surrealkv"), &live_path)?;
+        crate::fs_mode::tighten_private_tree(&live_path);
         let _ = std::fs::remove_dir_all(&fresh_dir);
         // What the next start's auto-vacuum compares against.
         record_vacuum_size(data_dir, store_size_bytes(data_dir));
@@ -379,6 +393,27 @@ impl LocalStore {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn two_backup_paths_in_the_same_stamp_do_not_collide() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let first = next_pre_vacuum_backup_path(root);
+        std::fs::create_dir_all(&first).unwrap();
+        let second = next_pre_vacuum_backup_path(root);
+        assert_ne!(first, second);
+        assert!(!second.exists());
+        let first_name = first.file_name().unwrap().to_str().unwrap();
+        assert!(
+            first_name.starts_with(PRE_VACUUM_BACKUP_PREFIX),
+            "{first_name}"
+        );
+        let stamp = first_name.trim_start_matches(PRE_VACUUM_BACKUP_PREFIX);
+        assert!(
+            stamp.len() >= "YYYYMMDD_HHMMSS_mmm".len(),
+            "stamp needs milliseconds: {stamp}"
+        );
+    }
 
     #[test]
     fn prune_keeps_newest_only() {
@@ -533,6 +568,38 @@ mod tests {
             .expect("no vacuum runs, so nothing fails");
         assert_eq!(store_size_bytes(root), 34_100_000);
         assert!(list_pre_vacuum_backups(root).is_empty(), "no vacuum ran");
+    }
+
+    #[tokio::test]
+    async fn two_vacuums_in_the_same_second_both_succeed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let _store = LocalStore::open(dir.path()).await.expect("open");
+        }
+        assert!(
+            crate::storage::wait_for_engine_close(dir.path(), std::time::Duration::from_secs(10))
+                .await,
+            "store closed"
+        );
+        LocalStore::vacuum(dir.path()).await.expect("first vacuum");
+        LocalStore::vacuum(dir.path())
+            .await
+            .expect("second vacuum in the same second");
+        assert!(
+            !dir.path().join("vacuum.tmp").exists(),
+            "vacuum.tmp must not be left behind"
+        );
+        let backups = list_pre_vacuum_backups(dir.path());
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let wal = dir.path().join("stats.surrealkv").join("wal");
+            if wal.is_dir() {
+                let mode = std::fs::metadata(&wal).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "wal after vacuum");
+            }
+        }
     }
 
     #[test]

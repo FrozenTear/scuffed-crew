@@ -580,7 +580,7 @@ fn reads(list: &[(Phrase, PhraseRead)]) -> impl Fn(Phrase, &RgbImage) -> Option<
 }
 
 #[test]
-fn under_words_a_sure_selecting_map_is_the_map_vote_ocr_may_fill_unread_cards() {
+fn under_words_a_sure_selecting_map_is_the_map_vote() {
     let w = PhaseSource::Words;
     let vote = GamePhase::MapVote { maps: Vec::new() };
     let (sure, suspect, absent) = (

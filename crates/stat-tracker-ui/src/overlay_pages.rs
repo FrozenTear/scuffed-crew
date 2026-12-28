@@ -633,7 +633,11 @@ mod tests {
         // vote would leave in_match set for the rest of the session. An
         // unread vote still clears the flag, and the following lock can
         // auto-advance.
-        let s = run(&[Stage::MatchStart, VOTE_UNREAD, LOCKED], false);
+        let primed = run(&[LOCKED, Stage::MatchStart], false);
+        assert!(primed.in_match, "MatchStart after a lock sets in_match");
+        let s = on_stage(primed, VOTE_UNREAD, false);
+        assert!(!s.in_match);
+        let s = on_stage(s, LOCKED, false);
         assert_eq!(s.page, Page::BansAndPicks);
         assert!(!s.in_match);
     }

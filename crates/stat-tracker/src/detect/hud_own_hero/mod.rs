@@ -234,7 +234,7 @@ pub const SAME_VARIANT_SCORE: f32 = 0.92;
 pub const MAX_VARIANTS_PER_HERO: usize = 6;
 /// Lowest mean chroma of a live portrait.
 pub const MIN_CHROMA: f32 = 15.0;
-/// Lowest mean luma of a portrait not under the Tab overlay.
+/// Lowest mean luma of a live portrait. Tab frames fail the chroma gate first.
 pub const MIN_LUMA: f32 = 40.0;
 /// Lowest luma standard deviation of a portrait with detail in it.
 pub const MIN_LUMA_STD: f32 = 40.0;

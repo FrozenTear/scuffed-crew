@@ -167,6 +167,8 @@ OPTIONS:
                         Install a demo live_snapshot.json and read it back via storage::read_snapshot
   --companion           Run the layer-shell overlay only (no main window / tray).
                         Needs a Wayland compositor with wlr-layer-shell (niri).
+                        With --fixture sample, starts on Bans and picks for QA.
+                        A live companion starts on Tonight.
   --seasons-url URL     GET /api/public/seasons on launch and every 30 min
                         (default: $SCUFFED_SERVER or config sync URL).
                         Cached to <data-dir>/seasons.json. Ignored when --fixture is set.

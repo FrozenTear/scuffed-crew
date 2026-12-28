@@ -316,7 +316,7 @@ fn run_job(
     const MAX_BOARD_GAMES: usize = 32;
     if map.len() >= MAX_BOARD_GAMES
         && !map.contains_key(&job.session)
-        && let Some(old) = map.keys().next().cloned()
+        && let Some(old) = map.keys().min().cloned()
     {
         map.remove(&old);
     }

@@ -460,10 +460,10 @@ pub(crate) fn commit_tab_map_label_crop(
 /// row ([`PreparedRow::Store`]) and that row is of a tracked mode, the rows
 /// that can upload. A Tab whose row is dropped (an untracked map with no
 /// open game, a PvE Adlersbrunn board) is a game the tracker does not
-/// record. A row of an untracked mode (Practice, Workshop, Deathmatch,
-/// Stadium and the others in `parse::map_is_untracked`) is stored locally
+/// record. A row of an untracked mode (Practice, Workshop, Deathmatch
+/// and the others in `parse::map_is_untracked`) is stored locally
 /// but never uploads, also after a trusted top bar or accolade read, so
-/// neither offers its crop.
+/// neither offers its crop. Stadium is tracked and can upload.
 pub(crate) fn offers_map_crop_for_training(
     row: PreparedRow,
     parsed: &storage::PersonalMatch,

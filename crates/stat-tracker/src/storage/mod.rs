@@ -189,6 +189,9 @@ impl LocalStore {
             Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
                 .await?;
         db.use_ns("stat_tracker").use_db("local").await?;
+        // SurrealKV can create `wal` after the pre-open tighten, with a
+        // group-readable mode. Match the owner-only store.
+        crate::fs_mode::tighten_private_tree(&db_path);
 
         db.query(
             "

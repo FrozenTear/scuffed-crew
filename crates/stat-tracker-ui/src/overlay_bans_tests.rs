@@ -315,6 +315,18 @@ fn live_status_locked_map_is_read_and_unknown_fails_closed() {
         locked_map_name(dir.path(), &pages, None, now, poll).as_deref(),
         Some("Circuit Royal")
     );
+    std::fs::write(
+        stat_tracker::ocr_status::status_path(dir.path()),
+        format!(
+            r#"{{"pid":7,"companion_stage":{{"kind":"hero_select","maps":["Circuit Royal"],"since":{now},"seen":{now}}}}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, poll).as_deref(),
+        Some("Circuit Royal"),
+        "hero_select carries the locked map the same way as hero_ban"
+    );
     write("[]", now);
     assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
     write(r#"[""]"#, now);
@@ -575,6 +587,26 @@ fn more_maps_keeps_an_under_floor_locked_map_when_five_others_have_rates() {
     }
     let p = build_page(&games, Some("Circuit Royal"), true, true);
     assert!(p.more_maps.len() <= MORE_MAPS_MAX, "{:?}", p.more_maps);
+    let names: Vec<&str> = p.more_maps.iter().map(|m| m.map.as_str()).collect();
+    // Six rated maps at the same 80% and 5 decided games sort by name.
+    // The top 5 drop Rialto, then the under-floor locked map replaces
+    // Numbani, the last of those 5, and the list is ranked again.
+    assert_eq!(
+        names,
+        [
+            "Dorado",
+            "Havana",
+            "Junkertown",
+            "King's Row",
+            "Circuit Royal"
+        ],
+        "{:?}",
+        p.more_maps
+    );
+    assert!(
+        !names.contains(&"Numbani") && !names.contains(&"Rialto"),
+        "{names:?}"
+    );
     let this = p
         .more_maps
         .iter()

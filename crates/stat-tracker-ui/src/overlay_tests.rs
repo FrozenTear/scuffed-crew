@@ -322,8 +322,8 @@ fn a_decided_open_game_stays_open_when_last_activity_is_ahead_of_the_snapshot_cl
         "the Rank cell reads the wall clock, not app.clock"
     );
     assert!(
-        !table.contains("open_session_id") || !table.contains("app.clock"),
-        "games_table.rs must not pass app.clock into open_session_id"
+        !table.contains("app.clock"),
+        "games_table.rs must not read app.clock"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -542,8 +542,26 @@ fn every_page_and_the_hold_build_a_view() {
             _ => vec![],
         };
         assert_eq!(page_indicator_dots(&model.pages), dots, "{page:?}");
-        // A stub page draws no Tonight content.
-        assert!(content_height(&model) < tonight_h, "{page:?}");
+        if page == Page::BansAndPicks {
+            // Filled Bans and picks draws its own body, not a stub.
+            let filled = OverlayModel {
+                bans_picks: crate::overlay_bans::build_page(
+                    &games,
+                    Some("Circuit Royal"),
+                    true,
+                    false,
+                ),
+                ..model.clone()
+            };
+            assert!(
+                crate::overlay_bans::body_height(&filled.bans_picks) > 18,
+                "Bans and picks is a filled page"
+            );
+            let _ = view(&filled);
+        } else {
+            // Map vote, Matchup and Tip stay shorter than Tonight here.
+            assert!(content_height(&model) < tonight_h, "{page:?}");
+        }
     }
     let held = OverlayModel {
         pages: overlay_pages::safe_page(PageState::default()),
