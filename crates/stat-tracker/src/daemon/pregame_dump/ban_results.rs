@@ -44,6 +44,13 @@ impl<F> BanResults<F> {
         }
     }
 
+    /// A complete four-ban frame is eligible to keep past the window: the
+    /// held one when it shows all four and [`Self::keep_held`], or a
+    /// staged one that shows all four.
+    pub(super) fn keep_complete(&self) -> bool {
+        (self.full() && self.keep_held()) || (self.owed_full && self.owed.is_some())
+    }
+
     /// One debug line with what decided the choice, to tune the slot rule
     /// from real runs.
     pub(super) fn log_choice(&self, keep: bool) {

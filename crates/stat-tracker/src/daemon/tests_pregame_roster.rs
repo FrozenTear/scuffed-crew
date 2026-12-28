@@ -194,10 +194,11 @@ fn ban_results_and_roster_are_separate_files_and_loading_is_never_saved() {
             ("mapvote_first.png", 1),
             ("heroban_first.png", 3),
             ("heroban_last.png", 4),
-            // The first roster sample is not accepted yet.
+            // The first roster sample is not accepted yet. The second
+            // accepts the roster, which settles the ban results then.
             ("roster.png", 7),
-            ("roster_last.png", 8),
             ("ban_results.png", 5),
+            ("roster_last.png", 8),
             ("heroselect_first.png", 9),
         ]
     );

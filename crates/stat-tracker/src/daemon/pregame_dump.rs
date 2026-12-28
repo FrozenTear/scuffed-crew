@@ -18,7 +18,11 @@
 //!
 //! The loading screen (`ENTERING GAME`) is never held or saved to disk:
 //! [`Seen::Loading`] is checked only to settle a pending ban-results wait
-//! or to end a post-game save window ([`post`]).
+//! or to end a post-game save window ([`post`]). An accepted roster
+//! ([`roster_samples`] in a row) settles that wait the same way: the
+//! roster is the next screen after the results. A single [`Seen::Roster`]
+//! sample is not enough at polls under 3 s, so a one-tick false pass
+//! cannot cut the results off while they are still filling in.
 //!
 //! The roster screen ([`roster`]) is saved apart from the others: its first
 //! frame as [`ROSTER_NAME`], its last as [`ROSTER_LAST_NAME`] (staged on
@@ -45,8 +49,11 @@
 //! earlier staged one); the newest frame waits for its own confirmation.
 //! Only the newest frame that is confirmed when the results end is saved,
 //! once per game: the held one when it is confirmed, the staged one
-//! otherwise. Either is only saved within [`BAN_RESULTS_WINDOW`] plus one
-//! poll interval of the first candidate frame. A frame with all four ban
+//! otherwise. Either is saved within [`BAN_RESULTS_WINDOW`] plus one
+//! poll interval of the first candidate frame. Past that window a
+//! complete four-ban frame that is eligible to keep (held and confirmed
+//! or steady, or staged with all four bans) is still saved; an incomplete
+//! or unconfirmed candidate is dropped. A frame with all four ban
 //! slots filled ([`BanSlots`]) wins over one with fewer, and one that also
 //! shows the icons of the frame before it needs no confirmation: the select
 //! sliding in moves them ([`ban_results`]).
@@ -73,9 +80,10 @@
 //! on the very next tick: the title is read with no lag, and the held
 //! frame did not show it, so that frame was still the results. Every
 //! ban-results frame is dropped (a staged one deleted) when the ban comes
-//! back, and when that window runs out before the next screen reads. Only
-//! a map vote or a ban opens a game folder; a hero select alone is the one
-//! between rounds.
+//! back. When the window runs out before the next screen reads, a complete
+//! four-ban frame that is eligible to keep is saved, and any other
+//! candidate is dropped. Only a map vote or a ban opens a game folder; a
+//! hero select alone is the one between rounds.
 
 use crate::*;
 use std::time::Duration;
@@ -410,8 +418,11 @@ pub(crate) struct PregameTracker<F> {
     /// still come.
     ban_ended_at: Option<Instant>,
     /// Settled when the next screen shows (the held frame if kept,
-    /// [`ban_results`], the staged one otherwise); dropped when the ban comes back (it was
-    /// a flicker, not the results) or the window runs out.
+    /// [`ban_results`], the staged one otherwise), including an accepted
+    /// roster or the loading screen. Dropped when the ban comes back (it
+    /// was a flicker, not the results). When the window runs out, a
+    /// complete four-ban frame eligible to keep is still settled; any
+    /// other candidate is dropped.
     ban_results: Option<BanResults<F>>,
     /// The roster screen, while it shows.
     roster: Option<RosterOnScreen>,
@@ -613,7 +624,15 @@ impl<F: Clone> PregameTracker<F> {
             Seen::Loading | Seen::Other | Seen::BanResults => {
                 self.observe_other(now, seen, frame, slots, &mut shots)
             }
-            Seen::Roster => self.observe_other(now, Seen::Other, None, None, &mut shots),
+            Seen::Roster => {
+                // A roster sample is a plain frame for the results wait
+                // until it is accepted: at 1.5 s polls that takes two
+                // samples, so a one-tick false pass cannot settle early.
+                self.observe_other(now, Seen::Other, None, None, &mut shots);
+                if accepted {
+                    self.settle_ban_results(now, &mut shots);
+                }
+            }
             Seen::SelectTitle => {
                 // The select is on screen: the results, if any, end here.
                 // A candidate on the tick right before it (no plain frame
@@ -840,8 +859,17 @@ impl<F: Clone> PregameTracker<F> {
             .is_some_and(|c| now.saturating_duration_since(c.taken_at) > self.window)
         {
             // No next screen in time: the ban read was lost (ESC,
-            // alt-tab), and the candidate is a frame from that gap.
-            self.drop_ban_results(now, "no next screen within the window", shots);
+            // alt-tab). A complete four-ban frame already eligible to
+            // keep is saved; anything else is a frame from that gap.
+            if self
+                .ban_results
+                .as_ref()
+                .is_some_and(BanResults::keep_complete)
+            {
+                self.settle_ban_results(now, shots);
+            } else {
+                self.drop_ban_results(now, "no next screen within the window", shots);
+            }
         } else if let Some(ended) = self.ban_ended_at {
             let since = now.saturating_duration_since(ended);
             if since > self.window && self.ban_results.is_none() {
@@ -860,19 +888,22 @@ impl<F: Clone> PregameTracker<F> {
 
     /// Save the held ban-results frame when it is kept ([`ban_results`]),
     /// the staged one otherwise, while inside the window (15 s plus one
-    /// poll from the first candidate) at `now`; drop them otherwise (the
-    /// staged one deleted), and stop waiting for one. Nothing else ever saves them,
-    /// so a dropped candidate is never saved later (game end, shutdown).
+    /// poll from the first candidate) at `now`. Past the window a complete
+    /// four-ban frame eligible to keep is still saved; anything else is
+    /// dropped (the staged one deleted). Stop waiting for one. Nothing
+    /// else ever saves them, so a dropped candidate is never saved later
+    /// (game end, shutdown).
     fn settle_ban_results(&mut self, now: Instant, shots: &mut Vec<PregameOp<F>>) {
         self.ban_ended_at = None;
         let Some(c) = self.ban_results.take() else {
             return;
         };
         let inside = now.saturating_duration_since(c.taken_at) <= self.window;
+        let complete = c.keep_complete();
         let game = self
             .game
             .as_mut()
-            .filter(|g| inside && !g.ban_results_saved);
+            .filter(|g| (inside || complete) && !g.ban_results_saved);
         let keep = c.keep_held();
         c.log_choice(keep);
         // The held frame, when it is not the one saved, and why.
