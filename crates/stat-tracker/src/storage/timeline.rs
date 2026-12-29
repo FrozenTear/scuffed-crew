@@ -68,7 +68,8 @@ impl LocalStore {
             let rids: Vec<RecordId> = chunk.iter().map(|sid| timeline_id(sid)).collect();
             // Direct record-id lookups: no index, no table scan.
             let records: Vec<TimelineRecord> = self
-                .db
+                .db()
+                .await
                 .query("SELECT * FROM $rids")
                 .bind(("rids", rids))
                 .await?
@@ -114,7 +115,8 @@ impl LocalStore {
         if session_id.is_empty() {
             return Ok(());
         }
-        self.db
+        self.db()
+            .await
             .query(
                 "UPSERT $rid SET session_id = $sid, heroes_played = $hp, \
                  segment_resolutions = $sr, updated_at = time::now() RETURN NONE",
@@ -133,7 +135,8 @@ impl LocalStore {
         &self,
     ) -> Result<Vec<TimelineRecord>, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM hero_timeline")
             .await?
             .take(0)?)
@@ -144,7 +147,8 @@ impl LocalStore {
         &self,
         t: &TimelineRecord,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.db
+        self.db()
+            .await
             .query(
                 "UPSERT $rid SET session_id = $sid, heroes_played = $hp, \
                  segment_resolutions = $sr, updated_at = $at RETURN NONE",

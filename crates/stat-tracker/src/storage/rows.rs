@@ -102,8 +102,12 @@ impl LocalStore {
         );
         match_data.outcome = stored.outcome;
         match_data.outcome_source = stored.source;
-        let created: Option<PersonalMatch> =
-            self.db.create("personal_match").content(match_data).await?;
+        let created: Option<PersonalMatch> = self
+            .db()
+            .await
+            .create("personal_match")
+            .content(match_data)
+            .await?;
         self.drop_if_deleted_meanwhile(created).await?;
         tracing::debug!("match inserted into local store");
         Ok(())
@@ -124,7 +128,8 @@ impl LocalStore {
             return Ok(());
         }
         if let Some(id) = row.id {
-            self.db
+            self.db()
+                .await
                 .query("DELETE $rid")
                 .bind(("rid", id))
                 .await?
@@ -152,7 +157,8 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<Option<SessionOutcome>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query(
                 "SELECT final_outcome, outcome_source, last_capture_at FROM match_session \
                  WHERE session_id = $sid ORDER BY last_capture_at DESC LIMIT 1",
@@ -165,7 +171,8 @@ impl LocalStore {
 
     pub async fn match_count(&self) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT count() AS total FROM personal_match GROUP ALL")
             .await?;
         let row: Option<CountRow> = result.take(0)?;
@@ -176,7 +183,8 @@ impl LocalStore {
         &self,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM personal_match ORDER BY played_at DESC")
             .await?;
         let mut matches: Vec<PersonalMatch> = result.take(0)?;
@@ -190,7 +198,8 @@ impl LocalStore {
         &self,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM personal_match ORDER BY played_at DESC")
             .await?;
         Ok(result.take(0)?)
@@ -236,7 +245,8 @@ impl LocalStore {
             session.outcome_source.as_deref(),
             keep_unsourced,
         );
-        self.db
+        self.db()
+            .await
             .query(
                 "UPSERT match_session SET hero = $hero, map_name = $map, role = $role, \
                  started_at = $started, last_capture_at = $last, capture_count = $count, \
@@ -274,7 +284,8 @@ impl LocalStore {
         // older timestamp. Do not move last_capture_at backwards. Sessions
         // are listed by that stamp.
         let mut existing = self
-            .db
+            .db()
+            .await
             .query("SELECT last_capture_at FROM match_session WHERE session_id = $sid")
             .bind(("sid", session_id.to_string()))
             .await?;
@@ -317,7 +328,8 @@ impl LocalStore {
         } else {
             "UPDATE match_session SET last_capture_at = $time, capture_count += 1 WHERE session_id = $sid"
         };
-        self.db
+        self.db()
+            .await
             .query(query)
             .bind(("time", time))
             .bind(("outcome", stored.outcome))
@@ -331,7 +343,8 @@ impl LocalStore {
         &self,
     ) -> Result<Vec<MatchSession>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM match_session ORDER BY last_capture_at DESC")
             .await?;
         let sessions: Vec<MatchSession> = result.take(0)?;
@@ -344,7 +357,8 @@ impl LocalStore {
         limit: usize,
     ) -> Result<Vec<MatchSession>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM match_session ORDER BY last_capture_at DESC LIMIT $limit")
             .bind(("limit", limit as i64))
             .await?;
@@ -357,7 +371,8 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM personal_match WHERE session_id = $sid ORDER BY played_at ASC")
             .bind(("sid", session_id.to_string()))
             .await?;
@@ -370,12 +385,12 @@ impl LocalStore {
         let _rev = self.rev_guard();
         // Local reset only — deliberately does NOT tombstone: clearing a
         // machine must not wipe the account's server history.
-        self.db.query("DELETE personal_match").await?;
-        self.db.query("DELETE match_session").await?;
-        self.db.query("DELETE deleted_session").await?;
+        self.db().await.query("DELETE personal_match").await?;
+        self.db().await.query("DELETE match_session").await?;
+        self.db().await.query("DELETE deleted_session").await?;
         // The marker stays: an empty store already has the new layout, so
         // the next start takes no backup and moves nothing.
-        self.db.query("DELETE hero_timeline").await?;
+        self.db().await.query("DELETE hero_timeline").await?;
         super::clear_mouse_summaries(&self.data_dir);
         super::clear_mouse_status(&self.data_dir);
         tracing::info!("cleared all match data from local store");
@@ -384,7 +399,8 @@ impl LocalStore {
 
     pub async fn last_capture_time(&self) -> Option<String> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT played_at FROM personal_match ORDER BY played_at DESC LIMIT 1")
             .await
             .ok()?;

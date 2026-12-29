@@ -32,7 +32,8 @@ impl LocalStore {
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string());
         let deleted = match self
-            .db
+            .db()
+            .await
             .query(
                 "BEGIN TRANSACTION; \
                  DELETE match_session WHERE session_id = $sid; \
@@ -85,7 +86,8 @@ impl LocalStore {
         let pending = self.get_pending_tombstones().await?;
         sids.retain(|sid| !pending.contains(sid));
         for sid in sids {
-            self.db
+            self.db()
+                .await
                 .query("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
                 .bind(("sid", sid))
                 .await?
@@ -99,7 +101,8 @@ impl LocalStore {
         &self,
     ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query("SELECT session_id FROM deleted_session")
             .await?;
         let rows: Vec<DeletedSession> = result.take(0)?;
@@ -115,7 +118,8 @@ impl LocalStore {
         if session_ids.is_empty() {
             return Ok(());
         }
-        self.db
+        self.db()
+            .await
             .query("DELETE deleted_session WHERE session_id IN $sids")
             .bind(("sids", session_ids))
             .await?;
@@ -128,7 +132,8 @@ impl LocalStore {
         &self,
         session_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.db
+        self.db()
+            .await
             .query("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
             .bind(("sid", session_id.to_string()))
             .await?;

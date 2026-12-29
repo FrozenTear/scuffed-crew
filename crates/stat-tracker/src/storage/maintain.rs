@@ -2,10 +2,11 @@
 //!
 //! SurrealKV keeps historical versions; weeks of captures leave the store
 //! dominated by dead data (see [`LocalStore::vacuum`] below). Manual
-//! `--vacuum` already compact, but nothing ran unless the user remembered.
+//! `--vacuum` already compacts, but nothing ran unless the user remembered.
 //! These helpers run at daemon start (pid-guard held, store not yet open):
-//! rotate `daemon.log`, prune old pre-vacuum backups, and auto-vacuum when
-//! the live store exceeds a size threshold.
+//! recover an interrupted vacuum swap, rotate `daemon.log`, and prune old
+//! pre-vacuum backups. Auto-vacuum itself runs later, only while Overwatch
+//! is not running (see [`super::idle_vacuum`]).
 
 use std::path::{Path, PathBuf};
 
@@ -28,12 +29,22 @@ pub const AUTO_VACUUM_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 /// the last vacuum (auto or `--vacuum`).
 pub const LAST_VACUUM_SIZE_FILE: &str = "vacuum.last-size";
 
-/// The next auto-vacuum also waits until the store has grown this much past
-/// the size the last vacuum left. A store whose live rows sit near
-/// [`AUTO_VACUUM_THRESHOLD_BYTES`] otherwise crossed it again after a few
-/// writes and was vacuumed at every start (34.1 MB down to 33.2 MB, about
-/// 2.5 minutes, each restart).
+/// Floor for the growth the next auto-vacuum waits for after the last one.
+/// A store whose live rows sit near [`AUTO_VACUUM_THRESHOLD_BYTES`] otherwise
+/// crossed it again after a few writes (34.1 MB down to 33.2 MB).
 pub const AUTO_VACUUM_REGROW_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Growth required after a vacuum that left `last_after` bytes: at least
+/// [`AUTO_VACUUM_REGROW_BYTES`], and a quarter of that compacted size once
+/// the store is large. A 72 MB store then waits for about 18 MB of growth
+/// instead of 8 MB, so a multi-minute compact runs less often. Small stores
+/// keep the 8 MB floor.
+pub fn auto_vacuum_regrow_bytes(last_after: Option<u64>) -> u64 {
+    match last_after {
+        Some(after) => AUTO_VACUUM_REGROW_BYTES.max(after / 4),
+        None => AUTO_VACUUM_REGROW_BYTES,
+    }
+}
 
 /// Rotate `daemon.log` when it exceeds this size (GUI-spawned daemons append
 /// here; systemd units use the journal instead).
@@ -164,7 +175,7 @@ pub fn auto_vacuum_due(size: u64, last_after: Option<u64>) -> bool {
     size > AUTO_VACUUM_THRESHOLD_BYTES
         && last_after
             .filter(|&after| after <= size.saturating_mul(2))
-            .is_none_or(|after| size > after.saturating_add(AUTO_VACUUM_REGROW_BYTES))
+            .is_none_or(|after| size > after.saturating_add(auto_vacuum_regrow_bytes(Some(after))))
 }
 
 /// The size the last vacuum left, from [`LAST_VACUUM_SIZE_FILE`]; `None`
@@ -180,7 +191,7 @@ pub fn last_vacuum_size(data_dir: &Path) -> Option<u64> {
 /// Record the size a vacuum left. A failed write is a warn line: the next
 /// start reads whatever file is there, an older size from an earlier vacuum
 /// or none (then the threshold alone decides).
-fn record_vacuum_size(data_dir: &Path, after: u64) {
+pub(super) fn record_vacuum_size(data_dir: &Path, after: u64) {
     if let Err(e) = std::fs::write(data_dir.join(LAST_VACUUM_SIZE_FILE), after.to_string()) {
         tracing::warn!(error = %e, "could not record the store size after vacuum");
     }
@@ -199,11 +210,14 @@ pub fn forget_last_vacuum_size(data_dir: &Path) {
     }
 }
 
-/// Run non-blocking-ish maintenance under the pid guard, before the daemon
-/// opens the store: log rotation, backup prune, optional auto-vacuum.
+/// Run maintenance under the pid guard, before the daemon opens the store:
+/// recover an interrupted swap, rotate the log, prune backups. Auto-vacuum
+/// is not run here: a bloated store used to hold tracking for minutes.
 pub async fn startup_maintenance(
     data_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    super::idle_vacuum::recover_interrupted_swap(data_dir)?;
+
     match rotate_daemon_log(data_dir, DAEMON_LOG_MAX_BYTES) {
         Ok(true) => tracing::info!(
             max_mb = DAEMON_LOG_MAX_BYTES / (1024 * 1024),
@@ -223,58 +237,6 @@ pub async fn startup_maintenance(
         Err(e) => tracing::warn!(error = %e, "pre-vacuum backup prune failed"),
     }
 
-    let size = store_size_bytes(data_dir);
-    if size == 0 {
-        return Ok(());
-    }
-    if size <= AUTO_VACUUM_THRESHOLD_BYTES {
-        tracing::debug!(
-            size_mb = size as f64 / 1e6,
-            threshold_mb = AUTO_VACUUM_THRESHOLD_BYTES as f64 / 1e6,
-            "store under auto-vacuum threshold"
-        );
-        return Ok(());
-    }
-    let last_after = last_vacuum_size(data_dir);
-    if !auto_vacuum_due(size, last_after) {
-        let last_mb = last_after.unwrap_or_default() as f64 / 1e6;
-        tracing::info!(
-            size_mb = format!("{:.1}", size as f64 / 1e6),
-            last_vacuum_mb = format!("{last_mb:.1}"),
-            next_over_mb = format!(
-                "{:.1}",
-                last_after
-                    .unwrap_or_default()
-                    .saturating_add(AUTO_VACUUM_REGROW_BYTES) as f64
-                    / 1e6
-            ),
-            "auto-vacuum skipped: the store is over the threshold but has not grown much since the last vacuum"
-        );
-        return Ok(());
-    }
-
-    tracing::info!(
-        size_mb = format!("{:.1}", size as f64 / 1e6),
-        threshold_mb = AUTO_VACUUM_THRESHOLD_BYTES / (1024 * 1024),
-        "auto-vacuum: live store over threshold: compacting"
-    );
-    let before = size;
-    let (matches, sessions, tombstones) = LocalStore::vacuum(data_dir).await?;
-    let after = store_size_bytes(data_dir);
-    // Vacuum just created a new backup; enforce keep-1 again.
-    if let Ok(n) = prune_pre_vacuum_backups(data_dir, PRE_VACUUM_BACKUPS_KEEP)
-        && n > 0
-    {
-        tracing::info!(pruned = n, "pruned pre-vacuum backups after auto-vacuum");
-    }
-    tracing::info!(
-        matches,
-        sessions,
-        tombstones,
-        before_mb = format!("{:.1}", before as f64 / 1e6),
-        after_mb = format!("{:.1}", after as f64 / 1e6),
-        "auto-vacuum complete"
-    );
     Ok(())
 }
 
@@ -295,7 +257,7 @@ impl LocalStore {
     pub async fn vacuum(
         data_dir: &Path,
     ) -> Result<(usize, usize, usize), Box<dyn std::error::Error + Send + Sync>> {
-        let live_path = data_dir.join("stats.surrealkv");
+        super::idle_vacuum::recover_interrupted_swap(data_dir)?;
         let fresh_dir = data_dir.join("vacuum.tmp");
         if fresh_dir.exists() {
             std::fs::remove_dir_all(&fresh_dir)?;
@@ -360,11 +322,7 @@ impl LocalStore {
             }
         }
 
-        let backup = next_pre_vacuum_backup_path(data_dir);
-        std::fs::rename(&live_path, &backup)?;
-        std::fs::rename(fresh_dir.join("stats.surrealkv"), &live_path)?;
-        crate::fs_mode::tighten_private_tree(&live_path);
-        let _ = std::fs::remove_dir_all(&fresh_dir);
+        let backup = super::idle_vacuum::swap_compact_into_live(data_dir)?;
         // What the next start's auto-vacuum compares against.
         record_vacuum_size(data_dir, store_size_bytes(data_dir));
         // Keep only the newest pre-vacuum backup (this one) so data_dir does
@@ -506,10 +464,28 @@ mod tests {
         assert!(!auto_vacuum_due(mb(34.1), Some(mb(33.2))));
         // Nor is a vacuum that left the store over the threshold repeated.
         assert!(!auto_vacuum_due(mb(36.0), Some(mb(35.0))));
-        let regrown = mb(33.2) + AUTO_VACUUM_REGROW_BYTES;
+        let regrown = mb(33.2) + auto_vacuum_regrow_bytes(Some(mb(33.2)));
         assert!(!auto_vacuum_due(regrown, Some(mb(33.2))));
         // Real growth past the size it left: vacuumed again.
         assert!(auto_vacuum_due(regrown + 1, Some(mb(33.2))));
+    }
+
+    #[test]
+    fn auto_vacuum_regrow_scales_with_a_large_compacted_store() {
+        assert_eq!(auto_vacuum_regrow_bytes(None), AUTO_VACUUM_REGROW_BYTES);
+        // A compact store near the old 8 MB floor still uses that floor.
+        assert_eq!(
+            auto_vacuum_regrow_bytes(Some(8 * 1024 * 1024)),
+            AUTO_VACUUM_REGROW_BYTES
+        );
+        // 72 MB after vacuum: a quarter is 18 MB, so 8 MB of growth is not enough.
+        let after = 72 * 1024 * 1024;
+        assert_eq!(auto_vacuum_regrow_bytes(Some(after)), after / 4);
+        assert!(!auto_vacuum_due(
+            after + AUTO_VACUUM_REGROW_BYTES + 1,
+            Some(after)
+        ));
+        assert!(auto_vacuum_due(after + after / 4 + 1, Some(after)));
     }
 
     #[test]
@@ -567,6 +543,25 @@ mod tests {
             .await
             .expect("no vacuum runs, so nothing fails");
         assert_eq!(store_size_bytes(root), 34_100_000);
+        assert!(list_pre_vacuum_backups(root).is_empty(), "no vacuum ran");
+    }
+
+    #[tokio::test]
+    async fn startup_does_not_vacuum_a_store_that_is_due() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let live = store_live_path(root);
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::File::create(live.join("data"))
+            .unwrap()
+            .set_len(40_000_000)
+            .unwrap();
+        // A vacuum would fail to open this fake store. Startup must return
+        // without trying, so the daemon can open tracking right away.
+        startup_maintenance(root)
+            .await
+            .expect("startup must not compact");
+        assert_eq!(store_size_bytes(root), 40_000_000);
         assert!(list_pre_vacuum_backups(root).is_empty(), "no vacuum ran");
     }
 

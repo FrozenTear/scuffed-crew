@@ -322,7 +322,8 @@ impl LocalStore {
         &self,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let marker: Option<SchemaMarker> = self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM $rid")
             .bind(("rid", marker_id()))
             .await?
@@ -333,7 +334,8 @@ impl LocalStore {
     pub(super) async fn write_timeline_marker(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.db
+        self.db()
+            .await
             .query("UPSERT $rid SET timeline_v = $v, migrated_at = time::now() RETURN NONE")
             .bind(("rid", marker_id()))
             .bind(("v", TIMELINE_V))
@@ -399,14 +401,16 @@ impl LocalStore {
         loop {
             let keys: Vec<SessionKey> = match &after {
                 None => self
-                    .db
+                    .db()
+                    .await
                     .query(format!(
                         "SELECT session_id FROM match_session ORDER BY session_id ASC LIMIT {FILL_PAGE}"
                     ))
                     .await?
                     .take(0)?,
                 Some(last) => self
-                    .db
+                    .db()
+                    .await
                     .query(format!(
                         "SELECT session_id FROM match_session WHERE session_id > $last \
                          ORDER BY session_id ASC LIMIT {FILL_PAGE}"
@@ -476,7 +480,8 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self
-            .db
+            .db()
+            .await
             .query("SELECT * FROM personal_match WHERE session_id = $sid ORDER BY played_at ASC")
             .bind(("sid", session_id.to_string()))
             .await?

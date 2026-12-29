@@ -31,7 +31,8 @@ impl LocalStore {
         if snaps.is_empty() || snaps.iter().any(|m| m.bans_picks.is_some()) {
             return Ok(false);
         }
-        self.db
+        self.db()
+            .await
             .query("UPDATE personal_match SET bans_picks = $bp WHERE session_id = $sid")
             .bind(("bp", json.to_string()))
             .bind(("sid", session_id.to_string()))
@@ -67,7 +68,8 @@ impl LocalStore {
         {
             return Ok(false);
         }
-        self.db
+        self.db()
+            .await
             .query("UPDATE personal_match SET bans_picks_status = $st WHERE session_id = $sid")
             .bind(("st", status.clone()))
             .bind(("sid", session_id.to_string()))

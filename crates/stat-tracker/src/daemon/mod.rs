@@ -13,6 +13,7 @@ mod event_loop;
 pub(crate) mod focus;
 pub(crate) mod gui_presence;
 pub(crate) mod hud_own_hero;
+mod idle_vacuum;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;

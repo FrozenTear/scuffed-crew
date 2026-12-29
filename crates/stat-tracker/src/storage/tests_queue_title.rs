@@ -112,7 +112,8 @@ async fn a_row_from_before_the_field_reads_as_none_and_takes_a_title() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
     store
-        .db
+        .db()
+        .await
         .query(
             "CREATE personal_match SET hero = 'Ana', map_name = 'Busan', game_mode = 'x', \
              role = 'Support', outcome = 'victory', elims = 1, deaths = 0, assists = 0, \

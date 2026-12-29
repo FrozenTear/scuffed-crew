@@ -40,7 +40,8 @@ impl LocalStore {
         } else {
             "UPDATE personal_match SET rank_update = $ru WHERE session_id = $sid"
         };
-        self.db
+        self.db()
+            .await
             .query(sql)
             .bind(("ru", rank.clone()))
             .bind(("sid", session_id.to_string()))

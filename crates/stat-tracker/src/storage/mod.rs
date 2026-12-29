@@ -7,6 +7,7 @@ mod edits;
 mod enemy_heroes;
 mod export;
 mod files;
+pub mod idle_vacuum;
 pub mod maintain;
 mod match_times;
 #[cfg(target_os = "linux")]
@@ -151,16 +152,37 @@ pub struct MatchSession {
     pub outcome_source: Option<String>,
 }
 
+/// Open SurrealKV handle plus the directory flock taken before it.
+struct Engine {
+    db: Surreal<surrealdb::engine::local::Db>,
+    writer_lock: Arc<StoreDirLock>,
+}
+
+/// Read guard that lets store methods keep writing `self.db().await.query`.
+pub(super) struct DbGuard<'a> {
+    guard: tokio::sync::RwLockReadGuard<'a, Option<Engine>>,
+}
+
+impl std::ops::Deref for DbGuard<'_> {
+    type Target = Surreal<surrealdb::engine::local::Db>;
+    fn deref(&self) -> &Self::Target {
+        &self
+            .guard
+            .as_ref()
+            .expect("local store engine is closed")
+            .db
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalStore {
-    db: Surreal<surrealdb::engine::local::Db>,
+    /// Shared so idle vacuum can close, swap, and reopen while clones live.
+    engine: Arc<tokio::sync::RwLock<Option<Engine>>>,
+    /// Copy of the current directory lock for [`Self::hold_writer_lock_until_exit`].
+    writer_lock: Arc<std::sync::Mutex<Arc<StoreDirLock>>>,
     /// Home of the side-channel files (`matches.jsonl`, snapshots) that some
     /// mutations must keep in step with the database.
     data_dir: PathBuf,
-    /// Exclusive `flock` on the `stats.surrealkv` directory. Declared after
-    /// `db` so the handle drops first; the lock releases on the last clone
-    /// unless [`LocalStore::hold_writer_lock_until_exit`] leaked a dup.
-    writer_lock: Arc<StoreDirLock>,
     /// Sessions [`LocalStore::delete_session`] removed in this process. A
     /// Tab capture still in flight for one of them must not bring it back.
     /// Not the `deleted_session` table: a pending tombstone there can also
@@ -173,6 +195,9 @@ pub struct LocalStore {
     timeline_migrated: Arc<std::sync::atomic::AtomicBool>,
     /// Stored-data revision ([`LocalStore::rev`]): moves on every write.
     rev: Arc<std::sync::atomic::AtomicU64>,
+    /// Set by [`Self::hold_writer_lock_until_exit`]; a swap then leaks a dup
+    /// of the new directory lock too.
+    hold_lock_until_exit: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Advisory exclusive lock on the store directory inode.
@@ -236,53 +261,19 @@ impl LocalStore {
         data_dir: &Path,
         pack_keys: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        idle_vacuum::recover_interrupted_swap(data_dir)?;
+        let engine = open_engine(data_dir).await?;
         let db_path = data_dir.join("stats.surrealkv");
-        std::fs::create_dir_all(&db_path)?;
-        crate::fs_mode::tighten_private_dir(&db_path);
-        // Take the single-writer lock before SurrealKV opens the directory.
-        let writer_lock = Arc::new(lock_store_dir(&db_path)?);
-
-        let db =
-            Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
-                .await?;
-        db.use_ns("stat_tracker").use_db("local").await?;
-        // SurrealKV can create `wal` after the pre-open tighten, with a
-        // group-readable mode. Match the owner-only store.
-        crate::fs_mode::tighten_private_tree(&db_path);
-
-        db.query(
-            "
-            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
-            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
-            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
-            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
-            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
-            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
-            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
-            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
-            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
-            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
-        ",
-        )
-        .await?;
-
         tracing::info!(path = %db_path.display(), "local store opened");
+        let writer_lock = engine.writer_lock.clone();
         let store = Self {
-            db,
+            engine: Arc::new(tokio::sync::RwLock::new(Some(engine))),
+            writer_lock: Arc::new(std::sync::Mutex::new(writer_lock)),
             data_dir: data_dir.to_path_buf(),
-            writer_lock,
             deleted_here: Arc::default(),
             timeline_migrated: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
+            hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -319,7 +310,14 @@ impl LocalStore {
     /// Same-process reopen (vacuum, tests) does not, so it can lock again
     /// after the handle drops.
     pub fn hold_writer_lock_until_exit(&self) {
-        match self.writer_lock.0.try_clone() {
+        self.hold_lock_until_exit
+            .store(true, std::sync::atomic::Ordering::Release);
+        let lock = self
+            .writer_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match lock.0.try_clone() {
             Ok(dup) => std::mem::forget(dup),
             Err(e) => tracing::warn!(
                 error = %e,
@@ -327,6 +325,55 @@ impl LocalStore {
             ),
         }
     }
+
+    /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
+    /// takes the write lock only for the short close-and-swap.
+    pub(super) async fn db(&self) -> DbGuard<'_> {
+        DbGuard {
+            guard: self.engine.read().await,
+        }
+    }
+}
+
+/// Open SurrealKV in `data_dir/stats.surrealkv` and take the directory flock.
+async fn open_engine(data_dir: &Path) -> Result<Engine, Box<dyn std::error::Error + Send + Sync>> {
+    let db_path = data_dir.join("stats.surrealkv");
+    std::fs::create_dir_all(&db_path)?;
+    crate::fs_mode::tighten_private_dir(&db_path);
+    // Take the single-writer lock before SurrealKV opens the directory.
+    let writer_lock = Arc::new(lock_store_dir(&db_path)?);
+
+    let db = Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
+        .await?;
+    db.use_ns("stat_tracker").use_db("local").await?;
+    // SurrealKV can create `wal` after the pre-open tighten, with a
+    // group-readable mode. Match the owner-only store.
+    crate::fs_mode::tighten_private_tree(&db_path);
+    db.query(
+        "
+            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
+            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
+            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
+            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
+            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
+            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
+            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
+            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
+            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
+        ",
+    )
+    .await?;
+    Ok(Engine { db, writer_lock })
 }
 
 /// Bumps the store revision again when dropped (see [`LocalStore::rev`]).
@@ -464,3 +511,6 @@ mod tests_mouse;
 
 #[cfg(test)]
 mod tests_timeline;
+
+#[cfg(test)]
+mod tests_idle_vacuum;

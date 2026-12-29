@@ -185,6 +185,7 @@ pub(crate) async fn run_loop(
     let mut cmd_timer = tokio::time::interval(tokio::time::Duration::from_secs(3));
     cmd_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut idle_sync_checked = Instant::now();
+    let mut idle_vacuum = daemon::idle_vacuum::IdleVacuum::new();
     let mut training = TrainingSched::default();
     let mut binary_checked = tokio::time::Instant::now();
     let mut logged_binary_wait = false;
@@ -1200,6 +1201,7 @@ pub(crate) async fn run_loop(
                 // Opt-in training crops: own task and clock, never awaited.
                 let paused = stats_sync_paused(&sync_backoff);
                 training.tick(sync_client, paused, data_dir, Instant::now());
+                idle_vacuum.tick(store, data_dir, &mut game_gate);
             }
         }
     }
