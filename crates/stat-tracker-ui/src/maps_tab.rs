@@ -306,7 +306,9 @@ pub fn maps_games(app: &TrackerApp) -> Vec<&Game> {
 /// Whether any game has a result yet: the open game alone is not one, so
 /// it shows "No maps yet" rather than the filter copy.
 pub fn has_games(app: &TrackerApp) -> bool {
-    !crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).is_empty()
+    let games = crate::account_filter::visible_games(app);
+    let owned: Vec<crate::model::Game> = games.into_iter().cloned().collect();
+    !crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).is_empty()
 }
 
 pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
@@ -329,7 +331,10 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
         return page.into();
     }
     if crate::overview_page::shows_filters(app) {
-        let pool = filter_games(&app.games, &app.header_filter());
+        let pool = crate::account_filter::filter_games(
+            app,
+            filter_games(&app.games, &app.header_filter()),
+        );
         page = page.push(crate::overview_page::chip_row_except(
             app,
             &crate::aggregate::distinct_heroes(&pool),
@@ -362,7 +367,7 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     }
 
     let (best, worst) = best_worst(&rows);
-    let need = crate::nav::needs_look_count(&app.games, app.live_game_session.as_deref());
+    let need = crate::nav::needs_look_for_account(app);
     let rail_cards = [
         rank_card(true, &best, rated),
         rank_card(false, &worst, rated),

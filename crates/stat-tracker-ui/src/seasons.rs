@@ -389,11 +389,16 @@ fn system_time_to_utc(t: SystemTime) -> Option<DateTime<Utc>> {
 }
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
-    let rows = season_rows(&app.games, &app.seasons.seasons);
+    let games = crate::account_filter::visible_games(app);
+    let owned: Vec<Game> = games.into_iter().cloned().collect();
+    let rows = season_rows(&owned, &app.seasons.seasons);
     let cols = seasons_columns(content_width);
     let mut col = column![].spacing(GRID_GAP).width(Fill);
     if let Some(title) = crate::nav::classic_title(app, Screen::Seasons) {
         col = col.push(title);
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
     }
     col = col.push(
         text("Read-only. Seasons are managed on the website under /admin/seasons.")

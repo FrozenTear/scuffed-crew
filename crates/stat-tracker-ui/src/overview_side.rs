@@ -145,7 +145,9 @@ fn card_scope(app: &TrackerApp) -> (String, String) {
 /// Settled games the empty Needs a look line counts. The live game is still
 /// in `app.games`, and it is not something to check yet.
 fn needs_look_checked(app: &TrackerApp) -> usize {
-    crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len()
+    let games = crate::account_filter::visible_games(app);
+    let owned: Vec<Game> = games.into_iter().cloned().collect();
+    crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).len()
 }
 
 /// "▲ +6 vs all time" with the arrow in the icon font
@@ -340,7 +342,7 @@ pub fn needs_look_clear_line(games: usize) -> &'static str {
 }
 
 fn needs_look_card(app: &TrackerApp) -> Element<'_, Message> {
-    let count = crate::nav::needs_look_count(&app.games, app.live_game_session.as_deref());
+    let count = crate::nav::needs_look_for_account(app);
     let mut col = Column::new()
         .spacing(8)
         .push(widgets::label_text("Needs a look · all seasons"));

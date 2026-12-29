@@ -127,7 +127,10 @@ pub fn cols(width: f32) -> Cols {
 pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let mut page = Column::new().spacing(16).width(Fill);
     if crate::overview_page::shows_filters(app) {
-        let pool = crate::aggregate::filter_games(&app.games, &app.header_filter());
+        let pool = crate::account_filter::filter_games(
+            app,
+            crate::aggregate::filter_games(&app.games, &app.header_filter()),
+        );
         page = page.push(crate::overview_page::chip_row_except(
             app,
             &[],
@@ -144,8 +147,11 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     );
     let shown = crate::heroes_page::shown_games(app);
     let mut t = model::aggregate(&shown);
-    let has_games =
-        !crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).is_empty();
+    let has_games = {
+        let games = crate::account_filter::visible_games(app);
+        let owned: Vec<crate::model::Game> = games.into_iter().cloned().collect();
+        !crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).is_empty()
+    };
     let reader_on = app.bans_picks_switch().0;
     if let Some((title, line)) = model::empty_copy(has_games, shown.len(), &t, reader_on) {
         return page.push(empty_card(title, line)).into();

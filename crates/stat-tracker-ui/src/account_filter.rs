@@ -62,6 +62,11 @@ pub fn saved_names(config: &Config) -> Vec<String> {
     config.own_player_names()
 }
 
+/// Games on this computer that belong in the current account view.
+pub fn visible_games(app: &TrackerApp) -> Vec<&Game> {
+    filter_games(app, app.games.iter().collect())
+}
+
 /// Games that belong in the current account view.
 pub fn filter_games<'a>(app: &TrackerApp, games: Vec<&'a Game>) -> Vec<&'a Game> {
     let saved = saved_names(&app.saved_config);

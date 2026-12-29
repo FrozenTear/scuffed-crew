@@ -29,7 +29,8 @@ pub fn shown_games(app: &TrackerApp) -> Vec<&Game> {
 /// to the window, not the padded content.
 pub fn view(app: &TrackerApp, content_width: f32, window_width: f32) -> Element<'_, Message> {
     let header_only = app.header_filter();
-    let option_pool = filter_games(&app.games, &header_only);
+    let option_pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &header_only));
     let heroes = distinct_heroes(&option_pool);
     let maps = distinct_maps(&option_pool);
     if app.nav_style == crate::nav::NavStyle::TopTabs {
@@ -43,7 +44,10 @@ pub fn view(app: &TrackerApp, content_width: f32, window_width: f32) -> Element<
     if let Some(title) = crate::nav::classic_title(app, Screen::Games) {
         col = col.push(title);
     }
-    if app.games.iter().any(|game| game.upload_reject.is_some()) {
+    if crate::account_filter::visible_games(app)
+        .iter()
+        .any(|game| game.upload_reject.is_some())
+    {
         col = col.push(retry_rejected_uploads_button());
     }
     if app.needs_look_filter {

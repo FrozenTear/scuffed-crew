@@ -135,9 +135,11 @@ pub(crate) async fn handle_capture(
     let session_map = req.session_map.as_deref();
     let allow_banner_recovery = req.allow_banner_recovery;
 
+    // Take the test injection before any await. A later store read would
+    // let another test's `handle_capture` take this capture.
+    let injected = take_injected_capture();
     let read_account =
         should_read_account(store, session_id, own_names, ctx.playing_on.as_deref()).await;
-    let injected = take_injected_capture();
     let (analysis, board_override) = if let Some(injected) = injected {
         injected
     } else {

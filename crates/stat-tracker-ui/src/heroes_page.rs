@@ -268,10 +268,14 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let page = app.heroes_page.clone();
     let t = tiers(&stats.heroes, page.sort, &last);
     // All time and every role, like the top bar's Needs a look count.
-    let unknown = app.games.iter().filter(|g| !known(&g.hero)).count();
+    let unknown = crate::account_filter::visible_games(app)
+        .into_iter()
+        .filter(|g| !known(&g.hero))
+        .count();
     let roomy = crate::overview_page::window_for(content_width) >= ROOMY_FROM;
 
-    let pool = filter_games(&app.games, &app.header_filter());
+    let pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
     let maps = crate::aggregate::distinct_maps(&pool);
     col = col.push(crate::overview_page::chip_row_except(
         app,

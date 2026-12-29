@@ -218,7 +218,7 @@ pub fn settled_of<'a>(
 /// section 17), when there is nothing to filter, and not while the game
 /// list is still loading ([`crate::games_state::loading`]).
 pub fn shows_filters(app: &TrackerApp) -> bool {
-    !crate::games_state::loading(app) && !app.games.is_empty()
+    !crate::games_state::loading(app) && !crate::account_filter::visible_games(app).is_empty()
 }
 
 /// The latest sitting of all of `app.games`, with only the shown games
@@ -260,7 +260,8 @@ pub fn latest_session_in(
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let filter = filter(app);
     let shown = crate::account_filter::filter_games(app, filter_games(&app.games, &filter));
-    let pool = filter_games(&app.games, &app.header_filter());
+    let pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
     let heroes = crate::aggregate::distinct_heroes(&pool);
     let maps = crate::aggregate::distinct_maps(&pool);
     let narrow = content_width.is_finite() && content_width < COLLAPSE_BELOW;

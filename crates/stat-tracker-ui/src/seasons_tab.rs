@@ -363,8 +363,10 @@ pub const HIDDEN: crate::overview_chips::Hidden = crate::overview_chips::Hidden 
 };
 
 pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
+    let games = crate::account_filter::visible_games(app);
+    let owned: Vec<Game> = games.into_iter().cloned().collect();
     let m = model(
-        &app.games,
+        &owned,
         &app.seasons.seasons,
         app.roles,
         app.live_game_session.as_deref(),
@@ -380,6 +382,9 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
             crate::overview_page::chips_fold(width),
             HIDDEN,
         ));
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        page = page.push(switcher);
     }
     if crate::games_state::loading(app) {
         return page
@@ -840,7 +845,9 @@ fn now_chip() -> Element<'static, Message> {
 /// (`overview_side::needs_look_checked`). It picks the card's clear line
 /// ([`crate::overview_side::needs_look_clear_line`]).
 fn needs_checked(app: &TrackerApp) -> usize {
-    crate::overview_page::settled_of(&app.games, app.live_game_session.as_deref()).len()
+    let games = crate::account_filter::visible_games(app);
+    let owned: Vec<Game> = games.into_iter().cloned().collect();
+    crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).len()
 }
 
 fn needs_card(needs: &[NeedLine], total: usize, settled: usize) -> Element<'static, Message> {
