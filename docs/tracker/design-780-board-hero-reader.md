@@ -122,16 +122,16 @@ How the board reader meets them:
 - The reader itself does not tie a slot to a person. Crew matching and opt-in are server side (API), using uploads of the same game. The reader must not add anything that would let a slot be tied to a person.
 - Recognized crew members without opt-in: their slot is dropped server side. Private always wins.
 
-Check before upload (proposal): the upload payload for this field is validated to contain only hero keys from the known hero list, a confidence in 0 to 1 with 2 decimals, non-negative integer `reads` and `frames`, and the reader tag. Any other key or string fails the check.
+Check before upload (proposal): the upload payload for this field is validated to contain only hero keys from the known hero list, or a null hero (`hero: None`) for a failed slot that is still kept so the slot count stays usable, a confidence in 0 to 1 with 2 decimals, non-negative integer `reads` and `frames`, and the reader tag. A strict validator must allow that null hero. Any other key or string fails the check.
 
 ## 8. Working example (box only)
 
 Code: docs/tracker/examples/780-board-hero-example (binary board_heroes). It compiles the tracker's shadow/heroes.rs and frame/geometry.rs from the read-only checkout at 62b3ab3b through #[path]. Not product code. The older enemy_heroes binary in the same crate is left from the earlier enemy-only pass.
 
-Usage: board_heroes <packroot> <outdir> [--crops] <image.png>...
+Usage: board_heroes <packroot> <outdir> [--crops] [--panel] <image.png>...
 
 Outputs: local, not committed
-- board_slots.csv: frame id, resolution, team size, pack, team, row, hero, state, best class, score, lead, portrait crop
+- board_slots.csv: frame, game, resolution, team_size, board_fit, team, row, frame_hero, score, lead, frame_slot, game_hero, confidence, reads, frames, decision, game_slot
 - reads.jsonl: the same per frame, with the team size attempts
 - crops/: 1118 portrait crops, 54 to 86 px on a side. No full frames or boards.
 - checks/: labelled set reads and slot comparison, and a portrait sheet of the 1080p frames
@@ -276,7 +276,7 @@ Labelled set at 0.65 / 0.10: 0 wrong of 473 hero rows, and 0 of 187 special rows
 
 The agreed field has no flag for a failed slot: `hero: None` is the failed state, and downstream shows a slot only if `hero` is Some. A flag would need a new field. Retrying on another frame of the same game costs nothing extra, because the tracker already captures every Tab board and the post-match scoreboard. Dropping to None only when no frame passed keeps coverage without accepting weak reads.
 
-### 13.5 Why frame agreement does not gate
+### 13.5 Frame agreement (`reads >= 1`, proposal awaiting FrozenTear's decision)
 
 Daily 1440p, 66 games with board reads, 771 slot sequences over board frames (each session folder counted as one game):
 
