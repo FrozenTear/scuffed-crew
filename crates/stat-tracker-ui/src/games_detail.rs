@@ -148,12 +148,12 @@ pub struct Averages {
 /// Averages on `game`'s main hero over the newest earlier games on that
 /// hero, so an old game is not compared with games played after it. Per
 /// stat, a value still unsure or past [`Stat::plausible_max`] is left out.
-pub fn averages(game: &Game, all: &[Game]) -> Averages {
+pub fn averages<'a>(game: &Game, all: impl IntoIterator<Item = &'a Game>) -> Averages {
     // Grouped as the hero rows are, so older "Lucio" games count for Lúcio.
     let hero = crate::aggregate::hero_name(&main_hero(game)).to_string();
     let start = game.started_at();
     let mut others: Vec<&Game> = all
-        .iter()
+        .into_iter()
         .filter(|g| g.session_id != game.session_id && g.started_at() < start)
         .filter(|g| crate::aggregate::hero_name(&g.display_hero()).eq_ignore_ascii_case(&hero))
         .collect();

@@ -258,6 +258,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         return crate::heroes_banned_view::view(app, content_width);
     }
     if !crate::overview_page::shows_filters(app) {
+        if let Some(switcher) = crate::account_filter::switcher(app) {
+            col = col.push(switcher);
+        }
         return col
             .push(widgets::empty_surface(empty_copy(&app.games)))
             .into();

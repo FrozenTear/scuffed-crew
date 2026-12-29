@@ -218,7 +218,7 @@ pub fn settled_of<'a>(
 /// section 17), when there is nothing to filter, and not while the game
 /// list is still loading ([`crate::games_state::loading`]).
 pub fn shows_filters(app: &TrackerApp) -> bool {
-    !crate::games_state::loading(app) && !crate::account_filter::visible_games(app).is_empty()
+    !crate::games_state::loading(app) && !app.games.is_empty()
 }
 
 /// The latest sitting of all of `app.games`, with only the shown games

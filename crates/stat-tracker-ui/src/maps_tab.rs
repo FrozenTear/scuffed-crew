@@ -306,9 +306,11 @@ pub fn maps_games(app: &TrackerApp) -> Vec<&Game> {
 /// Whether any game has a result yet: the open game alone is not one, so
 /// it shows "No maps yet" rather than the filter copy.
 pub fn has_games(app: &TrackerApp) -> bool {
-    let games = crate::account_filter::visible_games(app);
-    let owned: Vec<crate::model::Game> = games.into_iter().cloned().collect();
-    !crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).is_empty()
+    !crate::overview_page::settled_of(
+        crate::account_filter::visible_games(app),
+        app.live_game_session.as_deref(),
+    )
+    .is_empty()
 }
 
 pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
@@ -342,9 +344,9 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
             crate::overview_page::chips_fold(width),
             HIDDEN,
         ));
-        if let Some(switcher) = crate::account_filter::switcher(app) {
-            page = page.push(switcher);
-        }
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        page = page.push(switcher);
     }
     let has_games = has_games(app);
     if let Some((title, line)) = empty_copy(has_games, games.len(), no_map) {

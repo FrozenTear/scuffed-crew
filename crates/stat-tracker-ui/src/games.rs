@@ -44,10 +44,7 @@ pub fn view(app: &TrackerApp, content_width: f32, window_width: f32) -> Element<
     if let Some(title) = crate::nav::classic_title(app, Screen::Games) {
         col = col.push(title);
     }
-    if crate::account_filter::visible_games(app)
-        .iter()
-        .any(|game| game.upload_reject.is_some())
-    {
+    if app.games.iter().any(|game| game.upload_reject.is_some()) {
         col = col.push(retry_rejected_uploads_button());
     }
     if app.needs_look_filter {

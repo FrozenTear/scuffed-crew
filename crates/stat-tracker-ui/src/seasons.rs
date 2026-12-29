@@ -14,7 +14,7 @@ use iced::{Element, Fill};
 use scuffed_types::Season;
 use serde::{Deserialize, Serialize};
 
-use crate::aggregate::{Record, SeasonWindow, aggregate};
+use crate::aggregate::{Record, SeasonWindow};
 use crate::app::{Message, TrackerApp};
 use crate::hotkey::{self, OverlayHotkey};
 use crate::layout::seasons_columns;
@@ -348,26 +348,35 @@ pub fn format_window(starts_at: DateTime<Utc>, ends_at: DateTime<Utc>) -> String
 
 /// All-time row first, then each server season. Role filter is ignored so the
 /// numbers match the website's season totals (no role chip on My Stats).
-pub fn season_rows(games: &[Game], seasons: &[Season]) -> Vec<SeasonRow> {
+pub fn season_rows<'a>(
+    games: impl IntoIterator<Item = &'a Game>,
+    seasons: &[Season],
+) -> Vec<SeasonRow> {
+    let games: Vec<&Game> = games.into_iter().collect();
     let mut rows = Vec::with_capacity(seasons.len() + 1);
     rows.push(SeasonRow {
         sel: SeasonSel::AllTime,
         name: "All time".into(),
         window_label: None,
         is_current: false,
-        record: aggregate(games, None, None).record,
+        record: crate::aggregate::aggregate_games(&games).record,
     });
     for s in seasons {
         let window = SeasonWindow {
             starts_at: s.starts_at,
             ends_at: s.ends_at,
         };
+        let in_season: Vec<&Game> = games
+            .iter()
+            .copied()
+            .filter(|g| window.contains(g.played_at))
+            .collect();
         rows.push(SeasonRow {
             sel: SeasonSel::Season(s.id.clone()),
             name: s.name.clone(),
             window_label: Some(format_window(s.starts_at, s.ends_at)),
             is_current: s.is_current,
-            record: aggregate(games, Some(window), None).record,
+            record: crate::aggregate::aggregate_games(&in_season).record,
         });
     }
     rows
@@ -389,9 +398,10 @@ fn system_time_to_utc(t: SystemTime) -> Option<DateTime<Utc>> {
 }
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
-    let games = crate::account_filter::visible_games(app);
-    let owned: Vec<Game> = games.into_iter().cloned().collect();
-    let rows = season_rows(&owned, &app.seasons.seasons);
+    let rows = season_rows(
+        crate::account_filter::visible_games(app),
+        &app.seasons.seasons,
+    );
     let cols = seasons_columns(content_width);
     let mut col = column![].spacing(GRID_GAP).width(Fill);
     if let Some(title) = crate::nav::classic_title(app, Screen::Seasons) {

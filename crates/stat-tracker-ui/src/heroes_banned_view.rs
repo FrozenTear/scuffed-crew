@@ -139,6 +139,9 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
             crate::heroes_page::HIDDEN,
         ));
     }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        page = page.push(switcher);
+    }
     page = page.push(
         text(CAPTION)
             .size(SIZE_META)
@@ -147,11 +150,11 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     );
     let shown = crate::heroes_page::shown_games(app);
     let mut t = model::aggregate(&shown);
-    let has_games = {
-        let games = crate::account_filter::visible_games(app);
-        let owned: Vec<crate::model::Game> = games.into_iter().cloned().collect();
-        !crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).is_empty()
-    };
+    let has_games = !crate::overview_page::settled_of(
+        crate::account_filter::visible_games(app),
+        app.live_game_session.as_deref(),
+    )
+    .is_empty();
     let reader_on = app.bans_picks_switch().0;
     if let Some((title, line)) = model::empty_copy(has_games, shown.len(), &t, reader_on) {
         return page.push(empty_card(title, line)).into();

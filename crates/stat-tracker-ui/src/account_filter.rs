@@ -202,4 +202,44 @@ mod tests {
             Some("PlayerOne")
         ));
     }
+
+    #[test]
+    fn an_empty_selected_account_still_shows_the_switcher() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        let mut main_game = game(Some("PlayerOne"));
+        main_game.session_id = "main".into();
+        app.games = vec![main_game];
+        app.saved_config.player_name = Some("PlayerOne".into());
+        app.saved_config.player_names = vec!["PlayerTwo".into()];
+        app.account_view = AccountView::Named("PlayerTwo".into());
+        assert!(crate::overview_page::shows_filters(&app));
+        assert!(visible_games(&app).is_empty());
+        for view in [
+            crate::heroes_page::view(&app, 1300.0),
+            crate::heroes_banned_view::view(&app, 1300.0),
+            crate::maps_tab::view(&app, 1300.0),
+            crate::seasons_tab::view(&app, 1300.0),
+            crate::overview_page::view(&app, 1300.0),
+            crate::games::view(&app, 1300.0, 1400.0),
+        ] {
+            let texts = crate::chrome::texts_of(view);
+            assert!(
+                texts.iter().any(|t| t == "Account"),
+                "switcher missing: {texts:?}"
+            );
+        }
+        app.nav_style = crate::nav::NavStyle::ClassicSidebar;
+        for view in [
+            crate::heroes::view(&app, 1300.0),
+            crate::maps::view(&app, 1300.0),
+            crate::seasons::view(&app, 1300.0),
+            crate::overview::view(&app, 1300.0),
+        ] {
+            let texts = crate::chrome::texts_of(view);
+            assert!(
+                texts.iter().any(|t| t == "Account"),
+                "classic switcher missing: {texts:?}"
+            );
+        }
+    }
 }

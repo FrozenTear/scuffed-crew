@@ -17,7 +17,7 @@ use iced::widget::{Column, Row, column, container, row, space, text};
 use iced::{Alignment, Background, Border, Element, Fill, Length, Padding, Theme};
 use scuffed_types::Season;
 
-use crate::aggregate::{GameFilter, Record, SeasonWindow, filter_games};
+use crate::aggregate::{GameFilter, Record, SeasonWindow};
 use crate::app::{Message, TrackerApp};
 use crate::model::{Game, Outcome, RoleFilter};
 use crate::small_sample::{Sample, TOO_FEW, rate, sample};
@@ -180,7 +180,11 @@ pub fn form(games: &[&Game], season_pct: Option<u32>) -> Option<Form> {
 /// A closed game with no result is no outcome under its season, even when
 /// the map or hero is also missing. An unknown hero comes next, even when
 /// the map is also missing. Only the map is what is left, under "Any season".
-pub fn needs_lines(games: &[Game], seasons: &[Season], live: Option<&str>) -> Vec<NeedLine> {
+pub fn needs_lines<'a>(
+    games: impl IntoIterator<Item = &'a Game>,
+    seasons: &[Season],
+    live: Option<&str>,
+) -> Vec<NeedLine> {
     use crate::nav::{LookReason, look_reason};
     let mut by_season: Vec<(String, DateTime<Utc>, usize)> = Vec::new();
     let (mut no_season, mut hero, mut map) = (0, 0, 0);
@@ -227,15 +231,22 @@ pub fn needs_lines(games: &[Game], seasons: &[Season], live: Option<&str>) -> Ve
 
 /// The whole page's numbers. Role-filtered except Needs a look, which is
 /// the top bar's count. The open game (`live`) waits for its result.
-pub fn model(
-    games: &[Game],
+pub fn model<'a>(
+    games: impl IntoIterator<Item = &'a Game>,
     seasons: &[Season],
     roles: RoleFilter,
     live: Option<&str>,
     now: DateTime<Utc>,
 ) -> Model {
+    let games: Vec<&Game> = games.into_iter().collect();
     let base = GameFilter::from_header(None, roles);
-    let all = crate::overview_page::settled_of(filter_games(games, &base), live);
+    let all = crate::overview_page::settled_of(
+        games
+            .iter()
+            .copied()
+            .filter(|g| base.roles.is_empty() || base.roles.contains(&g.role)),
+        live,
+    );
     let mut ordered: Vec<&Season> = seasons.iter().collect();
     ordered.sort_by_key(|s| std::cmp::Reverse(s.starts_at));
 
@@ -280,7 +291,7 @@ pub fn model(
             false,
             &all,
         ),
-        needs: needs_lines(games, seasons, live),
+        needs: needs_lines(games.iter().copied(), seasons, live),
         filtered: !roles.unrestricted(),
     }
 }
@@ -363,10 +374,8 @@ pub const HIDDEN: crate::overview_chips::Hidden = crate::overview_chips::Hidden 
 };
 
 pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
-    let games = crate::account_filter::visible_games(app);
-    let owned: Vec<Game> = games.into_iter().cloned().collect();
     let m = model(
-        &owned,
+        crate::account_filter::visible_games(app),
         &app.seasons.seasons,
         app.roles,
         app.live_game_session.as_deref(),
@@ -845,9 +854,11 @@ fn now_chip() -> Element<'static, Message> {
 /// (`overview_side::needs_look_checked`). It picks the card's clear line
 /// ([`crate::overview_side::needs_look_clear_line`]).
 fn needs_checked(app: &TrackerApp) -> usize {
-    let games = crate::account_filter::visible_games(app);
-    let owned: Vec<Game> = games.into_iter().cloned().collect();
-    crate::overview_page::settled_of(&owned, app.live_game_session.as_deref()).len()
+    crate::overview_page::settled_of(
+        crate::account_filter::visible_games(app),
+        app.live_game_session.as_deref(),
+    )
+    .len()
 }
 
 fn needs_card(needs: &[NeedLine], total: usize, settled: usize) -> Element<'static, Message> {
