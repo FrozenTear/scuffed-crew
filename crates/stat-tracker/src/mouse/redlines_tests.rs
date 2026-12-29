@@ -59,6 +59,22 @@ fn capture_drains_until_would_block_and_gates_each_report() {
         capture.contains("open_readonly"),
         "mice must open read-only"
     );
+    assert!(
+        capture.contains("read_event_batch"),
+        "capture must read and zero its own event batch"
+    );
+    assert!(
+        !capture.contains("fetch_events"),
+        "capture must not leave events in RawDevice.event_buf"
+    );
+    assert!(
+        capture.contains("parse_sysfs_bits"),
+        "sysfs hex words must bail instead of shifting bits"
+    );
+    assert!(
+        capture.contains("one_per_physical_path"),
+        "multi-node receivers must group by physical_path"
+    );
 }
 
 #[test]
@@ -182,12 +198,17 @@ fn buffers_zero_on_match_end_discard_and_drop() {
     let mut buf = MatchBuffer::new("s3".into(), true);
     buf.push_delta(0.0, 1, 1, true);
     buf.discard();
-    // discard consumes; Drop of a filled buffer must not panic.
+    // discard consumes; Drop of a filled buffer must zero the backing bins.
     let mut buf = MatchBuffer::new("s4".into(), false);
     buf.push_delta(0.0, 5, 5, true);
-    buf.zero_buffers();
-    assert!(buf.bins_are_zero(), "Drop path must observe zeroed bins");
+    assert!(!buf.bins_are_zero());
+    let _guard = super::session::DROP_LOCK.lock().expect("drop lock");
+    super::session::DROP_ZEROED.store(false, std::sync::atomic::Ordering::SeqCst);
     drop(buf);
+    assert!(
+        super::session::DROP_ZEROED.load(std::sync::atomic::Ordering::SeqCst),
+        "Drop path must observe zeroed bins"
+    );
 }
 
 #[test]

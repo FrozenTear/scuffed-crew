@@ -1,5 +1,8 @@
 //! Reader-boundary event filter. EV_KEY is dropped here and never stored.
 
+use std::os::fd::RawFd;
+use zeroize::Zeroize;
+
 /// Linux event type codes used at the reader boundary.
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
@@ -17,6 +20,71 @@ pub enum KeptEvent {
     SynReport,
     SynDropped,
     Dropped,
+}
+
+/// One kernel event held only long enough to filter. The raw batch is
+/// zeroized after the copy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawMouseEvent {
+    pub event_type: u16,
+    pub code: u16,
+    pub value: i32,
+    pub mono_secs: f64,
+}
+
+const EVENT_BATCH: usize = 32;
+
+/// Read one non-blocking batch from a mouse fd, then zero the raw buffer
+/// so dropped `EV_KEY` values do not linger until the next overwrite.
+pub fn read_event_batch(fd: RawFd) -> std::io::Result<Vec<RawMouseEvent>> {
+    let mut raw: [libc::input_event; EVENT_BATCH] = unsafe { std::mem::zeroed() };
+    let nbytes = std::mem::size_of_val(&raw);
+    let n = unsafe { libc::read(fd, raw.as_mut_ptr().cast(), nbytes) };
+    if n < 0 {
+        let err = std::io::Error::last_os_error();
+        zero_input_events(&mut raw);
+        return Err(err);
+    }
+    let count = (n as usize) / std::mem::size_of::<libc::input_event>();
+    let mut out = Vec::with_capacity(count);
+    for ev in raw.iter().take(count) {
+        out.push(RawMouseEvent {
+            event_type: ev.type_,
+            code: ev.code,
+            value: ev.value,
+            mono_secs: ev.time.tv_sec as f64 + ev.time.tv_usec as f64 / 1_000_000.0,
+        });
+    }
+    zero_input_events(&mut raw);
+    Ok(out)
+}
+
+/// Clear every field of a raw event batch, including dropped key values.
+pub fn zero_input_events(raw: &mut [libc::input_event]) {
+    for ev in raw.iter_mut() {
+        ev.time.tv_sec = 0;
+        ev.time.tv_usec = 0;
+        ev.type_ = 0;
+        ev.code = 0;
+        ev.value = 0;
+    }
+    raw.zeroize_bytes();
+}
+
+trait ZeroizeBytes {
+    fn zeroize_bytes(&mut self);
+}
+
+impl ZeroizeBytes for [libc::input_event] {
+    fn zeroize_bytes(&mut self) {
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                self.as_mut_ptr().cast::<u8>(),
+                std::mem::size_of_val(self),
+            )
+        };
+        bytes.zeroize();
+    }
 }
 
 /// Drop every EV_KEY. Keep only relative X/Y and sync markers.
@@ -44,5 +112,24 @@ mod tests {
         assert_eq!(filter_event(EV_REL, REL_X, 4), KeptEvent::RelX(4));
         assert_eq!(filter_event(EV_REL, REL_Y, -2), KeptEvent::RelY(-2));
         assert_eq!(filter_event(EV_SYN, SYN_DROPPED, 0), KeptEvent::SynDropped);
+    }
+
+    #[test]
+    fn raw_event_batch_is_zero_after_clear() {
+        let mut raw: [libc::input_event; 2] = unsafe { std::mem::zeroed() };
+        raw[0].type_ = EV_KEY;
+        raw[0].code = 30;
+        raw[0].value = 1;
+        raw[1].type_ = EV_REL;
+        raw[1].code = REL_X;
+        raw[1].value = 4;
+        zero_input_events(&mut raw);
+        for ev in &raw {
+            assert_eq!(ev.type_, 0);
+            assert_eq!(ev.code, 0);
+            assert_eq!(ev.value, 0);
+            assert_eq!(ev.time.tv_sec, 0);
+            assert_eq!(ev.time.tv_usec, 0);
+        }
     }
 }

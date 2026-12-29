@@ -65,6 +65,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("overview_chips.rs", include_str!("overview_chips.rs")),
     ("overview_heroes.rs", include_str!("overview_heroes.rs")),
     ("overview_main.rs", include_str!("overview_main.rs")),
+    ("overview_mouse.rs", include_str!("overview_mouse.rs")),
     ("overview_page.rs", include_str!("overview_page.rs")),
     ("overview_side.rs", include_str!("overview_side.rs")),
     ("seasons.rs", include_str!("seasons.rs")),

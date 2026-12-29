@@ -96,6 +96,7 @@ pub mod overview;
 mod overview_chips;
 mod overview_heroes;
 mod overview_main;
+mod overview_mouse;
 mod overview_page;
 mod overview_side;
 mod per_map;

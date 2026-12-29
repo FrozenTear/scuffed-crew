@@ -2,6 +2,7 @@
 //!
 //! Capture and summary. Slice 2 wires the daemon, local storage and UI.
 
+mod baseline;
 mod bursts;
 mod capture;
 mod device;
@@ -20,6 +21,11 @@ mod tests_synth;
 #[cfg(test)]
 mod tests_synth_paths;
 
+pub use baseline::{
+    BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, LOW_BURSTS, MouseBaseline, SessionDrift,
+    TimedSummary, baseline_count, baseline_from, good_sample, session_drift, session_good_count,
+    session_sparc,
+};
 pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
 pub use focus::{
     FOCUS_FRESHNESS, FocusSnapshot, MouseFocusRead, MouseFocusSource, OVERWATCH_WINDOW_IDS,

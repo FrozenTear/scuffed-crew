@@ -7,6 +7,12 @@ use super::types::{
 };
 use zeroize::Zeroize;
 
+#[cfg(test)]
+pub(super) static DROP_ZEROED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static DROP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// One live match buffer.
 #[derive(Debug)]
 pub struct MatchBuffer {
@@ -139,6 +145,47 @@ impl MatchBuffer {
 
 impl Drop for MatchBuffer {
     fn drop(&mut self) {
+        #[cfg(test)]
+        let probe = (
+            self.bx.as_ptr(),
+            self.bx.capacity(),
+            self.by.as_ptr(),
+            self.by.capacity(),
+        );
         self.zero_buffers();
+        #[cfg(test)]
+        {
+            let (xp, xc, yp, yc) = probe;
+            let zeroed = capacity_is_zero(xp, xc) && capacity_is_zero(yp, yc);
+            DROP_ZEROED.store(zeroed, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+fn capacity_is_zero(ptr: *const f64, cap: usize) -> bool {
+    if cap == 0 {
+        return true;
+    }
+    (0..cap).all(|i| unsafe { *ptr.add(i) } == 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn drop_impl_zeroizes_backing_bins() {
+        let _guard = DROP_LOCK.lock().expect("drop lock");
+        DROP_ZEROED.store(false, Ordering::SeqCst);
+        let mut buf = MatchBuffer::new("drop".into(), false);
+        buf.push_delta(0.01, 7, -3, true);
+        assert!(!buf.bins_are_zero());
+        drop(buf);
+        assert!(
+            DROP_ZEROED.load(Ordering::SeqCst),
+            "Drop must zero the backing bins, not only skip a panic"
+        );
     }
 }
