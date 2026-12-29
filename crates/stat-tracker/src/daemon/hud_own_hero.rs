@@ -11,9 +11,12 @@
 //! On, per poll tick of an open, unfinished game (not a cheap outcome-only
 //! tick), [`tick`] reads the HUD portrait from the pixels under its crop
 //! ([`HudReader::read_frame`]), matches it against the learned templates
-//! and feeds the verdict to [`StableHeroTracker`]. The confirmed hero is kept in memory and logged
-//! when it changes. It is not stored with the game, sent, or used to
-//! change a saved hero: there is no consumer for it yet.
+//! and feeds the verdict to [`StableHeroTracker`]. The confirmed hero is
+//! kept in memory, logged when it changes, and published as a name only
+//! in [`COMPANION_HUD_HERO_FILE`] for the Companion Matchup page, tied to
+//! this daemon pid and the open session. It is cleared when the game
+//! ends. It is not stored with the game, sent, or used to change a saved
+//! hero.
 //!
 //! Learning: only from a hero the tracker already trusts, a Tab capture
 //! whose hero came from the career panel (ocr-v1) or the hero pack reads
@@ -51,6 +54,10 @@ use stat_tracker::detect::hud_own_hero::{
 /// How far apart the trusted Tab read and each of the live portraits
 /// around it may be.
 pub(crate) const LEARN_WINDOW: Duration = Duration::from_secs(20);
+
+/// Confirmed HUD hero for the Companion, name only. Tied to the live
+/// daemon pid and the open session. Removed when the game ends.
+pub(crate) const COMPANION_HUD_HERO_FILE: &str = "companion_hud_hero.json";
 
 /// The start of every Tracker health line of this reader.
 const NOTICE_HEAD: &str = "Hero portrait reader";
@@ -164,6 +171,7 @@ impl Drop for HudOwnHeroFeed {
             self.save_dirty = false;
             let _ = worker.send(IoReq::Save(cache.clone()));
         }
+        let _ = std::fs::remove_file(self.data_dir.join(COMPANION_HUD_HERO_FILE));
     }
 }
 
@@ -332,6 +340,9 @@ impl HudOwnHeroFeed {
     pub(crate) fn follow_game(&mut self, open: Option<&str>) {
         self.poll_io();
         if self.session.as_deref() == open {
+            if open.is_none() {
+                self.publish_confirmed();
+            }
             return;
         }
         if self.session.is_some() || self.tracker.confirmed().is_some() {
@@ -341,6 +352,30 @@ impl HudOwnHeroFeed {
         self.last_live = None;
         self.label = None;
         self.session = open.map(str::to_string);
+        self.publish_confirmed();
+    }
+
+    /// Write the confirmed hero name for Matchup, or remove the file when
+    /// there is no confirmed hero for the open game.
+    fn publish_confirmed(&self) {
+        let path = self.data_dir.join(COMPANION_HUD_HERO_FILE);
+        let Some(session) = self.session.as_deref() else {
+            let _ = std::fs::remove_file(&path);
+            return;
+        };
+        let Some(hero) = self.tracker.confirmed() else {
+            let _ = std::fs::remove_file(&path);
+            return;
+        };
+        let body = serde_json::json!({
+            "pid": std::process::id(),
+            "session_id": session,
+            "hero": hero,
+        });
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, body.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
     }
 
     /// The cache if already loaded. On first use, starts loading it on the
@@ -396,6 +431,7 @@ impl HudOwnHeroFeed {
         let after = self.tracker.observe(&verdict);
         if before.as_deref() != after {
             tracing::info!(target: "scuffed_stat_tracker", hero = ?after, previous = ?before, "HUD hero reader: confirmed hero changed");
+            self.publish_confirmed();
         }
     }
 
@@ -489,10 +525,11 @@ fn open_session(game: Option<&crate::ActiveGame>) -> Option<&str> {
 /// and fsync) run on the feed's background worker thread so disk I/O cannot
 /// stall Tab key handling.
 ///
-/// Note: every non-cheap tick of an open game is read, including killcam,
-/// death-spectate, and alt-tabbed frames when the focus gate is unreadable
-/// or off. That only reaches the log today; add a screen/focus check before
-/// any consumer uses the confirmed hero.
+/// Frames where the focus gate knows another window has focus are not
+/// read. Unreadable, off, or unknown focus still reads. A current map
+/// vote, lock screen, or match end is not a gameplay portrait and is
+/// skipped. Killcam and death-spectate have no cheap detector here, so
+/// those frames can still be read.
 pub(crate) fn tick(
     feed: Option<&Mutex<HudOwnHeroFeed>>,
     game: Option<&crate::ActiveGame>,
@@ -508,8 +545,35 @@ pub(crate) fn tick(
     if cheap || open.is_none() || feed.stopped() {
         return;
     }
+    if crate::daemon::focus::knows_other_window() || current_non_gameplay_screen(&feed.data_dir) {
+        return;
+    }
     let read = feed.reader.read_frame(frame);
     feed.observe(read, Instant::now());
+}
+
+/// True when the last companion stage is still current and is a vote,
+/// lock screen, or match end. A leftover lock after the screen goes is
+/// not current, so in-match portraits still read.
+fn current_non_gameplay_screen(data_dir: &Path) -> bool {
+    let Some(stage) = stat_tracker::companion_stage::companion_stage_for(data_dir) else {
+        return false;
+    };
+    let now = chrono::Utc::now().timestamp();
+    if !stat_tracker::companion_stage::stage_is_current(
+        stage.seen,
+        now,
+        std::time::Duration::from_secs(1),
+    ) {
+        return false;
+    }
+    matches!(
+        stage.kind,
+        stat_tracker::companion_stage::StageKind::MapVote
+            | stat_tracker::companion_stage::StageKind::HeroBan
+            | stat_tracker::companion_stage::StageKind::HeroSelect
+            | stat_tracker::companion_stage::StageKind::MatchEnd
+    )
 }
 
 /// After a Tab capture report: a taken board whose hero came from a
