@@ -135,7 +135,11 @@ pub(crate) async fn handle_capture(
     let session_map = req.session_map.as_deref();
     let allow_banner_recovery = req.allow_banner_recovery;
 
+    // Take the test injection before any await. A later store read would
+    // let another test's `handle_capture` take this capture.
     let injected = take_injected_capture();
+    let read_account =
+        should_read_account(store, session_id, own_names, ctx.playing_on.as_deref()).await;
     let (analysis, board_override) = if let Some(injected) = injected {
         injected
     } else {
@@ -164,6 +168,7 @@ pub(crate) async fn handle_capture(
                     session_map_known: session_map.is_some(),
                     shadow_on: ctx.shadow.is_some(),
                     use_new_reader: ctx.use_new_reader,
+                    read_account,
                 };
                 let own_seeds = own_seeds.clone();
                 let names = names.clone();
@@ -392,6 +397,8 @@ pub(crate) async fn handle_capture(
         team_size,
         frame: frame_img,
         shadow_input,
+        account_read,
+        account_read_spent,
     } = analysis;
     if ctx.use_new_reader {
         // R9-2: a probe Tab's verdict is the finished game's, whose
@@ -576,6 +583,8 @@ pub(crate) async fn handle_capture(
             // name named the row (a highlight alone, a seed, or the career
             // hero).
             parsed.name_recognizer = name_recognizer.map(|id| id.as_str().to_string());
+            parsed.account = tag_parsed_account(own_names, ctx.playing_on.as_deref(), account_read);
+            stat_tracker::account_tag::note_kept_read(session_id, account_read_spent, true, true);
             // R9-2: a Tab past the grace window of a finished game. This
             // board decides whether it continues that game (then the capture
             // is that game's, with its false result cleared when the board

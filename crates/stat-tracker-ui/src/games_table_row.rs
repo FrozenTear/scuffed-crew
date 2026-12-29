@@ -13,6 +13,7 @@ use crate::model::{Game, Outcome};
 use crate::theme::{self, ACCENT, FONT_BOLD, SIZE_LABEL, SIZE_META, TEXT, TEXT_2, TEXT_3, WARN};
 
 /// One game row; the open one has an accent outline and a down chevron.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn game_row(
     g: &Game,
     cols: &[(Col, Width)],
@@ -21,11 +22,13 @@ pub(crate) fn game_row(
     rank_waiting: bool,
     open: bool,
     focused: bool,
+    account_label: Option<String>,
 ) -> Element<'static, Message> {
     let h = state.row_height();
     let undecided = g.outcome == Outcome::Unknown && !in_progress;
     let main = if undecided { TEXT_3 } else { TEXT };
     let items = games_rows::unsure_items(g, in_progress);
+    let account_for_map = account_label.clone();
     let unsure = |item| items.contains(&item);
     let mut r = row![].spacing(12).height(h).align_y(Alignment::Center);
     for &(c, w) in cols {
@@ -41,6 +44,7 @@ pub(crate) fn game_row(
                 .into(),
             Col::Result => result_cell(g, in_progress, unsure(UnsureItem::Result)),
             Col::Map => {
+                let account_for_map = account_for_map.clone();
                 let (name, known) = crate::games_picker::map_label(g);
                 let doubt = unsure(UnsureItem::Map);
                 let color = match (doubt, known) {
@@ -73,6 +77,7 @@ pub(crate) fn game_row(
                         );
                         let shown = fit.name.as_deref().unwrap_or(&name);
                         let m = map_cell(shown, color, font, &fit.parts, fit.name_max);
+                        let m = with_account_label(m, account_for_map.clone());
                         let m = container(m).center_y(Fill);
                         match fit.tip {
                             Some(tip) => crate::games_bans_view::with_tip(m, tip),
@@ -83,7 +88,10 @@ pub(crate) fn game_row(
                     .height(Length::Fixed(h))
                     .into()
                 } else {
-                    map_cell(&name, color, font, &parts, None)
+                    with_account_label(
+                        map_cell(&name, color, font, &parts, None),
+                        account_label.clone(),
+                    )
                 }
             }
             Col::Hero => hero_cell(g, unsure(UnsureItem::Hero)),
@@ -147,4 +155,19 @@ pub(crate) fn game_row(
     )
     .on_press(games_msg(Msg::Toggle(g.session_id.clone())))
     .into()
+}
+
+/// Account name sits on the same line as the map so a 32 px compact row
+/// does not clip it.
+fn with_account_label(
+    cell: Element<'static, Message>,
+    account_label: Option<String>,
+) -> Element<'static, Message> {
+    match account_label {
+        Some(label) => row![cell, text(label).size(SIZE_META).color(TEXT_2),]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        None => cell,
+    }
 }

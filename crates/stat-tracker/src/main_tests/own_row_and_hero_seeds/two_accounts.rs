@@ -477,6 +477,10 @@ async fn an_unreadable_highlighted_row_warns_and_the_game_keeps_recording() {
         .with_max_level(tracing::Level::INFO)
         .finish();
     let _sub = tracing::subscriber::set_default(sub);
+    // A second dispatcher stays alive so a callsite is not frozen off by
+    // a thread that logged with no subscriber.
+    static KEEP_TWO: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    KEEP_TWO.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     tracing::callsite::rebuild_interest_cache();
     let own_row = |name: &str, readable: bool| {
         let mut analysis = o8_analysis(None, Some("zenyatta"));

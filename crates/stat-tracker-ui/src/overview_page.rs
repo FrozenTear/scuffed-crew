@@ -259,8 +259,9 @@ pub fn latest_session_in(
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let filter = filter(app);
-    let shown = filter_games(&app.games, &filter);
-    let pool = filter_games(&app.games, &app.header_filter());
+    let shown = crate::account_filter::filter_games(app, filter_games(&app.games, &filter));
+    let pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
     let heroes = crate::aggregate::distinct_heroes(&pool);
     let maps = crate::aggregate::distinct_maps(&pool);
     let narrow = content_width.is_finite() && content_width < COLLAPSE_BELOW;
@@ -283,6 +284,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     // No filter row before the first game (ux.md section 17).
     if shows_filters(app) {
         page = page.push(chip_row(app, &heroes, &maps, chips_fold(content_width)));
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        page = page.push(switcher);
     }
 
     let main_w = if narrow {

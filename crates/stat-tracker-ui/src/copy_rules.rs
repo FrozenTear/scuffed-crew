@@ -6,6 +6,7 @@
 /// The modules the 0.6 top tabs and Settings page added or rewrote.
 const SOURCES: &[(&str, &str)] = &[
     ("account_card.rs", include_str!("account_card.rs")),
+    ("account_filter.rs", include_str!("account_filter.rs")),
     (
         "bans_picks_setting.rs",
         include_str!("bans_picks_setting.rs"),
@@ -79,6 +80,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("seasons.rs", include_str!("seasons.rs")),
     ("seasons_tab.rs", include_str!("seasons_tab.rs")),
     ("session_bits.rs", include_str!("session_bits.rs")),
+    ("settings_account.rs", include_str!("settings_account.rs")),
     ("settings_cards.rs", include_str!("settings_cards.rs")),
     ("settings_env.rs", include_str!("settings_env.rs")),
     ("settings_fixed.rs", include_str!("settings_fixed.rs")),

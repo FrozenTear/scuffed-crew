@@ -45,6 +45,7 @@ enum Crate {
     Vision,
     Top,
 }
+
 impl Crate {
     /// May code in `self` use `to`?
     fn may_use(self, to: Crate) -> bool {
@@ -58,63 +59,10 @@ impl Crate {
     }
 }
 
-/// Module path prefix -> crate; the longest wins (`report::blank` is vision, `report` top).
-const CRATE_OF: &[(&str, Crate)] = &[
-    ("companion_stage", Crate::Core),
-    ("config", Crate::Core),
-    ("fs_mode", Crate::Core),
-    ("hero_auth", Crate::Core),
-    ("host_probe", Crate::Core),
-    ("model", Crate::Core),
-    ("ocr_status", Crate::Core),
-    ("omp", Crate::Core),
-    ("parse", Crate::Core),
-    ("perf", Crate::Core),
-    ("perf_log", Crate::Core),
-    ("proc_id", Crate::Core),
-    ("rank_queue", Crate::Core),
-    ("replace", Crate::Core),
-    ("sandbox", Crate::Core),
-    ("setup", Crate::Core),
-    ("suspect", Crate::Core),
-    ("enemy_heroes", Crate::Core),
-    ("teammate_heroes", Crate::Core),
-    ("unsure_rule", Crate::Core),
-    ("version", Crate::Core),
-    ("boundary", Crate::Game),
-    ("companion_game", Crate::Top),
-    ("capture_gate", Crate::Game),
-    ("game_running", Crate::Game),
-    ("input", Crate::Game),
-    ("mouse", Crate::Game),
-    ("capture", Crate::Capture),
-    ("storage", Crate::Store),
-    ("sync", Crate::Store),
-    ("detect", Crate::Vision),
-    ("frame", Crate::Vision),
-    ("mapcrops", Crate::Vision),
-    ("names", Crate::Vision),
-    ("ocr", Crate::Vision),
-    ("ocr_switch", Crate::Vision),
-    ("pack_cutter", Crate::Vision),
-    ("packs", Crate::Vision),
-    ("report::blank", Crate::Vision),
-    ("shadow", Crate::Vision),
-    ("board_hero_setting", Crate::Top),
-    ("board_heroes_game", Crate::Top),
-    ("enemy_hero_setting", Crate::Top),
-    ("enemy_heroes_game", Crate::Top),
-    ("games", Crate::Top),
-    ("query", Crate::Top),
-    ("reader_apply", Crate::Top),
-    ("report", Crate::Top),
-    ("tab_retry", Crate::Top),
-    ("tests_fake_tracker", Crate::Top),
-    ("tests_file_size", Crate::Top),
-    ("tests_layering", Crate::Top),
-    ("tests_readme_config", Crate::Top),
-    ("tests_release_pins", Crate::Top),
-];
+#[path = "tests_layering_crates.rs"]
+mod crates;
+use crates::CRATE_OF;
+
 /// The crates split so far: directory under `crates/`, would-be crate, lib
 /// name. `stat-tracker` holds every crate not yet extracted; an extraction
 /// PR adds its crate here and the test then walks its `src/` from `lib.rs`.

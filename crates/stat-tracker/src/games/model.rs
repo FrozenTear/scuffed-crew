@@ -275,6 +275,10 @@ pub struct Game {
     /// names. `None` when the reader is off or the slots were not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teammate_heroes: Option<crate::teammate_heroes::BoardHeroes>,
+    /// Saved in-game name this game was played on (`PersonalMatch::account`).
+    /// `None` when untagged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// [`crate::model::MatchTimes`] for display. Either edge is `None` when the
@@ -347,6 +351,7 @@ impl Game {
             team_size: m.team_size.filter(|n| matches!(n, 5 | 6)),
             match_times: m.match_times.as_ref().map(GameTimes::from_stored),
             teammate_heroes: m.teammate_heroes.clone(),
+            account: m.account.clone(),
         }
     }
 
@@ -721,6 +726,7 @@ mod tests {
             team_size: None,
             match_times: None,
             teammate_heroes: None,
+            account: None,
         };
         assert!(game.field_unsure("dmg"));
         assert!(game.field_unsure("hero"));
@@ -762,6 +768,7 @@ mod tests {
             team_size: None,
             match_times: None,
             teammate_heroes: None,
+            account: None,
         };
         for field in [
             "hero", "result", "map", "mode", "e", "a", "d", "dmg", "h", "mit",
@@ -806,6 +813,7 @@ mod review_tests {
             team_size: None,
             match_times: None,
             teammate_heroes: None,
+            account: None,
         }
     }
 

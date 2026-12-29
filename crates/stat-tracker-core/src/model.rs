@@ -348,6 +348,17 @@ pub struct PersonalMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
     pub teammate_heroes: Option<crate::teammate_heroes::BoardHeroes>,
+    /// The saved in-game name this game was played on, when the scoreboard
+    /// name reader matched one of [`crate::config::Config::own_player_names`]
+    /// (or a manual playing-on choice named one). Canonical saved casing,
+    /// never raw OCR text and never another player's name. `None` when the
+    /// match was missing, tied or disagreed across captures, and on games
+    /// recorded before this field existed. Later snapshots and edits keep
+    /// the value. Omitted from JSON when absent, so older local data loads
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[surreal(default)]
+    pub account: Option<String>,
     /// Enemy hero slots from this game's scoreboard
     /// ([`crate::teammate_heroes::BoardHeroes`]). Heroes only, never player
     /// names, BattleTags or member ids. `None` when saving is off, the

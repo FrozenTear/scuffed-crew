@@ -21,22 +21,18 @@ use stat_tracker::report::LogOnlyCategory;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-
 /// Save must not replace a config.toml that did not parse.
 pub(crate) const SETTINGS_SAVE_REFUSED: &str =
     "Could not read config.toml, so settings were not saved. Fix that file, then try again.";
 /// How long the unreadable-config toast stays up before it clears itself.
 const REFUSED_TOAST_TIMEOUT: Duration = Duration::from_secs(8);
-
 fn toast_if_config_unreadable(unreadable: bool) -> Option<&'static str> {
     unreadable.then_some(SETTINGS_SAVE_REFUSED)
 }
-
 /// Dismiss clears the toast, including the unreadable-config error.
 fn toast_after_dismiss() -> Option<String> {
     None
 }
-
 /// R2-1 on #241: true when this Tick should act on a quit request. While an
 /// in-app update runs, quitting would drop the update half way, with the
 /// tracker stopped and nothing left to start it again (GUI-2). So the
@@ -109,6 +105,7 @@ pub enum Message {
     FilterHero(Option<String>),
     FilterMap(Option<String>),
     FilterOutcome(Option<Outcome>),
+    SelectAccount(stat_tracker::account::AccountView),
     SetOutcome {
         session_id: String,
         outcome: Outcome,
@@ -326,6 +323,7 @@ pub struct TrackerApp {
     pub filter_hero: Option<String>,
     pub filter_map: Option<String>,
     pub filter_outcome: Option<Outcome>,
+    pub account_view: stat_tracker::account::AccountView,
     /// Games shows only games that need a look (the top bar chip).
     pub needs_look_filter: bool,
     /// The 0.6 Overview's own state ([`crate::overview_page`]).
@@ -592,6 +590,7 @@ impl TrackerApp {
             filter_hero: None,
             filter_map: None,
             filter_outcome: None,
+            account_view: stat_tracker::account::AccountView::Main,
             needs_look_filter: false,
             overview_page: Default::default(),
             heroes_page: Default::default(),
@@ -928,6 +927,7 @@ impl TrackerApp {
                 self.filter_outcome = v;
                 Task::none()
             }
+            Message::SelectAccount(view) => crate::account_filter::select(self, view),
             Message::SetOutcome {
                 session_id,
                 outcome,
