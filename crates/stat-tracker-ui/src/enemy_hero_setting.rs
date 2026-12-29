@@ -7,7 +7,7 @@
 
 use iced::Element;
 use stat_tracker::board_hero_setting::BoardHeroSetting;
-use stat_tracker::enemy_hero_setting::{blocked_without_board_reader, saving_on};
+use stat_tracker::enemy_hero_setting::blocked_without_board_reader;
 
 use crate::app::{Message, TrackerApp};
 use crate::form_widgets::hint;
@@ -21,15 +21,16 @@ pub(crate) const KEY: &str = "save_enemy_heroes";
 pub(crate) const ENEMY_HERO_LABEL: &str = "Save enemy heroes from the Tab board";
 
 /// Help under [`ENEMY_HERO_LABEL`].
-pub(crate) const ENEMY_HERO_HELP: &str = "Saves enemy hero portraits from the Tab board on this computer. Heroes only, never names. Needs Read teammate heroes from the Tab board. Starts off.";
+pub(crate) const ENEMY_HERO_HELP: &str = "Saves which enemy heroes were on the Tab board, on this computer. Heroes only, never names. Needs Read teammate heroes from the Tab board. Starts off.";
 
 /// Shown when saving is on in the file but the board reader is off.
 pub(crate) const ENEMY_HERO_NEEDS_BOARD: &str =
     "Turn on Read teammate heroes from the Tab board first. Until then enemy heroes are not saved.";
 
 impl TrackerApp {
-    /// Whether enemy saving would run, and whether the board reader is off
-    /// while the save switch is on.
+    /// The stored `save_enemy_heroes` value, and whether the board reader
+    /// is off while that value is on. The switch shows the stored value so
+    /// the member can turn it off even when the board reader is off.
     pub(crate) fn enemy_hero_switch(&self) -> (bool, bool) {
         let (board_on, _) = self.board_hero_switch();
         let board = if board_on {
@@ -38,10 +39,7 @@ impl TrackerApp {
             BoardHeroSetting::Off
         };
         let save = self.saved_config.save_enemy_heroes;
-        (
-            saving_on(save, board),
-            blocked_without_board_reader(save, board),
-        )
+        (save, blocked_without_board_reader(save, board))
     }
 }
 
@@ -96,16 +94,23 @@ mod tests {
     }
 
     #[test]
-    fn saving_stays_off_until_the_board_reader_is_on() {
+    fn the_switch_shows_the_stored_value_when_the_board_reader_is_off() {
         let (_dir, mut app) = crate::fixtures::test_app();
         let fixture = app.fixture.take();
         app.saved_config.save_enemy_heroes = true;
         app.saved_config.board_hero_reader = false;
-        assert_eq!(app.enemy_hero_switch(), (false, true));
-        app.saved_config.board_hero_reader = true;
-        assert_eq!(app.enemy_hero_switch(), (true, false));
+        // Stored on, so the switch is on and the member can turn it off.
+        // The warning stays: saving does not run until the board reader is on.
+        assert_eq!(app.enemy_hero_switch(), (true, true));
+        assert!(!stat_tracker::enemy_hero_setting::saving_on(
+            true,
+            BoardHeroSetting::Off
+        ));
         app.saved_config.save_enemy_heroes = false;
         assert_eq!(app.enemy_hero_switch(), (false, false));
+        app.saved_config.board_hero_reader = true;
+        app.saved_config.save_enemy_heroes = true;
+        assert_eq!(app.enemy_hero_switch(), (true, false));
         app.fixture = fixture;
         app.saved_config.save_enemy_heroes = false;
         app.saved_config.board_hero_reader = false;
@@ -120,6 +125,7 @@ mod tests {
             );
             assert!(!copy.contains(concat!("Overwatch", " 2")), "{copy}");
         }
+        assert!(ENEMY_HERO_HELP.contains("which enemy heroes were on the Tab board"));
         assert!(ENEMY_HERO_HELP.contains("Heroes only, never names"));
         assert!(ENEMY_HERO_HELP.contains("Needs Read teammate heroes from the Tab board"));
         assert!(ENEMY_HERO_HELP.ends_with("Starts off."));

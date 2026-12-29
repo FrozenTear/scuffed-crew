@@ -73,22 +73,21 @@ impl LocalStore {
         }
         match_data.teammate_heroes =
             crate::teammate_heroes::keep_valid_teammate_heroes(match_data.teammate_heroes);
-        if !match_data.session_id.is_empty() {
-            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
-            let stored = snaps
-                .iter()
-                .rev()
-                .find_map(|row| row.teammate_heroes.clone());
-            match_data.teammate_heroes =
-                crate::teammate_heroes::fresher_teammate_heroes(match_data.teammate_heroes, stored);
-        }
         match_data.enemy_heroes =
             crate::enemy_heroes::keep_valid_enemy_heroes(match_data.enemy_heroes);
         if !match_data.session_id.is_empty() {
             let snaps = self.get_session_snapshots(&match_data.session_id).await?;
-            let stored = snaps.iter().rev().find_map(|row| row.enemy_heroes.clone());
+            let stored_teammates = snaps
+                .iter()
+                .rev()
+                .find_map(|row| row.teammate_heroes.clone());
+            match_data.teammate_heroes = crate::teammate_heroes::fresher_teammate_heroes(
+                match_data.teammate_heroes,
+                stored_teammates,
+            );
+            let stored_enemies = snaps.iter().rev().find_map(|row| row.enemy_heroes.clone());
             match_data.enemy_heroes =
-                crate::enemy_heroes::fresher_enemy_heroes(match_data.enemy_heroes, stored);
+                crate::enemy_heroes::fresher_enemy_heroes(match_data.enemy_heroes, stored_enemies);
         }
         // A decided row with no source is a pre-PR game (or one adopted
         // from such a session). It keeps its result. A present source that

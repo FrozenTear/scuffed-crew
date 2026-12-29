@@ -5,7 +5,8 @@
 //! are never read. `best_class` is never copied: on `Unknown` it holds a
 //! pre-gate guess. Aggregation matches the teammate rules: last seen hero
 //! wins, a non-Hero frame keeps the prior passing hero, and `reads` /
-//! `frames` are stored for audit. No extra one-read versus two-read gate.
+//! `frames` are stored for audit. Section 13.5 is decided: one passing
+//! read is enough to save an enemy hero.
 
 use crate::shadow::board_heroes::{BoardHeroRead, BoardSlotRead, BoardTeam};
 use crate::teammate_heroes::{BOARD_V1, BoardHeroSlot, BoardHeroes, round_confidence};

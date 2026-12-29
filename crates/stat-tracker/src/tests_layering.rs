@@ -34,6 +34,7 @@
 //! given one here.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
 /// The would-be crates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Crate {
@@ -44,6 +45,7 @@ enum Crate {
     Vision,
     Top,
 }
+
 impl Crate {
     /// May code in `self` use `to`?
     fn may_use(self, to: Crate) -> bool {
@@ -112,6 +114,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("tests_readme_config", Crate::Top),
     ("tests_release_pins", Crate::Top),
 ];
+
 /// The crates split so far: directory under `crates/`, would-be crate, lib
 /// name. `stat-tracker` holds every crate not yet extracted; an extraction
 /// PR adds its crate here and the test then walks its `src/` from `lib.rs`.
@@ -131,9 +134,7 @@ fn crate_of(module: &[String]) -> Option<Crate> {
         .max_by_key(|(prefix, _)| prefix.len())
         .map(|(_, krate)| *krate)
 }
-
 // ------------------------------------------------------------------ lexer
-
 #[path = "tests_layering_lex.rs"]
 mod lex;
 use lex::{blank, closing, is_ident, item_end, skip_ws, starts_with};
@@ -173,7 +174,6 @@ fn cfg_regions(t: &[char], needs_test: impl Fn(&str) -> bool) -> Vec<(usize, usi
     }
     out
 }
-
 // ------------------------------------------------------------ module tree
 
 struct Source {
