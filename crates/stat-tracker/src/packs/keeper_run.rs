@@ -76,11 +76,13 @@ impl PackKeeper {
     /// way ([`Backoff`]); a 429 keeps its wait.
     ///
     /// A check for newer packs waits while a game is in progress, reads
-    /// the list again, and tries again a download refused because its
-    /// bytes did not match the list (the next check retries it, it is not
-    /// given up for the run). A check falls due once the keeper has slept
-    /// `every` since the last one, settled or still trying: a retry's wait
-    /// is cut short to meet it, unless it is a 429's.
+    /// the list again, and tries again a download whose outer size or
+    /// sha256 did not match the list (the next check retries it, it is
+    /// not given up for the run). Inner manifest mismatches stay refused.
+    /// A check falls due once the keeper has slept `every` since the last
+    /// one, settled or still trying: a retry's wait is cut short to meet
+    /// it, unless it is a 429's or a paced gap. Every try of a check,
+    /// including retries, waits while a game is in progress.
     pub async fn run(mut self) {
         let mut backoff = Backoff::default();
         let mut voice = Voice::default();
@@ -89,6 +91,8 @@ impl PackKeeper {
         let mut settled_before = false;
         // Time slept since the last check for newer packs.
         let mut since_check = Duration::ZERO;
+        // A check has started and its tries are not settled yet.
+        let mut checking = false;
         loop {
             if voice.arrivals(&tried.report) {
                 backoff.pack_arrived();
@@ -110,17 +114,24 @@ impl PackKeeper {
             let wait = match wait {
                 Some(wait) => {
                     // A retry does not sleep past a check that falls due,
-                    // except for a 429, whose wait is the site's.
+                    // except for a 429, whose wait is the site's, and a
+                    // paced gap, which stays at least the paced wait.
                     let wait = match &self.recheck {
-                        Some(recheck) if verdict.limited.is_none() => wait
-                            .min(recheck.every.saturating_sub(since_check))
-                            .max(Duration::from_secs(RETRY_FLOOR_SECS)),
+                        Some(recheck) if verdict.limited.is_none() => {
+                            let cut = wait.min(recheck.every.saturating_sub(since_check));
+                            if self.paced {
+                                cut.max(wait)
+                            } else {
+                                cut.max(Duration::from_secs(RETRY_FLOOR_SECS))
+                            }
+                        }
                         _ => wait,
                     };
                     voice.waiting(&tried.report, missing, verdict, wait);
                     wait
                 }
                 None => {
+                    checking = false;
                     if !settled_before || voice.waits > 0 {
                         voice.done(&tried.report, after_settle(self.recheck.is_some()));
                     }
@@ -148,7 +159,10 @@ impl PackKeeper {
             {
                 self.wait_for_no_game().await;
                 self.start_check();
+                checking = true;
                 since_check = Duration::ZERO;
+            } else if checking {
+                self.wait_for_no_game().await;
             }
             tried = self.attempt(Scope::All).await;
         }
@@ -180,11 +194,11 @@ impl PackKeeper {
     }
 
     /// A check reads the list again, and tries again a download whose
-    /// bytes did not match the list.
+    /// outer size or sha256 did not match the list.
     fn start_check(&mut self) {
         tracing::debug!("reader packs: checking the site for newer packs");
         self.list = None;
         self.refused
-            .retain(|_, (_, message)| message.as_str() != PACK_MISMATCH);
+            .retain(|_, (_, message)| message.as_str() != PACK_BYTES_MISMATCH);
     }
 }

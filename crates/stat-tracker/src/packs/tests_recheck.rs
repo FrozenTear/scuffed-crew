@@ -384,3 +384,173 @@ async fn after_a_settled_check_the_next_failure_waits_the_first_step() {
 
 const SAID_DONE_CHECKING: &str =
     "reader pack sync finished; every listed pack is current; the next check is in about an hour";
+
+#[tokio::test]
+async fn an_inner_manifest_mismatch_is_not_retried_at_the_next_check() {
+    let (list, files, contents) = all_packs();
+    let bad = finish_tar(ustar_file(
+        "manifest.json",
+        &manifest_json("heroes-v2.tar", NEWER, &[]),
+    ));
+    let newer_list: Vec<serde_json::Value> = list
+        .iter()
+        .map(|entry| {
+            if entry["name"] == "heroes-v2.tar" {
+                entry_json("heroes-v2.tar", NEWER, &bad)
+            } else {
+                entry.clone()
+            }
+        })
+        .collect();
+    let published = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&published);
+    let (list, newer_list) = (
+        serde_json::to_vec(&list).unwrap(),
+        serde_json::to_vec(&newer_list).unwrap(),
+    );
+    let served = serve_script(move |path, _| {
+        if !flag.load(SeqCst) {
+            return healthy(&list, &files, path);
+        }
+        if path == LIST_PATH {
+            return Some((200, newer_list.clone(), None));
+        }
+        if path.ends_with("/heroes-v2.tar") {
+            return Some((200, bad.clone(), None));
+        }
+        healthy(&list, &files, path)
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game_on = Arc::new(AtomicBool::new(false));
+    let now_published = Arc::clone(&published);
+    let on_nap = move |_| -> Nap {
+        now_published.store(true, SeqCst);
+        Box::pin(std::future::ready(()))
+    };
+    let (finished, waits) = checking_rig(&served.base, dir.path(), 3, on_nap, &game_on)
+        .run()
+        .await;
+    assert!(!finished);
+    assert_eq!(
+        fetched(&served, "heroes-v2.tar"),
+        2,
+        "first install, then one refused download; later checks skip it"
+    );
+    assert!(waits.contains(&HOUR), "later checks still run: {waits:?}");
+    assert_eq!(
+        stored_versions(dir.path())["heroes-v2.tar"],
+        "154088.1",
+        "the old pack stays"
+    );
+    let _ = contents;
+}
+
+#[tokio::test]
+async fn a_retry_of_a_check_waits_while_a_game_is_in_progress() {
+    let published = Arc::new(AtomicBool::new(false));
+    let (served, contents) = site_with_a_newer_heroes_v2(&published, |nth, tar| {
+        if nth == 0 {
+            tar[..tar.len() / 2].to_vec()
+        } else {
+            tar.to_vec()
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let game_on = Arc::new(AtomicBool::new(false));
+    let (playing, now_published) = (Arc::clone(&game_on), Arc::clone(&published));
+    let on_nap = move |nap| -> Nap {
+        now_published.store(true, SeqCst);
+        if nap == 1 {
+            // the first check ran; a game starts before the retry
+            playing.store(true, SeqCst);
+        }
+        if nap == 3 {
+            playing.store(false, SeqCst);
+        }
+        Box::pin(std::future::ready(()))
+    };
+    let (finished, waits) = checking_rig(&served.base, dir.path(), 8, on_nap, &game_on)
+        .run()
+        .await;
+    assert!(!finished);
+    let game_wait = secs(60);
+    assert!(
+        waits.contains(&game_wait),
+        "a retry waits for the game: {waits:?}"
+    );
+    assert_eq!(stored_versions(dir.path())["heroes-v2.tar"], NEWER);
+    assert_all_installed(dir.path(), &contents);
+}
+
+#[tokio::test]
+async fn a_due_check_does_not_cut_a_paced_gap() {
+    let (list, files, contents) = all_packs();
+    let newer_v2 = build_pack("heroes-v2.tar", NEWER, &contents["heroes-v2.tar"]);
+    let newer_1080 = build_pack("heroes-v2-1080.tar", NEWER, &contents["heroes-v2-1080.tar"]);
+    let newer_list: Vec<serde_json::Value> = list
+        .iter()
+        .map(|entry| match entry["name"].as_str() {
+            Some("heroes-v2.tar") => entry_json("heroes-v2.tar", NEWER, &newer_v2),
+            Some("heroes-v2-1080.tar") => entry_json("heroes-v2-1080.tar", NEWER, &newer_1080),
+            _ => entry.clone(),
+        })
+        .collect();
+    let published = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&published);
+    let (list, newer_list) = (
+        serde_json::to_vec(&list).unwrap(),
+        serde_json::to_vec(&newer_list).unwrap(),
+    );
+    let served = serve_script(move |path, asked| {
+        if path.ends_with("/heroes-v2.tar") && asked == 0 {
+            let body = br#"{"error":"rate_limited","retry_after":1}"#.to_vec();
+            return Some((429, body, None));
+        }
+        if flag.load(SeqCst) {
+            if path == LIST_PATH {
+                return Some((200, newer_list.clone(), None));
+            }
+            if path.ends_with("/heroes-v2.tar") {
+                return Some((200, newer_v2.clone(), None));
+            }
+            if path.ends_with("/heroes-v2-1080.tar") {
+                return Some((200, newer_1080.clone(), None));
+            }
+        }
+        healthy(&list, &files, path)
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let published_on_nap = Arc::clone(&published);
+    let on_nap = move |nap| -> Nap {
+        // Publish only after the first install has settled (the 25 s wait).
+        if nap >= 17 {
+            published_on_nap.store(true, SeqCst);
+        }
+        Box::pin(std::future::ready(()))
+    };
+    let mut rig = rig(&served.base, dir.path(), None, 28, on_nap);
+    rig.keeper.check_for_updates(Recheck {
+        every: secs(25),
+        jitter: Duration::ZERO,
+        game_on: Box::new(|| false),
+    });
+    let (finished, waits) = rig.run().await;
+    assert!(!finished);
+    let after_settle: Vec<_> = waits
+        .iter()
+        .copied()
+        .skip_while(|wait| *wait != secs(25))
+        .collect();
+    assert!(
+        after_settle
+            .iter()
+            .any(|wait| *wait == secs(PACED_GAP_SECS)),
+        "a check after settle still waits the paced gap: {waits:?}"
+    );
+    assert!(
+        !after_settle.contains(&secs(RETRY_FLOOR_SECS)),
+        "a due check must not cut the paced gap to the floor: {waits:?}"
+    );
+    assert_eq!(stored_versions(dir.path())["heroes-v2.tar"], NEWER);
+    assert_eq!(stored_versions(dir.path())["heroes-v2-1080.tar"], NEWER);
+}
