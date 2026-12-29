@@ -558,8 +558,23 @@ fn every_page_and_the_hold_build_a_view() {
                 "Bans and picks is a filled page"
             );
             let _ = view(&filled);
+        } else if page == Page::Matchup {
+            let filled = OverlayModel {
+                matchup: crate::overlay_matchup::build_page(
+                    &games,
+                    Some("Circuit Royal"),
+                    Some("Widowmaker"),
+                    true,
+                ),
+                ..model.clone()
+            };
+            assert!(
+                crate::overlay_matchup::body_height(&filled.matchup) > 18,
+                "Matchup is a filled page"
+            );
+            let _ = view(&filled);
         } else {
-            // Map vote, Matchup and Tip stay shorter than Tonight here.
+            // Map vote and Tip stay shorter than Tonight here.
             assert!(content_height(&model) < tonight_h, "{page:?}");
         }
     }

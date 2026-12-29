@@ -938,6 +938,12 @@ pub(crate) async fn run_loop(
                             stat_tracker::replace::shutdown_time_left,
                         )
                         .await;
+                        daemon::companion_stage::associate_after_tick(
+                            data_dir,
+                            &phase,
+                            daemon::companion_stage::match_ended(&tick),
+                            st.active_game.as_ref().filter(|g| !g.finished()).map(|g| g.session_id.as_str()),
+                        );
                         if wrote.is_err() || stat_tracker::replace::shutdown_requested() {
                             shutdown_from_signal(
                                 &mut st,
