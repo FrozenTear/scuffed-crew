@@ -64,3 +64,22 @@ fn mouse_start_failure_does_not_panic_recording_path() {
     mouse::start(&cfg);
     mouse::stop();
 }
+
+#[test]
+fn shutdown_saves_a_summary_retired_just_before_stop() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        data_dir: dir.path().to_path_buf(),
+        mouse_telemetry: true,
+        ..Config::default()
+    };
+    mouse::start(&cfg);
+    mouse::begin_match_for_test("s1");
+    mouse::on_retired("s1", true);
+    mouse::stop();
+    let loaded: Option<stat_tracker::mouse::MatchMouseSummary> =
+        stat_tracker::storage::load_mouse_summary(dir.path(), "s1");
+    let summary = loaded.expect("shutdown must save the retired match summary");
+    assert_eq!(summary.session_id, "s1");
+}

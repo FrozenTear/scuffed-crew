@@ -18,13 +18,7 @@ pub mod game_running;
 pub mod games;
 pub mod input;
 pub mod mapcrops;
-#[cfg(target_os = "linux")]
 pub mod mouse;
-#[cfg(not(target_os = "linux"))]
-pub mod mouse {
-    //! Mouse telemetry is Linux-only. Other platforms compile with the
-    //! feature unavailable.
-}
 pub mod names;
 pub mod ocr;
 pub mod ocr_switch;
