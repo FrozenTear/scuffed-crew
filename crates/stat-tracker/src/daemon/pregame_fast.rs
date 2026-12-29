@@ -37,8 +37,9 @@ pub(crate) const PREGAME_FAST_POLL: Duration = super::rank_fast::RANK_FAST_POLL;
 
 /// How long the window stays open at most, from the tick that opened it.
 /// Map vote is the shortest start screen (~15 s); vote, Preferred Hero
-/// and ban together fit well inside this, and a stuck gate cannot keep
-/// the fast pace through a match.
+/// and ban together fit well inside this. Once the cap hits, the window
+/// stays closed until a non-pre-game sighting, so a stuck gate cannot
+/// open a fresh 90 s window on the next tick.
 pub(crate) const PREGAME_FAST_CAP: Duration = Duration::from_secs(90);
 
 /// The least wait before a fast tick, when the last tick took most of
@@ -98,6 +99,9 @@ impl Sighting {
 pub(crate) struct PregameFastPoll {
     /// When the window opened, while it may still be open.
     opened: Option<Instant>,
+    /// Set when the cap ends the window. Cleared only when a
+    /// non-keeping sighting shows the pre-game phase is gone.
+    capped: bool,
 }
 
 impl PregameFastPoll {
@@ -105,14 +109,19 @@ impl PregameFastPoll {
     /// open after this tick.
     pub(crate) fn step(&mut self, now: Instant, seen: Sighting) -> bool {
         if seen.keeps_window() {
+            if self.capped {
+                return false;
+            }
             let opened = *self.opened.get_or_insert(now);
             if now >= opened + PREGAME_FAST_CAP {
                 self.opened = None;
+                self.capped = true;
                 return false;
             }
             return true;
         }
         self.opened = None;
+        self.capped = false;
         false
     }
 

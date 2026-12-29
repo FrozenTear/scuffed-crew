@@ -94,6 +94,44 @@ fn the_window_ends_when_pre_game_ends_or_at_the_cap() {
 }
 
 #[test]
+fn a_capped_window_stays_closed_until_the_pre_game_phase_clears() {
+    let t0 = Instant::now();
+    let mut fast = PregameFastPoll::default();
+    assert!(fast.step(t0, Sighting::HeroBan));
+    assert!(
+        !fast.step(t0 + PREGAME_FAST_CAP, Sighting::HeroBan),
+        "cap ends the window"
+    );
+    assert!(
+        !fast.step(t0 + PREGAME_FAST_CAP + ms(500), Sighting::HeroBan),
+        "a stuck ban screen does not open a fresh window"
+    );
+    assert!(
+        !fast.step(t0 + PREGAME_FAST_CAP + ms(1000), Sighting::Pending),
+        "Pending after the cap stays at the regular pace"
+    );
+    assert!(
+        !fast.step(t0 + PREGAME_FAST_CAP + ms(1500), Sighting::MapVote),
+        "another keeping phase after the cap stays closed"
+    );
+
+    let now = test_now();
+    let ticked = tokio::time::Instant::now();
+    let st = session(None, now);
+    assert_eq!(
+        fast.sooner(&st, Some((Sighting::HeroBan, true)), ticked, REGULAR, None),
+        None,
+        "after the cap the loop keeps the normal interval"
+    );
+
+    assert!(!fast.step(t0 + PREGAME_FAST_CAP + ms(2000), Sighting::None));
+    assert!(
+        fast.step(t0 + PREGAME_FAST_CAP + ms(2500), Sighting::HeroBan),
+        "a new window can open after the pre-game phase clears"
+    );
+}
+
+#[test]
 fn hero_select_does_not_open_or_keep_the_window() {
     let t0 = Instant::now();
     let mut fast = PregameFastPoll::default();
