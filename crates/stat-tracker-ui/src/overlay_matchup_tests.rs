@@ -267,11 +267,15 @@ fn ban_hints_reuse_the_bans_page_ranking() {
 }
 
 fn write_status(dir: &Path, pid: u32, kind: &str, maps: &str, seen: i64) {
+    write_status_since(dir, pid, kind, maps, seen, seen);
+}
+
+fn write_status_since(dir: &Path, pid: u32, kind: &str, maps: &str, since: i64, seen: i64) {
     std::fs::write(dir.join("daemon.pid"), format!("{pid}\n")).unwrap();
     std::fs::write(
         stat_tracker::ocr_status::status_path(dir),
         format!(
-            r#"{{"pid":{pid},"companion_stage":{{"kind":"{kind}","maps":{maps},"since":{seen},"seen":{seen}}}}}"#
+            r#"{{"pid":{pid},"companion_stage":{{"kind":"{kind}","maps":{maps},"since":{since},"seen":{seen}}}}}"#
         ),
     )
     .unwrap();
@@ -314,6 +318,140 @@ fn live_lock_and_in_match_active_game_keep_map_and_hero() {
         "in-match map comes from the live unfinished game"
     );
     assert_eq!(hero.as_deref(), Some("Ana"));
+}
+
+#[test]
+fn stale_lock_carries_the_map_until_the_first_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let now = Utc::now();
+    let ts = now.timestamp();
+    let poll = Duration::from_secs(1);
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    write_status_since(
+        dir.path(),
+        7,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!(
+        map.as_deref(),
+        Some("Circuit Royal"),
+        "the lock map carries into the match before Tab"
+    );
+    assert_eq!(
+        hero, None,
+        "hero stays unknown until the live game names it"
+    );
+
+    write_active(dir.path(), "Circuit Royal", "Widowmaker", "unknown", now);
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!(map.as_deref(), Some("Circuit Royal"));
+    assert_eq!(
+        hero.as_deref(),
+        Some("Widowmaker"),
+        "hero carries once the live game knows it"
+    );
+}
+
+#[test]
+fn carried_lock_drops_when_the_match_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let ts = Utc::now().timestamp();
+    let poll = Duration::from_secs(1);
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    write_status_since(
+        dir.path(),
+        7,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
+    write_status(dir.path(), 7, "match_end", "[]", ts);
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!((map, hero), (None, None));
+}
+
+#[test]
+fn carried_lock_drops_when_a_new_map_vote_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let ts = Utc::now().timestamp();
+    let poll = Duration::from_secs(1);
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    write_status_since(
+        dir.path(),
+        7,
+        "hero_select",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
+    write_status(
+        dir.path(),
+        7,
+        "map_vote",
+        r#"["Havana","Ilios","Busan"]"#,
+        ts,
+    );
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!((map, hero), (None, None));
+}
+
+#[test]
+fn carried_lock_drops_when_the_daemon_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let ts = Utc::now().timestamp();
+    let poll = Duration::from_secs(1);
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    write_status_since(
+        dir.path(),
+        7,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
+    std::fs::write(dir.path().join("daemon.pid"), "8\n").unwrap();
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!(
+        (map, hero),
+        (None, None),
+        "status pid is not the new daemon"
+    );
+}
+
+#[test]
+fn carried_lock_drops_when_the_sitting_window_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let ts = Utc::now().timestamp();
+    let poll = Duration::from_secs(1);
+    let old = ts - LOCK_CARRY_SECS - 1;
+    write_status_since(dir.path(), 7, "hero_ban", r#"["Circuit Royal"]"#, old, old);
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!((map, hero), (None, None));
 }
 
 #[test]

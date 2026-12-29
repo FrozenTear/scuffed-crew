@@ -9,10 +9,14 @@
 //! that data exists.
 //!
 //! Live play reads the locked map from a current hero ban or hero select
-//! stage, or from the live unfinished `active_game.json` once the match
-//! is going. The current hero comes from that same live game. A missing,
-//! unknown, stale, decided, or dead-daemon read shows muted copy, never
-//! a blank card. `--fixture sample` pins Circuit Royal and Widowmaker.
+//! stage, then from the live unfinished `active_game.json` once Tab has
+//! written it. After the lock screen goes and before that first Tab, the
+//! last lock map from the same live daemon carries into the match. The
+//! current hero comes from that live game when it is known. Carry-over
+//! drops on match end, a new map vote, a daemon pid change, or the
+//! sitting-window bound. A missing, unknown, decided, or dead-daemon
+//! read shows muted copy, never a blank card. `--fixture sample` pins
+//! Circuit Royal and Widowmaker.
 
 use std::path::Path;
 use std::time::Duration;
@@ -270,20 +274,40 @@ fn single_known_map(maps: &[String]) -> Option<String> {
     (names.len() == 1).then(|| names.remove(0))
 }
 
-fn live_lock_map(data_dir: &Path, now: i64, poll: Duration) -> Option<String> {
-    use stat_tracker::companion_stage::{StageKind, read_companion_stage, stage_is_current};
+/// How long a lock map may carry after the lock screen goes, matching
+/// the overlay sitting window used for a live unfinished game.
+pub const LOCK_CARRY_SECS: i64 = crate::overlay::DEFAULT_SESSION_WINDOW_SECS as i64;
+
+fn live_stage(data_dir: &Path) -> Option<stat_tracker::companion_stage::CompanionStage> {
     let pid = crate::daemon::read_pid(data_dir)?;
-    let stage = read_companion_stage(data_dir, pid)?;
-    if !matches!(
-        stage.kind,
+    stat_tracker::companion_stage::read_companion_stage(data_dir, pid)
+}
+
+fn lock_stage_kind(kind: stat_tracker::companion_stage::StageKind) -> bool {
+    use stat_tracker::companion_stage::StageKind;
+    matches!(
+        kind,
         StageKind::HeroBan | StageKind::HeroSelect | StageKind::InGame
-    ) {
+    )
+}
+
+/// True when a stale lock from this daemon may still name this match.
+pub fn lock_carry_open(stage: &stat_tracker::companion_stage::CompanionStage, now: i64) -> bool {
+    lock_stage_kind(stage.kind) && now.saturating_sub(stage.since) <= LOCK_CARRY_SECS
+}
+
+fn live_lock_map(data_dir: &Path, now: i64, poll: Duration) -> Option<String> {
+    use stat_tracker::companion_stage::stage_is_current;
+    let stage = live_stage(data_dir)?;
+    if !lock_stage_kind(stage.kind) {
         return None;
     }
-    if !stage_is_current(stage.seen, now, poll) {
-        return None;
+    let map = single_known_map(&stage.maps)?;
+    if stage_is_current(stage.seen, now, poll) || lock_carry_open(&stage, now) {
+        Some(map)
+    } else {
+        None
     }
-    single_known_map(&stage.maps)
 }
 
 fn parse_last_activity(v: &serde_json::Value) -> Option<DateTime<Utc>> {
@@ -352,7 +376,17 @@ pub fn live_context(
     // being in the future.
     let lock_map = live_lock_map(data_dir, now, poll);
     let live = live_active_game(data_dir, window_secs, Utc::now());
-    let map = lock_map.or_else(|| live.as_ref().and_then(|(m, _)| m.clone()));
+    let live_map = live.as_ref().and_then(|(m, _)| m.clone());
+    // A current lock titles the pre-game card. Once Tab has named the
+    // played map, that live game wins. Before Tab, the carried lock map
+    // fills the early-match gap.
+    let current_lock = live_stage(data_dir).and_then(|stage| {
+        (lock_stage_kind(stage.kind)
+            && stat_tracker::companion_stage::stage_is_current(stage.seen, now, poll))
+        .then(|| single_known_map(&stage.maps))
+        .flatten()
+    });
+    let map = current_lock.or(live_map).or(lock_map);
     let hero = live.and_then(|(_, h)| h);
     (map, hero)
 }

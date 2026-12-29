@@ -21,6 +21,8 @@ pub struct MatchupRefreshKey {
     pub page: Page,
     pub stage: Option<StageKey>,
     pub stage_current: bool,
+    pub lock_carry_open: bool,
+    pub daemon_pid: Option<u32>,
     pub active_game_mtime: Option<SystemTime>,
     pub active_game_live: bool,
     pub ui_state_mtime: Option<SystemTime>,
@@ -41,11 +43,16 @@ impl MatchupRefreshKey {
         let stage_current = stage
             .as_ref()
             .is_some_and(|s| stat_tracker::companion_stage::stage_is_current(s.seen, now, poll));
+        let lock_carry_open = live_stage_full(data_dir)
+            .as_ref()
+            .is_some_and(|s| crate::overlay_matchup::lock_carry_open(s, now));
         Self {
             snapshot_mtime,
             page: pages.page,
             stage,
             stage_current,
+            lock_carry_open,
+            daemon_pid: crate::daemon::read_pid(data_dir),
             active_game_mtime: file_mtime(&data_dir.join("active_game.json")),
             active_game_live: crate::overlay::live_active_game_key(
                 data_dir,
@@ -60,9 +67,13 @@ impl MatchupRefreshKey {
     }
 }
 
-fn live_stage(data_dir: &Path) -> Option<StageKey> {
+fn live_stage_full(data_dir: &Path) -> Option<stat_tracker::companion_stage::CompanionStage> {
     let pid = crate::daemon::read_pid(data_dir)?;
-    let stage = stat_tracker::companion_stage::read_companion_stage(data_dir, pid)?;
+    stat_tracker::companion_stage::read_companion_stage(data_dir, pid)
+}
+
+fn live_stage(data_dir: &Path) -> Option<StageKey> {
+    let stage = live_stage_full(data_dir)?;
     Some(StageKey {
         kind: format!("{:?}", stage.kind),
         maps: stage.maps,
