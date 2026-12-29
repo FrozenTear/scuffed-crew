@@ -21,13 +21,17 @@ mod mouse {
     }
     pub const SUMMARIES_DIR: &str = "mouse-summaries";
     pub const STATUS_FILE: &str = "mouse_status.json";
-    pub fn save_mouse_summary(
+    pub fn save_mouse_summary<T: serde::Serialize>(
         _data_dir: &Path,
-        _summary: &(),
+        _session_id: &str,
+        _summary: &T,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
-    pub fn load_mouse_summary(_data_dir: &Path, _session_id: &str) -> Option<()> {
+    pub fn load_mouse_summary<T: serde::de::DeserializeOwned>(
+        _data_dir: &Path,
+        _session_id: &str,
+    ) -> Option<T> {
         None
     }
     pub fn delete_mouse_summary(_data_dir: &Path, _session_id: &str) {}

@@ -250,15 +250,29 @@ fn finish_ready(rt: &mut Runtime) {
     rt.pending = keep;
 }
 
-/// Stop the capture thread. Drops any unfinished match buffer.
+/// Stop the capture thread. A match retired just before stop may still be
+/// waiting on its reply: join first, then save whatever arrived.
 pub(crate) fn stop() {
     with_runtime(|rt| {
         finish_ready(rt);
         if let Some(handle) = rt.handle.take() {
             handle.stop();
         }
+        finish_ready(rt);
         rt.capturing = None;
         rt.pending.clear();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn begin_match_for_test(session_id: &str) {
+    with_runtime(|rt| {
+        let Some(handle) = rt.handle.as_ref() else {
+            return;
+        };
+        if handle.match_started(session_id.to_string(), false) {
+            rt.capturing = Some(session_id.to_string());
+        }
     });
 }
 
