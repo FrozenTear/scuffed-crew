@@ -35,9 +35,11 @@ pub fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Element<'a, Message> 
     let mut col = column![].spacing(crate::overview_page::GAP).width(Fill);
     // An unreadable list is not "No games" and not "nothing to check".
     if !app.games_list_unreadable() {
-        col = col
-            .push(season_card(app, settled))
-            .push(needs_look_card(app));
+        col = col.push(season_card(app, settled));
+        if let Some(card) = crate::overview_mouse::view(app, settled) {
+            col = col.push(card);
+        }
+        col = col.push(needs_look_card(app));
     }
     col.push(companion_card(app)).into()
 }

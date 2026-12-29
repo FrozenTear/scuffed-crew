@@ -38,6 +38,8 @@ pub enum Msg {
     OpenGame(String),
     /// The capture size notice under the title.
     VisionSize(crate::vision_size_notice::Msg),
+    /// Show or hide the Overview mouse-stability numbers.
+    ToggleMouseNumbers,
 }
 
 /// What the Overview keeps between frames.
@@ -46,6 +48,8 @@ pub struct OverviewPage {
     pub filters_open: bool,
     /// The capture size notice ([`crate::vision_size_notice`]).
     pub vision: crate::vision_size_notice::VisionNotice,
+    /// Show numbers on the Mouse stability card.
+    pub mouse_numbers_open: bool,
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
@@ -60,6 +64,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             return task;
         }
         Msg::VisionSize(msg) => return crate::vision_size_notice::update(app, msg),
+        Msg::ToggleMouseNumbers => {
+            app.overview_page.mouse_numbers_open = !app.overview_page.mouse_numbers_open;
+        }
     }
     Task::none()
 }

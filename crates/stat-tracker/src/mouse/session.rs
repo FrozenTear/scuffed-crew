@@ -7,6 +7,11 @@ use super::types::{
 };
 use zeroize::Zeroize;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static DROP_ZEROED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// One live match buffer.
 #[derive(Debug)]
 pub struct MatchBuffer {
@@ -167,6 +172,50 @@ impl MatchBuffer {
 
 impl Drop for MatchBuffer {
     fn drop(&mut self) {
+        #[cfg(test)]
+        let probe = (
+            self.bx.as_ptr(),
+            self.bx.len(),
+            self.by.as_ptr(),
+            self.by.len(),
+        );
         self.zero_buffers();
+        #[cfg(test)]
+        {
+            let (xp, xl, yp, yl) = probe;
+            // Only initialized elements are read. Spare capacity is reserved
+            // and never written, so it is not part of the check.
+            let zeroed = initialized_are_zero(xp, xl) && initialized_are_zero(yp, yl);
+            DROP_ZEROED.with(|flag| flag.set(zeroed));
+        }
+    }
+}
+
+#[cfg(test)]
+fn initialized_are_zero(ptr: *const f64, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: `len` is the Vec length saved before Drop zeroized and
+    // cleared the buffer. clear keeps the allocation, and those slots
+    // were initialized, so reading them is defined.
+    (0..len).all(|i| unsafe { *ptr.add(i) } == 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_impl_zeroizes_backing_bins() {
+        DROP_ZEROED.with(|flag| flag.set(false));
+        let mut buf = MatchBuffer::new("drop".into(), false);
+        buf.push_delta(0.01, 7, -3, true);
+        assert!(!buf.bins_are_zero());
+        drop(buf);
+        assert!(
+            DROP_ZEROED.with(|flag| flag.get()),
+            "Drop must zero the backing bins, not only skip a panic"
+        );
     }
 }

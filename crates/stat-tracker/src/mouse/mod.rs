@@ -4,7 +4,9 @@
 //! Capture is Linux-only; other platforms keep the summary types and a
 //! probe stub so callers compile.
 
+mod baseline;
 mod types;
+mod verdict;
 
 #[cfg(target_os = "linux")]
 mod bursts;
@@ -36,6 +38,12 @@ mod tests_synth;
 #[cfg(all(test, target_os = "linux"))]
 mod tests_synth_paths;
 
+pub use baseline::{
+    BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, LOW_BURSTS, MouseBaseline, SessionDrift,
+    TimedSummary, baseline_before, baseline_count, baseline_count_before, baseline_from,
+    correction_share, good_sample, session_drift, session_good_count, session_sparc,
+    session_tremor,
+};
 #[cfg(target_os = "linux")]
 pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
 #[cfg(target_os = "linux")]
@@ -46,6 +54,11 @@ pub use focus::{
 pub use types::{
     BIN_MS, FlickStats, MATCH_MOUSE_SUMMARY_SCHEMA, MatchMouseSummary, MouseFocus, MouseQuality,
     MouseTelemetryConfig, TrackingStats,
+};
+pub use verdict::{
+    BarPlace, Verdict, bar_place, compare, corrections_words, drift_settle_verdict,
+    drift_settle_words, drift_steadiness_words, drift_tremor_verdict, provisional,
+    smoothness_words, steadiness_words,
 };
 
 /// Why opening mice failed, for logs and the Settings status.

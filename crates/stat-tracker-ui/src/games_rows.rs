@@ -269,6 +269,8 @@ pub struct GamesTab {
     pub deleted_empty_shown: bool,
     /// The Set map or Set hero picker, when one is open.
     pub picker: Option<crate::games_picker::Picker>,
+    /// Show numbers on the open game's Mouse stability panel.
+    pub mouse_numbers_open: bool,
     /// The grid last drawn (the view sets it), so a delete from the keys
     /// finds the next row in the order the player sees.
     pub grid: std::cell::Cell<Grid>,

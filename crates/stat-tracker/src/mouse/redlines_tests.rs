@@ -59,6 +59,18 @@ fn capture_drains_until_would_block_and_gates_each_report() {
         capture.contains("open_readonly"),
         "mice must open read-only"
     );
+    assert!(
+        capture.contains("read_event_batch"),
+        "capture must read and zero its own event batch"
+    );
+    assert!(
+        !capture.contains("fetch_events"),
+        "capture must not leave events in RawDevice.event_buf"
+    );
+    assert!(
+        capture.contains("parse_sysfs_bits"),
+        "sysfs hex words must bail instead of shifting bits"
+    );
 }
 
 #[test]
@@ -182,12 +194,16 @@ fn buffers_zero_on_match_end_discard_and_drop() {
     let mut buf = MatchBuffer::new("s3".into(), true);
     buf.push_delta(0.0, 1, 1, true);
     buf.discard();
-    // discard consumes; Drop of a filled buffer must not panic.
+    // discard consumes; Drop of a filled buffer must zero the backing bins.
     let mut buf = MatchBuffer::new("s4".into(), false);
     buf.push_delta(0.0, 5, 5, true);
-    buf.zero_buffers();
-    assert!(buf.bins_are_zero(), "Drop path must observe zeroed bins");
+    assert!(!buf.bins_are_zero());
+    super::session::DROP_ZEROED.with(|flag| flag.set(false));
     drop(buf);
+    assert!(
+        super::session::DROP_ZEROED.with(|flag| flag.get()),
+        "Drop path must observe zeroed bins"
+    );
 }
 
 #[test]

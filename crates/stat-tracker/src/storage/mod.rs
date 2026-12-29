@@ -35,6 +35,12 @@ mod mouse {
     ) -> Option<T> {
         None
     }
+    pub fn list_mouse_summary_ids(_data_dir: &Path) -> Vec<String> {
+        Vec::new()
+    }
+    pub fn mouse_summaries_dir_mtime(_data_dir: &Path) -> Option<std::time::SystemTime> {
+        None
+    }
     pub fn delete_mouse_summary(_data_dir: &Path, _session_id: &str) {}
     pub fn clear_mouse_summaries(_data_dir: &Path) {}
     pub fn save_mouse_status(_data_dir: &Path, _status: &MouseStatus) {}
@@ -91,8 +97,9 @@ pub use migrate_timeline::{
 };
 pub use mouse::{
     MouseStatus, STATUS_FILE as MOUSE_STATUS_FILE, SUMMARIES_DIR as MOUSE_SUMMARIES_DIR,
-    clear_mouse_status, clear_mouse_summaries, delete_mouse_summary, load_mouse_status,
-    load_mouse_summary, save_mouse_status, save_mouse_summary,
+    clear_mouse_status, clear_mouse_summaries, delete_mouse_summary, list_mouse_summary_ids,
+    load_mouse_status, load_mouse_summary, mouse_summaries_dir_mtime, save_mouse_status,
+    save_mouse_summary,
 };
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 

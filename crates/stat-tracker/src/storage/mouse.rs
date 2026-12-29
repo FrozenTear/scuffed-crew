@@ -47,7 +47,8 @@ fn safe_session_id(session_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Write one match summary. Overwrites the same session id.
+/// Write one match summary. Writes a temp file and renames it into place so
+/// an overwrite changes the summaries directory mtime.
 pub fn save_mouse_summary<T: Serialize>(
     data_dir: &Path,
     session_id: &str,
@@ -60,8 +61,14 @@ pub fn save_mouse_summary<T: Serialize>(
     std::fs::create_dir_all(&dir)?;
     crate::fs_mode::tighten_private_dir(&dir);
     let path = summary_path(data_dir, session_id);
+    let tmp = dir.join(format!("{session_id}.json.tmp"));
     let bytes = serde_json::to_vec_pretty(summary)?;
-    std::fs::write(&path, bytes)?;
+    std::fs::write(&tmp, bytes)?;
+    crate::fs_mode::tighten_private_file(&tmp);
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     crate::fs_mode::tighten_private_file(&path);
     Ok(())
 }
@@ -73,6 +80,36 @@ pub fn load_mouse_summary<T: DeserializeOwned>(data_dir: &Path, session_id: &str
     }
     let bytes = std::fs::read(summary_path(data_dir, session_id)).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// Session ids that have a summary file. One directory read, no per-game open.
+pub fn list_mouse_summary_ids(data_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(summaries_dir(data_dir)) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if safe_session_id(id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort();
+    ids
+}
+
+/// Modified time of the summaries directory. One stat, no per-file stats.
+/// Atomic writes rename into this directory, so an overwrite changes it.
+pub fn mouse_summaries_dir_mtime(data_dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(summaries_dir(data_dir))
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// Drop the summary for one deleted session.

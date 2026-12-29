@@ -4,7 +4,7 @@ use super::device::{caps_from_device, is_mouse_device};
 use super::devices::MatchCapture;
 use super::focus::{FocusSnapshot, MouseFocusSource, evaluate_source, keep_samples};
 use super::packet::{PacketOut, PacketState, keep_report};
-use super::reader::filter_event;
+use super::reader::read_event_batch;
 use super::types::{MatchMouseSummary, MouseTelemetryConfig};
 use evdev::raw_stream::RawDevice;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const POLL_MS: i32 = 1;
 const HOTPLUG: Duration = Duration::from_secs(2);
@@ -387,6 +387,8 @@ fn open_one_mouse(path_str: &str, selector: Option<&str>) -> std::io::Result<Opt
     if sysfs_rejects_node(name) {
         return Ok(None);
     }
+    // `from_fd` only runs ioctls. Capture never asks evdev to buffer events,
+    // so event_buf stays empty and later fd reads cannot skip events.
     let device = open_readonly(path_str)?;
     let caps = caps_from_device(path_str, &device);
     if !is_mouse_device(&caps, selector) {
@@ -577,8 +579,8 @@ fn monotonic_secs() -> f64 {
     monotonic_ns() as f64 / 1_000_000_000.0
 }
 
-/// Drain one device until the kernel queue is empty. `evdev` 0.13 reads at
-/// most 32 events per `fetch_events` call.
+/// Drain one device until the kernel queue is empty. Each read is at most
+/// 32 events, then the raw batch is zeroized.
 fn drain_device(
     mouse: &mut OpenMouse,
     keep: bool,
@@ -587,22 +589,21 @@ fn drain_device(
     mut match_buf: Option<&mut MatchCapture>,
 ) -> bool {
     loop {
-        match mouse.device.fetch_events() {
-            Ok(events) => {
-                let batch: Vec<_> = events.collect();
-                if batch.is_empty() {
+        match read_event_batch(mouse.device.as_raw_fd()) {
+            Ok(mut batch) => {
+                if batch.kernel_events == 0 {
+                    batch.kept.clear();
                     return false;
                 }
-                for event in batch {
-                    let kept = filter_event(event.event_type().0, event.code(), event.value());
-                    match mouse.packet.push(kept) {
+                for sample in batch.kept.drain(..) {
+                    match mouse.packet.push(sample.event) {
                         PacketOut::SynDropped => {
                             if let Some(buf) = match_buf.as_mut() {
                                 buf.note_syn_dropped(&mouse.path);
                             }
                         }
                         PacketOut::Report { dx, dy } => {
-                            let pending_t = event_mono_secs(&event);
+                            let pending_t = sample.mono_secs;
                             let keep_this = keep_report(keep, pending_t, confirmed_since_mono);
                             if let (Some(buf), Some(start)) = (match_buf.as_mut(), match_start_mono)
                             {
@@ -651,10 +652,16 @@ fn sysfs_rejects_node(event_name: &str) -> bool {
 
 fn read_sysfs_bits(path: &str) -> Option<Vec<u64>> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut words: Vec<u64> = text
-        .split_whitespace()
-        .filter_map(|w| u64::from_str_radix(w, 16).ok())
-        .collect();
+    parse_sysfs_bits(&text)
+}
+
+/// Parse a sysfs capability bitmap. Any unreadable hex word bails out so
+/// later bits keep their positions.
+pub(crate) fn parse_sysfs_bits(text: &str) -> Option<Vec<u64>> {
+    let mut words = Vec::new();
+    for word in text.split_whitespace() {
+        words.push(u64::from_str_radix(word, 16).ok()?);
+    }
     if words.is_empty() {
         return None;
     }
@@ -668,10 +675,14 @@ fn bit_set(words: &[u64], bit: u32) -> bool {
     words.get(idx).is_some_and(|w| w & (1u64 << off) != 0)
 }
 
-fn event_mono_secs(event: &evdev::InputEvent) -> f64 {
-    event
-        .timestamp()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs_f64()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sysfs_hex_words_bail_on_an_unreadable_word() {
+        assert_eq!(parse_sysfs_bits("3 1"), Some(vec![1, 3]));
+        assert_eq!(parse_sysfs_bits("3 zz 1"), None);
+        assert_eq!(parse_sysfs_bits(""), None);
+    }
 }
