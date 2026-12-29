@@ -73,6 +73,11 @@ struct DbForumReply {
     is_active: bool,
 }
 
+#[derive(Debug, Deserialize, SurrealValue)]
+struct CountRow {
+    total: u64,
+}
+
 fn rid_key(id: Option<RecordId>) -> String {
     id.map(|r| crate::record_id_key_to_string(r.key))
         .unwrap_or_else(|| "unknown".to_string())
@@ -1172,9 +1177,4 @@ mod tests {
             "once every thread has a board_id, boot must not read forum_thread"
         );
     }
-}
-
-#[derive(Debug, Deserialize, SurrealValue)]
-struct CountRow {
-    total: u64,
 }

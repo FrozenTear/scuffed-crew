@@ -110,98 +110,6 @@ fn with_snapshot_note(ctx: &ScrubContext, log_dir: &std::path::Path, log_text: S
     }
 }
 
-#[cfg(test)]
-mod snapshot_note_tests {
-    use super::{
-        LogOnlyCategory, LogReportInput, Resolution, SessionType, SystemInfo, build_log_report,
-        with_snapshot_note,
-    };
-    use crate::report::scrub::ScrubContext;
-
-    fn scrub() -> ScrubContext {
-        ScrubContext {
-            sync_token: None,
-            server_url: None,
-            home_dir: None,
-            account_name: None,
-            hostname: None,
-            player_name: None,
-            names: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn an_unreadable_game_list_is_named_in_the_report_log() {
-        let broken = tempfile::tempdir().unwrap();
-        std::fs::write(broken.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
-        let text = with_snapshot_note(&scrub(), broken.path(), "log\n".into());
-        assert!(
-            text.starts_with("could not parse live_snapshot.json"),
-            "{text}"
-        );
-        assert!(text.ends_with("log\n"), "{text}");
-
-        let named = tempfile::tempdir().unwrap();
-        std::fs::write(
-            named.path().join("live_snapshot.json"),
-            br#"{"matches":"Player#1234"}"#,
-        )
-        .unwrap();
-        let text = with_snapshot_note(&scrub(), named.path(), "host desktop=KDE\nlog\n".into());
-        assert!(text.starts_with("host desktop=KDE\n"), "{text}");
-        assert!(text.contains("[battletag]"), "{text}");
-        assert!(!text.contains("Player#1234"), "{text}");
-        assert!(text.ends_with("log\n"), "{text}");
-
-        let missing = tempfile::tempdir().unwrap();
-        assert_eq!(
-            with_snapshot_note(&scrub(), missing.path(), "log\n".into()),
-            "log\n"
-        );
-    }
-
-    /// A Performance report carries the performance log and nothing else,
-    /// so a damaged game list adds no note to its `log.txt`. A crash report
-    /// from the same folder does carry it (#1080 nit 1, #1145 nit 9).
-    #[test]
-    fn a_performance_report_leaves_the_game_list_note_out() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
-        let mut input = LogReportInput {
-            category: LogOnlyCategory::Crash,
-            text: String::new(),
-            resolution: Resolution {
-                width: 2560,
-                height: 1440,
-            },
-            ui_scale: None,
-            system: SystemInfo {
-                session_type: SessionType::X11,
-                capture_backend: crate::capture::CaptureBackend::X11,
-                cpu_threads: 16,
-                ocr_threads: 4,
-                reader: crate::config::ReaderSetting::New,
-                ocr: crate::config::OcrSetting::On,
-                ocr_blocked_calls: Vec::new(),
-                shadow_recognizer: false,
-                prerelease: true,
-                daemon_running: true,
-                last_exit: crate::report::marker::LastExit::Crashed,
-                host: None,
-            },
-            training: false,
-            scrub: scrub(),
-            window: crate::report::scrub::LogWindow::log_only(chrono::Utc::now()),
-            log_dir: dir.path().to_path_buf(),
-        };
-        let crash = build_log_report(&input).unwrap().log_text;
-        assert!(crash.contains("live_snapshot.json"), "{crash}");
-        input.category = LogOnlyCategory::Performance;
-        let performance = build_log_report(&input).unwrap().log_text;
-        assert!(!performance.contains("live_snapshot.json"), "{performance}");
-    }
-}
-
 /// `log.txt` with the scrubbed `host` line first, when there is one.
 fn with_host_line(ctx: &ScrubContext, host: Option<&str>, log_text: String) -> String {
     match host.map(str::trim).filter(|h| !h.is_empty()) {
@@ -990,4 +898,96 @@ pub fn rank_crop_images(kit: &super::kit::Kit) -> (Vec<ReportImage>, Vec<LeftOut
         }
     }
     (out, left_out)
+}
+
+#[cfg(test)]
+mod snapshot_note_tests {
+    use super::{
+        LogOnlyCategory, LogReportInput, Resolution, SessionType, SystemInfo, build_log_report,
+        with_snapshot_note,
+    };
+    use crate::report::scrub::ScrubContext;
+
+    fn scrub() -> ScrubContext {
+        ScrubContext {
+            sync_token: None,
+            server_url: None,
+            home_dir: None,
+            account_name: None,
+            hostname: None,
+            player_name: None,
+            names: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_game_list_is_named_in_the_report_log() {
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let text = with_snapshot_note(&scrub(), broken.path(), "log\n".into());
+        assert!(
+            text.starts_with("could not parse live_snapshot.json"),
+            "{text}"
+        );
+        assert!(text.ends_with("log\n"), "{text}");
+
+        let named = tempfile::tempdir().unwrap();
+        std::fs::write(
+            named.path().join("live_snapshot.json"),
+            br#"{"matches":"Player#1234"}"#,
+        )
+        .unwrap();
+        let text = with_snapshot_note(&scrub(), named.path(), "host desktop=KDE\nlog\n".into());
+        assert!(text.starts_with("host desktop=KDE\n"), "{text}");
+        assert!(text.contains("[battletag]"), "{text}");
+        assert!(!text.contains("Player#1234"), "{text}");
+        assert!(text.ends_with("log\n"), "{text}");
+
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(
+            with_snapshot_note(&scrub(), missing.path(), "log\n".into()),
+            "log\n"
+        );
+    }
+
+    /// A Performance report carries the performance log and nothing else,
+    /// so a damaged game list adds no note to its `log.txt`. A crash report
+    /// from the same folder does carry it (#1080 nit 1, #1145 nit 9).
+    #[test]
+    fn a_performance_report_leaves_the_game_list_note_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("live_snapshot.json"), br#"{"matches":["#).unwrap();
+        let mut input = LogReportInput {
+            category: LogOnlyCategory::Crash,
+            text: String::new(),
+            resolution: Resolution {
+                width: 2560,
+                height: 1440,
+            },
+            ui_scale: None,
+            system: SystemInfo {
+                session_type: SessionType::X11,
+                capture_backend: crate::capture::CaptureBackend::X11,
+                cpu_threads: 16,
+                ocr_threads: 4,
+                reader: crate::config::ReaderSetting::New,
+                ocr: crate::config::OcrSetting::On,
+                ocr_blocked_calls: Vec::new(),
+                shadow_recognizer: false,
+                prerelease: true,
+                daemon_running: true,
+                last_exit: crate::report::marker::LastExit::Crashed,
+                host: None,
+            },
+            training: false,
+            scrub: scrub(),
+            window: crate::report::scrub::LogWindow::log_only(chrono::Utc::now()),
+            log_dir: dir.path().to_path_buf(),
+        };
+        let crash = build_log_report(&input).unwrap().log_text;
+        assert!(crash.contains("live_snapshot.json"), "{crash}");
+        input.category = LogOnlyCategory::Performance;
+        let performance = build_log_report(&input).unwrap().log_text;
+        assert!(!performance.contains("live_snapshot.json"), "{performance}");
+    }
 }
