@@ -86,6 +86,17 @@ fn no_mice_open_marks_empty_summary_lost() {
 }
 
 #[test]
+fn mouse_plugged_in_after_no_mice_marks_chosen_summary_partial() {
+    let mut capture = MatchCapture::new("s1".into(), false);
+    capture.note_all_devices_lost();
+    feed(&mut capture, "/dev/input/event6", 12, 3, true);
+    let summary = capture.finish();
+    assert!(summary.captured_ms > 0);
+    assert!(summary.quality.device_lost);
+    assert!(summary.quality.partial);
+}
+
+#[test]
 fn syn_dropped_alone_does_not_allocate_a_device_buffer() {
     let mut capture = MatchCapture::new("s1".into(), false);
     capture.note_syn_dropped("/dev/input/event2");

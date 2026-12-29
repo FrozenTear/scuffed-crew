@@ -157,6 +157,9 @@ impl MatchCapture {
                 .devices
                 .remove(&path)
                 .unwrap_or_else(|| MatchBuffer::new(self.session_id.clone(), false));
+            if self.match_device_lost {
+                buf.note_device_lost();
+            }
             buf.set_match_quality(self.recovered, self.focus_unconfirmed_ms);
             buf.finish()
         } else {
