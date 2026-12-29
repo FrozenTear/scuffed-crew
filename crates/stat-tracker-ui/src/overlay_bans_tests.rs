@@ -340,6 +340,139 @@ fn live_status_locked_map_is_read_and_unknown_fails_closed() {
     assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
 }
 
+fn write_live_daemon(dir: &std::path::Path) {
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+}
+
+fn write_game_memory(dir: &std::path::Path, locked: &str, updated_at: i64) {
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    let body = serde_json::json!({
+        "ow_pid": pid,
+        "ow_start_ticks": ticks,
+        "vote_maps": ["Havana", "Busan", "Rialto"],
+        "locked_map": locked,
+        "updated_at": updated_at,
+    });
+    std::fs::write(
+        dir.join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    write_live_daemon(dir);
+}
+
+#[test]
+fn locked_map_stays_after_the_stage_goes_stale_and_through_the_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::BansAndPicks,
+        ..PageState::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    let poll = Duration::from_secs(1);
+    write_game_memory(dir.path(), "Circuit Royal", now);
+    let pid = std::process::id();
+    let stale = now - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    std::fs::write(
+        stat_tracker::ocr_status::status_path(dir.path()),
+        format!(
+            r#"{{"pid":{pid},"companion_stage":{{"kind":"hero_ban","maps":["Circuit Royal"],"since":{stale},"seen":{stale}}}}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, poll).as_deref(),
+        Some("Circuit Royal")
+    );
+    // Daemon restart: new live pid file, leftover lock stage from the old
+    // pid. Memory still belongs to this Overwatch game.
+    write_live_daemon(dir.path());
+    std::fs::write(
+        stat_tracker::ocr_status::status_path(dir.path()),
+        format!(
+            r#"{{"pid":8,"companion_stage":{{"kind":"hero_ban","maps":["Circuit Royal"],"since":{stale},"seen":{stale}}}}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, poll).as_deref(),
+        Some("Circuit Royal"),
+        "a daemon restart in the same Overwatch game keeps the locked map"
+    );
+}
+
+#[test]
+fn leftover_lock_after_a_missed_match_end_does_not_fill_bans() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::BansAndPicks,
+        ..PageState::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    write_game_memory(dir.path(), "Circuit Royal", now);
+    std::fs::write(
+        dir.path().join("active_game.json"),
+        r#"{"session_id":"game-a","outcome":"victory"}"#,
+    )
+    .unwrap();
+    let body = std::fs::read(dir.path().join(stat_tracker::companion_game::FILE_NAME)).unwrap();
+    let mut game: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    game["session_id"] = serde_json::json!("game-a");
+    std::fs::write(
+        dir.path().join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&game).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, Duration::from_secs(1)),
+        None
+    );
+}
+
+#[test]
+fn a_dead_daemon_pid_does_not_fill_bans_from_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::BansAndPicks,
+        ..PageState::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    write_game_memory(dir.path(), "Circuit Royal", now);
+    std::fs::write(dir.path().join("daemon.pid"), "1\n1\n").unwrap();
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, Duration::from_secs(1)),
+        None
+    );
+}
+
+#[test]
+fn locked_map_memory_from_another_process_is_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::BansAndPicks,
+        ..PageState::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    let body = serde_json::json!({
+        "ow_pid": 1,
+        "ow_start_ticks": 1,
+        "locked_map": "Circuit Royal",
+        "updated_at": now,
+    });
+    std::fs::write(
+        dir.path().join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        locked_map_name(dir.path(), &pages, None, now, Duration::from_secs(1)),
+        None
+    );
+}
+
 #[test]
 fn live_companion_bans_page_uses_the_status_locked_map() {
     let dir = tempfile::tempdir().unwrap();

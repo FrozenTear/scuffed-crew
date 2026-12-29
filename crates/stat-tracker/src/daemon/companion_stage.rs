@@ -195,4 +195,15 @@ pub(crate) fn publish(
     if let Some(stage) = tick_stage(phase, ended, now, held_map.as_deref()) {
         publish_companion_stage(data_dir, Some((stage.kind, stage.maps, stage.since)));
     }
+    let names = stat_tracker::config::Config::load()
+        .map(|c| c.game_process_names)
+        .unwrap_or_else(|_| vec!["Overwatch.exe".into()]);
+    stat_tracker::companion_game::note_tick(
+        data_dir,
+        phase,
+        ended,
+        held_map.as_deref(),
+        &names,
+        now,
+    );
 }

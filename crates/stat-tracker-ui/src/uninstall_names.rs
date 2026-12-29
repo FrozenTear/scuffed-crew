@@ -33,6 +33,8 @@ pub(crate) fn is_tracker_data_name(name: &str) -> bool {
             | "last_crash.marker"
             | "ocr_switch.json"
             | "ocr_switch.json.tmp"
+            | "companion_game.json"
+            | "companion_game.json.tmp"
             | "update-install.log"
             | "tracker.sock"
             | "training_crops"

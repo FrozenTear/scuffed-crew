@@ -406,10 +406,12 @@ pub fn build_page(
 ///
 /// Sample fixture pins Circuit Royal. Live play reads a single known map
 /// from a current hero ban or hero select stage when the status file
-/// carries one. [`crate::companion_keys::companion_has_more_maps`] uses
-/// this same function, so More maps and the card stay on one source.
-/// Anything else (missing file, wrong pid, stale stage, empty list,
-/// unknown name, more than one name) is unread.
+/// carries one. After that stage goes stale or the match starts, the map
+/// remembered for this Overwatch game is used.
+/// [`crate::companion_keys::companion_has_more_maps`] uses this same
+/// function, so More maps and the card stay on one source. Anything else
+/// (missing file, wrong pid, empty list, unknown name, more than one
+/// name, or memory that is not this game) is unread.
 pub fn locked_map_name(
     data_dir: &Path,
     pages: &PageState,
@@ -424,24 +426,31 @@ pub fn locked_map_name(
         return None;
     }
     use stat_tracker::companion_stage::{StageKind, read_companion_stage, stage_is_current};
-    let pid = crate::daemon::read_pid(data_dir)?;
-    let stage = read_companion_stage(data_dir, pid)?;
-    if !matches!(stage.kind, StageKind::HeroBan | StageKind::HeroSelect) {
-        return None;
-    }
-    if !stage_is_current(stage.seen, now, poll) {
-        return None;
-    }
-    let mut names: Vec<String> = Vec::new();
-    for raw in &stage.maps {
-        let Some(name) = known_map_name(raw) else {
-            continue;
-        };
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
+    let live = crate::daemon::read_pid(data_dir).and_then(|pid| {
+        let stage = read_companion_stage(data_dir, pid)?;
+        if !matches!(stage.kind, StageKind::HeroBan | StageKind::HeroSelect) {
+            return None;
         }
+        if !stage_is_current(stage.seen, now, poll) {
+            return None;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for raw in &stage.maps {
+            let Some(name) = known_map_name(raw) else {
+                continue;
+            };
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+        (names.len() == 1).then(|| names.remove(0))
+    });
+    if live.is_some() {
+        return live;
     }
-    (names.len() == 1).then(|| names.remove(0))
+    // Manual paging later in the same game, including after a restart.
+    // Auto-advance still uses only the live stage.
+    stat_tracker::companion_game::locked_map(data_dir, now)
 }
 
 /// Every string the page draws, in order.

@@ -446,6 +446,88 @@ fn vote_names_need_the_map_vote_page_and_a_current_stage() {
     assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
 }
 
+fn write_live_daemon(dir: &std::path::Path) {
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+}
+
+fn write_game_memory(dir: &std::path::Path, vote: &[&str], locked: Option<&str>, updated_at: i64) {
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    let body = serde_json::json!({
+        "ow_pid": pid,
+        "ow_start_ticks": ticks,
+        "vote_maps": vote,
+        "locked_map": locked,
+        "updated_at": updated_at,
+    });
+    std::fs::write(
+        dir.join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    write_live_daemon(dir);
+}
+
+#[test]
+fn vote_names_stay_after_the_stage_goes_stale_or_moves_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let poll = stat_tracker::config::NEW_READER_POLL_INTERVAL;
+    let now = chrono::Utc::now().timestamp();
+    let on_vote = PageState {
+        page: Page::MapVote,
+        ..PageState::default()
+    };
+    write_game_memory(
+        dir.path(),
+        &["Havana", "Busan", "Rialto"],
+        Some("Havana"),
+        now,
+    );
+    let pid = std::process::id();
+    std::fs::write(
+        stat_tracker::ocr_status::status_path(dir.path()),
+        format!(
+            r#"{{"pid":{pid},"companion_stage":{{"kind":"hero_ban","maps":["Havana"],"since":{now},"seen":{now}}}}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        vote_names(dir.path(), &on_vote, now, poll),
+        Some(names(&["Havana", "Busan", "Rialto"]))
+    );
+    // A GUI restart does not clear the file: the same read still works.
+    assert_eq!(
+        vote_names(dir.path(), &on_vote, now, poll).as_deref(),
+        Some(names(&["Havana", "Busan", "Rialto"]).as_slice())
+    );
+}
+
+#[test]
+fn vote_names_do_not_use_another_process_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let poll = stat_tracker::config::NEW_READER_POLL_INTERVAL;
+    let now = chrono::Utc::now().timestamp();
+    let on_vote = PageState {
+        page: Page::MapVote,
+        ..PageState::default()
+    };
+    let body = serde_json::json!({
+        "ow_pid": 1,
+        "ow_start_ticks": 1,
+        "vote_maps": ["Havana", "Busan", "Rialto"],
+        "locked_map": "Havana",
+        "updated_at": now,
+    });
+    std::fs::write(
+        dir.path().join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(vote_names(dir.path(), &on_vote, now, poll), None);
+}
+
 #[test]
 fn the_overlay_draws_the_page_and_grows_for_it() {
     use crate::model::SeasonSel;

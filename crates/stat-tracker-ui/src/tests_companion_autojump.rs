@@ -745,3 +745,30 @@ mod hero_select_never_raises_bans_and_picks {
         assert_eq!(at(keyed, dir.path(), swap + stale_age(), false), keyed);
     }
 }
+
+#[test]
+fn remembered_maps_do_not_auto_advance_or_leave_tonight() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    let now = chrono::Utc::now().timestamp();
+    let body = serde_json::json!({
+        "ow_pid": pid,
+        "ow_start_ticks": ticks,
+        "vote_maps": ["Havana", "Busan", "Rialto"],
+        "locked_map": "Havana",
+        "updated_at": now,
+    });
+    std::fs::write(
+        dir.path().join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    let start = PageState::default();
+    assert_eq!(start.page, Page::Tonight);
+    assert_eq!(
+        apply_status(start, dir.path(), Some(PID), now, poll(), false),
+        start,
+        "remembered maps must not auto-open a hint page"
+    );
+}

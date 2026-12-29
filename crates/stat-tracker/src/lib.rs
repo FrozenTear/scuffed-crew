@@ -12,6 +12,7 @@ pub mod board_heroes_game;
 pub mod boundary;
 pub mod capture;
 pub mod capture_gate;
+pub mod companion_game;
 pub mod detect;
 pub mod frame;
 pub mod game_running;

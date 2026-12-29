@@ -197,9 +197,10 @@ pub fn build_page(all: &[MapStats], names: Option<&[String]>) -> MapVotePage {
     MapVotePage::Cards(cards)
 }
 
-/// The vote names from the status file, in the order written, or `None`
-/// unless the page on show is Map vote and the status holds a current
-/// map vote stage from the daemon in `daemon.pid`. Reads only.
+/// The vote names for the Map vote page. A current live map vote wins.
+/// After that stage goes stale or moves on, the names remembered for
+/// this Overwatch game are used. Reads only. Auto-advance does not
+/// call this.
 pub fn vote_names(
     data_dir: &Path,
     pages: &PageState,
@@ -210,10 +211,17 @@ pub fn vote_names(
     if pages.page != Page::MapVote {
         return None;
     }
-    let pid = crate::daemon::read_pid(data_dir)?;
-    let stage = read_companion_stage(data_dir, pid)?;
-    (stage.kind == StageKind::MapVote && stage_is_current(stage.seen, now, poll))
-        .then_some(stage.maps)
+    let live = crate::daemon::read_pid(data_dir).and_then(|pid| {
+        let stage = read_companion_stage(data_dir, pid)?;
+        (stage.kind == StageKind::MapVote && stage_is_current(stage.seen, now, poll))
+            .then_some(stage.maps)
+    });
+    if live.as_ref().is_some_and(|maps| vote_maps_read(maps)) {
+        return live;
+    }
+    // Manual paging later in the same game: the live vote stage may be
+    // stale or gone. Auto-advance still uses only the live stage.
+    stat_tracker::companion_game::vote_maps(data_dir, now).or(live)
 }
 
 /// Every string the page draws, in order (tests check the copy with it).
