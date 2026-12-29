@@ -15,6 +15,35 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.1
+
+0.7.1 is the stable release of the tracker and desktop app for Overwatch. With Read my rank after Comp games on, the rank screen is read at 1920x1080 as well as 2560x1440, and Quick Play, Stadium and other non-arcade games can keep the queue they were played in. Companion Bans and picks now fills in per-map hints when hero bans start, and Heroes cards can show teammate hero pills.
+
+### Highlights
+
+- After a Competitive result, Games Rank keeps "-" until the rank screen settles. A Competitive game can also keep a rank from one sure late read when the rank screen never gave two matching reads.
+- Read teammate heroes from the Tab board and Read my hero from the HUD are opt-in and start off. Pairings name heroes only, never player names.
+- Heroes > Played > Cards keeps each hero card visible. When Random wins the map vote, a sure map read is kept, including with OCR off.
+- A stale Preferred Hero screen no longer blocks the jump to Bans and picks. Settings help for Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440.
+
+New since 0.7.1-alpha.4:
+
+- Settings help for Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440 (#1388, #968).
+- Mechanical Clippy fixes for rustc 1.101. They do not change tracker behaviour (#1385).
+- Vision docs and the board hero reader example picked up review nits from #1285. No tracker install change (#1372, #1291).
+
+Also in 0.7.1, from 0.7.1-alpha.1 to 0.7.1-alpha.4: Heroes cards can show teammate hero pills (#1298). Heroes > Played > Cards keeps a real card height (#1306). A Competitive game can keep a rank from one sure late read (#749). Stats no longer drop below a higher value already stored in the same game (#1287). The digit reader is cv-v9 (#774). Read my hero from the HUD is an opt-in setting, off by default (#1278, #1280, #1282, #1290). Read teammate heroes from the Tab board is an opt-in setting, off by default (#1309, #1311). With New reader on, map vote cards can be named from card art (#1318). Companion Bans and picks now draws the locked map and per-map hints (#1354, #1357, #1361). Queue tracking records Quick Play, Unranked, Stadium and other non-arcade modes (#1336). With Read my rank after Comp games on, rank-v1 reads 16:9 frames at 1080p as well as 1440p (#1319).
+
+The notes for each step, from 0.7.1-alpha.1 to 0.7.1-alpha.4, are in the full CHANGELOG. If you stayed on the stable channel, this is the first 0.7.1 build the app and bootstrap.sh offer you.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.1-alpha.4
 
 0.7.1-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-24. Companion Bans and picks now fills in real per-map ban and hero pick hints when hero bans start, including when OCR is off and when Random wins the map vote. Queue tracking now covers Quick Play, Stadium, and other non-arcade modes alongside Competitive.
@@ -49,18 +78,96 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed
 
 Or extract the tarball and run `./install.sh`.
 
-## Unreleased
+## 0.7.1-alpha.3
 
-- With Read my rank after Comp games on, Quick Play, Unranked and Stadium games now send which queue they were played in (`rank.queue`), and Stadium games upload. Arcade and Custom still send no rank. Quick Play and Stadium queues never mix with Competitive rank slots (#901).
+0.7.1-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-22. A new opt-in setting, Read teammate heroes from the Tab board, can read teammates' hero portraits from the Tab scoreboard, and it starts off until you turn it on. After a Competitive game the Rank cell stays "-" until the rank screen settles, and a Tab on a rank or end screen no longer opens an empty game.
+
+### Highlights
+
+- Read teammate heroes from the Tab board stays off until you turn it on. After a tracker restart, Heroes cards can fill Top teammates from those Tab scoreboard portraits. Enemy portraits and player names are never kept.
+- After a Competitive result, Games Rank keeps "-" while the tracker still has that game open, instead of flashing "Rank not read".
+- A Tab on a rank or end screen leaves the finished game open, so a later rank read still belongs to it.
+- With New reader on, map vote cards can be named from card art. Read my rank after Comp games can also read 16:9 frames at 1080p as well as 1440p.
+
+A 0.7.1-alpha.2 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- New `board-v1` Tab board hero recognizer. It reads portrait boxes on the Tab scoreboard and names a hero only when the match is sure enough. Names and BattleTags are not read (#1309).
+- When Read teammate heroes from the Tab board is on, each stored Tab or post-match scoreboard is handed to a background `board-v1` worker. Capture never waits. Teammate slots keep heroes only, with the member's own row left out. The last passing hero wins per slot (#1311).
+- Payload privacy validator in `stat-tracker-core` checks stored `teammate_heroes`: allowed reader tag, slot count, canonical hero keys, finite confidence, and a JSON key allowlist. A failed check logs a warning and drops `teammate_heroes`. The game is still recorded. The upload path runs the same check. This field stays on this computer; the site is unchanged (#1311).
+- Settings > Capture and reading > READERS has Read teammate heroes from the Tab board beside Read my hero from the HUD. Off by default. The tracker reads the key at start, so a change takes effect after restarting the tracker. `STAT_TRACKER_BOARD_HERO_RECOGNIZER` overrides the setting (#1311).
 - After a Competitive result is stored, the Games Rank cell keeps "-" while the tracker still has that game open and the rank screen can still settle, instead of flashing "Rank not read" and then the rank (#1099).
 - The faster poll after the accolade screen opens only after a confirmed result word, and only when rank-v1 can read the frame size, 16:9 at 1080p or 1440p (#1110, #1113).
 - A Tab on a rank or end screen no longer opens an empty session, including more than 120 s after the last board and when the map was not trusted. The finished game stays open so a later rank read still belongs to it. A board, or a rejected frame with no result read on that frame, still starts the next game, even when a result is only pending from an earlier poll (#923).
-- With New reader on, the map vote cards are named from card art (`cv-v1`, pack `map-vote-v1`) so the companion Map vote page can show the three maps. A card the art reader is not sure of still falls back to the vote OCR text when OCR is on. Classic `ocr-v1` is unchanged.
-- Monotonic stats (elims, assists, deaths, damage, healing, mitigation) no longer drop unflagged below the highest board-supported value stored earlier in the same game, and an unsure read that matches an older lower confirmed value no longer confirms once a higher read has been seen (#1269).
+- With New reader on, the map vote cards are named from card art (`cv-v1`, pack `map-vote-v1`) so the companion Map vote page can show the three maps. A card the art reader is not sure of still falls back to the vote OCR text when OCR is on. Classic `ocr-v1` is unchanged (#1318).
+- Read my rank after Comp games now reads 16:9 frames at 1080p as well as 1440p. Ultrawide and 16:10 stay unread (#1319).
+- SELECT A PREFERRED HERO is detected from role icons and the portrait grid, without OCR (#1314).
+- Play of the Game nameplate bands were retuned so the end-of-match scan is less likely to miss that screen (#1317).
+- The tracker reads the pre-game phase before end-of-match scans, so a leftover end screen is less likely to hide the next game's pre-game (#1324).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.3/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.3 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.1-alpha.2
+
+0.7.1-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-21. In the default top tabs layout, Heroes > Played > Cards shows the hero cards again. In 0.7.1-alpha.1 those cards collapsed to blank space.
+
+### Highlights
+
+- On Heroes > Played > Cards, each hero card is visible again. In 0.7.1-alpha.1 the cards were laid out at zero height, so the view looked blank between the header, the TOO FEW GAMES divider, and Other heroes. List view was not affected.
+- Cards in a row size to their own content, matching 0.7.0 and Overview hero cards. Uneven teammate footers can make neighbouring cards different heights.
+
+A 0.7.1-alpha.1 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Heroes > Played > Cards keeps a real card height again. PR #1298 set each card to fill the row height. Cards sit in a Shrink-height row inside the page scrollable, where that fill collapsed them to 0 px under unbounded vertical limits. This build drops that fill so cards size to their content, matching `stat-tracker-v0.7.0` and Overview hero cards. A headless layout test lays out the Cards grid and the Played page at 1300 px and 900 px and asserts each card height is finite and above 40 px (#1306).
+- This branch also carries website work that is not part of the tracker install: phone group pages show a sub-nav strip of the active group's pages (#1304, spec #1302).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.2/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.2 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.1-alpha.1
+
+0.7.1-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-21. In the default top tabs layout, the Heroes page can show teammate hero pills on each card, and a Competitive game can keep a rank from one sure late read when the rank screen never gave two matching reads. Stats no longer drop below a higher value already stored in the same game.
+
+### Highlights
+
+- On Heroes cards, Top teammates shows up to three teammate hero pills, All (N) opens the full table, and a card with no stored teammate heroes says No teammate data yet. List view has a Teammates toggle. Pairings name heroes only, never player names.
+- New opt-in setting Read my hero from the HUD (Settings, Capture and reading, Readers), off by default. When on, the tracker learns the bottom-left portrait from heroes the scoreboard already confirmed and follows hero switches. For now it only writes the hero to the tracker log.
+- Uploads, report kits and shadow logs now name the digit reader cv-v9. A correct 3 in a bright cell whose closest look-alike is an 8 can stop being marked unsure. Values read are the same as cv-v8.
+- The tracker now treats SELECT A PREFERRED HERO as its own pre-game screen, keeps roster capture on after that screen, and no longer saves blank loading.png frames when Save screens around each game is on.
+
+A 0.7.0 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- In the default top tabs layout, Heroes cards can show teammate hero pills. Stored games can carry optional teammate_heroes slots: heroes only, never player names, BattleTags, or member ids. Older game lists load with no teammate slots. Cards view shows Top teammates, the top 3 pills, All (N) / Hide, and No teammate data yet when there is no data. List view shows a compact Teammates / Hide after Last played, with no 3-pill preview. One extended panel is open at a time, with Source, Queue size, Map (seeded from the page Map, then independent), a coverage line, a table, an Other teammates fold, and a footer note. Draws stay out of pairing records and rates. A pairing win rate needs 10 decided games. Halves round up. Rated pairings come first. The page Sort does not reorder pills. Each teammate hero counts at most once per game. The Teammates panel closes when leaving Played, when Season or Role hide the open hero, or when those filters leave no Played games. Changing page Map does not close or reset the panel. Heroes under their own 10-game floor and Other heroes never show a pairing percent or coloured pill. Escape closes the panel only when no dialog is open and the status pill does not own the keys. Until a later reader stores teammate_heroes, cards show the empty state. Crew pairing on the site stays unavailable (#1298, spec #1284).
+- Monotonic stats (elims, assists, deaths, damage, healing, mitigation) no longer drop unflagged below the highest board-supported value stored earlier in the same game, and an unsure read that matches an older lower confirmed value no longer confirms once a higher read has been seen (#1287, #1269).
 - When the rank update screen gives no two reads in a row that agree, the rank can now still be kept from a read taken at least 12 seconds after the tracker first read that screen, when the reader was sure of it and no other read of the screen disagrees. Time the computer spends asleep, or a jump of its clock, does not count toward the 12 seconds. When the tracker pauses because another window is focused (the focus gate, where it can tell which window is in front), the first read after the pause starts the 12 seconds again, and reads from before the pause no longer count toward them. An alt-tab the focus gate does not see (on GNOME Wayland, where it cannot tell another window is in front, or with **Only capture while Overwatch is in front** off) is not a pause, and the time away still counts. A screen the tracker read only once, or only once since a pause, still gets no rank from a lone read (#749).
 - Uploads, report kits and shadow logs now name the digit reader cv-v9 (cv-v9-noocr with OCR off). A correct 3 in a bright cell whose closest look-alike is an 8 can now stop being marked unsure; values read are the same as cv-v8 (#774).
-- New opt-in setting **Read my hero from the HUD** (Settings, Capture and reading, Readers), off by default. When on, the tracker learns the hero portrait in the bottom-left corner of your screen from heroes your scoreboard already confirmed, then follows hero switches during a game. For now it only writes the hero to the tracker log; nothing new is uploaded and the site is unchanged. Its pictures stay on your PC under `private/hud-own-hero` and are removed on uninstall, with or without purge. If its pictures cannot be loaded or saved, it stops or skips with one warning in Tracker health and games still record. `STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER` overrides the setting. The portrait crop now follows the 16:9 game area on ultrawide and 16:10 screens, and a linked `private` folder is refused.
-- With Read my rank after Comp games on, rank-v1 now reads the rank update screen on 16:9 frames at 1080p as well as 1440p (#1005).
+- New opt-in setting **Read my hero from the HUD** (Settings, Capture and reading, Readers), off by default. When on, the tracker learns the hero portrait in the bottom-left corner of your screen from heroes your scoreboard already confirmed, then follows hero switches during a game. For now it only writes the hero to the tracker log; nothing new is uploaded and the site is unchanged. Its pictures stay on your PC under `private/hud-own-hero` and are removed on uninstall, with or without purge. If its pictures cannot be loaded or saved, it stops or skips with one warning in Tracker health and games still record. `STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER` overrides the setting. The portrait crop now follows the 16:9 game area on ultrawide and 16:10 screens, and a linked `private` folder is refused. Dark live portraits that failed the old brightness gate can now be read (#1278, #1280, #1282, #1290).
+- The tracker now treats SELECT A PREFERRED HERO, shown between map vote and hero ban in Competitive, as its own pre-game screen. After that screen, roster capture stays on, so the later roster can still be read. With Save screens around each game on, the tracker no longer saves blank loading.png frames, and held loading frames are dropped (#1288, #1286, #1289).
+- This branch also carries website work that is not part of the tracker install: personal stats can be broken down by queue and role, History can filter by queue, and the privacy rule for teammate hero data is documented (#1264, #1268, #781). Design and vision notes for the teammate pills, the pre-game benchmark, and a board hero reader example are in the repo (#1284, #1285). Catching this branch up with 0.7.0 is #1262; those 0.7.0 notes stay in the 0.7.0 section.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
 
 ## 0.7.0
 
