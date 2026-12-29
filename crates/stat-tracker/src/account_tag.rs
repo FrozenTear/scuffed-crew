@@ -57,6 +57,25 @@ pub fn tracked_sessions() -> usize {
     attempts().lock().unwrap_or_else(|e| e.into_inner()).len()
 }
 
+/// Attempts already counted for `session_id`. Tests only.
+#[cfg(test)]
+pub fn attempts_for(session_id: &str) -> u8 {
+    attempts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Count an attempt only when an own-row name read was made and the capture
+/// passed the trust gate and produced a parsed row.
+pub fn note_kept_read(session_id: &str, read_made: bool, trust_passed: bool, parsed_row: bool) {
+    if read_made && trust_passed && parsed_row {
+        note_attempt(session_id);
+    }
+}
+
 /// Use `name_match` only when it named the chosen own row and that row is
 /// trusted.
 pub fn match_index_for_own_row(
@@ -99,6 +118,42 @@ pub fn account_from_frame(
     saved: &[String],
     names: &NameSwitch,
 ) -> Option<String> {
+    account_read_from_frame(
+        scoreboard,
+        team_size,
+        row_idx,
+        own_row_suspect,
+        name_match,
+        rows,
+        names_already_read,
+        read_account,
+        saved,
+        names,
+    )
+    .name
+}
+
+/// The canonical name, and whether an own-row name read was actually made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRead {
+    pub name: Option<String>,
+    pub spent: bool,
+}
+
+/// Same as [`account_from_frame`], and reports whether the extra read ran.
+#[allow(clippy::too_many_arguments)]
+pub fn account_read_from_frame(
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row_idx: Option<usize>,
+    own_row_suspect: bool,
+    name_match: Option<&NameMatch>,
+    rows: &[RowOcrResult],
+    names_already_read: bool,
+    read_account: bool,
+    saved: &[String],
+    names: &NameSwitch,
+) -> AccountRead {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         account_from_frame_inner(
             scoreboard,
@@ -113,8 +168,10 @@ pub fn account_from_frame(
             names,
         )
     }))
-    .ok()
-    .flatten()
+    .unwrap_or(AccountRead {
+        name: None,
+        spent: false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,19 +186,54 @@ fn account_from_frame_inner(
     read_account: bool,
     saved: &[String],
     names: &NameSwitch,
-) -> Option<String> {
+) -> AccountRead {
+    #[cfg(test)]
+    if PANIC_ON_READ.with(std::cell::Cell::get) {
+        panic!("account read");
+    }
     if let Some(index) = match_index_for_own_row(name_match, row_idx, own_row_suspect) {
-        return tag_capture(saved, Some(index), None);
+        return AccountRead {
+            name: tag_capture(saved, Some(index), None),
+            spent: false,
+        };
     }
     if !read_account || own_row_suspect || saved.len() < 2 {
-        return None;
+        return AccountRead {
+            name: None,
+            spent: false,
+        };
     }
-    let row_idx = row_idx?;
+    let Some(row_idx) = row_idx else {
+        return AccountRead {
+            name: None,
+            spent: false,
+        };
+    };
     if names_already_read {
-        let row = rows.get(row_idx)?;
-        return tag_from_own_row_read(row, row_idx, saved);
+        let Some(row) = rows.get(row_idx) else {
+            return AccountRead {
+                name: None,
+                spent: false,
+            };
+        };
+        return AccountRead {
+            name: tag_from_own_row_read(row, row_idx, saved),
+            spent: true,
+        };
     }
-    read_own_row_account(scoreboard, team_size, row_idx, saved, names)
+    let spent = crate::frame::geometry::crop_player_row(scoreboard, row_idx, team_size).is_some()
+        && (names.pack().is_some() || !ocr::gate::is_off());
+    AccountRead {
+        name: spent
+            .then(|| read_own_row_account(scoreboard, team_size, row_idx, saved, names))
+            .flatten(),
+        spent,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PANIC_ON_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Read only `row_idx` and match it against `saved`. Prefers names-v1 when
@@ -311,22 +403,87 @@ mod tests {
 
     #[test]
     fn a_panic_in_the_account_read_leaves_the_capture_untagged() {
+        struct ClearPanic;
+        impl Drop for ClearPanic {
+            fn drop(&mut self) {
+                PANIC_ON_READ.with(|flag| flag.set(false));
+            }
+        }
+        let _clear = ClearPanic;
+        PANIC_ON_READ.with(|flag| flag.set(true));
         let board = DynamicImage::new_rgb8(8, 8);
-        let tagged = std::panic::catch_unwind(|| {
-            account_from_frame(
-                &board,
-                5,
-                Some(99),
-                false,
-                None,
-                &[],
-                true,
-                true,
-                &saved(),
-                &NameSwitch::off(),
-            )
-        });
-        assert_eq!(tagged.ok().flatten(), None);
+        let rows = vec![named_row("PlayerOne")];
+        let read = account_read_from_frame(
+            &board,
+            5,
+            Some(0),
+            false,
+            None,
+            &rows,
+            true,
+            true,
+            &saved(),
+            &NameSwitch::off(),
+        );
+        assert_eq!(read.name, None);
+        assert!(!read.spent);
+    }
+
+    #[test]
+    fn rejected_or_rowless_frames_do_not_spend_attempts() {
+        let session = "no-spend";
+        let board = DynamicImage::new_rgb8(8, 8);
+        let rowless = account_read_from_frame(
+            &board,
+            5,
+            None,
+            false,
+            None,
+            &[],
+            true,
+            true,
+            &saved(),
+            &NameSwitch::off(),
+        );
+        assert!(!rowless.spent);
+        note_kept_read(session, rowless.spent, true, true);
+        assert_eq!(attempts_for(session), 0);
+
+        let suspect = account_read_from_frame(
+            &board,
+            5,
+            Some(0),
+            true,
+            None,
+            &[named_row("PlayerOne")],
+            true,
+            true,
+            &saved(),
+            &NameSwitch::off(),
+        );
+        assert!(!suspect.spent);
+        note_kept_read(session, suspect.spent, true, true);
+        assert_eq!(attempts_for(session), 0);
+
+        let read = account_read_from_frame(
+            &board,
+            5,
+            Some(0),
+            false,
+            None,
+            &[named_row("PlayerOne")],
+            true,
+            true,
+            &saved(),
+            &NameSwitch::off(),
+        );
+        assert!(read.spent);
+        note_kept_read(session, read.spent, false, true);
+        assert_eq!(attempts_for(session), 0);
+        note_kept_read(session, read.spent, true, false);
+        assert_eq!(attempts_for(session), 0);
+        note_kept_read(session, read.spent, true, true);
+        assert_eq!(attempts_for(session), 1);
     }
 
     #[test]

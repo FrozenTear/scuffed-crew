@@ -533,6 +533,8 @@ struct FrameAnalysis {
     /// Canonical saved name from the own-row read on the unpadded
     /// scoreboard. `None` when the capture stays untagged.
     account_read: Option<String>,
+    /// An own-row name read ran for [`Self::account_read`].
+    account_read_spent: bool,
 }
 
 /// Result of the blocking vision pass: a full analysis, or a cheap rejection

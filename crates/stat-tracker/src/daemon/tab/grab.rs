@@ -396,10 +396,8 @@ pub(crate) async fn handle_capture(
         frame: frame_img,
         shadow_input,
         account_read,
+        account_read_spent,
     } = analysis;
-    if read_account && account_read.is_none() {
-        stat_tracker::account_tag::note_attempt(session_id);
-    }
     if ctx.use_new_reader {
         // R9-2: a probe Tab's verdict is the finished game's, whose
         // session exists; the fresh id may never be used.
@@ -584,6 +582,7 @@ pub(crate) async fn handle_capture(
             // hero).
             parsed.name_recognizer = name_recognizer.map(|id| id.as_str().to_string());
             parsed.account = tag_parsed_account(own_names, ctx.playing_on.as_deref(), account_read);
+            stat_tracker::account_tag::note_kept_read(session_id, account_read_spent, true, true);
             // R9-2: a Tab past the grace window of a finished game. This
             // board decides whether it continues that game (then the capture
             // is that game's, with its false result cleared when the board

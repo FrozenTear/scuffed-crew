@@ -439,8 +439,16 @@ pub(crate) fn analyze_frame(
     // Own-row account tag. Stat rows sit on the unpadded `scoreboard`;
     // the 5v5 portrait pad changes the height those rows are placed from.
     // ocr-v1 reuses the names already read. A panic or a miss leaves None.
+    // A board the new reader already refuses is not read: that Tab is
+    // retried or rejected, and a refused board must not spend an attempt.
+    let board_refused = use_new_reader
+        && ocr_fallback.is_none()
+        && match &board {
+            Some(board) => reader_apply::board_refusal(board, team_size).is_some(),
+            None => true,
+        };
     let names_already_read = !use_new_reader || ocr_fallback.is_some();
-    let account_read = stat_tracker::account_tag::account_from_frame(
+    let account = stat_tracker::account_tag::account_read_from_frame(
         &scoreboard,
         team_size,
         row_idx,
@@ -448,10 +456,12 @@ pub(crate) fn analyze_frame(
         name_match.as_ref(),
         &rows,
         names_already_read,
-        read_account,
+        read_account && !board_refused,
         &own_names,
         names,
     );
+    let account_read = account.name;
+    let account_read_spent = account.spent;
 
     FrameAnalysisOutcome::Analyzed(Box::new(FrameAnalysis {
         frame_outcome,
@@ -483,6 +493,7 @@ pub(crate) fn analyze_frame(
         team_size,
         frame: img,
         account_read,
+        account_read_spent,
     }))
 }
 

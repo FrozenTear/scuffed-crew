@@ -196,6 +196,7 @@ async fn handle_capture_new_reader_keeps_11_when_the_next_read_is_1() {
             shadow_input: None,
             frame_outcome_source: None,
             account_read: None,
+            account_read_spent: false,
         }
     }
     fn board_for(elims: u32) -> shadow::BoardRead {
@@ -377,6 +378,7 @@ async fn result_evidence_is_saved_only_with_the_new_reader() {
             map_from_banner: false,
             frame_outcome_source: None,
             account_read: None,
+            account_read_spent: false,
         }
     };
     let mut fields = vec![shadow::FieldRead {
