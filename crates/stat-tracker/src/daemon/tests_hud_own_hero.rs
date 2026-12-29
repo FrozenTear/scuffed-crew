@@ -159,6 +159,36 @@ fn a_trusted_hero_is_learned_and_then_confirmed() {
     assert_eq!(next.lock().unwrap().confirmed(), Some("dva"));
 }
 
+/// The confirmed hero is published as a name only, tied to this process
+/// and the open session, and cleared when the game ends or a new one
+/// opens. The saved game hero is not written.
+#[test]
+fn confirmed_hero_is_published_for_the_companion_and_cleared_with_the_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = on(dir.path());
+    let g = game("s1");
+    teach(&feed, &g, 0, "D.Va");
+    for _ in 0..STABLE_FRAMES {
+        tick(Some(&feed), Some(&g), false, &hero_frame(0));
+    }
+    assert_eq!(feed.lock().unwrap().confirmed(), Some("dva"));
+    let published: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("companion_hud_hero.json")).unwrap())
+            .unwrap();
+    assert_eq!(published["pid"], std::process::id());
+    assert_eq!(published["session_id"], "s1");
+    assert_eq!(published["hero"], "dva");
+    assert!(published.get("portrait").is_none());
+
+    tick(Some(&feed), None, false, &hero_frame(0));
+    assert!(!dir.path().join("companion_hud_hero.json").exists());
+
+    let next = game("s2");
+    tick(Some(&feed), Some(&next), false, &hero_frame(0));
+    assert!(!dir.path().join("companion_hud_hero.json").exists());
+    assert!(feed.lock().unwrap().confirmed().is_none());
+}
+
 /// Nothing is learned without a trusted source, when the board was not
 /// taken, on an `Err` or split report, when the portrait changed around
 /// the Tab (a swap), or when the trusted read came too late.
