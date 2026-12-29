@@ -82,7 +82,7 @@ pub fn application_resubmit_wait_minutes(
     let cooldown = scuffed_types::APPLICATION_RESUBMIT_COOLDOWN_SECS;
     let elapsed = now.signed_duration_since(last_updated_at).num_seconds();
     let left = (cooldown - elapsed).min(cooldown);
-    (left > 0).then(|| (left + 59) / 60)
+    (left > 0).then_some((left + 59) / 60)
 }
 
 /// True when the user has withdrawn as many applications inside the rolling

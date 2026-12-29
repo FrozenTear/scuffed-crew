@@ -194,7 +194,7 @@ pub(crate) fn kd_ratio(rows: &[RoleStats]) -> Option<f64> {
             deaths + row.avg_deaths * weight,
         )
     });
-    (deaths > 0.0).then(|| elims / deaths)
+    (deaths > 0.0).then_some(elims / deaths)
 }
 
 /// One "Time on role" row: the role, its games and its whole percent of all

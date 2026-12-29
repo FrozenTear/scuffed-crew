@@ -128,7 +128,7 @@ impl StreamStats {
 
     /// Copied over delivered, `None` with nothing delivered.
     pub fn copy_ratio(&self) -> Option<f64> {
-        (self.delivered > 0).then(|| self.copied as f64 / self.delivered as f64)
+        (self.delivered > 0).then_some(self.copied as f64 / self.delivered as f64)
     }
 }
 
