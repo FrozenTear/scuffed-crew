@@ -4,7 +4,7 @@
 //! own last 20 usable games before this one. Nothing on the Companion overlay.
 
 use iced::widget::{button, column, container, responsive, row, rule, space, text};
-use iced::{Alignment, Element, Fill, Padding, Theme};
+use iced::{Alignment, Element, Fill, Length, Padding, Theme};
 use stat_tracker::mouse::{
     BASELINE_MIN, LOW_BURSTS, MatchMouseSummary, TimedSummary, Verdict, bar_place, baseline_count,
     baseline_from, compare, correction_share, corrections_words, provisional, smoothness_words,
@@ -20,8 +20,10 @@ use crate::theme::{
     TEXT, TEXT_2,
 };
 
-/// Below this panel width the three metric cards stack.
-const STACK_BELOW: f32 = 560.0;
+/// Below this panel width the three metric cards stack. The window minimum
+/// is 720 px, and the open panel is narrower than that, so the cards stack
+/// before the bars and labels collide.
+const STACK_BELOW: f32 = 760.0;
 
 pub(crate) fn view(app: &TrackerApp, session_id: &str) -> Option<Element<'static, Message>> {
     let loaded = view_summaries_before(&app.data_dir, &app.games, session_id);
@@ -323,6 +325,8 @@ fn metric_cards(cards: [CardCopy; 3]) -> Element<'static, Message> {
             r.into()
         }
     })
+    .width(Fill)
+    .height(Length::Shrink)
     .into()
 }
 
@@ -522,6 +526,34 @@ mod tests {
             assert!(!lower.contains("overshoot"));
             assert!(!lower.contains("accuracy"));
         }
+    }
+
+    fn layout_height(width: f32, max_height: f32) -> f32 {
+        let s = summary(80, Some(-1.38), Some(0.06), 9);
+        let cards = cards_copy(&s, Some(&baseline()));
+        let mut view = metric_cards(cards);
+        let renderer = crate::chrome::headless();
+        let mut tree = iced::advanced::widget::Tree::new(&view);
+        let limits = iced::advanced::layout::Limits::new(
+            iced::Size::ZERO,
+            iced::Size::new(width, max_height),
+        );
+        view.as_widget_mut()
+            .layout(&mut tree, &renderer, &limits)
+            .size()
+            .height
+    }
+
+    #[test]
+    fn metric_cards_shrink_to_their_content_instead_of_filling() {
+        let wide = layout_height(900.0, 4000.0);
+        let narrow = layout_height(700.0, 4000.0);
+        assert!(wide > 80.0 && wide < 800.0, "wide cards height {wide}");
+        assert!(
+            narrow > wide,
+            "narrow cards should stack taller: {narrow} vs {wide}"
+        );
+        assert!(narrow < 1600.0, "stacked cards height {narrow}");
     }
 
     #[test]
