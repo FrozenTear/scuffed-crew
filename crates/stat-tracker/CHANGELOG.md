@@ -17,7 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## 0.7.1
 
-0.7.1 is the stable release of the tracker and desktop app for Overwatch. With Read my rank after Comp games on, the rank screen is read at 1920x1080 as well as 2560x1440, and Quick Play, Stadium and other non-arcade games can keep the queue they were played in. Companion Bans and picks now fills in per-map hints when hero bans start, and Heroes cards can show teammate hero pills.
+0.7.1 is the stable release of the tracker and desktop app for Overwatch. With Read my rank after Comp games on, the rank screen is read at 1920x1080 as well as 2560x1440. Companion Bans and picks now fills in per-map hints when hero bans start, and Heroes cards can show teammate hero pills.
 
 ### Highlights
 
@@ -32,7 +32,7 @@ New since 0.7.1-alpha.4:
 - Mechanical Clippy fixes for rustc 1.101. They do not change tracker behaviour (#1385).
 - Vision docs and the board hero reader example picked up review nits from #1285. No tracker install change (#1372, #1291).
 
-Also in 0.7.1, from 0.7.1-alpha.1 to 0.7.1-alpha.4: Heroes cards can show teammate hero pills (#1298). Heroes > Played > Cards keeps a real card height (#1306). A Competitive game can keep a rank from one sure late read (#749). Stats no longer drop below a higher value already stored in the same game (#1287). The digit reader is cv-v9 (#774). Read my hero from the HUD is an opt-in setting, off by default (#1278, #1280, #1282, #1290). Read teammate heroes from the Tab board is an opt-in setting, off by default (#1309, #1311). With New reader on, map vote cards can be named from card art (#1318). Companion Bans and picks now draws the locked map and per-map hints (#1354, #1357, #1361). Queue tracking records Quick Play, Unranked, Stadium and other non-arcade modes (#1336). With Read my rank after Comp games on, rank-v1 reads 16:9 frames at 1080p as well as 1440p (#1319).
+Also in 0.7.1, from 0.7.1-alpha.1 to 0.7.1-alpha.4: Heroes cards can show teammate hero pills (#1298). Heroes > Played > Cards keeps a real card height (#1306). A Competitive game can keep a rank from one sure late read (#749). Stats no longer drop below a higher value already stored in the same game (#1287). The digit reader is cv-v9 (#774). Read my hero from the HUD is an opt-in setting, off by default (#1278, #1280, #1282, #1290). Read teammate heroes from the Tab board is an opt-in setting, off by default (#1309, #1311). With New reader on, map vote cards can be named from card art (#1318). Companion Bans and picks now draws the locked map and per-map hints (#1354, #1357, #1361). The tracker records Quick Play, Unranked, Stadium and other non-arcade queues when the title is read. Stadium maps still upload as Stadium. Live Quick Play, Unranked and Stadium title reads wait on the 0.8 queue-title-v1 templates (#901, #1336). A Tab on a rank or end screen no longer opens an empty game (#923, #1326). With Read my rank after Comp games on, rank-v1 reads 16:9 frames at 1080p as well as 1440p (#1319).
 
 The notes for each step, from 0.7.1-alpha.1 to 0.7.1-alpha.4, are in the full CHANGELOG. If you stayed on the stable channel, this is the first 0.7.1 build the app and bootstrap.sh offer you.
 
