@@ -20,6 +20,8 @@ pub struct MatchCapture {
     last_tick_ns: Option<u64>,
     focus_unconfirmed_ms: u64,
     devices: BTreeMap<String, MatchBuffer>,
+    pending_syn: BTreeMap<String, u32>,
+    match_device_lost: bool,
 }
 
 impl MatchCapture {
@@ -31,6 +33,8 @@ impl MatchCapture {
             last_tick_ns: None,
             focus_unconfirmed_ms: 0,
             devices: BTreeMap::new(),
+            pending_syn: BTreeMap::new(),
+            match_device_lost: false,
         }
     }
 
@@ -52,7 +56,13 @@ impl MatchCapture {
 
     /// Add a kept or dropped delta for one device path.
     pub fn push_delta(&mut self, path: &str, t: f64, dx: i32, dy: i32, keep: bool) {
-        if !keep {
+        if !keep || t < 0.0 {
+            return;
+        }
+        if dx == 0 && dy == 0 {
+            if let Some(buf) = self.devices.get_mut(path) {
+                buf.push_delta(t, dx, dy, true);
+            }
             return;
         }
         let Some(buf) = self.device_buf(path) else {
@@ -62,9 +72,12 @@ impl MatchCapture {
     }
 
     pub fn note_syn_dropped(&mut self, path: &str) {
-        if let Some(buf) = self.device_buf(path) {
+        if let Some(buf) = self.devices.get_mut(path) {
             buf.note_syn_dropped();
+            return;
         }
+        let count = self.pending_syn.entry(path.to_string()).or_insert(0);
+        *count = count.saturating_add(1);
     }
 
     /// A device left. Only that path is marked lost.
@@ -74,8 +87,9 @@ impl MatchCapture {
         }
     }
 
-    /// Every path that already holds data is marked lost.
+    /// No mice are open. Remember a match-wide loss even if nothing moved.
     pub fn note_all_devices_lost(&mut self) {
+        self.match_device_lost = true;
         for buf in self.devices.values_mut() {
             buf.note_device_lost();
         }
@@ -86,12 +100,22 @@ impl MatchCapture {
             if self.devices.len() >= MAX_DEVICE_BUFFERS {
                 return None;
             }
-            self.devices.insert(
-                path.to_string(),
-                MatchBuffer::new(self.session_id.clone(), false),
-            );
+            let mut buf = MatchBuffer::new(self.session_id.clone(), false);
+            if let Some(dropped) = self.pending_syn.remove(path) {
+                for _ in 0..dropped {
+                    buf.note_syn_dropped();
+                }
+            }
+            self.devices.insert(path.to_string(), buf);
         }
         self.devices.get_mut(path)
+    }
+
+    fn pending_syn_total(&self) -> u32 {
+        self.pending_syn
+            .values()
+            .copied()
+            .fold(0, u32::saturating_add)
     }
 
     /// Path of the device with the most kept movement, if any moved.
@@ -136,14 +160,24 @@ impl MatchCapture {
             buf.set_match_quality(self.recovered, self.focus_unconfirmed_ms);
             buf.finish()
         } else {
+            let syn_dropped = self.pending_syn_total().saturating_add(
+                self.devices
+                    .values()
+                    .map(|buf| buf.syn_dropped())
+                    .fold(0, u32::saturating_add),
+            );
+            let device_lost =
+                self.match_device_lost || self.devices.values().any(MatchBuffer::device_lost);
             MatchMouseSummary {
                 schema_version: MATCH_MOUSE_SUMMARY_SCHEMA,
                 session_id: self.session_id.clone(),
                 bin_ms: BIN_MS,
                 captured_ms: 0,
                 quality: MouseQuality {
-                    partial: self.recovered,
+                    syn_dropped,
+                    partial: self.recovered || device_lost,
                     focus_unconfirmed_ms: self.focus_unconfirmed_ms,
+                    device_lost,
                     ..MouseQuality::default()
                 },
                 flick: FlickStats::default(),
@@ -164,6 +198,7 @@ impl MatchCapture {
             buf.zero_buffers();
         }
         self.devices.clear();
+        self.pending_syn.clear();
     }
 
     #[cfg(test)]

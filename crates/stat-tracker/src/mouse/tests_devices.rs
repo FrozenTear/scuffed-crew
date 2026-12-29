@@ -76,6 +76,35 @@ fn chosen_device_loss_marks_partial() {
 }
 
 #[test]
+fn no_mice_open_marks_empty_summary_lost() {
+    let mut capture = MatchCapture::new("s1".into(), false);
+    capture.note_all_devices_lost();
+    let summary = capture.finish();
+    assert_eq!(summary.captured_ms, 0);
+    assert!(summary.quality.device_lost);
+    assert!(summary.quality.partial);
+}
+
+#[test]
+fn syn_dropped_alone_does_not_allocate_a_device_buffer() {
+    let mut capture = MatchCapture::new("s1".into(), false);
+    capture.note_syn_dropped("/dev/input/event2");
+    assert_eq!(capture.device_count(), 0);
+    feed(&mut capture, "/dev/input/event2", 4, 0, true);
+    assert_eq!(capture.device_count(), 1);
+    let summary = capture.finish();
+    assert_eq!(summary.quality.syn_dropped, 1);
+}
+
+#[test]
+fn first_movement_reserves_full_bin_capacity() {
+    let mut buf = MatchBuffer::new("s1".into(), false);
+    assert_eq!(buf.bin_capacity(), 0);
+    buf.push_delta(0.01, 1, 0, true);
+    assert!(buf.bin_capacity() >= super::types::MAX_BINS);
+}
+
+#[test]
 fn discard_clears_every_device_buffer() {
     let mut capture = MatchCapture::new("s1".into(), false);
     feed(&mut capture, "/dev/input/event2", 3, 1, true);

@@ -38,6 +38,14 @@ impl MatchBuffer {
         self.movement
     }
 
+    pub fn syn_dropped(&self) -> u32 {
+        self.quality.syn_dropped
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.quality.device_lost
+    }
+
     pub fn set_match_quality(&mut self, recovered: bool, focus_unconfirmed_ms: u64) {
         self.quality.focus_unconfirmed_ms = focus_unconfirmed_ms;
         if recovered {
@@ -68,6 +76,7 @@ impl MatchBuffer {
             self.quality.buffer_overflow = true;
             return;
         }
+        self.reserve_bins();
         self.ensure_len(k + 1);
         if self.quality.buffer_overflow {
             return;
@@ -80,6 +89,17 @@ impl MatchBuffer {
             .saturating_add(u64::from(dx.unsigned_abs()) + u64::from(dy.unsigned_abs()));
     }
 
+    /// Reserve the full bin capacity once, so later growth never reallocates
+    /// and leaves a copy of raw samples in freed memory.
+    fn reserve_bins(&mut self) {
+        if self.bx.capacity() < MAX_BINS {
+            self.bx.reserve_exact(MAX_BINS - self.bx.len());
+        }
+        if self.by.capacity() < MAX_BINS {
+            self.by.reserve_exact(MAX_BINS - self.by.len());
+        }
+    }
+
     fn ensure_len(&mut self, n: usize) {
         if n > MAX_BINS {
             self.quality.partial = true;
@@ -90,6 +110,11 @@ impl MatchBuffer {
             self.bx.resize(n, 0.0);
             self.by.resize(n, 0.0);
         }
+    }
+
+    #[cfg(test)]
+    pub fn bin_capacity(&self) -> usize {
+        self.bx.capacity().min(self.by.capacity())
     }
 
     /// True when every kept bin is zero.
