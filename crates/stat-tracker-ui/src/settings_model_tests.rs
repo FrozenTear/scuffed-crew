@@ -90,6 +90,7 @@ fn every_listed_key_is_a_config_key() {
     config.rank_reader = true;
     config.hud_own_hero_reader = true;
     config.board_hero_reader = true;
+    config.save_enemy_heroes = true;
     // Keys left out while they hold their default are set above.
     let serde_json::Value::Object(map) = serde_json::to_value(&config).unwrap() else {
         panic!("config is a table");

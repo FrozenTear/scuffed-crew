@@ -4,6 +4,7 @@ use std::sync::Arc;
 mod bans_picks;
 mod commands;
 mod edits;
+mod enemy_heroes;
 mod export;
 mod files;
 pub mod maintain;
@@ -347,6 +348,9 @@ mod tests;
 
 #[cfg(test)]
 mod tests_bans_picks;
+
+#[cfg(test)]
+mod tests_enemy_heroes;
 
 #[cfg(test)]
 mod tests_teammate_heroes;

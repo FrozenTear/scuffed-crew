@@ -73,14 +73,21 @@ impl LocalStore {
         }
         match_data.teammate_heroes =
             crate::teammate_heroes::keep_valid_teammate_heroes(match_data.teammate_heroes);
+        match_data.enemy_heroes =
+            crate::enemy_heroes::keep_valid_enemy_heroes(match_data.enemy_heroes);
         if !match_data.session_id.is_empty() {
             let snaps = self.get_session_snapshots(&match_data.session_id).await?;
-            let stored = snaps
+            let stored_teammates = snaps
                 .iter()
                 .rev()
                 .find_map(|row| row.teammate_heroes.clone());
-            match_data.teammate_heroes =
-                crate::teammate_heroes::fresher_teammate_heroes(match_data.teammate_heroes, stored);
+            match_data.teammate_heroes = crate::teammate_heroes::fresher_teammate_heroes(
+                match_data.teammate_heroes,
+                stored_teammates,
+            );
+            let stored_enemies = snaps.iter().rev().find_map(|row| row.enemy_heroes.clone());
+            match_data.enemy_heroes =
+                crate::enemy_heroes::fresher_enemy_heroes(match_data.enemy_heroes, stored_enemies);
         }
         // A decided row with no source is a pre-PR game (or one adopted
         // from such a session). It keeps its result. A present source that
@@ -412,7 +419,8 @@ fn lacks_game_fields(m: &PersonalMatch) -> bool {
 /// * the rank update;
 /// * the game's real start and end;
 /// * the board's team size;
-/// * the teammate hero slots (heroes only, never player names).
+/// * the teammate hero slots (heroes only, never player names);
+/// * the enemy hero slots (heroes only, never player names).
 fn carry_game_fields(m: &mut PersonalMatch, snaps: &[PersonalMatch]) {
     let newest = || snaps.iter().rev();
     if name_recognizer_absent(&m.name_recognizer)
@@ -445,6 +453,9 @@ fn carry_game_fields(m: &mut PersonalMatch, snaps: &[PersonalMatch]) {
     }
     if m.teammate_heroes.is_none() {
         m.teammate_heroes = newest().find_map(|row| row.teammate_heroes.clone());
+    }
+    if m.enemy_heroes.is_none() {
+        m.enemy_heroes = newest().find_map(|row| row.enemy_heroes.clone());
     }
 }
 

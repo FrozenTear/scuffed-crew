@@ -27,6 +27,8 @@ mod tests_alt_names;
 #[cfg(test)]
 mod tests_drop_order;
 #[cfg(test)]
+mod tests_enemy_heroes;
+#[cfg(test)]
 mod tests_rank_crops;
 #[cfg(test)]
 mod tests_training_labels;
