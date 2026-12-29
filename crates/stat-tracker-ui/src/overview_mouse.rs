@@ -1,12 +1,14 @@
-//! Overview Aim stability card. Shown only when local mouse telemetry is
-//! on. Session drift is latest games vs first games of the sitting.
-//! Smoothness is compared with the player's own baseline.
+//! Overview Mouse stability card. Shown only when local mouse telemetry is
+//! on. Tonight compares session Smoothness and Steadiness with the last 20
+//! usable games. Through tonight compares the latest 3 games with the first 3.
 
-use iced::widget::{column, container, row, text};
-use iced::{Element, Fill, Padding, Theme};
+use iced::widget::{button, column, container, row, rule, space, text};
+use iced::{Alignment, Element, Fill, Padding, Theme};
 use stat_tracker::mouse::{
-    BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, MatchMouseSummary, SessionDrift, TimedSummary,
-    baseline_count, baseline_from, good_sample, session_drift, session_good_count, session_sparc,
+    BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, MatchMouseSummary, TimedSummary, Verdict, bar_place,
+    baseline_count, baseline_from, compare, drift_settle_verdict, drift_settle_words,
+    drift_steadiness_words, drift_tremor_verdict, good_sample, provisional, session_drift,
+    session_good_count, session_sparc, session_tremor, smoothness_words, steadiness_words,
 };
 use stat_tracker::storage::{
     list_mouse_summary_ids, load_mouse_summary, mouse_summaries_dir_mtime,
@@ -14,9 +16,9 @@ use stat_tracker::storage::{
 
 use crate::app::{Message, TrackerApp};
 use crate::model::Game;
-use crate::small_sample::not_enough;
+use crate::mouse_range::{self, local_only, progress_steps, range_bar, verdict_color};
 use crate::theme::{
-    self, FONT_BOLD, FONT_MEDIUM, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_2, TEXT_3,
+    self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_2,
 };
 use crate::widgets;
 use std::collections::{HashMap, HashSet};
@@ -168,77 +170,195 @@ pub(crate) fn view_summaries(data_dir: &Path, games: &[Game], extra_ids: &[&str]
     }
 }
 
-/// Copy for the Aim stability card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AimCopy {
-    pub drift_kicker: String,
-    pub drift_line: String,
-    pub drift_note: String,
-    pub smoothness_line: String,
+/// Load the selected game and the last 20 good-sample games before it.
+pub(crate) fn view_summaries_before(
+    data_dir: &Path,
+    games: &[Game],
+    session_id: &str,
+) -> ViewSummaries {
+    let mut loaded = view_summaries(data_dir, games, &[session_id]);
+    let Some(selected) = games.iter().find(|g| g.session_id == session_id) else {
+        return loaded;
+    };
+    let before = selected.played_at;
+    let mut older: Vec<&Game> = games.iter().filter(|g| g.played_at < before).collect();
+    older.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+    let mut guard = lock_cache();
+    let cache = guard
+        .as_mut()
+        .expect("mouse summary cache is filled before use");
+    let mut good = 0usize;
+    for game in older {
+        if good >= BASELINE_WINDOW {
+            break;
+        }
+        ensure_loaded(cache, data_dir, &game.session_id);
+        if let Some(summary) = cache.by_id.get(&game.session_id)
+            && good_sample(summary)
+        {
+            good += 1;
+        }
+    }
+    loaded.by_id = cache.by_id.clone();
+    loaded
 }
 
-pub(crate) fn aim_copy(
+/// One Tonight metric after the baseline floor is met.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MetricCopy {
+    pub verdict: String,
+    pub tone: Verdict,
+    pub bar: Option<(f32, f32, f32)>,
+}
+
+/// Copy and floors for the Overview Mouse stability card.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OverviewCopy {
+    pub baseline_games: usize,
+    pub session_games: usize,
+    pub tonight_ready: bool,
+    pub through_ready: bool,
+    pub smoothness: MetricCopy,
+    pub steadiness: MetricCopy,
+    pub through_steadiness: String,
+    pub through_steadiness_tone: Verdict,
+    pub through_settle: String,
+    pub through_settle_tone: Verdict,
+    pub numbers: Vec<(String, String, String)>,
+}
+
+pub(crate) fn overview_copy(
     sitting_oldest_first: &[MatchMouseSummary],
     all_newest_first: &[TimedSummary],
-    tonight: bool,
-) -> AimCopy {
-    let drift_kicker = if tonight {
-        "Session drift, tonight".into()
-    } else {
-        "Session drift, this session".into()
+) -> OverviewCopy {
+    let baseline_games = baseline_count(all_newest_first, None);
+    let session_games = session_good_count(sitting_oldest_first);
+    let tonight_ready = baseline_games >= BASELINE_MIN;
+    let through_ready = session_games >= DRIFT_MIN;
+    let base = baseline_from(all_newest_first, None);
+    let sparc = session_sparc(sitting_oldest_first);
+    let tremor = session_tremor(sitting_oldest_first);
+    let smoothness = metric_copy(
+        sparc,
+        base.and_then(|b| b.sparc),
+        provisional::SPARC_USUAL,
+        true,
+        "Not enough flicks",
+        smoothness_words,
+    );
+    let steadiness = metric_copy(
+        tremor,
+        base.and_then(|b| b.tremor),
+        provisional::TREMOR_USUAL,
+        false,
+        "Not enough tracking",
+        steadiness_words,
+    );
+    let drift = session_drift(sitting_oldest_first);
+    let (through_steadiness, through_steadiness_tone) = match drift.and_then(|d| d.tremor_pct) {
+        Some(pct) => {
+            let tone = drift_tremor_verdict(pct);
+            (drift_steadiness_words(tone).to_string(), tone)
+        }
+        None => ("Not enough tracking".into(), Verdict::Usual),
     };
-    let good = session_good_count(sitting_oldest_first);
-    let drift_line = match session_drift(sitting_oldest_first) {
-        Some(drift) => drift_headline(&drift),
-        None => not_enough(good, DRIFT_MIN),
+    let (through_settle, through_settle_tone) = match drift.and_then(|d| d.settle_ms) {
+        Some(ms) => {
+            let tone = drift_settle_verdict(ms);
+            (drift_settle_words(tone).to_string(), tone)
+        }
+        None => ("Not enough flicks".into(), Verdict::Usual),
     };
-    let drift_note = if tonight {
-        "Latest 3 vs first 3 tonight. Compared with your own games, not other players.".into()
-    } else {
-        "Latest 3 vs first 3 this session. Compared with your own games, not other players.".into()
-    };
-    let n = baseline_count(all_newest_first, None);
-    let smoothness_line = match (
-        session_sparc(sitting_oldest_first),
-        baseline_from(all_newest_first, None),
-    ) {
-        (Some(sparc), Some(base)) => match base.sparc {
-            Some(b) => format!("Smoothness (SPARC) {sparc:.2} vs {b:.2} baseline"),
-            None => format!("Smoothness (SPARC) {sparc:.2}"),
-        },
-        (Some(sparc), None) => format!(
-            "Smoothness (SPARC) {sparc:.2}. {}",
-            not_enough(n, BASELINE_MIN)
-        ),
-        (None, Some(base)) => match base.sparc {
-            Some(b) => format!("Smoothness (SPARC) missing vs {b:.2} baseline"),
-            None => "Smoothness (SPARC) missing".into(),
-        },
-        (None, None) => format!(
-            "Smoothness (SPARC) missing. {}",
-            not_enough(n, BASELINE_MIN)
-        ),
-    };
-    AimCopy {
-        drift_kicker,
-        drift_line,
-        drift_note,
-        smoothness_line,
+    let mut numbers = Vec::new();
+    if tonight_ready {
+        numbers.push((
+            "Smoothness tonight (SPARC)".into(),
+            sparc
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "missing".into()),
+            base.and_then(|b| b.sparc)
+                .map(|v| format!("usual {v:.2}"))
+                .unwrap_or_else(|| "usual missing".into()),
+        ));
+        numbers.push((
+            "Steadiness tonight (6 to 12 Hz tremor)".into(),
+            tremor
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "missing".into()),
+            base.and_then(|b| b.tremor)
+                .map(|v| format!("usual {v:.2}"))
+                .unwrap_or_else(|| "usual missing".into()),
+        ));
+    }
+    if through_ready {
+        numbers.push((
+            "Steadiness through tonight".into(),
+            drift_tremor_number(drift.and_then(|d| d.tremor_pct)),
+            "vs first 3 tonight".into(),
+        ));
+        numbers.push((
+            "Settle time through tonight".into(),
+            drift_settle_number(drift.and_then(|d| d.settle_ms)),
+            "vs first 3 tonight".into(),
+        ));
+    }
+    OverviewCopy {
+        baseline_games,
+        session_games,
+        tonight_ready,
+        through_ready,
+        smoothness,
+        steadiness,
+        through_steadiness,
+        through_steadiness_tone,
+        through_settle,
+        through_settle_tone,
+        numbers,
     }
 }
 
-fn drift_headline(drift: &SessionDrift) -> String {
-    let tremor = match drift.tremor_pct {
-        Some(p) if p > 0 => format!("Tremor +{p}%"),
-        Some(p) => format!("Tremor {p}%"),
-        None => "Tremor missing".into(),
-    };
-    let settle = match drift.settle_ms {
-        Some(ms) if ms > 0 => format!("Settle +{ms} ms"),
-        Some(ms) => format!("Settle {ms} ms"),
-        None => "Settle missing".into(),
-    };
-    format!("{tremor} · {settle}")
+fn metric_copy(
+    value: Option<f64>,
+    usual: Option<f64>,
+    delta: f64,
+    higher_is_better: bool,
+    missing: &'static str,
+    words: fn(Verdict) -> &'static str,
+) -> MetricCopy {
+    match (value, usual) {
+        (Some(v), Some(u)) => {
+            let tone = compare(v, u, delta, higher_is_better);
+            let place = bar_place(v, u, delta, higher_is_better);
+            MetricCopy {
+                verdict: words(tone).into(),
+                tone,
+                bar: Some((place.point, place.band_lo, place.band_hi)),
+            }
+        }
+        _ => MetricCopy {
+            verdict: missing.into(),
+            tone: Verdict::Usual,
+            bar: None,
+        },
+    }
+}
+
+fn drift_tremor_number(pct: Option<i32>) -> String {
+    match pct {
+        Some(p) if p > 0 => format!("{p}% more tremor"),
+        Some(p) if p < 0 => format!("{}% less tremor", p.abs()),
+        Some(_) => "same tremor".into(),
+        None => "missing".into(),
+    }
+}
+
+fn drift_settle_number(ms: Option<i32>) -> String {
+    match ms {
+        Some(v) if v > 0 => format!("{v} ms slower"),
+        Some(v) if v < 0 => format!("{} ms faster", v.abs()),
+        Some(_) => "same settle time".into(),
+        None => "missing".into(),
+    }
 }
 
 /// Sitting summaries, oldest first, good or not. Drift itself skips the
@@ -280,47 +400,203 @@ pub(crate) fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Option<Element
         .map(|g| g.session_id.as_str())
         .collect();
     let loaded = view_summaries(&app.data_dir, &app.games, &extra);
-    let copy = aim_copy(
+    let copy = overview_copy(
         &sitting_summaries(&loaded, &sitting_games),
         &loaded.timed_newest_first,
-        tonight,
     );
-    Some(card(copy))
+    Some(card(copy, tonight, mouse_range::overview_numbers_open()))
 }
 
-fn card(copy: AimCopy) -> Element<'static, Message> {
-    let body = column![
-        row![
-            widgets::label_text("Aim stability"),
-            text("LOCAL")
-                .size(SIZE_META)
+fn card(copy: OverviewCopy, tonight: bool, numbers_open: bool) -> Element<'static, Message> {
+    let mut body = column![
+        row![widgets::label_text("Mouse stability"), local_only()]
+            .spacing(8)
+            .align_y(Alignment::Center)
+    ]
+    .spacing(8);
+
+    if copy.tonight_ready {
+        body = body.push(tonight_section(&copy));
+    } else {
+        body = body.push(learn_block(
+            format!(
+                "Learning your usual: {} of {} games",
+                copy.baseline_games.min(BASELINE_MIN),
+                BASELINE_MIN
+            ),
+            copy.baseline_games,
+            BASELINE_MIN,
+        ));
+    }
+
+    if copy.tonight_ready || copy.through_ready {
+        body = body.push(rule::horizontal(1));
+    }
+
+    if copy.through_ready {
+        body = body.push(through_section(&copy, tonight));
+    } else {
+        body = body.push(learn_block(
+            format!(
+                "Through tonight: {} of {} games",
+                copy.session_games.min(DRIFT_MIN),
+                DRIFT_MIN
+            ),
+            copy.session_games,
+            DRIFT_MIN,
+        ));
+    }
+
+    if !copy.tonight_ready && !copy.through_ready {
+        body = body.push(
+            text("Comparisons appear once there are enough games.")
+                .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
-        ]
-        .spacing(8),
-        text(copy.drift_kicker)
-            .size(SIZE_LABEL)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-        text(copy.drift_line)
-            .size(SIZE_BODY)
-            .font(FONT_BOLD)
-            .color(TEXT),
-        text(copy.drift_note)
-            .size(SIZE_LABEL)
-            .font(FONT_MEDIUM)
-            .color(TEXT_2),
-        text(copy.smoothness_line)
-            .size(SIZE_LABEL)
-            .font(FONT_MEDIUM)
-            .color(TEXT_2),
-    ]
-    .spacing(6);
+        );
+    }
+
+    if copy.tonight_ready || copy.through_ready {
+        let label = if numbers_open {
+            "Hide numbers"
+        } else {
+            "Show numbers"
+        };
+        body = body.push(
+            button(text(label).size(SIZE_META).font(FONT_SEMIBOLD).color(TEXT))
+                .padding(Padding::from([6, 12]))
+                .style(theme::ghost_btn())
+                .on_press(Message::OverviewPage(
+                    crate::overview_page::Msg::ToggleMouseNumbers,
+                )),
+        );
+        if numbers_open {
+            body = body.push(numbers_table(&copy.numbers));
+        }
+    }
+
     container(body)
         .padding(Padding::from([16, 18]))
         .width(Fill)
         .style(|t: &Theme| theme::surface_panel(t))
         .into()
+}
+
+fn learn_block(title: String, done: usize, total: usize) -> Element<'static, Message> {
+    column![
+        text(title).size(SIZE_BODY).font(FONT_BOLD).color(TEXT),
+        progress_steps(done, total),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn tonight_section(copy: &OverviewCopy) -> Element<'static, Message> {
+    column![
+        text("Tonight").size(SIZE_BODY).font(FONT_BOLD).color(TEXT),
+        text("Compared with your last 20 games")
+            .size(SIZE_LABEL)
+            .font(FONT_MEDIUM)
+            .color(TEXT_2),
+        metric_block("Smoothness", &copy.smoothness, "Less smooth", "Smoother"),
+        metric_block("Steadiness", &copy.steadiness, "Less steady", "Steadier"),
+        mouse_range::legend("Tonight"),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn metric_block(
+    name: &'static str,
+    metric: &MetricCopy,
+    left: &'static str,
+    right: &'static str,
+) -> Element<'static, Message> {
+    let mut col = column![
+        row![
+            text(name)
+                .size(SIZE_LABEL)
+                .font(FONT_SEMIBOLD)
+                .color(TEXT_2),
+            space().width(Fill),
+            text(metric.verdict.clone())
+                .size(SIZE_BODY)
+                .font(FONT_BOLD)
+                .color(verdict_color(metric.tone)),
+        ]
+        .align_y(Alignment::Center)
+    ]
+    .spacing(4);
+    if let Some((point, lo, hi)) = metric.bar {
+        col = col.push(range_bar(point, lo, hi, verdict_color(metric.tone)));
+        col = col.push(mouse_range::bar_ends(left, right));
+    }
+    col.into()
+}
+
+fn through_section(copy: &OverviewCopy, _tonight: bool) -> Element<'static, Message> {
+    column![
+        text("Through tonight")
+            .size(SIZE_BODY)
+            .font(FONT_BOLD)
+            .color(TEXT),
+        text("Latest 3 games vs first 3")
+            .size(SIZE_LABEL)
+            .font(FONT_MEDIUM)
+            .color(TEXT_2),
+        through_row(
+            "Steadiness",
+            &copy.through_steadiness,
+            copy.through_steadiness_tone
+        ),
+        through_row(
+            "Settle time",
+            &copy.through_settle,
+            copy.through_settle_tone
+        ),
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn through_row(name: &'static str, verdict: &str, tone: Verdict) -> Element<'static, Message> {
+    row![
+        text(name).size(SIZE_BODY).font(FONT_SEMIBOLD).color(TEXT),
+        space().width(Fill),
+        text(verdict.to_string())
+            .size(SIZE_BODY)
+            .font(FONT_BOLD)
+            .color(verdict_color(tone)),
+    ]
+    .into()
+}
+
+fn numbers_table(rows: &[(String, String, String)]) -> Element<'static, Message> {
+    let mut col = column![].spacing(8);
+    for (label, value, usual) in rows {
+        col = col.push(
+            row![
+                text(label.clone())
+                    .size(SIZE_META)
+                    .font(FONT_SEMIBOLD)
+                    .color(TEXT),
+                space().width(Fill),
+                column![
+                    text(value.clone())
+                        .size(SIZE_BODY)
+                        .font(FONT_BOLD)
+                        .color(TEXT),
+                    text(usual.clone())
+                        .size(SIZE_META)
+                        .font(FONT_MEDIUM)
+                        .color(TEXT_2),
+                ]
+                .align_x(Alignment::End),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
 }
 
 #[cfg(test)]
@@ -375,24 +651,54 @@ mod tests {
     }
 
     #[test]
-    fn too_few_games_is_a_plain_not_enough_state() {
+    fn too_few_games_shows_both_progress_floors() {
         let sitting = vec![summary("a", 80, -1.41, 0.04, 140.0, false)];
         let all = vec![timed("a", 1, sitting[0].clone())];
-        let copy = aim_copy(&sitting, &all, true);
-        assert_eq!(copy.drift_line, "Not enough games (1 of 6)");
-        assert!(copy.smoothness_line.contains("Not enough games (1 of 10)"));
-        assert!(!copy.drift_line.to_lowercase().contains("fatigue"));
-        assert!(!copy.smoothness_line.to_lowercase().contains("accuracy"));
+        let copy = overview_copy(&sitting, &all);
+        assert!(!copy.tonight_ready);
+        assert!(!copy.through_ready);
+        assert_eq!(copy.baseline_games, 1);
+        assert_eq!(copy.session_games, 1);
+        assert!(copy.numbers.is_empty());
     }
 
     #[test]
-    fn drift_and_smoothness_read_like_the_overview_mockup() {
+    fn overview_floors_switch_on_their_own() {
+        let mut sitting = Vec::new();
+        for i in 0..6 {
+            sitting.push(summary(&format!("s{i}"), 80, -1.41, 0.05, 140.0, false));
+        }
+        let few: Vec<_> = sitting
+            .iter()
+            .enumerate()
+            .map(|(i, s)| timed(&s.session_id, i as i64, s.clone()))
+            .collect();
+        let through_only = overview_copy(&sitting, &few);
+        assert!(!through_only.tonight_ready);
+        assert!(through_only.through_ready);
+
+        let mut all = Vec::new();
+        for i in 0..10 {
+            all.push(timed(
+                &format!("b{i}"),
+                i,
+                summary(&format!("b{i}"), 80, -1.40, 0.05, 140.0, false),
+            ));
+        }
+        all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let tonight_only = overview_copy(&sitting[..4], &all);
+        assert!(tonight_only.tonight_ready);
+        assert!(!tonight_only.through_ready);
+    }
+
+    #[test]
+    fn tonight_and_through_tonight_read_like_the_overview_mockup() {
         let mut sitting = Vec::new();
         for i in 0..3 {
-            sitting.push(summary(&format!("f{i}"), 80, -1.41, 0.04, 110.0, false));
+            sitting.push(summary(&format!("f{i}"), 80, -1.41, 0.055, 110.0, false));
         }
         for i in 0..3 {
-            sitting.push(summary(&format!("l{i}"), 80, -1.41, 0.0472, 142.0, false));
+            sitting.push(summary(&format!("l{i}"), 80, -1.41, 0.0649, 142.0, false));
         }
         let mut all = Vec::new();
         for i in 0..10 {
@@ -403,17 +709,29 @@ mod tests {
             ));
         }
         all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
-        let copy = aim_copy(&sitting, &all, true);
-        assert_eq!(copy.drift_kicker, "Session drift, tonight");
-        assert_eq!(copy.drift_line, "Tremor +18% · Settle +32 ms");
-        assert_eq!(
-            copy.drift_note,
-            "Latest 3 vs first 3 tonight. Compared with your own games, not other players."
-        );
-        assert_eq!(
-            copy.smoothness_line,
-            "Smoothness (SPARC) -1.41 vs -1.40 baseline"
-        );
+        let copy = overview_copy(&sitting, &all);
+        assert!(copy.tonight_ready);
+        assert!(copy.through_ready);
+        assert_eq!(copy.smoothness.verdict, "About usual");
+        assert_eq!(copy.steadiness.verdict, "Less steady than usual");
+        assert_eq!(copy.through_steadiness, "Less steady");
+        assert_eq!(copy.through_settle, "Slower");
+        assert_eq!(session_tremor(&sitting), Some(0.05995));
+        assert_eq!(copy.numbers[0].1, "-1.41");
+        assert_eq!(copy.numbers[0].2, "usual -1.40");
+        assert_eq!(copy.numbers[2].1, "18% more tremor");
+        assert_eq!(copy.numbers[3].1, "32 ms slower");
+        for line in [
+            copy.smoothness.verdict.as_str(),
+            copy.steadiness.verdict.as_str(),
+            copy.through_steadiness.as_str(),
+            copy.through_settle.as_str(),
+        ] {
+            let lower = line.to_ascii_lowercase();
+            assert!(!lower.contains("fatigue"));
+            assert!(!lower.contains("accuracy"));
+            assert!(!lower.contains("overshoot"));
+        }
     }
 
     #[test]

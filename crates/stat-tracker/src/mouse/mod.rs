@@ -6,6 +6,7 @@
 
 mod baseline;
 mod types;
+mod verdict;
 
 #[cfg(target_os = "linux")]
 mod bursts;
@@ -35,8 +36,8 @@ mod tests_synth_paths;
 
 pub use baseline::{
     BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, LOW_BURSTS, MouseBaseline, SessionDrift,
-    TimedSummary, baseline_count, baseline_from, good_sample, session_drift, session_good_count,
-    session_sparc,
+    TimedSummary, baseline_count, baseline_from, correction_share, good_sample, session_drift,
+    session_good_count, session_sparc, session_tremor,
 };
 #[cfg(target_os = "linux")]
 pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
@@ -48,6 +49,11 @@ pub use focus::{
 pub use types::{
     BIN_MS, FlickStats, MATCH_MOUSE_SUMMARY_SCHEMA, MatchMouseSummary, MouseFocus, MouseQuality,
     MouseTelemetryConfig, TrackingStats,
+};
+pub use verdict::{
+    BarPlace, Verdict, bar_place, compare, corrections_words, drift_settle_verdict,
+    drift_settle_words, drift_steadiness_words, drift_tremor_verdict, provisional,
+    smoothness_words, steadiness_words,
 };
 
 /// Why opening mice failed, for logs and the Settings status.

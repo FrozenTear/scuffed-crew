@@ -36,6 +36,7 @@ pub struct MouseBaseline {
     pub games: usize,
     pub sparc: Option<f64>,
     pub tremor: Option<f64>,
+    pub corrections: Option<f64>,
 }
 
 /// Tonight's latest 3 good-sample games against the first 3.
@@ -54,24 +55,14 @@ pub struct TimedSummary {
 }
 
 /// Last [`BASELINE_WINDOW`] good-sample games, optionally skipping one
-/// session (the game being compared). `None` under [`BASELINE_MIN`] games.
+/// session (the game being compared). When that session is in the list,
+/// only games played before it count. `None` under [`BASELINE_MIN`] games.
+/// Missing metric values are skipped per metric.
 pub fn baseline_from(
     games_newest_first: &[TimedSummary],
     skip_session: Option<&str>,
 ) -> Option<MouseBaseline> {
-    let mut picked: Vec<&MatchMouseSummary> = Vec::new();
-    for game in games_newest_first {
-        if skip_session.is_some_and(|id| id == game.session_id) {
-            continue;
-        }
-        if !good_sample(&game.summary) {
-            continue;
-        }
-        picked.push(&game.summary);
-        if picked.len() == BASELINE_WINDOW {
-            break;
-        }
-    }
+    let picked = baseline_games(games_newest_first, skip_session);
     if picked.len() < BASELINE_MIN {
         return None;
     }
@@ -83,18 +74,51 @@ pub fn baseline_from(
                 .iter()
                 .filter_map(|s| s.tracking.lateral_tremor_ratio),
         ),
+        corrections: median_opt(picked.iter().filter_map(|s| correction_share(s))),
     })
 }
 
 /// How many good-sample games sit in the baseline window, capped at
 /// [`BASELINE_WINDOW`]. Used for the not-enough-games line.
 pub fn baseline_count(games_newest_first: &[TimedSummary], skip_session: Option<&str>) -> usize {
-    games_newest_first
-        .iter()
-        .filter(|g| skip_session.is_none_or(|id| id != g.session_id))
-        .filter(|g| good_sample(&g.summary))
-        .take(BASELINE_WINDOW)
-        .count()
+    baseline_games(games_newest_first, skip_session).len()
+}
+
+fn baseline_games<'a>(
+    games_newest_first: &'a [TimedSummary],
+    skip_session: Option<&str>,
+) -> Vec<&'a MatchMouseSummary> {
+    let cutoff = skip_session.and_then(|id| {
+        games_newest_first
+            .iter()
+            .find(|g| g.session_id == id)
+            .map(|g| g.played_at)
+    });
+    let mut picked: Vec<&MatchMouseSummary> = Vec::new();
+    for game in games_newest_first {
+        if skip_session.is_some_and(|id| id == game.session_id) {
+            continue;
+        }
+        if cutoff.is_some_and(|at| game.played_at >= at) {
+            continue;
+        }
+        if !good_sample(&game.summary) {
+            continue;
+        }
+        picked.push(&game.summary);
+        if picked.len() == BASELINE_WINDOW {
+            break;
+        }
+    }
+    picked
+}
+
+/// Share of flicks that had a correction. `None` when the match has no flicks.
+pub fn correction_share(summary: &MatchMouseSummary) -> Option<f64> {
+    if summary.flick.count == 0 {
+        return None;
+    }
+    Some(f64::from(summary.flick.with_correction) / f64::from(summary.flick.count))
 }
 
 /// Latest 3 vs first 3 good-sample games of one sitting, oldest first.
@@ -136,6 +160,17 @@ pub fn session_sparc(session: &[MatchMouseSummary]) -> Option<f64> {
             .iter()
             .filter(|s| good_sample(s))
             .filter_map(|s| s.flick.median_primary_sparc),
+    )
+}
+
+/// Median lateral tremor ratio of good-sample games in a sitting.
+/// Same rule as [`session_sparc`].
+pub fn session_tremor(session: &[MatchMouseSummary]) -> Option<f64> {
+    median_opt(
+        session
+            .iter()
+            .filter(|s| good_sample(s))
+            .filter_map(|s| s.tracking.lateral_tremor_ratio),
     )
 }
 
@@ -432,5 +467,93 @@ mod tests {
         let drift = session_drift(&session).expect("drift");
         assert_eq!(drift.tremor_pct, Some(18));
         assert_eq!(drift.settle_ms, Some(32));
+    }
+
+    #[test]
+    fn baseline_uses_only_games_before_the_selected_game() {
+        let mut games = Vec::new();
+        for i in 0..10 {
+            games.push(timed(
+                &format!("old{i}"),
+                i,
+                summary(
+                    &format!("old{i}"),
+                    80,
+                    Some(-1.40),
+                    Some(0.05),
+                    Some(140.0),
+                    false,
+                ),
+            ));
+        }
+        games.push(timed(
+            "now",
+            10,
+            summary("now", 80, Some(-2.0), Some(0.20), Some(200.0), false),
+        ));
+        for i in 0..10 {
+            games.push(timed(
+                &format!("later{i}"),
+                11 + i,
+                summary(
+                    &format!("later{i}"),
+                    80,
+                    Some(-9.0),
+                    Some(0.90),
+                    Some(900.0),
+                    false,
+                ),
+            ));
+        }
+        games.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let base = baseline_from(&games, Some("now")).expect("baseline before");
+        assert_eq!(base.games, 10);
+        assert_eq!(base.sparc, Some(-1.40));
+        assert_eq!(base.tremor, Some(0.05));
+        assert_eq!(baseline_count(&games, Some("now")), 10);
+    }
+
+    #[test]
+    fn baseline_skips_missing_values_per_metric() {
+        let mut games = Vec::new();
+        for i in 0..10 {
+            let mut s = summary(
+                &format!("g{i}"),
+                80,
+                Some(-1.40),
+                Some(0.05),
+                Some(140.0),
+                false,
+            );
+            if i == 0 {
+                s.flick.median_primary_sparc = None;
+            }
+            if i == 1 {
+                s.tracking.lateral_tremor_ratio = None;
+            }
+            if i == 2 {
+                s.flick.count = 0;
+                s.tracking.segments = 80;
+            }
+            games.push(timed(&format!("g{i}"), i, s));
+        }
+        games.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let base = baseline_from(&games, None).expect("baseline");
+        assert_eq!(base.games, 10);
+        assert_eq!(base.sparc, Some(-1.40));
+        assert_eq!(base.tremor, Some(0.05));
+        assert_eq!(base.corrections, Some(0.0));
+    }
+
+    #[test]
+    fn session_tremor_matches_session_sparc() {
+        let session = vec![
+            summary("a", 80, Some(-1.40), Some(0.04), Some(140.0), false),
+            summary("low", 10, Some(-9.0), Some(0.90), Some(900.0), false),
+            summary("b", 80, Some(-1.42), Some(0.06), Some(140.0), false),
+            summary("c", 80, Some(-1.41), Some(0.05), Some(140.0), true),
+        ];
+        assert_eq!(session_sparc(&session), Some(-1.41));
+        assert_eq!(session_tremor(&session), Some(0.05));
     }
 }

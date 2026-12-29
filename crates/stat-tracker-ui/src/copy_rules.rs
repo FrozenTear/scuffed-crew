@@ -21,6 +21,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("games_delete.rs", include_str!("games_delete.rs")),
     ("games_detail.rs", include_str!("games_detail.rs")),
     ("games_mouse.rs", include_str!("games_mouse.rs")),
+    ("mouse_range.rs", include_str!("mouse_range.rs")),
     ("settings_mouse.rs", include_str!("settings_mouse.rs")),
     ("games_length.rs", include_str!("games_length.rs")),
     ("games_panel.rs", include_str!("games_panel.rs")),

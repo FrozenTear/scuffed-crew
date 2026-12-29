@@ -64,6 +64,8 @@ pub enum Msg {
     DeleteKey,
     /// The Set map or Set hero picker.
     Picker(crate::games_picker::Msg),
+    /// Show or hide the open game's mouse-stability numbers.
+    ToggleMouseNumbers,
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
@@ -156,6 +158,11 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
         Msg::OpenScoreboard(sid) => {
             if let Err(e) = crate::games_panel::open_scoreboard(&app.data_dir, &sid) {
                 app.replace_toast(e);
+            }
+        }
+        Msg::ToggleMouseNumbers => {
+            if let Some(sid) = app.expanded.clone() {
+                crate::mouse_range::toggle_games_numbers_for(&sid);
             }
         }
     }

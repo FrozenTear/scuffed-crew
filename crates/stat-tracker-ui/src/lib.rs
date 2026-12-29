@@ -81,6 +81,7 @@ pub mod layout;
 pub mod maps;
 pub mod maps_tab;
 pub mod model;
+mod mouse_range;
 pub mod nav;
 pub mod nav_fit;
 pub mod notes;
