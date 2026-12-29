@@ -83,6 +83,7 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
         "Not sent",
         &[
             "Screen captures, debug images and the stored games stay on this computer, apart from the training crops above (parts of a Tab and of the rank screen). Share stat pictures and Report pictures are not read by this version and start off when they come.",
+            "Mouse stats stay on this PC.",
         ],
     ),
 ];

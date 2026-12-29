@@ -264,6 +264,14 @@ pub struct Config {
     /// crate).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub board_hero_reader: bool,
+    /// Opt-in local save of enemy heroes from the Tab board ("Save enemy
+    /// heroes from the Tab board"): stores enemy hero portraits on the
+    /// game. Heroes only, never names. Needs [`Self::board_hero_reader`]
+    /// (or its env override) on, because the slots come from that board
+    /// read. Off (also when missing) and not written while off. The
+    /// daemon reads it at start. Nothing here is uploaded or exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_enemy_heroes: bool,
     /// Opt-in "Share stat pictures": upload the grayscale stat area after
     /// each game to help train the reader (no names, kept 30 days on the
     /// server). Separate from [`Self::share_report_pictures`]. Off (also when
@@ -300,6 +308,16 @@ pub struct Config {
     /// at daemon start.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub capture_only_on_screen: bool,
+    /// Opt-in local mouse movement stats. Off (also when missing) and not
+    /// written while off. When off, the daemon opens no mouse device and
+    /// starts no capture thread. Summaries stay on this PC.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mouse_telemetry: bool,
+    /// Optional mouse device selector (`/dev/input/eventN`, a name, or a
+    /// physical path). Missing means every mouse that passes the filter.
+    /// Not written unless set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouse_device: Option<String>,
 }
 
 fn capture_mode_is_screen(mode: &CaptureMode) -> bool {
@@ -429,9 +447,12 @@ impl Default for Config {
             rank_reader: false,
             hud_own_hero_reader: false,
             board_hero_reader: false,
+            save_enemy_heroes: false,
             share_stat_pictures: false,
             share_report_pictures: false,
             capture_only_on_screen: true,
+            mouse_telemetry: false,
+            mouse_device: None,
         }
     }
 }

@@ -198,6 +198,7 @@ pub(crate) async fn run_loop(
     let mut poll_failures = PollFailureStreak::default();
 
     loop {
+        daemon::mouse::tick(&st);
         // `biased` polls in source order. Shutdown is first, so a signal
         // that is already waiting beats a poll tick that is also ready.
         // A capture or OCR already running in this arm is raced with

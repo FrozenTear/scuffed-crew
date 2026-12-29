@@ -15,23 +15,41 @@ pub struct MatchBuffer {
     by: Vec<f64>,
     quality: MouseQuality,
     captured_bins: usize,
-    unconfirmed_ns: u64,
-    last_tick_ns: Option<u64>,
+    movement: u64,
 }
 
 impl MatchBuffer {
     pub fn new(session_id: String, recovered: bool) -> Self {
         Self {
             session_id,
-            bx: Vec::with_capacity(MAX_BINS),
-            by: Vec::with_capacity(MAX_BINS),
+            bx: Vec::new(),
+            by: Vec::new(),
             quality: MouseQuality {
                 partial: recovered,
                 ..MouseQuality::default()
             },
             captured_bins: 0,
-            unconfirmed_ns: 0,
-            last_tick_ns: None,
+            movement: 0,
+        }
+    }
+
+    /// Sum of `|dx| + |dy|` over kept deltas.
+    pub fn movement(&self) -> u64 {
+        self.movement
+    }
+
+    pub fn syn_dropped(&self) -> u32 {
+        self.quality.syn_dropped
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.quality.device_lost
+    }
+
+    pub fn set_match_quality(&mut self, recovered: bool, focus_unconfirmed_ms: u64) {
+        self.quality.focus_unconfirmed_ms = focus_unconfirmed_ms;
+        if recovered {
+            self.quality.partial = true;
         }
     }
 
@@ -42,18 +60,6 @@ impl MatchBuffer {
     pub fn note_device_lost(&mut self) {
         self.quality.device_lost = true;
         self.quality.partial = true;
-    }
-
-    /// Advance match time. `keep` is the fail-closed focus verdict.
-    pub fn tick(&mut self, now_ns: u64, keep: bool) {
-        if let Some(prev) = self.last_tick_ns {
-            let dt = now_ns.saturating_sub(prev);
-            if !keep {
-                self.unconfirmed_ns = self.unconfirmed_ns.saturating_add(dt);
-            }
-        }
-        self.last_tick_ns = Some(now_ns);
-        self.quality.focus_unconfirmed_ms = self.unconfirmed_ns / 1_000_000;
     }
 
     /// Add a relative delta at match-relative time `t` seconds.
@@ -70,6 +76,7 @@ impl MatchBuffer {
             self.quality.buffer_overflow = true;
             return;
         }
+        self.reserve_bins();
         self.ensure_len(k + 1);
         if self.quality.buffer_overflow {
             return;
@@ -77,6 +84,20 @@ impl MatchBuffer {
         self.bx[k] += f64::from(dx);
         self.by[k] += f64::from(dy);
         self.captured_bins = self.captured_bins.max(k + 1);
+        self.movement = self
+            .movement
+            .saturating_add(u64::from(dx.unsigned_abs()) + u64::from(dy.unsigned_abs()));
+    }
+
+    /// Reserve the full bin capacity once, so later growth never reallocates
+    /// and leaves a copy of raw samples in freed memory.
+    fn reserve_bins(&mut self) {
+        if self.bx.capacity() < MAX_BINS {
+            self.bx.reserve_exact(MAX_BINS - self.bx.len());
+        }
+        if self.by.capacity() < MAX_BINS {
+            self.by.reserve_exact(MAX_BINS - self.by.len());
+        }
     }
 
     fn ensure_len(&mut self, n: usize) {
@@ -89,6 +110,11 @@ impl MatchBuffer {
             self.bx.resize(n, 0.0);
             self.by.resize(n, 0.0);
         }
+    }
+
+    #[cfg(test)]
+    pub fn bin_capacity(&self) -> usize {
+        self.bx.capacity().min(self.by.capacity())
     }
 
     /// True when every kept bin is zero.
@@ -124,6 +150,7 @@ impl MatchBuffer {
     }
 
     /// Drop the match and zero the bins.
+    #[cfg(test)]
     pub fn discard(mut self) {
         self.zero_buffers();
     }
@@ -134,6 +161,7 @@ impl MatchBuffer {
         self.bx.clear();
         self.by.clear();
         self.captured_bins = 0;
+        self.movement = 0;
     }
 }
 

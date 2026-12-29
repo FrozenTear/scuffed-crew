@@ -175,6 +175,7 @@ impl AdvancedSection {
                 "screencast_pause_between_grabs",
                 "screencast_max_fps",
                 "capture_only_on_screen",
+                "mouse_telemetry",
                 "reader",
                 "ocr",
                 "name_reader",
@@ -182,6 +183,7 @@ impl AdvancedSection {
                 "rank_reader",
                 "hud_own_hero_reader",
                 "board_hero_reader",
+                "save_enemy_heroes",
                 "shadow_recognizer",
                 "ocr_threads",
                 "share_report_pictures",
@@ -606,6 +608,8 @@ pub enum ConfigEdit {
     HudOwnHeroReader(bool),
     /// Read teammate heroes from the Tab board (`board_hero_reader`).
     BoardHeroReader(bool),
+    /// Save enemy heroes from the Tab board (`save_enemy_heroes`).
+    SaveEnemyHeroes(bool),
     /// Share stat pictures (`share_stat_pictures`).
     ShareStatPictures(bool),
     /// Report pictures (`share_report_pictures`).
@@ -628,6 +632,8 @@ pub enum ConfigEdit {
     SavePregameScreens(bool),
     /// Read bans and picks (`bans_picks_reader`).
     BansPicksReader(bool),
+    /// Local mouse telemetry (`mouse_telemetry`).
+    MouseTelemetry(bool),
     /// Capture the Overwatch window (`capture_mode = "window"`).
     CaptureWindow(bool),
     /// In window mode, capture the full screen if the window share stops.
@@ -656,11 +662,13 @@ impl ConfigEdit {
             ConfigEdit::RankReader(on) => config.rank_reader = on,
             ConfigEdit::HudOwnHeroReader(on) => config.hud_own_hero_reader = on,
             ConfigEdit::BoardHeroReader(on) => config.board_hero_reader = on,
+            ConfigEdit::SaveEnemyHeroes(on) => config.save_enemy_heroes = on,
             ConfigEdit::ShareStatPictures(on) => config.share_stat_pictures = on,
             ConfigEdit::ShareReportPictures(on) => config.share_report_pictures = on,
             ConfigEdit::CaptureOnlyOnScreen(on) => config.capture_only_on_screen = on,
             ConfigEdit::SavePregameScreens(on) => config.debug_save_pregame_screens = on,
             ConfigEdit::BansPicksReader(on) => config.bans_picks_reader = on,
+            ConfigEdit::MouseTelemetry(on) => config.mouse_telemetry = on,
             ConfigEdit::CaptureWindow(on) => {
                 config.capture_mode = if on {
                     CaptureMode::Window

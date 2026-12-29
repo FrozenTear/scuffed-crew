@@ -6,6 +6,10 @@
 //! never waits. Persistence of `teammate_heroes` is serialized on that
 //! worker and again at insert, so a finished board read is never lost to
 //! attach-before-insert, a stale snapshot, or an out-of-order write.
+//! Enemy heroes are saved from the same read only when config
+//! `save_enemy_heroes` is also on. A missing own row skips the teammate
+//! list and still stores enemy slots, because the board read already
+//! marks which slots are Enemy.
 //! A missing pack, a busy worker, a reader miss or a failed privacy check
 //! logs a warning and the game is still recorded.
 
@@ -17,6 +21,7 @@ use image::{DynamicImage, RgbImage};
 
 use stat_tracker::board_hero_setting::BoardHeroSetting;
 use stat_tracker::board_heroes_game::GameBoardHeroes;
+use stat_tracker::enemy_heroes_game::GameEnemyHeroes;
 use stat_tracker::shadow::board_heroes::read_board_heroes;
 use stat_tracker::shadow::heroes::{HeroDirs, LiveHeroSet};
 use stat_tracker::teammate_heroes::BoardHeroes;
@@ -30,7 +35,9 @@ static LIVE: Mutex<Option<LivePersist>> = Mutex::new(None);
 #[derive(Clone)]
 struct LivePersist {
     games: Arc<Mutex<HashMap<String, GameBoardHeroes>>>,
+    enemy_games: Arc<Mutex<HashMap<String, GameEnemyHeroes>>>,
     persist: Arc<tokio::sync::Mutex<()>>,
+    save_enemy: bool,
 }
 
 fn live_persist() -> Option<LivePersist> {
@@ -44,7 +51,9 @@ fn install_live(feed: &BoardHeroFeed) {
 fn live_of(feed: &BoardHeroFeed) -> LivePersist {
     LivePersist {
         games: Arc::clone(&feed.games),
+        enemy_games: Arc::clone(&feed.enemy_games),
         persist: Arc::clone(&feed.persist),
+        save_enemy: feed.save_enemy,
     }
 }
 
@@ -60,13 +69,16 @@ struct Job {
 pub(crate) struct BoardHeroFeed {
     tx: SyncSender<Job>,
     games: Arc<Mutex<HashMap<String, GameBoardHeroes>>>,
+    enemy_games: Arc<Mutex<HashMap<String, GameEnemyHeroes>>>,
     persist: Arc<tokio::sync::Mutex<()>>,
+    save_enemy: bool,
 }
 
 impl BoardHeroFeed {
     /// The feed when config or the env override turns the reader on.
     pub(crate) fn for_config(
         board_hero_reader: bool,
+        save_enemy_heroes: bool,
         data_dir: &std::path::Path,
         store: storage::LocalStore,
     ) -> Option<Self> {
@@ -86,16 +98,40 @@ impl BoardHeroFeed {
                 env = ?env,
                 "board hero reader: off"
             );
+            if save_enemy_heroes {
+                tracing::warn!(
+                    target: "scuffed_stat_tracker",
+                    "save enemy heroes is on, but the Tab board hero reader is off, so enemy heroes are not stored"
+                );
+            }
             return None;
         }
-        Self::start(data_dir, store)
+        let save_enemy = stat_tracker::enemy_hero_setting::saving_on(save_enemy_heroes, setting);
+        if save_enemy {
+            tracing::info!(
+                target: "scuffed_stat_tracker",
+                "save enemy heroes: on"
+            );
+        } else {
+            tracing::info!(
+                target: "scuffed_stat_tracker",
+                "save enemy heroes: off"
+            );
+        }
+        Self::start(data_dir, store, save_enemy)
     }
 
-    fn start(data_dir: &std::path::Path, store: storage::LocalStore) -> Option<Self> {
+    fn start(
+        data_dir: &std::path::Path,
+        store: storage::LocalStore,
+        save_enemy: bool,
+    ) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(1);
         let games = Arc::new(Mutex::new(HashMap::new()));
+        let enemy_games = Arc::new(Mutex::new(HashMap::new()));
         let persist = Arc::new(tokio::sync::Mutex::new(()));
         let worker_games = Arc::clone(&games);
+        let worker_enemy = Arc::clone(&enemy_games);
         let worker_persist = Arc::clone(&persist);
         let data_dir = data_dir.to_path_buf();
         let handle = tokio::runtime::Handle::try_current().ok();
@@ -104,22 +140,38 @@ impl BoardHeroFeed {
             .spawn(move || {
                 let live = LiveHeroSet::load(HeroDirs::in_data_dir(&data_dir));
                 while let Ok(job) = rx.recv() {
-                    run_job(&live, &worker_games, &job);
+                    run_job(&live, &worker_games, &worker_enemy, save_enemy, &job);
                     if let Some(handle) = handle.as_ref() {
                         let store = store.clone();
                         let data_dir = data_dir.clone();
                         let session = job.session.clone();
                         let games = Arc::clone(&worker_games);
+                        let enemy_games = Arc::clone(&worker_enemy);
                         let persist = Arc::clone(&worker_persist);
                         handle.block_on(async move {
-                            persist_latest(&persist, &games, &store, &data_dir, &session).await;
+                            persist_latest(
+                                &persist,
+                                &games,
+                                &enemy_games,
+                                save_enemy,
+                                &store,
+                                &data_dir,
+                                &session,
+                            )
+                            .await;
                         });
                     }
                 }
             });
         match spawned {
             Ok(_) => {
-                let feed = Self { tx, games, persist };
+                let feed = Self {
+                    tx,
+                    games,
+                    enemy_games,
+                    persist,
+                    save_enemy,
+                };
                 install_live(&feed);
                 Some(feed)
             }
@@ -173,6 +225,15 @@ impl BoardHeroFeed {
         current_of(&self.games, session)
     }
 
+    /// Last aggregated enemy list for `session`, if saving is on and any
+    /// frame produced one.
+    pub(crate) fn current_enemy(&self, session: &str) -> Option<BoardHeroes> {
+        if !self.save_enemy {
+            return None;
+        }
+        current_enemy_of(&self.enemy_games, session)
+    }
+
     /// Insert this capture under the persist lock so the row takes the
     /// latest worker read, then write that read onto every snapshot.
     pub(crate) async fn commit_stored_capture(
@@ -185,8 +246,17 @@ impl BoardHeroFeed {
     ) -> anyhow::Result<bool> {
         let _guard = self.persist.lock().await;
         parsed.teammate_heroes = self.current(&parsed.session_id);
+        parsed.enemy_heroes = self.current_enemy(&parsed.session_id);
         let created = commit_capture_rows(store, data_dir, staged, parsed, now).await?;
-        persist_latest_locked(&self.games, store, data_dir, &parsed.session_id).await;
+        persist_latest_locked(
+            &self.games,
+            &self.enemy_games,
+            self.save_enemy,
+            store,
+            data_dir,
+            &parsed.session_id,
+        )
+        .await;
         Ok(created)
     }
 }
@@ -224,8 +294,19 @@ async fn store_best_guess_row_on(
     };
     let _guard = live.persist.lock().await;
     row.teammate_heroes = current_of(&live.games, &row.session_id);
+    if live.save_enemy {
+        row.enemy_heroes = current_enemy_of(&live.enemy_games, &row.session_id);
+    }
     store.insert_match(row.clone()).await?;
-    persist_latest_locked(&live.games, store, data_dir, &row.session_id).await;
+    persist_latest_locked(
+        &live.games,
+        &live.enemy_games,
+        live.save_enemy,
+        store,
+        data_dir,
+        &row.session_id,
+    )
+    .await;
     Ok(())
 }
 
@@ -240,26 +321,42 @@ fn current_of(
         .and_then(GameBoardHeroes::finish)
 }
 
+fn current_enemy_of(
+    games: &Mutex<HashMap<String, GameEnemyHeroes>>,
+    session: &str,
+) -> Option<BoardHeroes> {
+    games
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .and_then(GameEnemyHeroes::finish)
+}
+
 async fn persist_latest(
     persist: &tokio::sync::Mutex<()>,
     games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    enemy_games: &Mutex<HashMap<String, GameEnemyHeroes>>,
+    save_enemy: bool,
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
     session: &str,
 ) {
     let _guard = persist.lock().await;
-    persist_latest_locked(games, store, data_dir, session).await;
+    persist_latest_locked(games, enemy_games, save_enemy, store, data_dir, session).await;
 }
 
 async fn persist_latest_locked(
     games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    enemy_games: &Mutex<HashMap<String, GameEnemyHeroes>>,
+    save_enemy: bool,
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
     session: &str,
 ) {
     let heroes = current_of(games, session);
+    let mut wrote = false;
     match store.attach_teammate_heroes(session, heroes).await {
-        Ok(true) => refresh_snapshot(store, data_dir).await,
+        Ok(true) => wrote = true,
         Ok(false) => {
             tracing::debug!(
                 target: "scuffed_stat_tracker",
@@ -276,11 +373,31 @@ async fn persist_latest_locked(
             );
         }
     }
+    if save_enemy {
+        let enemy = current_enemy_of(enemy_games, session);
+        match store.attach_enemy_heroes(session, enemy).await {
+            Ok(true) => wrote = true,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(
+                    target: "scuffed_stat_tracker",
+                    error = %e,
+                    session_id = %session,
+                    "board hero reader: enemy_heroes not stored, game still recorded"
+                );
+            }
+        }
+    }
+    if wrote {
+        refresh_snapshot(store, data_dir).await;
+    }
 }
 
 fn run_job(
     live: &LiveHeroSet,
     games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    enemy_games: &Mutex<HashMap<String, GameEnemyHeroes>>,
+    save_enemy: bool,
     job: &Job,
 ) -> Option<BoardHeroes> {
     let Some(set) = live.current() else {
@@ -329,7 +446,49 @@ fn run_job(
             "board hero reader: no teammate list for this game, game still recorded"
         );
     }
+    drop(map);
+    // Enemy slots stay labelled Enemy on the board read, so a missing own
+    // row (which skips the teammate list) still stores enemy heroes.
+    if save_enemy {
+        fold_enemy(enemy_games, job, &read);
+    }
     stored
+}
+
+fn fold_enemy(
+    enemy_games: &Mutex<HashMap<String, GameEnemyHeroes>>,
+    job: &Job,
+    read: &stat_tracker::shadow::board_heroes::BoardHeroRead,
+) {
+    let folded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut map = enemy_games.lock().unwrap_or_else(|e| e.into_inner());
+        const MAX_BOARD_GAMES: usize = 32;
+        if map.len() >= MAX_BOARD_GAMES
+            && !map.contains_key(&job.session)
+            && let Some(old) = map.keys().min().cloned()
+        {
+            map.remove(&old);
+        }
+        let game = map.entry(job.session.clone()).or_default();
+        game.push(read)
+    }));
+    match folded {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            tracing::warn!(
+                target: "scuffed_stat_tracker",
+                session_id = %job.session,
+                "board hero reader: no enemy list for this game, game still recorded"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "scuffed_stat_tracker",
+                session_id = %job.session,
+                "board hero reader: enemy aggregation panicked, game still recorded"
+            );
+        }
+    }
 }
 
 /// Queue this Tab when the reader is on. Capture never waits.
@@ -371,8 +530,28 @@ mod feed_tests {
         BoardHeroFeed {
             tx,
             games: Arc::new(Mutex::new(HashMap::new())),
+            enemy_games: Arc::new(Mutex::new(HashMap::new())),
             persist: Arc::new(tokio::sync::Mutex::new(())),
+            save_enemy: false,
         }
+    }
+
+    async fn persist_feed(
+        feed: &BoardHeroFeed,
+        store: &storage::LocalStore,
+        data_dir: &std::path::Path,
+        session: &str,
+    ) {
+        persist_latest(
+            &feed.persist,
+            &feed.games,
+            &feed.enemy_games,
+            feed.save_enemy,
+            store,
+            data_dir,
+            session,
+        )
+        .await;
     }
 
     impl BoardHeroFeed {
@@ -404,12 +583,12 @@ mod feed_tests {
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         let feed = feed_for_test();
         feed.install_cache("g1", heroes(1, "ana"));
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        persist_feed(&feed, &store, dir.path(), "g1").await;
         assert!(store.get_session_snapshots("g1").await.unwrap().is_empty());
         let mut row = test_row("g1");
         row.teammate_heroes = feed.current("g1");
         store.insert_match(row).await.unwrap();
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        persist_feed(&feed, &store, dir.path(), "g1").await;
         let snaps = store.get_session_snapshots("g1").await.unwrap();
         assert_eq!(
             snaps[0]
@@ -429,12 +608,12 @@ mod feed_tests {
         first.teammate_heroes = Some(heroes(1, "ana"));
         store.insert_match(first).await.unwrap();
         feed.install_cache("g1", heroes(2, "kiriko"));
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        persist_feed(&feed, &store, dir.path(), "g1").await;
         let mut stale = test_row("g1");
         stale.elims = 2;
         stale.teammate_heroes = Some(heroes(1, "ana"));
         store.insert_match(stale).await.unwrap();
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        persist_feed(&feed, &store, dir.path(), "g1").await;
         let snaps = store.get_session_snapshots("g1").await.unwrap();
         let newest = snaps.last().unwrap();
         assert_eq!(
@@ -460,9 +639,9 @@ mod feed_tests {
         store.insert_match(test_row("g1")).await.unwrap();
         let feed = feed_for_test();
         feed.install_cache("g1", heroes(1, "ana"));
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        persist_feed(&feed, &store, dir.path(), "g1").await;
         feed.install_cache("g1", heroes(2, "kiriko"));
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g1").await;
+        persist_feed(&feed, &store, dir.path(), "g1").await;
         // A late write of the older list must not win.
         store
             .attach_teammate_heroes("g1", Some(heroes(1, "ana")))
@@ -488,7 +667,7 @@ mod feed_tests {
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         let feed = feed_for_test();
         feed.install_cache("g-guess", heroes(1, "ana"));
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g-guess").await;
+        persist_feed(&feed, &store, dir.path(), "g-guess").await;
         assert!(
             store
                 .get_session_snapshots("g-guess")
@@ -521,7 +700,7 @@ mod feed_tests {
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         let feed = feed_for_test();
         feed.install_for_test("g-live", heroes(1, "ana"));
-        persist_latest(&feed.persist, &feed.games, &store, dir.path(), "g-live").await;
+        persist_feed(&feed, &store, dir.path(), "g-live").await;
         let now = Instant::now();
         let mut g = crate::main_tests::game(detect::MatchOutcome::Victory, Some(1), now);
         g.session_id = "g-live".into();

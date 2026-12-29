@@ -148,6 +148,12 @@ pub fn percentile(values: &[f64], p: f64) -> f64 {
     }
 }
 
-pub fn median(values: &[f64]) -> f64 {
-    percentile(values, 50.0)
+/// Median, or `None` when there is nothing to score. Empty matches must
+/// not store `0.0`, which would read as a perfect SPARC.
+pub fn median_opt(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(percentile(values, 50.0))
+    }
 }

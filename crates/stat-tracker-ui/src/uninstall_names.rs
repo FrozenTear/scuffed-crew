@@ -40,5 +40,7 @@ pub(crate) fn is_tracker_data_name(name: &str) -> bool {
             | "update-install.log"
             | "tracker.sock"
             | "training_crops"
+            | "mouse-summaries"
+            | "mouse_status.json"
     ) || name.starts_with("stats.surrealkv.pre-")
 }

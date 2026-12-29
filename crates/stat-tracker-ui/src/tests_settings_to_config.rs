@@ -61,9 +61,12 @@ fn every_key_set() -> Config {
         rank_reader: true,
         hud_own_hero_reader: true,
         board_hero_reader: true,
+        save_enemy_heroes: true,
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
+        mouse_telemetry: true,
+        mouse_device: Some("/dev/input/event6".into()),
     }
 }
 
@@ -115,9 +118,12 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         rank_reader,
         hud_own_hero_reader,
         board_hero_reader,
+        save_enemy_heroes,
         share_stat_pictures,
         share_report_pictures,
         capture_only_on_screen,
+        mouse_telemetry,
+        mouse_device,
     } = form.to_config(&file);
 
     assert_eq!(capture_output, defaults.capture_output);
@@ -168,9 +174,12 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
     assert_eq!(rank_reader, file.rank_reader);
     assert_eq!(hud_own_hero_reader, file.hud_own_hero_reader);
     assert_eq!(board_hero_reader, file.board_hero_reader);
+    assert_eq!(save_enemy_heroes, file.save_enemy_heroes);
     assert_eq!(share_stat_pictures, file.share_stat_pictures);
     assert_eq!(share_report_pictures, file.share_report_pictures);
     assert_eq!(capture_only_on_screen, file.capture_only_on_screen);
+    assert_eq!(mouse_telemetry, file.mouse_telemetry);
+    assert_eq!(mouse_device, file.mouse_device);
 }
 
 /// A form loaded from a file and saved over it keeps that file: the six 0.6
@@ -198,6 +207,7 @@ fn a_form_saved_over_its_own_file_keeps_every_key() {
         "rank_reader = true",
         "hud_own_hero_reader = true",
         "board_hero_reader = true",
+        "save_enemy_heroes = true",
         "share_stat_pictures = true",
         "share_report_pictures = true",
         "capture_only_on_screen = false",
@@ -352,6 +362,7 @@ fn the_reader_keys_sit_together_in_capture_and_reading() {
         "rank_reader",
         "hud_own_hero_reader",
         "board_hero_reader",
+        "save_enemy_heroes",
         "shadow_recognizer",
     ];
     let keys = AdvancedSection::CaptureReading.keys();

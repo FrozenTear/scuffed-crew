@@ -631,6 +631,7 @@ fn reading_rows(app: &TrackerApp, demo: bool) -> Vec<Element<'_, Message>> {
     rows.extend(crate::settings_keys::rank_row(app, demo));
     rows.push(crate::hud_own_hero_setting::hud_hero_row(app, demo));
     rows.push(crate::board_hero_setting::board_hero_row(app, demo));
+    rows.push(crate::enemy_hero_setting::enemy_hero_row(app, demo));
     rows.push(crate::settings_cards::shadow_reader_row(app, demo));
     if ocr_card_blocks(app.ocr_switch.daemon_off).reading_model {
         rows.push(reading_model_row(app, demo));
@@ -755,6 +756,9 @@ pub(crate) fn body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     // Hairlines above and under each sub-heading (spec p7).
     column![
         summary(app),
+        hairline(),
+        sub_heading("Mouse"),
+        crate::settings_mouse::row(app, demo),
         hairline(),
         sub_heading("Capture"),
         hairline(),

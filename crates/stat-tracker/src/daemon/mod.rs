@@ -16,6 +16,7 @@ pub(crate) mod hud_own_hero;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;
+mod mouse;
 pub(crate) mod pack_reload;
 mod poll;
 pub(crate) mod postgame_dump;
@@ -62,6 +63,8 @@ pub(crate) mod vision_size;
 mod tests_loading_stand_ins;
 #[cfg(test)]
 mod tests_memtune;
+#[cfg(test)]
+mod tests_mouse;
 #[cfg(test)]
 mod tests_orphan_kit;
 #[cfg(test)]
