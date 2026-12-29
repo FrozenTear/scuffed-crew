@@ -298,6 +298,13 @@ impl FocusGuard {
             .clone()
     }
 
+    /// The live source this gate reads, if it has one. Mouse capture may
+    /// share a KWin source so the script is not started twice; each read
+    /// still goes to the source, never to a cached gate verdict.
+    pub(crate) fn live_source(&self) -> Option<Arc<dyn FocusSource>> {
+        self.source.clone()
+    }
+
     pub(crate) fn status(&self) -> FocusGateStatus {
         self.gate
             .lock()
@@ -597,6 +604,18 @@ pub(crate) fn install(on: bool, data_dir: &std::path::Path) {
 /// Undo what the gate set up outside the daemon (the KWin script).
 pub(crate) async fn shutdown() {
     kwin::shutdown().await;
+}
+
+/// A live focus source for mouse capture. Independent of the screenshot
+/// gate's fail-open verdict: mouse samples stay fail-closed. Reuses the
+/// installed source when the gate already started one (KWin must not load
+/// twice). Otherwise builds the same niri, KWin or X11 source the tracker
+/// uses where it can read focus.
+pub(crate) fn live_source_for_mouse(data_dir: &std::path::Path) -> Option<Arc<dyn FocusSource>> {
+    if let Some(source) = GUARD.get().and_then(FocusGuard::live_source) {
+        return Some(source);
+    }
+    source_kind(&DesktopEnv::from_env()).map(|kind| make_source(kind, data_dir))
 }
 
 /// The daemon's focus check. With no gate set up (tests), reads go on.

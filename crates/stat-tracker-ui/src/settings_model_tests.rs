@@ -87,6 +87,7 @@ fn every_listed_key_is_a_config_key() {
     config.ocr = stat_tracker::config::OcrSetting::Off;
     config.share_report_pictures = true;
     config.capture_only_on_screen = false;
+    config.mouse_telemetry = true;
     config.rank_reader = true;
     config.hud_own_hero_reader = true;
     config.board_hero_reader = true;

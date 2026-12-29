@@ -7,10 +7,10 @@ use super::reader::filter_event;
 use super::session::MatchBuffer;
 use super::types::{MatchMouseSummary, MouseTelemetryConfig};
 use evdev::raw_stream::RawDevice;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -38,8 +38,18 @@ enum Cmd {
 }
 
 struct OpenMouse {
+    path: String,
     device: RawDevice,
     packet: PacketState,
+}
+
+/// Why opening mice failed, for logs and the Settings status. Never holds
+/// samples or summaries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MouseOpenIssue {
+    PermissionDenied,
+    NoMouse,
+    Other(String),
 }
 
 /// Handle for the capture thread. Slice 2 owns daemon wiring.
@@ -78,14 +88,28 @@ impl MouseCaptureHandle {
         }))
     }
 
-    pub fn match_started(&self, session_id: impl Into<String>, recovered: bool) {
-        let _ = self.tx.send(Cmd::MatchStarted {
+    pub fn match_started(&self, session_id: impl Into<String>, recovered: bool) -> bool {
+        match self.tx.send(Cmd::MatchStarted {
             session_id: session_id.into(),
             recovered,
-        });
+        }) {
+            Ok(()) => true,
+            Err(_) => {
+                tracing::error!(
+                    target: "scuffed_stat_tracker",
+                    "mouse telemetry: match start was not delivered to the capture thread"
+                );
+                false
+            }
+        }
     }
 
-    pub fn match_ended(&self, session_id: &str) -> Option<MatchMouseSummary> {
+    /// Ask the capture thread to finish a match. The caller must not block
+    /// the daemon loop on the reply; poll [`Receiver::try_recv`].
+    pub fn request_match_end(
+        &self,
+        session_id: &str,
+    ) -> Option<Receiver<Option<MatchMouseSummary>>> {
         let (reply, rx) = mpsc::channel();
         if self
             .tx
@@ -95,15 +119,32 @@ impl MouseCaptureHandle {
             })
             .is_err()
         {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "mouse telemetry: match end was not delivered to the capture thread"
+            );
             return None;
         }
-        rx.recv().ok().flatten()
+        Some(rx)
     }
 
-    pub fn match_discarded(&self, session_id: &str) {
-        let _ = self.tx.send(Cmd::MatchDiscarded {
+    pub fn match_ended(&self, session_id: &str) -> Option<MatchMouseSummary> {
+        self.request_match_end(session_id)?.recv().ok().flatten()
+    }
+
+    pub fn match_discarded(&self, session_id: &str) -> bool {
+        match self.tx.send(Cmd::MatchDiscarded {
             session_id: session_id.to_string(),
-        });
+        }) {
+            Ok(()) => true,
+            Err(_) => {
+                tracing::error!(
+                    target: "scuffed_stat_tracker",
+                    "mouse telemetry: match discard was not delivered to the capture thread"
+                );
+                false
+            }
+        }
     }
 
     pub fn stop(mut self) {
@@ -139,7 +180,9 @@ fn capture_loop(
     unsafe {
         libc::nice(THREAD_NICE);
     }
+    tracing::info!(target: "scuffed_stat_tracker", "mouse telemetry: capture thread started");
     let mut devices = open_mice(config.device.as_deref());
+    log_open_result(&devices);
     let mut match_buf: Option<MatchBuffer> = None;
     let mut match_start_mono: Option<f64> = None;
     let mut snapshot: Option<FocusSnapshot> = None;
@@ -191,19 +234,6 @@ fn capture_loop(
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        if last_scan.elapsed() >= HOTPLUG {
-            for mouse in &mut devices {
-                let _ = drain_device(mouse, false, None, None, None);
-            }
-            devices = open_mice(config.device.as_deref());
-            last_scan = Instant::now();
-            if devices.is_empty()
-                && let Some(buf) = match_buf.as_mut()
-            {
-                buf.note_device_lost();
-            }
-        }
-
         if last_focus.elapsed() >= FOCUS_PERIOD {
             let now = Instant::now();
             let (_focus, snap) = evaluate_source(focus.as_deref(), now);
@@ -211,7 +241,7 @@ fn capture_loop(
             last_focus = now;
         }
 
-        let keep = keep_samples(snapshot, Instant::now());
+        let mut keep = keep_samples(snapshot, Instant::now());
         if keep && !was_keep {
             confirmed_since_mono = Some(monotonic_secs());
         }
@@ -221,6 +251,24 @@ fn capture_loop(
         was_keep = keep;
         if let Some(buf) = match_buf.as_mut() {
             buf.tick(monotonic_ns(), keep);
+        }
+
+        if last_scan.elapsed() >= HOTPLUG {
+            // Keep queued focused samples, and leave unchanged devices open.
+            refresh_mice(
+                &mut devices,
+                config.device.as_deref(),
+                keep,
+                confirmed_since_mono,
+                match_start_mono,
+                match_buf.as_mut(),
+            );
+            last_scan = Instant::now();
+            if devices.is_empty()
+                && let Some(buf) = match_buf.as_mut()
+            {
+                buf.note_device_lost();
+            }
         }
 
         if devices.is_empty() {
@@ -236,6 +284,21 @@ fn capture_loop(
             })
             .collect();
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, POLL_MS) };
+
+        // Re-read focus after poll so a report drained now is not kept from
+        // a verdict sampled before the wait.
+        let now = Instant::now();
+        let (_focus, snap) = evaluate_source(focus.as_deref(), now);
+        snapshot = snap;
+        last_focus = now;
+        keep = keep_samples(snapshot, Instant::now());
+        if keep && !was_keep {
+            confirmed_since_mono = Some(monotonic_secs());
+        }
+        if !keep {
+            confirmed_since_mono = None;
+        }
+        was_keep = keep;
 
         let mut lost = false;
         for (i, mouse) in devices.iter_mut().enumerate() {
@@ -257,7 +320,15 @@ fn capture_loop(
             if let Some(buf) = match_buf.as_mut() {
                 buf.note_device_lost();
             }
-            devices = open_mice(config.device.as_deref());
+            refresh_mice(
+                &mut devices,
+                config.device.as_deref(),
+                keep,
+                confirmed_since_mono,
+                match_start_mono,
+                match_buf.as_mut(),
+            );
+            log_open_result(&devices);
         }
         // Unkept events were drained above and discarded.
     }
@@ -270,40 +341,192 @@ fn capture_loop(
 
 fn open_mice(selector: Option<&str>) -> Vec<OpenMouse> {
     let mut out = Vec::new();
+    let mut issue = None;
+    for path_str in list_event_nodes() {
+        match open_one_mouse(&path_str, selector) {
+            Ok(Some(mouse)) => out.push(mouse),
+            Ok(None) => {}
+            Err(err) => {
+                issue = Some(classify_open_error(&err));
+            }
+        }
+    }
+    if out.is_empty() {
+        log_open_issue(issue.unwrap_or(MouseOpenIssue::NoMouse));
+    }
+    out
+}
+
+fn list_event_nodes() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir("/dev/input") else {
-        return out;
+        tracing::error!(
+            target: "scuffed_stat_tracker",
+            "mouse telemetry: cannot list /dev/input"
+        );
+        return Vec::new();
     };
+    let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !name.starts_with("event") {
+        if name.starts_with("event") {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn open_one_mouse(path_str: &str, selector: Option<&str>) -> std::io::Result<Option<OpenMouse>> {
+    let name = std::path::Path::new(path_str)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if sysfs_rejects_node(name) {
+        return Ok(None);
+    }
+    let device = open_readonly(path_str)?;
+    let caps = caps_from_device(path_str, &device);
+    if !is_mouse_device(&caps, selector) {
+        return Ok(None);
+    }
+    set_nonblocking(device.as_raw_fd())?;
+    set_monotonic_clock(device.as_raw_fd())?;
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        device = path_str,
+        "mouse telemetry: using mouse device"
+    );
+    Ok(Some(OpenMouse {
+        path: path_str.to_string(),
+        device,
+        packet: PacketState::default(),
+    }))
+}
+
+/// Open `/dev/input/event*` read-only. Never asks for write access.
+fn open_readonly(path: &str) -> std::io::Result<RawDevice> {
+    let c_path = std::ffi::CString::new(path)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "mouse path"))?;
+    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+    RawDevice::from_fd(owned)
+}
+
+fn classify_open_error(err: &std::io::Error) -> MouseOpenIssue {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        MouseOpenIssue::PermissionDenied
+    } else {
+        MouseOpenIssue::Other(err.to_string())
+    }
+}
+
+fn log_open_issue(issue: MouseOpenIssue) {
+    match issue {
+        MouseOpenIssue::PermissionDenied => {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "mouse telemetry: permission denied on /dev/input"
+            );
+        }
+        MouseOpenIssue::NoMouse => {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "mouse telemetry: no mouse found"
+            );
+        }
+        MouseOpenIssue::Other(why) => {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                error = %why,
+                "mouse telemetry: could not open a mouse"
+            );
+        }
+    }
+}
+
+fn log_open_result(devices: &[OpenMouse]) {
+    if devices.is_empty() {
+        return;
+    }
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        count = devices.len(),
+        "mouse telemetry: mice open"
+    );
+}
+
+fn refresh_mice(
+    devices: &mut Vec<OpenMouse>,
+    selector: Option<&str>,
+    keep: bool,
+    confirmed_since_mono: Option<f64>,
+    match_start_mono: Option<f64>,
+    mut match_buf: Option<&mut MatchBuffer>,
+) {
+    for mouse in devices.iter_mut() {
+        let _ = drain_device(
+            mouse,
+            keep,
+            confirmed_since_mono,
+            match_start_mono,
+            match_buf.as_deref_mut(),
+        );
+    }
+    let present = list_event_nodes();
+    devices.retain(|mouse| present.iter().any(|path| path == &mouse.path));
+    for path in present {
+        if devices.iter().any(|mouse| mouse.path == path) {
             continue;
         }
-        let path_str = path.to_string_lossy().into_owned();
+        if let Ok(Some(mouse)) = open_one_mouse(&path, selector) {
+            devices.push(mouse);
+        }
+    }
+}
+
+/// Probe read access without opening a device. Used while the toggle is
+/// off, so Settings can show permission state and still open nothing.
+pub fn probe_mouse_access(selector: Option<&str>) -> Result<String, MouseOpenIssue> {
+    let mut permission_denied = false;
+    for path in list_event_nodes() {
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
         if sysfs_rejects_node(name) {
             continue;
         }
-        let Ok(device) = RawDevice::open(&path) else {
+        if let Some(sel) = selector
+            && !sel.is_empty()
+            && path != sel
+            && !path.ends_with(sel)
+        {
             continue;
+        }
+        let c_path = match std::ffi::CString::new(path.as_str()) {
+            Ok(p) => p,
+            Err(_) => continue,
         };
-        let caps = caps_from_device(&path_str, &device);
-        if !is_mouse_device(&caps, selector) {
-            continue;
+        let rc = unsafe { libc::access(c_path.as_ptr(), libc::R_OK) };
+        if rc == 0 {
+            return Ok(path);
         }
-        if set_nonblocking(device.as_raw_fd()).is_err() {
-            continue;
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            permission_denied = true;
         }
-        if set_monotonic_clock(device.as_raw_fd()).is_err() {
-            continue;
-        }
-        out.push(OpenMouse {
-            device,
-            packet: PacketState::default(),
-        });
     }
-    out
+    if permission_denied {
+        Err(MouseOpenIssue::PermissionDenied)
+    } else {
+        Err(MouseOpenIssue::NoMouse)
+    }
 }
 
 fn set_nonblocking(fd: RawFd) -> std::io::Result<()> {

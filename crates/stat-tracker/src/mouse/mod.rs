@@ -1,7 +1,6 @@
-//! Opt-in, local-only mouse-input telemetry (Slice 1).
+//! Opt-in, local-only mouse-input telemetry.
 //!
-//! Standalone capture and summary. Daemon, storage, UI, upload, export and
-//! overlay wiring belong to Slice 2.
+//! Capture and summary. Slice 2 wires the daemon, local storage and UI.
 
 mod bursts;
 mod capture;
@@ -21,7 +20,7 @@ mod tests_synth;
 #[cfg(test)]
 mod tests_synth_paths;
 
-pub use capture::MouseCaptureHandle;
+pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
 pub use focus::{
     FOCUS_FRESHNESS, FocusSnapshot, MouseFocusRead, MouseFocusSource, OVERWATCH_WINDOW_IDS,
     classify_read, keep_samples, matches_overwatch,

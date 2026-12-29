@@ -125,6 +125,8 @@ fn every_field_set() -> Config {
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
+        mouse_telemetry: true,
+        mouse_device: Some("/dev/input/event6".into()),
     }
 }
 
@@ -181,6 +183,8 @@ board_hero_reader = true
 share_stat_pictures = true
 share_report_pictures = true
 capture_only_on_screen = false
+mouse_telemetry = true
+mouse_device = \"/dev/input/event6\"
 
 [sync]
 server_url = \"https://crew.example\"
@@ -295,6 +299,8 @@ fn pin_key_order() {
             "share_stat_pictures",
             "share_report_pictures",
             "capture_only_on_screen",
+            "mouse_telemetry",
+            "mouse_device",
             "[sync]",
             "server_url",
             "token",

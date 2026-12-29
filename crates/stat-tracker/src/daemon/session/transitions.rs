@@ -234,6 +234,7 @@ pub(crate) async fn retire_active_game(
     let Some((g, had_outcome)) = begin_retire(st, data_dir, seal, reason) else {
         return;
     };
+    daemon::mouse::on_retired(&g.session_id, g.session_created);
     commit_retired_game(st, store, data_dir, g, had_outcome, reason).await;
 }
 
@@ -253,6 +254,7 @@ pub(crate) async fn retire_after_pause<P>(
     let Some((g, had_outcome)) = begin_retire(st, data_dir, seal, reason) else {
         return;
     };
+    daemon::mouse::on_retired(&g.session_id, g.session_created);
     pause.await;
     commit_retired_game(st, store, data_dir, g, had_outcome, reason).await;
 }

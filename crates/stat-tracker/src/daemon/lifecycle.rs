@@ -704,6 +704,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
 
     log_startup_readiness(&config, dump_poll_frames, collect_portraits);
     daemon::focus::install(config.capture_only_on_screen, &config.data_dir);
+    daemon::mouse::start(&config);
 
     // Linked to a site account, whatever `live_upload` says: the reader
     // packs still come from the site with uploads off.
@@ -792,6 +793,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         &mut rank_feed,
     )
     .await;
+    daemon::mouse::stop();
     daemon::focus::shutdown().await;
     // The sync task holds a store clone: settle it first, leaving the
     // store's close its own share of the deadline.
