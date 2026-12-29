@@ -340,8 +340,36 @@ fn live_status_locked_map_is_read_and_unknown_fails_closed() {
     assert_eq!(locked_map_name(dir.path(), &pages, None, now, poll), None);
 }
 
+fn tracker_standin() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::OnceLock;
+    static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "scuffed-stat-tracker-standin-ui-bans-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("scuffed-stat-tracker");
+        std::fs::copy("/bin/sleep", &bin).unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+        bin
+    })
+    .clone()
+}
+
 fn write_live_daemon(dir: &std::path::Path) {
-    let pid = std::process::id();
+    let child = std::process::Command::new(tracker_standin())
+        .arg("3600")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    std::mem::forget(child);
     let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
     std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
 }

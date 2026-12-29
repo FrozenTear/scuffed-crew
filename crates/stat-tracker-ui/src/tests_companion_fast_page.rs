@@ -1,6 +1,7 @@
 //! Overlay 250 ms tick applies the stage-to-page switch, the GUI tick does
 //! not rewrite the same page file, and Bans and picks rebuilds only when
-//! the snapshot, page, More maps or companion stage changed.
+//! the snapshot, page, More maps, companion stage or remembered locked map
+//! changed.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -185,6 +186,89 @@ fn bans_and_picks_does_not_rebuild_when_nothing_changed() {
         overlay.model.bans_picks.missing_map.as_deref(),
         Some("sentinel-not-rebuilt"),
         "a companion stage change must rebuild Bans and picks"
+    );
+}
+
+fn tracker_standin() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::OnceLock;
+    static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "scuffed-stat-tracker-standin-ui-page-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("scuffed-stat-tracker");
+        std::fs::copy("/bin/sleep", &bin).unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+        bin
+    })
+    .clone()
+}
+
+fn write_live_daemon(dir: &Path) {
+    let child = std::process::Command::new(tracker_standin())
+        .arg("3600")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    std::mem::forget(child);
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+}
+
+#[test]
+fn bans_and_picks_rebuilds_when_the_remembered_locked_map_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    write_live_daemon(dir.path());
+    save_page_state(
+        dir.path(),
+        PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        },
+    )
+    .unwrap();
+    let mut overlay = live_overlay(dir.path());
+    overlay.model.pages.page = Page::BansAndPicks;
+    save_page_state(dir.path(), overlay.model.pages).unwrap();
+    overlay.refresh();
+    overlay.model.bans_picks.missing_map = Some("sentinel-not-rebuilt".into());
+
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    let now = chrono::Utc::now().timestamp();
+    let body = serde_json::json!({
+        "ow_pid": pid,
+        "ow_start_ticks": ticks,
+        "locked_map": "Circuit Royal",
+        "updated_at": now,
+    });
+    std::fs::write(
+        dir.path().join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    overlay.refresh();
+    assert_ne!(
+        overlay.model.bans_picks.missing_map.as_deref(),
+        Some("sentinel-not-rebuilt"),
+        "a remembered locked map appearing must rebuild Bans and picks"
+    );
+
+    overlay.model.bans_picks.missing_map = Some("sentinel-not-rebuilt".into());
+    std::fs::remove_file(dir.path().join(stat_tracker::companion_game::FILE_NAME)).unwrap();
+    overlay.refresh();
+    assert_ne!(
+        overlay.model.bans_picks.missing_map.as_deref(),
+        Some("sentinel-not-rebuilt"),
+        "a remembered locked map going away must rebuild Bans and picks"
     );
 }
 
