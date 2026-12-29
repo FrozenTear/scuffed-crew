@@ -252,6 +252,7 @@ pub(crate) struct OverviewCopy {
     pub session_label: &'static str,
     pub through_label: &'static str,
     pub legend: &'static str,
+    pub compared_games: usize,
 }
 
 pub(crate) fn overview_copy(
@@ -365,6 +366,24 @@ pub(crate) fn overview_copy(
         session_label,
         through_label,
         legend: session_label,
+        compared_games: base.map(|b| b.games).unwrap_or(baseline_games),
+    }
+}
+
+fn compared_line(copy: &OverviewCopy) -> String {
+    format!(
+        "{} vs your usual from {} earlier games",
+        copy.session_label, copy.compared_games
+    )
+}
+
+fn learning_note(copy: &OverviewCopy) -> Option<&'static str> {
+    if !copy.tonight_ready && copy.learning_games >= BASELINE_MIN {
+        Some("Comparisons start next session.")
+    } else if !copy.tonight_ready && !copy.through_ready {
+        Some("Your usual needs 10 games before a session.")
+    } else {
+        None
     }
 }
 
@@ -506,20 +525,8 @@ fn card(copy: OverviewCopy, numbers_open: bool) -> Element<'static, Message> {
         ));
     }
 
-    if !copy.tonight_ready && copy.learning_games >= BASELINE_MIN {
-        body = body.push(
-            text("Comparisons start next session.")
-                .size(SIZE_LABEL)
-                .font(FONT_MEDIUM)
-                .color(TEXT_2),
-        );
-    } else if !copy.tonight_ready && !copy.through_ready {
-        body = body.push(
-            text("Comparisons appear once there are enough games.")
-                .size(SIZE_LABEL)
-                .font(FONT_MEDIUM)
-                .color(TEXT_2),
-        );
+    if let Some(note) = learning_note(&copy) {
+        body = body.push(text(note).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_2));
     }
 
     if copy.tonight_ready || copy.through_ready {
@@ -563,7 +570,7 @@ fn tonight_section(copy: &OverviewCopy) -> Element<'static, Message> {
             .size(SIZE_BODY)
             .font(FONT_BOLD)
             .color(TEXT),
-        text("Compared with your last 20 games")
+        text(compared_line(copy))
             .size(SIZE_LABEL)
             .font(FONT_MEDIUM)
             .color(TEXT_2),
@@ -730,6 +737,10 @@ mod tests {
         assert_eq!(copy.learning_games, 1);
         assert_eq!(copy.session_games, 1);
         assert!(copy.numbers.is_empty());
+        assert_eq!(
+            learning_note(&copy),
+            Some("Your usual needs 10 games before a session.")
+        );
     }
 
     #[test]
@@ -785,6 +796,11 @@ mod tests {
         assert_eq!(copy.session_label, "Tonight");
         assert_eq!(copy.through_label, "Through tonight");
         assert_eq!(copy.legend, "Tonight");
+        assert_eq!(copy.compared_games, 10);
+        assert_eq!(
+            compared_line(&copy),
+            "Tonight vs your usual from 10 earlier games"
+        );
         assert_eq!(copy.smoothness.verdict, "About usual");
         assert_eq!(copy.steadiness.verdict, "Less steady than usual");
         assert_eq!(copy.through_steadiness, "Less steady");
@@ -829,6 +845,10 @@ mod tests {
         assert_eq!(copy.baseline_games, 4);
         assert_eq!(copy.learning_games, 10);
         assert_eq!(copy.session_games, 6);
+        assert_eq!(
+            learning_note(&copy),
+            Some("Comparisons start next session.")
+        );
 
         let first: Vec<_> = sitting.clone();
         let first_only: Vec<_> = first
@@ -860,6 +880,10 @@ mod tests {
         assert_eq!(copy.session_label, "Last session");
         assert_eq!(copy.through_label, "Through last session");
         assert_eq!(copy.legend, "Last session");
+        assert_eq!(
+            compared_line(&copy),
+            "Last session vs your usual from 10 earlier games"
+        );
         assert_eq!(copy.numbers[0].0, "Smoothness last session (SPARC)");
         assert_eq!(
             copy.numbers[1].0,
@@ -870,6 +894,30 @@ mod tests {
         assert_eq!(copy.numbers[3].0, "Settle time through last session");
         assert!(!copy.session_label.contains("Tonight"));
         assert!(!copy.through_label.contains("tonight"));
+    }
+
+    #[test]
+    fn compared_line_uses_the_games_in_the_baseline() {
+        let sitting = vec![summary("now", 80, -1.41, 0.05, 140.0, false)];
+        let mut all = Vec::new();
+        for i in 0..25 {
+            all.push(timed(
+                &format!("b{i}"),
+                i,
+                summary(&format!("b{i}"), 80, -1.40, 0.05, 140.0, false),
+            ));
+        }
+        all.push(timed("now", 25, sitting[0].clone()));
+        all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let copy = overview_copy(&sitting, &all, Some(25), true);
+        assert!(copy.tonight_ready);
+        assert_eq!(copy.compared_games, 20);
+        assert_eq!(
+            compared_line(&copy),
+            "Tonight vs your usual from 20 earlier games"
+        );
+        assert!(!compared_line(&copy).contains('\u{2014}'));
+        assert_eq!(learning_note(&copy), None);
     }
 
     #[test]
@@ -889,6 +937,11 @@ mod tests {
         let copy = overview_copy(&sitting, &all, Some(20), true);
         assert!(copy.tonight_ready);
         assert_eq!(copy.baseline_games, 10);
+        assert_eq!(copy.compared_games, 10);
+        assert_eq!(
+            compared_line(&copy),
+            "Tonight vs your usual from 10 earlier games"
+        );
         assert_eq!(copy.numbers[0].2, "usual -1.40");
         assert_eq!(copy.smoothness.verdict, "Less smooth than usual");
         let latest = overview_copy(&sitting, &all, None, true);

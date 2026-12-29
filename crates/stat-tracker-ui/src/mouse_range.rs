@@ -37,6 +37,9 @@ fn block(width: f32, height: f32, color: Color, radius: f32) -> Element<'static,
         .into()
 }
 
+/// Legend label for the player's own usual band.
+pub const USUAL_RANGE_LABEL: &str = "Your usual range";
+
 /// Usual-range band and a dot for tonight or this game.
 pub fn range_bar(point: f32, band_lo: f32, band_hi: f32, dot: Color) -> Element<'static, Message> {
     responsive(move |size| {
@@ -112,7 +115,7 @@ pub fn legend(point_label: &'static str) -> Element<'static, Message> {
     row![
         row![
             block(22.0, 8.0, ACCENT, 4.0),
-            text("Usual range")
+            text(USUAL_RANGE_LABEL)
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -174,5 +177,11 @@ mod tests {
         assert_eq!(verdict_color(Verdict::Better), theme::OK);
         assert_eq!(verdict_color(Verdict::Worse), theme::WARN);
         assert_eq!(verdict_color(Verdict::Usual), TEXT);
+    }
+
+    #[test]
+    fn legend_names_your_usual_range() {
+        assert_eq!(USUAL_RANGE_LABEL, "Your usual range");
+        assert!(!USUAL_RANGE_LABEL.contains('\u{2014}'));
     }
 }
