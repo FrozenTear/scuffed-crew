@@ -61,6 +61,23 @@ async fn clear_all_data_removes_mouse_summaries() {
 }
 
 #[tokio::test]
+async fn clear_all_data_removes_mouse_status() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open store");
+    save_mouse_status(
+        dir.path(),
+        &MouseStatus {
+            state: "ready".into(),
+            device: Some("/dev/input/event6".into()),
+            message: None,
+        },
+    );
+    assert!(load_mouse_status(dir.path()).is_some());
+    store.clear_all_data().await.unwrap();
+    assert!(load_mouse_status(dir.path()).is_none());
+}
+
+#[tokio::test]
 async fn snapshot_export_and_report_stay_free_of_mouse_summaries() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
