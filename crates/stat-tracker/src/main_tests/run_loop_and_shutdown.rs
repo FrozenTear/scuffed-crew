@@ -777,3 +777,68 @@ fn the_restart_after_close_hands_off_and_leaves_the_pid_file_alone() {
     assert!(fn_source("run_loop").contains("replace::EXEC_FAILED_ENV"));
     assert!(fn_source("main").contains("replace::name_after_self_restart();"));
 }
+
+/// A compact stuck in its snapshot must not eat the shutdown deadline.
+/// Stages still run, and the live store stays readable.
+#[tokio::test]
+async fn a_slow_idle_compact_does_not_consume_the_shutdown_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    store
+        .insert_match(unfinished_row("slow-compact"))
+        .await
+        .unwrap();
+    let abort = store.compact_abort();
+    let compact_store = store.clone();
+    let started_compact = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = started_compact.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        let _ = storage::idle_vacuum::compact_open_store_with(
+            &compact_store,
+            &abort,
+            || {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+                async {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                }
+            },
+            || async {},
+        )
+        .await;
+    }));
+    let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !started_compact.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(
+            std::time::Instant::now() < wait_until,
+            "compact never entered the snapshot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        store.get_all_matches().await.is_ok(),
+        "the store stays usable while a compact is in its snapshot"
+    );
+
+    let now = test_now();
+    let mut st = session(None, now);
+    let started = std::time::Instant::now();
+    let stopped = shutdown_from_signal(
+        &mut st,
+        &mut None,
+        &mut tokio::sync::mpsc::unbounded_channel().1,
+        &mut None,
+        None,
+        &std::sync::Mutex::new(sync::SyncBackoff::default()),
+        &store,
+        dir.path(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(stopped, None, "shutdown stages must finish");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "a slow compact must not consume the shutdown budget: {elapsed:?}"
+    );
+    let rows = store.get_all_matches().await.unwrap();
+    assert_eq!(rows[0].session_id, "slow-compact");
+}

@@ -227,14 +227,21 @@ pub async fn startup_maintenance(
         Err(e) => tracing::warn!(error = %e, "daemon.log rotation failed"),
     }
 
-    match prune_pre_vacuum_backups(data_dir, PRE_VACUUM_BACKUPS_KEEP) {
-        Ok(n) if n > 0 => tracing::info!(
-            pruned = n,
-            keep = PRE_VACUUM_BACKUPS_KEEP,
-            "pruned old pre-vacuum backups"
-        ),
-        Ok(_) => {}
-        Err(e) => tracing::warn!(error = %e, "pre-vacuum backup prune failed"),
+    // An interrupted swap names its backup in vacuum.swap. If the clock went
+    // backwards that name may not sort as newest, so pruning now could delete
+    // the directory recovery needs. Open recovers first; the next start prunes.
+    if data_dir.join(super::idle_vacuum::SWAP_MARKER_FILE).exists() {
+        tracing::info!("skipping pre-vacuum backup prune while vacuum.swap is present");
+    } else {
+        match prune_pre_vacuum_backups(data_dir, PRE_VACUUM_BACKUPS_KEEP) {
+            Ok(n) if n > 0 => tracing::info!(
+                pruned = n,
+                keep = PRE_VACUUM_BACKUPS_KEEP,
+                "pruned old pre-vacuum backups"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "pre-vacuum backup prune failed"),
+        }
     }
 
     Ok(())
@@ -546,6 +553,33 @@ mod tests {
             .expect("no vacuum runs, so nothing fails");
         assert_eq!(store_size_bytes(root), 34_100_000);
         assert!(list_pre_vacuum_backups(root).is_empty(), "no vacuum ran");
+    }
+
+    #[tokio::test]
+    async fn startup_skips_backup_prune_while_the_swap_marker_is_present() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let older = root.join(format!("{PRE_VACUUM_BACKUP_PREFIX}20260101_000000"));
+        let newer = root.join(format!("{PRE_VACUUM_BACKUP_PREFIX}20261229_120000"));
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&newer).unwrap();
+        std::fs::write(older.join("marker"), b"clock-went-back").unwrap();
+        std::fs::write(newer.join("marker"), b"looks-newer").unwrap();
+        // Clock went backwards: the backup named in the marker sorts older.
+        std::fs::write(
+            root.join(crate::storage::idle_vacuum::SWAP_MARKER_FILE),
+            older.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+
+        startup_maintenance(root).await.expect("startup");
+
+        assert!(
+            older.is_dir(),
+            "the backup named in vacuum.swap must survive prune"
+        );
+        assert!(newer.is_dir());
+        assert_eq!(list_pre_vacuum_backups(root).len(), 2);
     }
 
     #[tokio::test]

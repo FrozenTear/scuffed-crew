@@ -13,7 +13,7 @@ use super::maintain::{
     PRE_VACUUM_BACKUPS_KEEP, auto_vacuum_due, last_vacuum_size, next_pre_vacuum_backup_path,
     prune_pre_vacuum_backups, store_live_path, store_size_bytes,
 };
-use super::{Engine, LocalStore, lock_released_within};
+use super::{Engine, LocalStore, lock_released_within, lock_released_within_flag};
 
 /// Compact copy lives here until the swap: `vacuum.tmp/stats.surrealkv`.
 pub const VACUUM_TMP_DIR: &str = "vacuum.tmp";
@@ -107,14 +107,25 @@ pub fn recover_interrupted_swap(
     Err("vacuum swap marker is present but the live store and its backup are missing".into())
 }
 
-fn marker_backup(data_dir: &Path) -> Option<PathBuf> {
+/// The backup named in `vacuum.swap`, only when that name is a plain file
+/// name that starts with [`PRE_VACUUM_BACKUP_PREFIX`].
+pub(super) fn marker_backup(data_dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(data_dir.join(SWAP_MARKER_FILE)).ok()?;
     let name = text.trim();
-    if name.is_empty() {
+    if !plain_pre_vacuum_backup_name(name) {
         return None;
     }
     let path = data_dir.join(name);
     path.is_dir().then_some(path)
+}
+
+fn plain_pre_vacuum_backup_name(name: &str) -> bool {
+    use super::maintain::PRE_VACUUM_BACKUP_PREFIX;
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name.starts_with(PRE_VACUUM_BACKUP_PREFIX)
+        && Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name)
 }
 
 /// Rename the live store to a pre-vacuum backup and put `vacuum.tmp`'s
@@ -153,6 +164,7 @@ struct Snapshot {
 
 async fn take_snapshot<F, Fut>(
     store: &LocalStore,
+    abort: &AtomicBool,
     mut during_snapshot: F,
 ) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>>
 where
@@ -160,8 +172,14 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     for _ in 0..8 {
+        if abort.load(Ordering::Acquire) {
+            return Err("aborted".into());
+        }
         let mut waited = 0u32;
         while store.writes_in_progress() > 0 {
+            if abort.load(Ordering::Acquire) {
+                return Err("aborted".into());
+            }
             if waited >= 40 {
                 return Err("a store write is still in progress".into());
             }
@@ -169,8 +187,17 @@ where
             waited += 1;
         }
         let rev = store.rev();
-        during_snapshot().await;
+        tokio::select! {
+            _ = during_snapshot() => {}
+            _ = wait_until_abort(abort) => return Err("aborted".into()),
+        }
+        if abort.load(Ordering::Acquire) {
+            return Err("aborted".into());
+        }
         let matches = store.get_all_matches_raw().await?;
+        if abort.load(Ordering::Acquire) {
+            return Err("aborted".into());
+        }
         let sessions = store.get_all_sessions().await?;
         let tombstones = store.get_pending_tombstones().await?;
         let timelines = store.all_timelines().await?;
@@ -220,13 +247,24 @@ async fn write_snapshot(
 async fn verify_copy(
     fresh_dir: &Path,
     snap: &Snapshot,
+    abort: &AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if abort.load(Ordering::Acquire) {
+        return Err("aborted".into());
+    }
     let check = LocalStore::open_inner_for_vacuum(fresh_dir).await?;
+    if abort.load(Ordering::Acquire) {
+        drop(check);
+        return Err("aborted".into());
+    }
     let matches = check.get_all_matches_raw().await?.len();
     let sessions = check.get_all_sessions().await?.len();
     let tombstones = check.get_pending_tombstones().await?.len();
     let timelines = check.all_timelines().await?.len();
     drop(check);
+    if abort.load(Ordering::Acquire) {
+        return Err("aborted".into());
+    }
     if matches != snap.matches.len()
         || sessions != snap.sessions.len()
         || tombstones != snap.tombstones.len()
@@ -291,7 +329,14 @@ where
             return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
         }
         clear_tmp(&data_dir);
-        let snap = take_snapshot(store, &mut during_snapshot).await?;
+        let snap = match take_snapshot(store, abort, &mut during_snapshot).await {
+            Ok(snap) => snap,
+            Err(_) if abort.load(Ordering::Acquire) => {
+                clear_tmp(&data_dir);
+                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
+            }
+            Err(e) => return Err(e),
+        };
         after_snapshot().await;
         if abort.load(Ordering::Acquire) {
             clear_tmp(&data_dir);
@@ -314,9 +359,39 @@ where
             }
         }
         drop(fresh);
-        wait_closed(&fresh_dir).await?;
-        verify_copy(&fresh_dir, &snap).await?;
-        wait_closed(&fresh_dir).await?;
+        match wait_closed_or_abort(&fresh_dir, abort).await {
+            Ok(()) => {}
+            Err(_) if abort.load(Ordering::Acquire) => {
+                clear_tmp(&data_dir);
+                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
+            }
+            Err(e) => {
+                clear_tmp(&data_dir);
+                return Err(e);
+            }
+        }
+        match verify_copy(&fresh_dir, &snap, abort).await {
+            Ok(()) => {}
+            Err(_) if abort.load(Ordering::Acquire) => {
+                clear_tmp(&data_dir);
+                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
+            }
+            Err(e) => {
+                clear_tmp(&data_dir);
+                return Err(e);
+            }
+        }
+        match wait_closed_or_abort(&fresh_dir, abort).await {
+            Ok(()) => {}
+            Err(_) if abort.load(Ordering::Acquire) => {
+                clear_tmp(&data_dir);
+                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
+            }
+            Err(e) => {
+                clear_tmp(&data_dir);
+                return Err(e);
+            }
+        }
 
         match store.swap_with_compact(snap.rev, abort).await? {
             SwapAttempt::Swapped => {}
@@ -354,10 +429,38 @@ where
     Ok(CompactOutcome::Stopped(CompactStop::WritesKeptComing))
 }
 
+async fn wait_until_abort(abort: &AtomicBool) {
+    while !abort.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 async fn wait_closed(dir: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match lock_released_within(dir, CLOSE_WAIT).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(format!(
+            "store in {} did not finish closing; nothing was swapped",
+            dir.display()
+        )
+        .into()),
+        Err(err) => Err(format!(
+            "cannot check that the store in {} closed ({err}); nothing was swapped",
+            dir.display()
+        )
+        .into()),
+    }
+}
+
+/// Close wait on the compact copy. Gives up as soon as `abort` is set.
+/// The live-store wait inside a swap still uses [`wait_closed`].
+async fn wait_closed_or_abort(
+    dir: &Path,
+    abort: &AtomicBool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    match lock_released_within_flag(dir, CLOSE_WAIT, Some(abort)).await {
+        Ok(Some(true)) => Ok(()),
+        Ok(None) => Err("aborted".into()),
+        Ok(Some(false)) => Err(format!(
             "store in {} did not finish closing; nothing was swapped",
             dir.display()
         )

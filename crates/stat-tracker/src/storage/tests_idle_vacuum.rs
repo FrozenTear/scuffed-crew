@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::idle_vacuum::{
     CompactOutcome, CompactStop, GameIdle, SWAP_MARKER_FILE, VACUUM_TMP_DIR, auto_compact_wanted,
-    compact_open_store, compact_open_store_with, recover_interrupted_swap,
+    compact_open_store, compact_open_store_with, marker_backup, recover_interrupted_swap,
 };
 use super::maintain::{
     AUTO_VACUUM_THRESHOLD_BYTES, auto_vacuum_due, list_pre_vacuum_backups, store_live_path,
@@ -343,4 +343,84 @@ async fn stats_owner_is_created_private() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn marker_backup_accepts_only_a_plain_pre_vacuum_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let good = "stats.surrealkv.pre-vacuum-ok";
+    std::fs::create_dir_all(dir.path().join(good)).unwrap();
+    std::fs::write(dir.path().join(SWAP_MARKER_FILE), good).unwrap();
+    assert_eq!(
+        marker_backup(dir.path()).as_deref(),
+        Some(dir.path().join(good).as_path())
+    );
+
+    for bad in [
+        "../stats.surrealkv.pre-vacuum-ok",
+        "stats.surrealkv.pre-vacuum-ok/../other",
+        "stats.surrealkv",
+        "vacuum.tmp",
+        "other-backup",
+        "",
+    ] {
+        std::fs::write(dir.path().join(SWAP_MARKER_FILE), bad).unwrap();
+        assert!(
+            marker_backup(dir.path()).is_none(),
+            "must reject marker name {bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn abort_during_snapshot_gives_up_without_waiting_out_the_hook() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_with_row(dir.path(), "snap-abort").await;
+    let abort = AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    let outcome = compact_open_store_with(
+        &store,
+        &abort,
+        || {
+            abort.store(true, Ordering::Release);
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        },
+        || async {},
+    )
+    .await
+    .expect("compact");
+    assert!(
+        matches!(outcome, CompactOutcome::Stopped(CompactStop::Aborted)),
+        "{outcome:?}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "snapshot abort must not wait out the hook: {:?}",
+        started.elapsed()
+    );
+    let rows = store.get_all_matches().await.unwrap();
+    assert_eq!(rows[0].session_id, "snap-abort");
+}
+
+#[tokio::test]
+async fn wait_idle_compact_does_not_hard_abort_a_running_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.unwrap();
+    let finished = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = finished.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        flag.store(true, Ordering::Release);
+    }));
+    store.abort_idle_compact();
+    store
+        .wait_idle_compact(std::time::Duration::from_millis(20))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert!(
+        finished.load(Ordering::Acquire),
+        "a compact wait timeout must detach, not hard-abort"
+    );
 }

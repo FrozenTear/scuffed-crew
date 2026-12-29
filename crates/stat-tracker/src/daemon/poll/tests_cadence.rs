@@ -144,6 +144,22 @@ fn shutdown_flushes_perf_log_within_the_deadline() {
 }
 
 #[test]
+fn the_idle_compact_shutdown_wait_is_the_smaller_of_300_ms_and_what_is_left() {
+    assert_eq!(
+        idle_compact_shutdown_wait(std::time::Duration::from_secs(4)),
+        std::time::Duration::from_millis(300)
+    );
+    assert_eq!(
+        idle_compact_shutdown_wait(std::time::Duration::from_millis(80)),
+        std::time::Duration::from_millis(80)
+    );
+    assert_eq!(
+        idle_compact_shutdown_wait(std::time::Duration::ZERO),
+        std::time::Duration::ZERO
+    );
+}
+
+#[test]
 fn the_shutdown_flush_wait_is_the_smaller_of_500_ms_and_what_is_left() {
     assert_eq!(
         shutdown_flush_wait(std::time::Duration::from_secs(4)),

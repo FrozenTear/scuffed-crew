@@ -401,20 +401,24 @@ impl LocalStore {
         }
     }
 
-    /// Abort a running idle compact and wait up to `budget`.
-    pub async fn stop_idle_compact(&self, budget: std::time::Duration) {
+    /// Ask a running idle compact to stop. Does not wait.
+    pub fn abort_idle_compact(&self) {
         self.compact_abort
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Wait up to `budget` for the compact task. Never hard-aborts: a task
+    /// that may be mid-swap is detached, and process exit plus `vacuum.swap`
+    /// recovery finish it.
+    pub async fn wait_idle_compact(&self, budget: std::time::Duration) {
         let task = self
             .compact_task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(task) = task {
-            let abort = task.abort_handle();
-            if tokio::time::timeout(budget, task).await.is_err() {
-                abort.abort();
-            }
+            // Dropping the JoinHandle on timeout detaches the task.
+            let _ = tokio::time::timeout(budget, task).await;
         }
     }
 
@@ -580,23 +584,38 @@ async fn lock_released_within(
     data_dir: &Path,
     within: std::time::Duration,
 ) -> std::io::Result<bool> {
+    Ok(lock_released_within_flag(data_dir, within, None)
+        .await?
+        .unwrap_or(false))
+}
+
+/// Same as [`lock_released_within`], but returns `Ok(None)` when `abort` is
+/// set so a pre-swap compact wait can give up without waiting out `within`.
+pub(super) async fn lock_released_within_flag(
+    data_dir: &Path,
+    within: std::time::Duration,
+    abort: Option<&std::sync::atomic::AtomicBool>,
+) -> std::io::Result<Option<bool>> {
     let lock = data_dir.join("stats.surrealkv").join("LOCK");
     let until = tokio::time::Instant::now() + within;
     loop {
+        if abort.is_some_and(|a| a.load(std::sync::atomic::Ordering::Acquire)) {
+            return Ok(None);
+        }
         // flock needs no write access.
         match std::fs::File::open(&lock) {
             // Locked and dropped at once: nothing opens the store after this.
             Ok(file) => match file.try_lock() {
-                Ok(()) => return Ok(true),
+                Ok(()) => return Ok(Some(true)),
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(err)) => return Err(err),
             },
             // No LOCK file: no engine to wait for.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Some(true)),
             Err(err) => return Err(err),
         }
         if tokio::time::Instant::now() >= until {
-            return Ok(false);
+            return Ok(Some(false));
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
