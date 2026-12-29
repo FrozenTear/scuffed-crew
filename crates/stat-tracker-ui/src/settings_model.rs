@@ -175,6 +175,7 @@ impl AdvancedSection {
                 "screencast_pause_between_grabs",
                 "screencast_max_fps",
                 "capture_only_on_screen",
+                "mouse_telemetry",
                 "reader",
                 "ocr",
                 "name_reader",
@@ -631,6 +632,8 @@ pub enum ConfigEdit {
     SavePregameScreens(bool),
     /// Read bans and picks (`bans_picks_reader`).
     BansPicksReader(bool),
+    /// Local mouse telemetry (`mouse_telemetry`).
+    MouseTelemetry(bool),
     /// Capture the Overwatch window (`capture_mode = "window"`).
     CaptureWindow(bool),
     /// In window mode, capture the full screen if the window share stops.
@@ -669,6 +672,7 @@ impl ConfigEdit {
             ConfigEdit::CaptureOnlyOnScreen(on) => config.capture_only_on_screen = on,
             ConfigEdit::SavePregameScreens(on) => config.debug_save_pregame_screens = on,
             ConfigEdit::BansPicksReader(on) => config.bans_picks_reader = on,
+            ConfigEdit::MouseTelemetry(on) => config.mouse_telemetry = on,
             ConfigEdit::CaptureWindow(on) => {
                 config.capture_mode = if on {
                     CaptureMode::Window

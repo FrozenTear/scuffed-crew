@@ -320,6 +320,16 @@ pub struct Config {
     /// Not written while missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playing_on: Option<String>,
+    /// Opt-in local mouse movement stats. Off (also when missing) and not
+    /// written while off. When off, the daemon opens no mouse device and
+    /// starts no capture thread. Summaries stay on this PC.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mouse_telemetry: bool,
+    /// Optional mouse device selector (`/dev/input/eventN`, a name, or a
+    /// physical path). Missing means every mouse that passes the filter.
+    /// Not written unless set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouse_device: Option<String>,
 }
 
 fn capture_mode_is_screen(mode: &CaptureMode) -> bool {
@@ -455,6 +465,8 @@ impl Default for Config {
             capture_only_on_screen: true,
             main_account: None,
             playing_on: None,
+            mouse_telemetry: false,
+            mouse_device: None,
         }
     }
 }

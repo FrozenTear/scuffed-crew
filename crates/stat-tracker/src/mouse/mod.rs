@@ -1,27 +1,44 @@
-//! Opt-in, local-only mouse-input telemetry (Slice 1).
+//! Opt-in, local-only mouse-input telemetry.
 //!
-//! Standalone capture and summary. Daemon, storage, UI, upload, export and
-//! overlay wiring belong to Slice 2.
+//! Capture and summary. Slice 2 wires the daemon, local storage and UI.
+//! Capture is Linux-only; other platforms keep the summary types and a
+//! probe stub so callers compile.
 
-mod bursts;
-mod capture;
-mod device;
-mod focus;
-mod packet;
-mod reader;
-mod session;
-mod signal;
-mod tremor;
 mod types;
 
-#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod bursts;
+#[cfg(target_os = "linux")]
+mod capture;
+#[cfg(target_os = "linux")]
+mod device;
+#[cfg(target_os = "linux")]
+mod devices;
+#[cfg(target_os = "linux")]
+mod focus;
+#[cfg(target_os = "linux")]
+mod packet;
+#[cfg(target_os = "linux")]
+mod reader;
+#[cfg(target_os = "linux")]
+mod session;
+#[cfg(target_os = "linux")]
+mod signal;
+#[cfg(target_os = "linux")]
+mod tremor;
+
+#[cfg(all(test, target_os = "linux"))]
 mod redlines_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
+mod tests_devices;
+#[cfg(all(test, target_os = "linux"))]
 mod tests_synth;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests_synth_paths;
 
-pub use capture::MouseCaptureHandle;
+#[cfg(target_os = "linux")]
+pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
+#[cfg(target_os = "linux")]
 pub use focus::{
     FOCUS_FRESHNESS, FocusSnapshot, MouseFocusRead, MouseFocusSource, OVERWATCH_WINDOW_IDS,
     classify_read, keep_samples, matches_overwatch,
@@ -30,3 +47,20 @@ pub use types::{
     BIN_MS, FlickStats, MATCH_MOUSE_SUMMARY_SCHEMA, MatchMouseSummary, MouseFocus, MouseQuality,
     MouseTelemetryConfig, TrackingStats,
 };
+
+/// Why opening mice failed, for logs and the Settings status.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MouseOpenIssue {
+    PermissionDenied,
+    NoMouse,
+    Other(String),
+}
+
+/// Probe stub: no mouse device is opened off Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn probe_mouse_access(_selector: Option<&str>) -> Result<String, MouseOpenIssue> {
+    Err(MouseOpenIssue::Other(
+        "mouse telemetry is available on Linux only".into(),
+    ))
+}

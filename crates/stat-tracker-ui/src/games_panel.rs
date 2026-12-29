@@ -146,6 +146,9 @@ pub fn panel<'a>(
     if let Some(block) = crate::games_bans_view::view(g) {
         body = body.push(block);
     }
+    if let Some(block) = crate::games_mouse::view(&app.data_dir, &g.session_id) {
+        body = body.push(block);
+    }
     body = body.push(footer(app.fixture.is_some()));
     // The 2px accent edge down the open panel (spec: "2px edge").
     container(

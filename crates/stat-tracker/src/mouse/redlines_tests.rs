@@ -47,6 +47,18 @@ fn capture_drains_until_would_block_and_gates_each_report() {
         capture.contains("drain_device"),
         "capture.rs must drain each device fully"
     );
+    assert!(
+        capture.contains("refresh_mice"),
+        "hotplug must keep queued samples and reuse open devices"
+    );
+    assert!(
+        !capture.contains("drain_device(mouse, false, None, None, None)"),
+        "hotplug must not discard focused samples"
+    );
+    assert!(
+        capture.contains("open_readonly"),
+        "mice must open read-only"
+    );
 }
 
 #[test]
@@ -156,6 +168,10 @@ fn buffers_zero_on_match_end_discard_and_drop() {
     assert!(!buf.bins_are_zero());
     let summary = buf.finish();
     assert_eq!(summary.session_id, "s1");
+    assert!(
+        summary.flick.median_primary_sparc.is_none(),
+        "a match with no scored flick must not store SPARC 0.0"
+    );
     // finish consumes and zeroizes; reconstruct to check discard/drop paths.
     let mut buf = MatchBuffer::new("s2".into(), false);
     buf.push_delta(0.01, 9, 9, true);

@@ -1,6 +1,6 @@
 //! Pause-bounded burst segmentation, classification, and linked corrections.
 
-use super::signal::{median, percentile, smooth3, sparc, speed};
+use super::signal::{median_opt, percentile, smooth3, sparc, speed};
 use super::tremor::lateral_tremor_ratio;
 use super::types::DT;
 use super::types::{FlickStats, TrackingStats};
@@ -264,17 +264,17 @@ pub fn summarize_motion(bx: &[f64], by: &[f64]) -> (FlickStats, TrackingStats) {
             count,
             with_correction,
             linked_corrections,
-            median_primary_sparc: median(&sparc_v),
-            median_settle_ms: median(&settle_v),
-            median_straightness: median(&straight_v),
-            median_corr_ratio: median(&corr_v),
-            median_peak_counts_per_s: median(&peak_v),
+            median_primary_sparc: median_opt(&sparc_v),
+            median_settle_ms: median_opt(&settle_v),
+            median_straightness: median_opt(&straight_v),
+            median_corr_ratio: median_opt(&corr_v),
+            median_peak_counts_per_s: median_opt(&peak_v),
         },
         TrackingStats {
             segments: track_n,
             total_ms: track_ms,
-            median_sparc: median(&track_sparc),
-            lateral_tremor_ratio: median(&track_tremor),
+            median_sparc: median_opt(&track_sparc),
+            lateral_tremor_ratio: median_opt(&track_tremor),
         },
     )
 }

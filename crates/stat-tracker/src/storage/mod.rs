@@ -9,6 +9,49 @@ mod export;
 mod files;
 pub mod maintain;
 mod match_times;
+#[cfg(target_os = "linux")]
+mod mouse;
+#[cfg(not(target_os = "linux"))]
+mod mouse {
+    use std::path::Path;
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub struct MouseStatus {
+        pub state: String,
+        pub device: Option<String>,
+        pub message: Option<String>,
+    }
+    pub const SUMMARIES_DIR: &str = "mouse-summaries";
+    pub const STATUS_FILE: &str = "mouse_status.json";
+    pub fn save_mouse_summary<T: serde::Serialize>(
+        _data_dir: &Path,
+        _session_id: &str,
+        _summary: &T,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(())
+    }
+    pub fn load_mouse_summary<T: serde::de::DeserializeOwned>(
+        _data_dir: &Path,
+        _session_id: &str,
+    ) -> Option<T> {
+        None
+    }
+    pub fn delete_mouse_summary(_data_dir: &Path, _session_id: &str) {}
+    pub fn clear_mouse_summaries(_data_dir: &Path) {}
+    pub fn save_mouse_status(_data_dir: &Path, _status: &MouseStatus) {}
+    pub fn load_mouse_status(_data_dir: &Path) -> Option<MouseStatus> {
+        None
+    }
+    pub fn clear_mouse_status(_data_dir: &Path) {}
+    impl MouseStatus {
+        pub fn off() -> Self {
+            Self {
+                state: "off".into(),
+                device: None,
+                message: None,
+            }
+        }
+    }
+}
 mod migrate;
 mod migrate_timeline;
 mod queue_title;
@@ -45,6 +88,11 @@ pub use rules::{
 pub use migrate_timeline::{
     PRE_TIMELINE_BACKUP_PREFIX, TimelineBackup, prepare_timeline_migration,
     remove_pre_timeline_backups,
+};
+pub use mouse::{
+    MouseStatus, STATUS_FILE as MOUSE_STATUS_FILE, SUMMARIES_DIR as MOUSE_SUMMARIES_DIR,
+    clear_mouse_status, clear_mouse_summaries, delete_mouse_summary, load_mouse_status,
+    load_mouse_summary, save_mouse_status, save_mouse_summary,
 };
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
@@ -404,6 +452,8 @@ mod tests_files;
 
 #[cfg(test)]
 mod tests_export;
+#[cfg(test)]
+mod tests_mouse;
 
 #[cfg(test)]
 mod tests_timeline;

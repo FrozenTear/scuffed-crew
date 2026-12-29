@@ -757,6 +757,9 @@ pub(crate) fn body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     column![
         summary(app),
         hairline(),
+        sub_heading("Mouse"),
+        crate::settings_mouse::row(app, demo),
+        hairline(),
         sub_heading("Capture"),
         hairline(),
         divided(capture_rows(app, demo)),

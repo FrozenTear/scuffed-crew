@@ -151,6 +151,8 @@ fn sample(full: bool) -> Config {
         capture_only_on_screen: !full,
         main_account: None,
         playing_on: None,
+        mouse_telemetry: full,
+        mouse_device: full.then(|| "/dev/input/event6".into()),
     }
 }
 

@@ -67,6 +67,8 @@ fn every_key_set() -> Config {
         capture_only_on_screen: false,
         main_account: None,
         playing_on: None,
+        mouse_telemetry: true,
+        mouse_device: Some("/dev/input/event6".into()),
     }
 }
 
@@ -124,6 +126,8 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         capture_only_on_screen,
         main_account,
         playing_on,
+        mouse_telemetry,
+        mouse_device,
     } = form.to_config(&file);
 
     assert_eq!(capture_output, defaults.capture_output);
@@ -180,6 +184,8 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
     assert_eq!(capture_only_on_screen, file.capture_only_on_screen);
     assert_eq!(main_account, file.main_account);
     assert_eq!(playing_on, file.playing_on);
+    assert_eq!(mouse_telemetry, file.mouse_telemetry);
+    assert_eq!(mouse_device, file.mouse_device);
 }
 
 /// A form loaded from a file and saved over it keeps that file: the six 0.6
