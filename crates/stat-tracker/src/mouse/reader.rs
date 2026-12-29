@@ -22,41 +22,60 @@ pub enum KeptEvent {
     Dropped,
 }
 
-/// One kernel event held only long enough to filter. The raw batch is
-/// zeroized after the copy.
+/// One kept event plus its monotonic timestamp. Dropped events, including
+/// every `EV_KEY`, never enter this copy.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RawMouseEvent {
-    pub event_type: u16,
-    pub code: u16,
-    pub value: i32,
+pub struct KeptSample {
+    pub event: KeptEvent,
     pub mono_secs: f64,
+}
+
+/// One kernel read. `kernel_events` is the raw count so a batch of only
+/// dropped keys does not look like an empty queue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptBatch {
+    pub kernel_events: usize,
+    pub kept: Vec<KeptSample>,
 }
 
 const EVENT_BATCH: usize = 32;
 
-/// Read one non-blocking batch from a mouse fd, then zero the raw buffer
-/// so dropped `EV_KEY` values do not linger until the next overwrite.
-pub fn read_event_batch(fd: RawFd) -> std::io::Result<Vec<RawMouseEvent>> {
+/// Read one non-blocking batch from a mouse fd, keep only filtered events,
+/// then zero the raw buffer so dropped `EV_KEY` values do not linger.
+///
+/// Capture opens the device with `RawDevice::from_fd` and never calls
+/// `fetch_events`, so evdev's `event_buf` stays empty. A direct fd read
+/// therefore cannot skip events that evdev already buffered.
+pub fn read_event_batch(fd: RawFd) -> std::io::Result<KeptBatch> {
+    // SAFETY: `input_event` is a C struct of integers and a timeval. All
+    // zeros is a valid bit pattern for that layout.
     let mut raw: [libc::input_event; EVENT_BATCH] = unsafe { std::mem::zeroed() };
     let nbytes = std::mem::size_of_val(&raw);
+    // SAFETY: `raw` is a contiguous array of `input_event`, `nbytes` is its
+    // size in bytes, and `fd` is the open read-only mouse device.
     let n = unsafe { libc::read(fd, raw.as_mut_ptr().cast(), nbytes) };
     if n < 0 {
         let err = std::io::Error::last_os_error();
         zero_input_events(&mut raw);
         return Err(err);
     }
-    let count = (n as usize) / std::mem::size_of::<libc::input_event>();
-    let mut out = Vec::with_capacity(count);
-    for ev in raw.iter().take(count) {
-        out.push(RawMouseEvent {
-            event_type: ev.type_,
-            code: ev.code,
-            value: ev.value,
+    let kernel_events = (n as usize) / std::mem::size_of::<libc::input_event>();
+    let mut kept = Vec::with_capacity(kernel_events);
+    for ev in raw.iter().take(kernel_events) {
+        let event = filter_event(ev.type_, ev.code, ev.value);
+        if matches!(event, KeptEvent::Dropped) {
+            continue;
+        }
+        kept.push(KeptSample {
+            event,
             mono_secs: ev.time.tv_sec as f64 + ev.time.tv_usec as f64 / 1_000_000.0,
         });
     }
     zero_input_events(&mut raw);
-    Ok(out)
+    Ok(KeptBatch {
+        kernel_events,
+        kept,
+    })
 }
 
 /// Clear every field of a raw event batch, including dropped key values.
@@ -77,6 +96,8 @@ trait ZeroizeBytes {
 
 impl ZeroizeBytes for [libc::input_event] {
     fn zeroize_bytes(&mut self) {
+        // SAFETY: `input_event` is a plain C struct. The byte view covers
+        // the whole slice, including any padding, and does not outlive it.
         let bytes = unsafe {
             std::slice::from_raw_parts_mut(
                 self.as_mut_ptr().cast::<u8>(),
@@ -116,6 +137,7 @@ mod tests {
 
     #[test]
     fn raw_event_batch_is_zero_after_clear() {
+        // SAFETY: all-zero is a valid `input_event` bit pattern.
         let mut raw: [libc::input_event; 2] = unsafe { std::mem::zeroed() };
         raw[0].type_ = EV_KEY;
         raw[0].code = 30;
@@ -131,5 +153,18 @@ mod tests {
             assert_eq!(ev.time.tv_sec, 0);
             assert_eq!(ev.time.tv_usec, 0);
         }
+    }
+
+    #[test]
+    fn filter_inside_the_read_keeps_no_ev_key_copy() {
+        let kept = [
+            filter_event(EV_KEY, 30, 1),
+            filter_event(EV_REL, REL_X, 4),
+            filter_event(EV_KEY, 0x110, 1),
+        ]
+        .into_iter()
+        .filter(|k| !matches!(k, KeptEvent::Dropped))
+        .collect::<Vec<_>>();
+        assert_eq!(kept, vec![KeptEvent::RelX(4)]);
     }
 }

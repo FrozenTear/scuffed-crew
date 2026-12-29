@@ -30,6 +30,16 @@ mod mouse {
     pub fn load_mouse_summary(_data_dir: &Path, _session_id: &str) -> Option<()> {
         None
     }
+    pub fn list_mouse_summary_ids(_data_dir: &Path) -> Vec<String> {
+        Vec::new()
+    }
+    pub type MouseSummariesStamp = (
+        Option<std::time::SystemTime>,
+        Vec<(String, Option<std::time::SystemTime>, u64)>,
+    );
+    pub fn mouse_summaries_stamp(_data_dir: &Path) -> MouseSummariesStamp {
+        (None, Vec::new())
+    }
     pub fn delete_mouse_summary(_data_dir: &Path, _session_id: &str) {}
     pub fn clear_mouse_summaries(_data_dir: &Path) {}
     pub fn save_mouse_status(_data_dir: &Path, _status: &MouseStatus) {}
@@ -84,9 +94,10 @@ pub use migrate_timeline::{
     remove_pre_timeline_backups,
 };
 pub use mouse::{
-    MouseStatus, STATUS_FILE as MOUSE_STATUS_FILE, SUMMARIES_DIR as MOUSE_SUMMARIES_DIR,
-    clear_mouse_status, clear_mouse_summaries, delete_mouse_summary, load_mouse_status,
-    load_mouse_summary, save_mouse_status, save_mouse_summary,
+    MouseStatus, MouseSummariesStamp, STATUS_FILE as MOUSE_STATUS_FILE,
+    SUMMARIES_DIR as MOUSE_SUMMARIES_DIR, clear_mouse_status, clear_mouse_summaries,
+    delete_mouse_summary, list_mouse_summary_ids, load_mouse_status, load_mouse_summary,
+    mouse_summaries_stamp, save_mouse_status, save_mouse_summary,
 };
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 

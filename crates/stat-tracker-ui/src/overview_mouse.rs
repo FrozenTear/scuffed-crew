@@ -5,10 +5,12 @@
 use iced::widget::{column, container, row, text};
 use iced::{Element, Fill, Padding, Theme};
 use stat_tracker::mouse::{
-    BASELINE_MIN, DRIFT_MIN, MatchMouseSummary, SessionDrift, TimedSummary, baseline_count,
-    baseline_from, session_drift, session_good_count, session_sparc,
+    BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, MatchMouseSummary, SessionDrift, TimedSummary,
+    baseline_count, baseline_from, good_sample, session_drift, session_good_count, session_sparc,
 };
-use stat_tracker::storage::load_mouse_summary;
+use stat_tracker::storage::{
+    MouseSummariesStamp, list_mouse_summary_ids, load_mouse_summary, mouse_summaries_stamp,
+};
 
 use crate::app::{Message, TrackerApp};
 use crate::model::Game;
@@ -17,21 +19,107 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_2, TEXT_3,
 };
 use crate::widgets;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-/// Load stored summaries for `games`, newest first.
-pub(crate) fn timed_summaries(data_dir: &std::path::Path, games: &[Game]) -> Vec<TimedSummary> {
-    let mut out = Vec::new();
-    for game in games {
-        if let Some(summary) = load_mouse_summary::<MatchMouseSummary>(data_dir, &game.session_id) {
-            out.push(TimedSummary {
-                session_id: game.session_id.clone(),
-                played_at: game.played_at.timestamp(),
-                summary,
-            });
+/// One extra good-sample game so a Games row can skip the current match
+/// and still fill the last-20 window.
+const LOAD_GOOD: usize = BASELINE_WINDOW + 1;
+
+struct SummaryCache {
+    data_dir: PathBuf,
+    dir_stamp: MouseSummariesStamp,
+    games_key: Vec<(String, i64)>,
+    by_id: HashMap<String, MatchMouseSummary>,
+    timed_newest_first: Vec<TimedSummary>,
+}
+
+static CACHE: Mutex<Option<SummaryCache>> = Mutex::new(None);
+
+fn games_key(games: &[Game]) -> Vec<(String, i64)> {
+    let mut key: Vec<(String, i64)> = games
+        .iter()
+        .map(|g| (g.session_id.clone(), g.played_at.timestamp()))
+        .collect();
+    key.sort();
+    key
+}
+
+fn cache_fresh(cache: &SummaryCache, data_dir: &Path, games: &[Game]) -> bool {
+    cache.data_dir == data_dir
+        && cache.games_key == games_key(games)
+        && cache.dir_stamp == mouse_summaries_stamp(data_dir)
+}
+
+fn fill_cache(data_dir: &Path, games: &[Game]) -> SummaryCache {
+    let present: HashSet<String> = list_mouse_summary_ids(data_dir).into_iter().collect();
+    let mut ordered: Vec<&Game> = games.iter().collect();
+    ordered.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+    let mut by_id = HashMap::new();
+    let mut timed_newest_first = Vec::new();
+    let mut good = 0usize;
+    for game in ordered {
+        if good >= LOAD_GOOD {
+            break;
         }
+        if !present.contains(&game.session_id) {
+            continue;
+        }
+        let Some(summary) = load_mouse_summary::<MatchMouseSummary>(data_dir, &game.session_id)
+        else {
+            continue;
+        };
+        if good_sample(&summary) {
+            good += 1;
+        }
+        timed_newest_first.push(TimedSummary {
+            session_id: game.session_id.clone(),
+            played_at: game.played_at.timestamp(),
+            summary: summary.clone(),
+        });
+        by_id.insert(game.session_id.clone(), summary);
     }
-    out.sort_by_key(|g| std::cmp::Reverse(g.played_at));
-    out
+    SummaryCache {
+        data_dir: data_dir.to_path_buf(),
+        dir_stamp: mouse_summaries_stamp(data_dir),
+        games_key: games_key(games),
+        by_id,
+        timed_newest_first,
+    }
+}
+
+fn with_cache<R>(data_dir: &Path, games: &[Game], f: impl FnOnce(&mut SummaryCache) -> R) -> R {
+    let mut guard = CACHE.lock().expect("mouse summary cache");
+    let stale = guard
+        .as_ref()
+        .is_none_or(|cache| !cache_fresh(cache, data_dir, games));
+    if stale {
+        *guard = Some(fill_cache(data_dir, games));
+    }
+    f(guard.as_mut().expect("mouse summary cache"))
+}
+
+/// Load stored summaries for the baseline window, newest first. Repeated
+/// renders reuse the cache until the summaries directory or game list changes.
+pub(crate) fn timed_summaries(data_dir: &Path, games: &[Game]) -> Vec<TimedSummary> {
+    with_cache(data_dir, games, |cache| cache.timed_newest_first.clone())
+}
+
+/// One summary from the cache, loading that file only if the window skipped it.
+pub(crate) fn cached_summary(
+    data_dir: &Path,
+    games: &[Game],
+    session_id: &str,
+) -> Option<MatchMouseSummary> {
+    with_cache(data_dir, games, |cache| {
+        if let Some(summary) = cache.by_id.get(session_id) {
+            return Some(summary.clone());
+        }
+        let summary = load_mouse_summary::<MatchMouseSummary>(data_dir, session_id)?;
+        cache.by_id.insert(session_id.to_string(), summary.clone());
+        Some(summary)
+    })
 }
 
 /// Copy for the Aim stability card.
@@ -110,14 +198,15 @@ fn drift_headline(drift: &SessionDrift) -> String {
 /// Sitting summaries, oldest first, good or not. Drift itself skips the
 /// partial and low-sample games.
 pub(crate) fn sitting_summaries(
-    data_dir: &std::path::Path,
+    data_dir: &Path,
+    all_games: &[Game],
     sitting_newest_first: &[&Game],
 ) -> Vec<MatchMouseSummary> {
     let mut games: Vec<&Game> = sitting_newest_first.to_vec();
     games.sort_by_key(|g| g.played_at);
     games
         .into_iter()
-        .filter_map(|g| load_mouse_summary::<MatchMouseSummary>(data_dir, &g.session_id))
+        .filter_map(|g| cached_summary(data_dir, all_games, &g.session_id))
         .collect()
 }
 
@@ -142,7 +231,7 @@ pub(crate) fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Option<Element
         .as_ref()
         .is_some_and(|s| crate::overview_main::is_tonight(s, app.clock));
     let copy = aim_copy(
-        &sitting_summaries(&app.data_dir, &sitting_games),
+        &sitting_summaries(&app.data_dir, &app.games, &sitting_games),
         &timed_summaries(&app.data_dir, &app.games),
         tonight,
     );
@@ -287,5 +376,38 @@ mod tests {
     #[test]
     fn good_sample_ignores_partial_games() {
         assert!(!good_sample(&summary("p", 80, -1.4, 0.04, 140.0, true)));
+    }
+
+    fn game_row(id: &str, at: i64) -> Game {
+        let mut games = crate::snapshot::games_from_snapshot(&crate::fixtures::snapshot(
+            crate::cli::FixtureKind::Sample,
+        ));
+        let mut g = games.remove(0);
+        g.session_id = id.into();
+        g.played_at = chrono::DateTime::from_timestamp(at, 0).expect("timestamp");
+        g
+    }
+
+    #[test]
+    fn timed_summaries_reads_the_directory_and_stops_at_the_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut games = Vec::new();
+        for i in 0..25 {
+            let id = format!("g{i}");
+            games.push(game_row(&id, 1_000 + i));
+            let s = summary(&id, 80, -1.40, 0.05, 140.0, false);
+            stat_tracker::storage::save_mouse_summary(dir.path(), &id, &s).unwrap();
+        }
+        // A history game with no summary file must not be opened.
+        games.push(game_row("missing", 2_000));
+        let loaded = timed_summaries(dir.path(), &games);
+        assert_eq!(loaded.len(), LOAD_GOOD);
+        assert_eq!(loaded[0].session_id, "g24");
+        let again = timed_summaries(dir.path(), &games);
+        assert_eq!(again.len(), loaded.len());
+        let s = summary("g24", 80, -1.11, 0.05, 140.0, false);
+        stat_tracker::storage::save_mouse_summary(dir.path(), "g24", &s).unwrap();
+        let refreshed = timed_summaries(dir.path(), &games);
+        assert_eq!(refreshed[0].summary.flick.median_primary_sparc, Some(-1.11));
     }
 }

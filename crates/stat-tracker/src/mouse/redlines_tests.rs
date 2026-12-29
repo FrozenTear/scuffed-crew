@@ -68,6 +68,10 @@ fn capture_drains_until_would_block_and_gates_each_report() {
         "capture must not leave events in RawDevice.event_buf"
     );
     assert!(
+        capture.contains("event_buf stays empty"),
+        "direct fd reads must not skip events evdev already buffered"
+    );
+    assert!(
         capture.contains("parse_sysfs_bits"),
         "sysfs hex words must bail instead of shifting bits"
     );

@@ -75,6 +75,62 @@ pub fn load_mouse_summary<T: DeserializeOwned>(data_dir: &Path, session_id: &str
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Session ids that have a summary file. One directory read, no per-game open.
+pub fn list_mouse_summary_ids(data_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(summaries_dir(data_dir)) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if safe_session_id(id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort();
+    ids
+}
+
+/// One summary file in a directory stamp: session id, modified time, length.
+pub type MouseSummaryFileStamp = (String, Option<std::time::SystemTime>, u64);
+
+/// Directory stamp used to refresh a summary cache. Includes each file's
+/// modified time and length so an overwrite of an existing session is visible.
+pub type MouseSummariesStamp = (Option<std::time::SystemTime>, Vec<MouseSummaryFileStamp>);
+
+/// Directory stamp used to refresh a summary cache.
+pub fn mouse_summaries_stamp(data_dir: &Path) -> MouseSummariesStamp {
+    let dir = summaries_dir(data_dir);
+    let dir_mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if !safe_session_id(id) {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            files.push((id.to_string(), mtime, len));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    (dir_mtime, files)
+}
+
 /// Drop the summary for one deleted session.
 pub fn delete_mouse_summary(data_dir: &Path, session_id: &str) {
     if !safe_session_id(session_id) {

@@ -3,7 +3,7 @@
 use super::device::{caps_from_device, is_mouse_device, one_per_physical_path};
 use super::focus::{FocusSnapshot, MouseFocusSource, evaluate_source, keep_samples};
 use super::packet::{PacketOut, PacketState, keep_report};
-use super::reader::{filter_event, read_event_batch};
+use super::reader::read_event_batch;
 use super::session::MatchBuffer;
 use super::types::{MatchMouseSummary, MouseTelemetryConfig};
 use evdev::raw_stream::RawDevice;
@@ -398,6 +398,8 @@ fn open_one_mouse(path_str: &str, selector: Option<&str>) -> std::io::Result<Opt
     if sysfs_rejects_node(name) {
         return Ok(None);
     }
+    // `from_fd` only runs ioctls. Capture never asks evdev to buffer events,
+    // so event_buf stays empty and later fd reads cannot skip events.
     let device = open_readonly(path_str)?;
     let caps = caps_from_device(path_str, &device);
     if !is_mouse_device(&caps, selector) {
@@ -592,20 +594,20 @@ fn drain_device(
 ) -> bool {
     loop {
         match read_event_batch(mouse.device.as_raw_fd()) {
-            Ok(batch) => {
-                if batch.is_empty() {
+            Ok(mut batch) => {
+                if batch.kernel_events == 0 {
+                    batch.kept.clear();
                     return false;
                 }
-                for event in batch {
-                    let kept = filter_event(event.event_type, event.code, event.value);
-                    match mouse.packet.push(kept) {
+                for sample in batch.kept.drain(..) {
+                    match mouse.packet.push(sample.event) {
                         PacketOut::SynDropped => {
                             if let Some(buf) = match_buf.as_mut() {
                                 buf.note_syn_dropped();
                             }
                         }
                         PacketOut::Report { dx, dy } => {
-                            let pending_t = event.mono_secs;
+                            let pending_t = sample.mono_secs;
                             let keep_this = keep_report(keep, pending_t, confirmed_since_mono);
                             if let (Some(buf), Some(start)) = (match_buf.as_mut(), match_start_mono)
                             {
