@@ -67,6 +67,25 @@ pub fn visible_games(app: &TrackerApp) -> Vec<&Game> {
     filter_games(app, app.games.iter().collect())
 }
 
+/// Games of `game`'s own account, for averages on the Games row.
+/// Fewer than two saved names keeps every game. Untagged games count as main.
+pub fn same_account_games<'a>(app: &'a TrackerApp, game: &Game) -> Vec<&'a Game> {
+    let saved = saved_names(&app.saved_config);
+    if !switcher_visible(&saved) {
+        return app.games.iter().collect();
+    }
+    let main = resolved_main(&app.saved_config);
+    let view = if game_in_view(game.account.as_deref(), &AccountView::Main, main.as_deref()) {
+        AccountView::Main
+    } else {
+        AccountView::Named(game.account.clone().unwrap_or_default())
+    };
+    app.games
+        .iter()
+        .filter(|other| game_in_view(other.account.as_deref(), &view, main.as_deref()))
+        .collect()
+}
+
 /// Games that belong in the current account view.
 pub fn filter_games<'a>(app: &TrackerApp, games: Vec<&'a Game>) -> Vec<&'a Game> {
     let saved = saved_names(&app.saved_config);
@@ -201,6 +220,42 @@ mod tests {
             &AccountView::All,
             Some("PlayerOne")
         ));
+    }
+
+    fn ids(games: &[&Game]) -> Vec<String> {
+        games.iter().map(|g| g.session_id.clone()).collect()
+    }
+
+    #[test]
+    fn averages_keep_the_games_own_account() {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        let mut main_game = game(Some("PlayerOne"));
+        main_game.session_id = "main".into();
+        let mut untagged = game(None);
+        untagged.session_id = "untagged".into();
+        let mut alt = game(Some("PlayerTwo"));
+        alt.session_id = "alt".into();
+        let mut old = game(Some("OldName"));
+        old.session_id = "old".into();
+        app.games = vec![main_game, untagged, alt, old];
+        app.saved_config.player_name = Some("PlayerOne".into());
+        app.saved_config.player_names = vec!["PlayerTwo".into()];
+
+        assert_eq!(
+            ids(&same_account_games(&app, &app.games[0])),
+            ["main", "untagged"]
+        );
+        assert_eq!(
+            ids(&same_account_games(&app, &app.games[1])),
+            ["main", "untagged"]
+        );
+        assert_eq!(ids(&same_account_games(&app, &app.games[2])), ["alt"]);
+
+        app.saved_config.player_names.clear();
+        assert_eq!(
+            ids(&same_account_games(&app, &app.games[3])),
+            ["main", "untagged", "alt", "old"]
+        );
     }
 
     #[test]

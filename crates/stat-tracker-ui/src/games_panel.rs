@@ -17,27 +17,6 @@ use crate::games_rows::{self, UnsureItem};
 use crate::games_table::{Msg, pill_box, portrait, small_chip, small_chip_owned, warn_chip};
 use crate::icons::{self, Icon};
 use crate::model::{Game, Outcome};
-
-/// Games of `game`'s own account. An untagged game counts as main.
-fn same_account_games<'a>(app: &'a TrackerApp, game: &Game) -> impl Iterator<Item = &'a Game> {
-    let main = stat_tracker::account::resolved_main(&app.saved_config);
-    let game_account = game.account.clone();
-    app.games.iter().filter(move |other| {
-        same_own_account(
-            game_account.as_deref(),
-            other.account.as_deref(),
-            main.as_deref(),
-        )
-    })
-}
-
-fn same_own_account(game: Option<&str>, other: Option<&str>, main: Option<&str>) -> bool {
-    let key = |account: Option<&str>| match account {
-        Some(name) if main.is_none_or(|m| !name.eq_ignore_ascii_case(m)) => name.to_lowercase(),
-        _ => main.unwrap_or("").to_lowercase(),
-    };
-    key(game) == key(other)
-}
 use crate::report::ReportMessage;
 use crate::stat_tiles::{self, TileExtras};
 use crate::theme::{
@@ -650,7 +629,7 @@ fn stats_column<'a>(
             means: None,
         }
     } else {
-        detail::averages(g, same_account_games(app, g))
+        detail::averages(g, crate::account_filter::same_account_games(app, g))
     };
     let tiles: Vec<Element<'static, Message>> = Stat::ALL
         .iter()
