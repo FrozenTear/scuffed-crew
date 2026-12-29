@@ -81,6 +81,7 @@ fn game(id: &str, hero: &str, map: &str, outcome: Outcome, bans: Option<String>)
         team_size: None,
         match_times: None,
         teammate_heroes: None,
+        account: None,
     }
 }
 
