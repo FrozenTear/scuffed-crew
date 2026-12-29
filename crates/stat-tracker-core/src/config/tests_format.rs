@@ -148,6 +148,8 @@ fn sample(full: bool) -> Config {
         share_stat_pictures: full,
         share_report_pictures: full,
         capture_only_on_screen: !full,
+        main_account: None,
+        playing_on: None,
     }
 }
 

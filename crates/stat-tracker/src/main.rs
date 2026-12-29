@@ -28,6 +28,9 @@ struct DaemonCtx {
     /// `player_name` first, then `player_names`. The Tab name match tries
     /// each one.
     own_names: Vec<String>,
+    /// Manual playing-on override, already resolved against saved names.
+    /// `None` tags from the scoreboard name match.
+    playing_on: Option<String>,
     capture_output: Option<String>,
     auto_detect: config::AutoDetectConfig,
     /// Quiet period before a finished game is closed. Already clamped so it

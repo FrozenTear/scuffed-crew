@@ -71,6 +71,15 @@ impl LocalStore {
             let snaps = self.get_session_snapshots(&match_data.session_id).await?;
             carry_game_fields(&mut match_data, &snaps);
         }
+        if !match_data.session_id.is_empty() {
+            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
+            match_data.account = crate::account::resolve_game_account(
+                snaps
+                    .iter()
+                    .map(|row| row.account.as_deref())
+                    .chain(std::iter::once(match_data.account.as_deref())),
+            );
+        }
         match_data.teammate_heroes =
             crate::teammate_heroes::keep_valid_teammate_heroes(match_data.teammate_heroes);
         if !match_data.session_id.is_empty() {
@@ -400,6 +409,7 @@ fn lacks_game_fields(m: &PersonalMatch) -> bool {
         || m.match_times.is_none()
         || m.team_size.is_none()
         || m.teammate_heroes.is_none()
+        || m.account.is_none()
 }
 
 /// Fill the fields that belong to the whole game, and that a later snapshot
@@ -445,6 +455,10 @@ fn carry_game_fields(m: &mut PersonalMatch, snaps: &[PersonalMatch]) {
     }
     if m.teammate_heroes.is_none() {
         m.teammate_heroes = newest().find_map(|row| row.teammate_heroes.clone());
+    }
+    if m.account.is_none() {
+        m.account =
+            crate::account::resolve_game_account(snaps.iter().map(|row| row.account.as_deref()));
     }
 }
 

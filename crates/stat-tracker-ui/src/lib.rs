@@ -13,6 +13,7 @@
 //! installed version changes, and from About.
 
 mod account_card;
+mod account_filter;
 pub mod aggregate;
 pub mod app;
 mod bans_picks_setting;
@@ -107,6 +108,7 @@ pub mod seasons_tab;
 mod session_bits;
 mod session_window;
 pub mod settings;
+mod settings_account;
 mod settings_bar;
 pub mod settings_cards;
 mod settings_env;

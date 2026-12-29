@@ -69,6 +69,7 @@ fn sample_game() -> Game {
         team_size: None,
         match_times: None,
         teammate_heroes: None,
+        account: None,
     }
 }
 

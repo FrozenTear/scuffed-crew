@@ -125,6 +125,8 @@ fn every_field_set() -> Config {
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
+        main_account: None,
+        playing_on: None,
     }
 }
 

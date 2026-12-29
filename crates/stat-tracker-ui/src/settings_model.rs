@@ -632,6 +632,10 @@ pub enum ConfigEdit {
     CaptureWindow(bool),
     /// In window mode, capture the full screen if the window share stops.
     WindowFullscreenFallback(bool),
+    /// Main account (`main_account`).
+    MainAccount(String),
+    /// Playing on (`playing_on`). `None` is automatic.
+    PlayingOn(Option<String>),
 }
 
 impl ConfigEdit {
@@ -691,6 +695,12 @@ impl ConfigEdit {
             }
             ConfigEdit::OcrWorkers(n) => {
                 config.ocr_threads = n.map(|n| n.clamp(1, OCR_WORKERS_MAX));
+            }
+            ConfigEdit::MainAccount(name) => {
+                config.main_account = Some(name);
+            }
+            ConfigEdit::PlayingOn(name) => {
+                config.playing_on = name;
             }
         }
     }

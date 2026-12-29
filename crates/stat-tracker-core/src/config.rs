@@ -300,6 +300,18 @@ pub struct Config {
     /// at daemon start.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub capture_only_on_screen: bool,
+    /// The saved in-game name shown as the main account. Missing means the
+    /// first name of [`Self::own_player_names`]. If the chosen name is
+    /// removed, reads fall back to the first saved name. Not written while
+    /// missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_account: Option<String>,
+    /// Manual "playing on" override: new games are tagged with this saved
+    /// name. Missing means automatic tagging from the scoreboard name
+    /// match. If the chosen name is removed, reads fall back to automatic.
+    /// Not written while missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playing_on: Option<String>,
 }
 
 fn capture_mode_is_screen(mode: &CaptureMode) -> bool {
@@ -432,6 +444,8 @@ impl Default for Config {
             share_stat_pictures: false,
             share_report_pictures: false,
             capture_only_on_screen: true,
+            main_account: None,
+            playing_on: None,
         }
     }
 }

@@ -234,7 +234,10 @@ pub const HIDDEN: crate::overview_chips::Hidden = crate::overview_chips::Hidden 
 
 /// The games the Heroes stats count: [`stats_filter`] less the open game.
 pub fn shown_games(app: &TrackerApp) -> Vec<&Game> {
-    crate::overview_page::settled(app, &filter_games(&app.games, &stats_filter(app)))
+    crate::account_filter::filter_games(
+        app,
+        crate::overview_page::settled(app, &filter_games(&app.games, &stats_filter(app))),
+    )
 }
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
@@ -277,6 +280,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         crate::overview_page::chips_fold(content_width),
         HIDDEN,
     ));
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
+    }
     let carded = t.rated.len() + t.record.len();
     col = col.push(
         Row::new()

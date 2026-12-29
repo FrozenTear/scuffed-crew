@@ -297,7 +297,10 @@ pub fn maps_games(app: &TrackerApp) -> Vec<&Game> {
         map: None,
         ..app.games_filter()
     };
-    crate::overview_page::settled(app, &filter_games(&app.games, &filter))
+    crate::account_filter::filter_games(
+        app,
+        crate::overview_page::settled(app, &filter_games(&app.games, &filter)),
+    )
 }
 
 /// Whether any game has a result yet: the open game alone is not one, so
@@ -334,6 +337,9 @@ pub fn view(app: &TrackerApp, width: f32) -> Element<'_, Message> {
             crate::overview_page::chips_fold(width),
             HIDDEN,
         ));
+        if let Some(switcher) = crate::account_filter::switcher(app) {
+            page = page.push(switcher);
+        }
     }
     let has_games = has_games(app);
     if let Some((title, line)) = empty_copy(has_games, games.len(), no_map) {

@@ -210,6 +210,7 @@ impl LocalStore {
             DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
             DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
             DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
             DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
             DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
             DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;

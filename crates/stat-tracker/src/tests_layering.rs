@@ -34,7 +34,6 @@
 //! given one here.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
 /// The would-be crates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Crate {
@@ -61,6 +60,7 @@ impl Crate {
 
 /// Module path prefix -> crate; the longest wins (`report::blank` is vision, `report` top).
 const CRATE_OF: &[(&str, Crate)] = &[
+    ("account", Crate::Core),
     ("companion_stage", Crate::Core),
     ("config", Crate::Core),
     ("fs_mode", Crate::Core),

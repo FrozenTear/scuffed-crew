@@ -2,6 +2,7 @@
 
 use super::tests::snap;
 use super::*;
+use serde_json;
 
 /// cv-v7 reads Tab boards with a dimmed header (a dimmed scene, or the
 /// board behind an overlay). Such a read is a snapshot like any other
@@ -74,4 +75,37 @@ fn majority_hero_ignores_unknown_and_picks_dominant() {
 fn latest_per_game_passes_legacy_rows_through() {
     let rows = vec![snap("", 1), snap("", 2), snap("a", 3), snap("a", 4)];
     assert_eq!(latest_per_game(rows).len(), 3);
+}
+
+#[test]
+fn latest_per_game_keeps_an_earlier_account_and_untags_a_tie() {
+    let mut older = snap("s", 4);
+    older.account = Some("PlayerOne".into());
+    let newer = snap("s", 9);
+    let games = latest_per_game(vec![newer, older]);
+    assert_eq!(games[0].account.as_deref(), Some("PlayerOne"));
+
+    let mut a = snap("t", 1);
+    a.account = Some("PlayerOne".into());
+    let mut b = snap("t", 2);
+    b.account = Some("PlayerTwo".into());
+    let games = latest_per_game(vec![b, a]);
+    assert_eq!(games[0].account, None);
+}
+
+#[test]
+fn legacy_personal_match_json_loads_without_account() {
+    let raw = r#"{
+        "hero":"Ana","map_name":"Ilios","game_mode":"Control","role":"Support",
+        "outcome":"victory","elims":1,"deaths":0,"assists":0,"damage":0,
+        "healing":0,"mitigation":0,"played_at":"2026-07-01T20:00:00Z"
+    }"#;
+    let row: PersonalMatch = serde_json::from_str(raw).unwrap();
+    assert_eq!(row.account, None);
+    let mut tagged = snap("s", 1);
+    tagged.account = Some("PlayerOne".into());
+    let json = serde_json::to_value(&tagged).unwrap();
+    assert_eq!(json["account"], "PlayerOne");
+    let bare = serde_json::to_value(snap("s", 1)).unwrap();
+    assert!(bare.get("account").is_none());
 }

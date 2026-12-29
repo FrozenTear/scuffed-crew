@@ -64,6 +64,8 @@ fn every_key_set() -> Config {
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
+        main_account: None,
+        playing_on: None,
     }
 }
 
@@ -118,6 +120,8 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         share_stat_pictures,
         share_report_pictures,
         capture_only_on_screen,
+        main_account,
+        playing_on,
     } = form.to_config(&file);
 
     assert_eq!(capture_output, defaults.capture_output);
@@ -171,6 +175,8 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
     assert_eq!(share_stat_pictures, file.share_stat_pictures);
     assert_eq!(share_report_pictures, file.share_report_pictures);
     assert_eq!(capture_only_on_screen, file.capture_only_on_screen);
+    assert_eq!(main_account, file.main_account);
+    assert_eq!(playing_on, file.playing_on);
 }
 
 /// A form loaded from a file and saved over it keeps that file: the six 0.6

@@ -13,6 +13,7 @@ use crate::model::{Game, Outcome};
 use crate::theme::{self, ACCENT, FONT_BOLD, SIZE_LABEL, SIZE_META, TEXT, TEXT_2, TEXT_3, WARN};
 
 /// One game row; the open one has an accent outline and a down chevron.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn game_row(
     g: &Game,
     cols: &[(Col, Width)],
@@ -21,6 +22,7 @@ pub(crate) fn game_row(
     rank_waiting: bool,
     open: bool,
     focused: bool,
+    account_label: Option<String>,
 ) -> Element<'static, Message> {
     let h = state.row_height();
     let undecided = g.outcome == Outcome::Unknown && !in_progress;
@@ -83,7 +85,13 @@ pub(crate) fn game_row(
                     .height(Length::Fixed(h))
                     .into()
                 } else {
-                    map_cell(&name, color, font, &parts, None)
+                    let cell = map_cell(&name, color, font, &parts, None);
+                    match account_label.clone() {
+                        Some(label) => column![cell, text(label).size(SIZE_META).color(TEXT_2),]
+                            .spacing(2)
+                            .into(),
+                        None => cell,
+                    }
                 }
             }
             Col::Hero => hero_cell(g, unsure(UnsureItem::Hero)),

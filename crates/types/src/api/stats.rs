@@ -57,6 +57,16 @@ pub struct StatsUploadEntry {
     /// name, so an older server that ignores the field is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_recognizer: Option<String>,
+    /// The member's own in-game name this game was played on, without the
+    /// `#1234` discriminator. Omitted when unknown or invalid. Compared
+    /// ignoring case. A wrong type deserializes as omitted so an older
+    /// server path that reads this struct never fails the batch on it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_upload_account"
+    )]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +76,48 @@ pub struct StatsUploadRequest {
     /// them (tombstones). Defaulted for older daemons that don't send it.
     #[serde(default)]
     pub deleted_sessions: Vec<String>,
+    /// The tracker's local main account. Optional. Same normalization as
+    /// [`StatsUploadEntry::account`]. Omitted when unknown or invalid.
+    /// Older servers ignore the extra key.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_upload_account"
+    )]
+    pub main_account: Option<String>,
+}
+
+/// Longest account name accepted after normalization (contract #1333).
+pub const ACCOUNT_NAME_MAX_CHARS: usize = 32;
+
+/// Trim, drop a trailing `#` plus ASCII digits, keep display casing.
+/// `None` when missing, under 3 or over 32 characters, or holding a
+/// control character.
+pub fn normalize_upload_account(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let name = match raw.rsplit_once('#') {
+        Some((name, tag)) if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_digit()) => {
+            name.trim()
+        }
+        _ => raw,
+    };
+    let n = name.chars().count();
+    if !(3..=ACCOUNT_NAME_MAX_CHARS).contains(&n) || name.chars().any(char::is_control) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn deserialize_upload_account<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => normalize_upload_account(&s),
+        Some(_) => None,
+    })
 }
 
 /// Recognizer id stored when an upload omits the field.
@@ -1548,6 +1600,7 @@ mod tests {
             recognizer: None,
             suspect_fields: Vec::new(),
             name_recognizer: None,
+            account: None,
         }
     }
 
@@ -1740,8 +1793,10 @@ mod tests {
                 recognizer: Some(RECOGNIZER_OCR_V1.into()),
                 suspect_fields: Vec::new(),
                 name_recognizer: None,
+                account: None,
             }],
             deleted_sessions: vec![],
+            main_account: None,
         }
     }
 
@@ -2174,6 +2229,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bare.name_recognizer, None);
+    }
+
+    #[test]
+    fn account_and_main_account_round_trip_and_omit_when_unknown() {
+        let mut entry = valid_entry();
+        let raw = serde_json::to_string(&entry).unwrap();
+        assert!(!raw.contains("account"), "{raw}");
+        entry.account = Some("PlayerOne".into());
+        let raw = serde_json::to_string(&entry).unwrap();
+        assert!(raw.contains("\"account\":\"PlayerOne\""), "{raw}");
+        let back: StatsUploadEntry = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.account.as_deref(), Some("PlayerOne"));
+
+        let tagged: StatsUploadEntry = serde_json::from_str(
+            r#"{"hero":"Ana","map_name":"Oasis","game_mode":"control","role":"Support","outcome":"victory","played_at":"2026-07-01T20:00:00Z","account":"PlayerOne#1234"}"#,
+        )
+        .unwrap();
+        assert_eq!(tagged.account.as_deref(), Some("PlayerOne"));
+
+        let bad: StatsUploadEntry = serde_json::from_str(
+            r#"{"hero":"Ana","map_name":"Oasis","game_mode":"control","role":"Support","outcome":"victory","played_at":"2026-07-01T20:00:00Z","account":12}"#,
+        )
+        .unwrap();
+        assert_eq!(bad.account, None);
+
+        let mut req = sample_request();
+        let raw = serde_json::to_string(&req).unwrap();
+        assert!(!raw.contains("main_account"), "{raw}");
+        req.main_account = Some("PlayerOne".into());
+        let raw = serde_json::to_string(&req).unwrap();
+        assert!(raw.contains("\"main_account\":\"PlayerOne\""), "{raw}");
+        let back: StatsUploadRequest = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.main_account.as_deref(), Some("PlayerOne"));
     }
 
     #[test]
