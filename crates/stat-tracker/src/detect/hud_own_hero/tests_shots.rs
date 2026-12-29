@@ -260,8 +260,8 @@ fn test3_synthetic_dead_and_dim() {
         );
         // Every frame is rejected (a match panics above). Grey frames are
         // rejected for chroma. Dimmed frames are rejected for luma, chroma,
-        // or, once 50% brightness still sits above the luma bar, for flat
-        // detail (luma std under MIN_LUMA_STD).
+        // or, once 35% or 50% brightness still sits above the luma bar, for
+        // flat detail (luma std under MIN_LUMA_STD).
         let only = |r: &str| reasons.get(r) == Some(&11);
         match name {
             "grey 0% sat" | "sat 10%" => assert!(only("GreyscaleOrDead"), "{name}"),

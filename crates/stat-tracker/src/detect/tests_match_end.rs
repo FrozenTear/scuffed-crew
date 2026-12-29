@@ -793,32 +793,31 @@ fn tab_scoreboard_does_not_nameplate_wake() {
 
 #[test]
 fn tab_scoreboard_muted_mustard_does_not_nameplate_wake() {
-    // Geometry that passed 486219f: white names in the title ROI +
-    // enough neon-gold specks for the cheap gate, but the mustard
-    // slab fails is_potg_orange so hot-strips / flood / magenta miss.
     let rgb = tab_scoreboard_muted_mustard_frame();
     let img = DynamicImage::ImageRgb8(rgb.clone());
-    let orange = playfield_hit_ratio(
-        &rgb,
-        NAMEPLATE_ORANGE_X_PM,
-        NAMEPLATE_PAIRS[0].2,
-        NAMEPLATE_ORANGE_W_PM,
-        NAMEPLATE_PAIRS[0].3,
-        is_potg_orange,
-    );
-    let white = playfield_hit_ratio(
-        &rgb,
-        NAMEPLATE_WHITE_X_PM,
-        NAMEPLATE_PAIRS[0].0,
-        NAMEPLATE_WHITE_W_PM,
-        NAMEPLATE_PAIRS[0].1,
-        is_title_white,
-    );
-    assert!(
-        (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange)
-            && white >= NAMEPLATE_WHITE_MIN,
-        "fixture must still look like a nameplate to the cheap gate (orange={orange:.4} white={white:.4})"
-    );
+    for pair in NAMEPLATE_PAIRS {
+        let orange = playfield_hit_ratio(
+            &rgb,
+            NAMEPLATE_ORANGE_X_PM,
+            pair.2,
+            NAMEPLATE_ORANGE_W_PM,
+            pair.3,
+            is_potg_orange,
+        );
+        let white = playfield_hit_ratio(
+            &rgb,
+            NAMEPLATE_WHITE_X_PM,
+            pair.0,
+            NAMEPLATE_WHITE_W_PM,
+            pair.1,
+            is_title_white,
+        );
+        assert!(
+            (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange)
+                && white >= NAMEPLATE_WHITE_MIN,
+            "fixture must still look like a nameplate to the cheap gate (orange={orange:.4} white={white:.4})"
+        );
+    }
     assert!(
         nameplate_gold_hot_strips(&rgb) < 8,
         "486219f hot-strip veto must miss this slab"
@@ -988,7 +987,7 @@ fn nameplate_potg_frame() -> RgbImage {
     }
     // Gold battletag at y ~77-83%, sample from the older real frame.
     // Glyph-like gaps: a solid plate trips NAMEPLATE_ORANGE_MAX
-    // (scoreboard row fills). Real known-potg-003708 is ~0.0685.
+    // (scoreboard row fills). The December synthetic painter uses y 278-300.
     for y in 278..300 {
         for x in 40..280 {
             if x % 8 < 2 {

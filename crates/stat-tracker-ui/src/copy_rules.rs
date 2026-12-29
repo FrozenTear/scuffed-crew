@@ -45,6 +45,15 @@ const SOURCES: &[(&str, &str)] = &[
     ("maps_tab.rs", include_str!("maps_tab.rs")),
     ("nav.rs", include_str!("nav.rs")),
     ("nav_fit.rs", include_str!("nav_fit.rs")),
+    ("overlay_bans.rs", include_str!("overlay_bans.rs")),
+    (
+        "overlay_bans_tests.rs",
+        include_str!("overlay_bans_tests.rs"),
+    ),
+    (
+        "fixtures_companion.rs",
+        include_str!("fixtures_companion.rs"),
+    ),
     ("overlay_map_vote.rs", include_str!("overlay_map_vote.rs")),
     (
         "overlay_map_vote_tests.rs",

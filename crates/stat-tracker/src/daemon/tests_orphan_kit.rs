@@ -649,6 +649,82 @@ async fn a_no_game_tab_capture_miss_with_a_pending_defeat_opens_the_next_session
     assert_eq!(open.session_id, fresh);
 }
 
+/// A capture-miss report copies the pending Defeat and leaves
+/// `outcome_source` empty, as `grab.rs` does.
+#[tokio::test]
+async fn a_capture_miss_shaped_report_with_a_pending_defeat_opens_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut st = session(None, press);
+    park_pending_defeat(&mut st, press);
+    let req = tab_capture_request(
+        &mut st,
+        &store,
+        dir.path(),
+        press,
+        || std::future::ready(()),
+    )
+    .await;
+    let fresh = req.session_id.clone();
+    let mut report = rejected_report(&fresh);
+    report.outcome = req.game_outcome;
+    report.outcome_source = None;
+    let result = Ok(report);
+    let landed = press + Duration::from_millis(420);
+    let sid = settle_tab_probe(
+        &mut st,
+        &store,
+        dir.path(),
+        fresh.clone(),
+        &result,
+        landed,
+        || std::future::ready(()),
+    )
+    .await;
+    apply_capture_report(&mut st, &store, dir.path(), &sid, result, landed).await;
+    let open = st
+        .active_game
+        .as_ref()
+        .expect("a miss-shaped report still starts the next game");
+    assert_eq!(open.session_id, fresh);
+}
+
+#[tokio::test]
+async fn a_failed_tab_capture_with_a_pending_defeat_opens_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let press = test_now();
+    let mut st = session(None, press);
+    park_pending_defeat(&mut st, press);
+    let req = tab_capture_request(
+        &mut st,
+        &store,
+        dir.path(),
+        press,
+        || std::future::ready(()),
+    )
+    .await;
+    let fresh = req.session_id.clone();
+    let result: Result<CaptureReport, String> = Err("capture failed".into());
+    let landed = press + Duration::from_millis(420);
+    let sid = settle_tab_probe(
+        &mut st,
+        &store,
+        dir.path(),
+        fresh.clone(),
+        &result,
+        landed,
+        || std::future::ready(()),
+    )
+    .await;
+    apply_capture_report(&mut st, &store, dir.path(), &sid, result, landed).await;
+    assert!(
+        st.active_game.is_some(),
+        "a failed capture still starts the next game"
+    );
+}
+
 /// The rule itself: the crops go to a game with a stored board, and to a
 /// game a start screen opened that still waits for its first board (a
 /// post-match Tab can bring it). A game a Tab opened with no board gets

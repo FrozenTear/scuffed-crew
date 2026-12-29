@@ -238,7 +238,7 @@ pub fn use_url_page() -> UrlPage {
 pub const PAGER_CSS: &str = r#"
 /* The list a pager pages through. It takes focus after a page change and
    lands below the sticky top bar. */
-.pager-target { scroll-margin-top: calc(var(--nav-height-used) + var(--space-section)); }
+.pager-target { scroll-margin-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-section)); }
 .pager-target:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring);
   outline-offset: var(--focus-ring-offset);
@@ -892,7 +892,7 @@ mod tests {
         assert!(
             has_decl(
                 &target,
-                "scroll-margin-top: calc(var(--nav-height-used) + var(--space-section))"
+                "scroll-margin-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-section))"
             ),
             "{target}"
         );

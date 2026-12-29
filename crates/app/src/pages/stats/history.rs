@@ -9,18 +9,21 @@ use crate::pages::stats_member::{
     STATS_VIEWS_CSS, STATS_VIEWS_CSS_ID, stats_load_error, status_or_refusal,
 };
 
-use scuffed_types::{BreakdownQueue, BreakdownStats};
+use scuffed_types::{BreakdownQueue, BreakdownStats, StatsQueueQuery};
 
 use super::MatchPage;
 use super::bans_picks::{BANS_PICKS_CARD_CSS, bans_picks_line};
 use super::breakdown::{
-    HISTORY_FILTER_NOTE, history_empty_line, history_queue_chip_id, page_local_filter_active,
-    queue_chips, queue_label, select_history_queue,
+    HISTORY_FILTER_NOTE, history_competitive_chip_id, history_empty_line, history_queue_chip_id,
+    page_local_filter_active, queue_chips, queue_label, select_history_queue,
 };
 use super::game::{match_path, open_match};
 use super::history_filter::{
     ALL, HISTORY_CSS, Outcome, UNKNOWN_MAP, filter_rows, map_rows, map_table, mode_label,
     outcome_kind, page_modes,
+};
+use super::queue_filter::{
+    COMPETITIVE_LABEL, bucket_from_query, query_from_bucket, queue_scope_label,
 };
 use super::rank::{
     ChartFor, RANK_CSS, RankChart, RankWindow, chart_series, rank_badge_line,
@@ -380,8 +383,10 @@ fn history_status(
         // quiet so it is not announced twice.
         None if failed => String::new(),
         None => "Loading match history.".to_string(),
-        Some(0) if queue_set && page_local => history_empty_line(true).to_string(),
+        // An empty server page with a queue set is the queue filter, even
+        // when Outcome, Role or Mode are also on.
         Some(0) if queue_set => history_empty_line(false).to_string(),
+        Some(0) if page_local => history_empty_line(true).to_string(),
         Some(0) => "No games recorded yet.".to_string(),
         Some(_) if shown == 0 => "No games match these filters on this page.".to_string(),
         Some(1) if shown == 1 => "Showing 1 game.".to_string(),
@@ -437,7 +442,7 @@ pub(super) struct HistoryFilters {
     pub outcome: Signal<&'static str>,
     pub role: Signal<&'static str>,
     pub mode: Signal<String>,
-    pub queue: Signal<Option<BreakdownQueue>>,
+    pub queue: Signal<Option<StatsQueueQuery>>,
     pub breakdown: ApiResource<Vec<BreakdownStats>>,
 }
 
@@ -475,8 +480,8 @@ fn match_list_head() -> Element {
 
 fn history_queue_row(
     queues: Vec<BreakdownQueue>,
-    selected: Option<BreakdownQueue>,
-    queue_filter: Signal<Option<BreakdownQueue>>,
+    selected: Option<StatsQueueQuery>,
+    queue_filter: Signal<Option<StatsQueueQuery>>,
     page_cursor: Signal<Option<String>>,
     cursor_history: Signal<Vec<Option<String>>>,
 ) -> Element {
@@ -497,6 +502,23 @@ fn history_queue_row(
                         None,
                     ),
                 }
+                {
+                    rsx! {
+                        ChipButton {
+                            key: "{COMPETITIVE_LABEL}",
+                            id: history_competitive_chip_id(),
+                            class: "chip".to_string(),
+                            label: COMPETITIVE_LABEL.to_string(),
+                            pressed: selected == Some(StatsQueueQuery::Competitive),
+                            onclick: move |_| select_history_queue(
+                                queue_filter,
+                                page_cursor,
+                                cursor_history,
+                                Some(StatsQueueQuery::Competitive),
+                            ),
+                        }
+                    }
+                }
                 for queue in queues {
                     Fragment { key: "{queue.as_str()}",
                         {
@@ -507,12 +529,12 @@ fn history_queue_row(
                                     id: history_queue_chip_id(Some(queue)),
                                     class: "chip".to_string(),
                                     label,
-                                    pressed: selected == Some(queue),
+                                    pressed: selected == query_from_bucket(Some(queue)),
                                     onclick: move |_| select_history_queue(
                                         queue_filter,
                                         page_cursor,
                                         cursor_history,
-                                        Some(queue),
+                                        query_from_bucket(Some(queue)),
                                     ),
                                 }
                             }
@@ -561,7 +583,7 @@ pub(super) fn history_tab(
         .cloned()
         .unwrap_or_default();
     drop(breakdown_guard);
-    let queues = queue_chips(&breakdown_rows, qf);
+    let queues = queue_chips(&breakdown_rows, bucket_from_query(qf));
     let rows = match frame {
         HistoryFrame::Page => held
             .map(|page| filter_rows(&page.data, of, rf, &mf))
@@ -593,11 +615,22 @@ pub(super) fn history_tab(
     // An empty first page is "no games yet". An empty later page cannot
     // happen: a cursor is only returned when rows follow.
     let body = match frame {
-        HistoryFrame::Failed => stats_load_error(
-            "match history",
-            matches.error.read().clone(),
-            matches.refresh,
-        ),
+        HistoryFrame::Failed => rsx! {
+            div { class: "stats-view-toolbar",
+                {history_queue_row(
+                    queues.clone(),
+                    qf,
+                    queue_filter,
+                    page_cursor,
+                    cursor_history,
+                )}
+            }
+            {stats_load_error(
+                "match history",
+                matches.error.read().clone(),
+                matches.refresh,
+            )}
+        },
         HistoryFrame::Loading if held.is_none() => rsx! { SkeletonBars { rows: 5 } },
         // No queue filter and an empty page: the season has no games. A queue
         // filter that matches nothing stays on this tab so the chips can change.
@@ -626,6 +659,13 @@ pub(super) fn history_tab(
                 } else {
                     visible.len()
                 };
+                // Empty server page with a queue set is the queue filter,
+                // even when Outcome, Role or Mode are also on.
+                let empty_line = if page.data.is_empty() && qf.is_some() {
+                    history_empty_line(false)
+                } else {
+                    history_empty_line(page_local)
+                };
                 // Map results ignore the outcome chip: filtering to wins would
                 // make every map read 100%.
                 let maps = map_rows(filter_rows(&page.data, ALL, rf, &mf));
@@ -648,7 +688,7 @@ pub(super) fn history_tab(
                             window: RankWindow::Page(page_no),
                         player: chart_for.player.clone(),
                         past_season: chart_for.past_season,
-                        queue_scope: qf.map(|queue| queue_label(queue).to_string()),
+                        queue_scope: queue_scope_label(qf),
                         pending: list_pending,
                     }
                     }
@@ -729,7 +769,9 @@ pub(super) fn history_tab(
                             {history_list_skeleton(skeleton_count)}
                         } else if visible.is_empty() {
                             div { class: "stats-view-card history-no-match",
-                                p { class: "stats-view-note", "{history_empty_line(page_local)}" }
+                                p { class: "stats-view-note",
+                                    "{empty_line}"
+                                }
                                 button {
                                     r#type: "button",
                                     id: "history-clear-filters",
@@ -738,15 +780,17 @@ pub(super) fn history_tab(
                                         outcome_filter.set(ALL);
                                         role_filter.set(ALL);
                                         mode_filter.set(ALL.to_string());
+                                        // Clear filters drops the queue
+                                        // restriction (All main queues), the
+                                        // same target as Breakdown.
                                         select_history_queue(
                                             queue_filter,
                                             page_cursor,
                                             cursor_history,
                                             None,
                                         );
-                                        // This button leaves with the empty card:
-                                        // focus the first filter it reset.
-                                        focus_element_by_id_soon(outcome_chip_id(ALL));
+                                        // Queue is the first filter row.
+                                        focus_element_by_id_soon(history_queue_chip_id(None));
                                     },
                                     "Clear filters"
                                 }
@@ -1135,9 +1179,9 @@ mod tests {
             "{more}"
         );
         assert!(!more.contains("open the next page"), "{more}");
-        // Clear filters removes itself; focus goes to the Outcome All chip.
+        // Clear filters removes itself; focus goes to the Queue All chip.
         assert!(
-            last.contains(&format!("id=\"{}\"", outcome_chip_id(ALL))),
+            last.contains(&format!("id=\"{}\"", history_queue_chip_id(None))),
             "{last}"
         );
         let src = include_str!("history.rs");
@@ -1145,7 +1189,11 @@ mod tests {
         let clear = body.find("\"Clear filters\"").unwrap();
         let handler = &body[body[..clear].rfind("onclick:").unwrap()..clear];
         assert!(
-            handler.contains("focus_element_by_id_soon(outcome_chip_id(ALL))"),
+            handler.contains("focus_element_by_id_soon(history_queue_chip_id(None))"),
+            "{handler}"
+        );
+        assert!(
+            handler.contains("select_history_queue(") && handler.contains("None"),
             "{handler}"
         );
     }
@@ -1164,7 +1212,11 @@ mod tests {
                     outcome: use_signal(|| "all"),
                     role: use_signal(|| "all"),
                     mode: use_signal(|| "all".to_string()),
-                    queue: use_signal(|| Some(scuffed_types::BreakdownQueue::Role5v5)),
+                    queue: use_signal(|| {
+                        Some(scuffed_types::StatsQueueQuery::Bucket(
+                            scuffed_types::BreakdownQueue::Role5v5,
+                        ))
+                    }),
                     breakdown: resource_of(Some(vec![scuffed_types::BreakdownStats {
                         queue: Some(scuffed_types::BreakdownQueue::Role5v5),
                         role: Some("Tank".into()),
@@ -1200,6 +1252,139 @@ mod tests {
             !html.contains("No games on this page match these filters."),
             "{html}"
         );
+    }
+
+    fn chip_open_tag<'a>(html: &'a str, id: &str) -> &'a str {
+        let needle = format!("id=\"{id}\"");
+        let at = html
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {id}: {html}"));
+        let start = html[..at].rfind("<button").expect("chip is a button");
+        let end = html[at..].find('>').expect("chip tag closes");
+        &html[start..at + end]
+    }
+
+    fn history_html_for_queue(queue: Option<StatsQueueQuery>) -> String {
+        thread_local! {
+            static QUEUE: std::cell::Cell<Option<StatsQueueQuery>> =
+                const { std::cell::Cell::new(None) };
+        }
+        QUEUE.with(|slot| slot.set(queue));
+        fn view() -> Element {
+            history_tab(
+                resource_of(Some(super::super::MatchPage {
+                    data: vec![row("g1", "ocr-v1", &[], "Ana", "Ilios", "control", 0)],
+                    next_cursor: None,
+                })),
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| QUEUE.with(|slot| slot.get())),
+                    breakdown: resource_of(Some(vec![BreakdownStats {
+                        queue: Some(BreakdownQueue::Role5v5),
+                        role: Some("Support".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn history_all_chip_is_pressed_only_for_all_main_queues() {
+        let all = history_html_for_queue(None);
+        assert!(
+            chip_open_tag(&all, "history-queue-all").contains("aria-pressed=\"true\""),
+            "{all}"
+        );
+        assert!(
+            chip_open_tag(&all, "history-queue-role_5v5").contains("aria-pressed=\"false\""),
+            "{all}"
+        );
+
+        let competitive = history_html_for_queue(Some(StatsQueueQuery::Competitive));
+        assert!(
+            chip_open_tag(&competitive, "history-queue-all").contains("aria-pressed=\"false\""),
+            "{competitive}"
+        );
+        assert!(
+            chip_open_tag(&competitive, "history-queue-role_5v5")
+                .contains("aria-pressed=\"false\""),
+            "{competitive}"
+        );
+        assert!(
+            chip_open_tag(&competitive, "history-queue-competitive")
+                .contains("aria-pressed=\"true\""),
+            "{competitive}"
+        );
+
+        let bucket = history_html_for_queue(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
+        assert!(
+            chip_open_tag(&bucket, "history-queue-all").contains("aria-pressed=\"false\""),
+            "{bucket}"
+        );
+        assert!(
+            chip_open_tag(&bucket, "history-queue-role_5v5").contains("aria-pressed=\"true\""),
+            "{bucket}"
+        );
+    }
+
+    #[test]
+    fn a_failed_filtered_history_keeps_the_queue_chips() {
+        fn view() -> Element {
+            let error = use_signal(|| Some("HTTP error 500: Internal error".to_string()));
+            let matches = ApiResource {
+                error,
+                ..resource_of(None::<super::super::MatchPage>)
+            };
+            history_tab(
+                matches,
+                use_signal(|| None::<String>),
+                use_signal(|| vec![None::<String>]),
+                HistoryFilters {
+                    outcome: use_signal(|| "all"),
+                    role: use_signal(|| "all"),
+                    mode: use_signal(|| "all".to_string()),
+                    queue: use_signal(|| Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5))),
+                    breakdown: resource_of(Some(vec![BreakdownStats {
+                        queue: Some(BreakdownQueue::Role5v5),
+                        role: Some("Tank".into()),
+                        matches: 4,
+                        wins: 2,
+                        losses: 2,
+                        draws: 0,
+                        avg_elims: 1.0,
+                        avg_deaths: 1.0,
+                        avg_damage: 1.0,
+                        avg_healing: 1.0,
+                    }])),
+                },
+                ChartFor::default(),
+            )
+        }
+        let mut dom = VirtualDom::new(view);
+        dom.rebuild_in_place();
+        pump(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("id=\"history-queue-all\""), "{html}");
+        assert!(html.contains("id=\"history-queue-competitive\""), "{html}");
+        assert!(html.contains("id=\"history-queue-role_5v5\""), "{html}");
+        assert!(html.contains(">Retry</button>"), "{html}");
     }
 
     #[test]
@@ -1868,10 +2053,10 @@ mod tests {
     fn history_tab_keeps_the_pager_while_a_queue_refetch_is_pending() {
         use std::cell::Cell;
         thread_local! {
-            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+            static QUEUE: Cell<Option<Signal<Option<StatsQueueQuery>>>> = const { Cell::new(None) };
         }
         fn view() -> Element {
-            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            let queue_filter = use_signal(|| Option::<StatsQueueQuery>::None);
             QUEUE.set(Some(queue_filter));
             let mut game = row("g1", "ocr-v1", &[], "ZzHeroHold", "ZzMapHold", "control", 0);
             game.outcome = "victory".into();
@@ -1953,7 +2138,7 @@ mod tests {
         // SSR has no document, so focus is checked in the browser.
         dom.in_scope(ScopeId::APP, || {
             let mut queue = QUEUE.get().expect("queue signal");
-            queue.set(Some(BreakdownQueue::Role5v5));
+            queue.set(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         let html = dioxus_ssr::render(&dom);
@@ -2026,12 +2211,12 @@ mod tests {
         thread_local! {
             static OUTCOME: Cell<&'static str> = const { Cell::new("all") };
             static GAMES: RefCell<Vec<super::super::PersonalMatch>> = const { RefCell::new(Vec::new()) };
-            static QUEUE: Cell<Option<Signal<Option<BreakdownQueue>>>> = const { Cell::new(None) };
+            static QUEUE: Cell<Option<Signal<Option<StatsQueueQuery>>>> = const { Cell::new(None) };
         }
         OUTCOME.set(outcome);
         GAMES.with(|slot| *slot.borrow_mut() = games);
         fn view() -> Element {
-            let queue_filter = use_signal(|| Option::<BreakdownQueue>::None);
+            let queue_filter = use_signal(|| Option::<StatsQueueQuery>::None);
             QUEUE.set(Some(queue_filter));
             let page = super::super::MatchPage {
                 data: GAMES.with(|slot| slot.borrow().clone()),
@@ -2081,7 +2266,7 @@ mod tests {
         let settled = dioxus_ssr::render(&dom);
         dom.in_scope(ScopeId::APP, || {
             let mut queue = QUEUE.get().expect("queue signal");
-            queue.set(Some(BreakdownQueue::Role5v5));
+            queue.set(Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)));
         });
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         let pending = dioxus_ssr::render(&dom);
@@ -2184,7 +2369,7 @@ mod tests {
         );
         assert_eq!(
             history_status(Some(0), false, 0, true, true),
-            "No games on this page match these filters."
+            "No games in this queue this season."
         );
         assert_eq!(
             history_status(Some(5), false, 0, false, true),

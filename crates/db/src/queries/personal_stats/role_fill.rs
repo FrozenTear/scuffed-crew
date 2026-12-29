@@ -10,11 +10,11 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use surrealdb::types::Datetime as SurrealDatetime;
 use surrealdb_types::SurrealValue;
 
 use super::{
-    bind_stat_caps, season_filter, SeasonWindow, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
+    bind_queue_scope, bind_season, bind_stat_caps, queue_scope_sql, season_filter, SeasonWindow,
+    StatsQueueScope, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
 };
 use crate::types::RoleStats;
 use crate::{with_timeout, Database, DbResult};
@@ -49,7 +49,7 @@ fn sum_and_count(column: &str, predicate: &str) -> String {
     )
 }
 
-fn role_hero_sql(season: Option<SeasonWindow>) -> String {
+fn role_hero_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String {
     let sums = [
         sum_and_count("elims", ELIMS_PLAUSIBLE_SQL),
         sum_and_count("deaths", DEATHS_PLAUSIBLE_SQL),
@@ -68,10 +68,11 @@ fn role_hero_sql(season: Option<SeasonWindow>) -> String {
             math::sum(IF outcome = 'draw' THEN 1 ELSE 0 END) AS draws,
             {sums}
         FROM personal_match
-        WHERE member_id = $mid{}
+        WHERE member_id = $mid{}{}
         GROUP BY role, hero
     "#,
-        season_filter(season)
+        season_filter(season),
+        queue_scope_sql(scope)
     )
 }
 
@@ -124,7 +125,8 @@ pub(crate) fn fold_filled_roles(rows: Vec<RoleHeroRow>) -> Vec<RoleStats> {
 impl Database {
     /// All-time [`Database::get_filled_role_stats_in`].
     pub async fn get_filled_role_stats(&self, member_id: &str) -> DbResult<Vec<RoleStats>> {
-        self.get_filled_role_stats_in(member_id, None).await
+        self.get_filled_role_stats_in(member_id, None, StatsQueueScope::All)
+            .await
     }
 
     /// Per-role aggregates for the Overview role cards and the member page,
@@ -135,18 +137,16 @@ impl Database {
         &self,
         member_id: &str,
         season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
     ) -> DbResult<Vec<RoleStats>> {
         with_timeout(async {
             let mut q = self
                 .client
-                .query(role_hero_sql(season))
+                .query(role_hero_sql(season, scope))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             let mut result = q.await?;
             let rows: Vec<RoleHeroRow> = result.take(0)?;
             Ok(fold_filled_roles(rows))
@@ -353,8 +353,14 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
         ));
         for season in [None, window] {
-            let filled = db.get_filled_role_stats_in("rf", season).await.unwrap();
-            let plain = db.get_role_stats_in("rf", season).await.unwrap();
+            let filled = db
+                .get_filled_role_stats_in("rf", season, StatsQueueScope::All)
+                .await
+                .unwrap();
+            let plain = db
+                .get_role_stats_in("rf", season, StatsQueueScope::All)
+                .await
+                .unwrap();
             assert_eq!(filled.len(), plain.len());
             for (f, p) in filled.iter().zip(plain.iter()) {
                 assert_eq!(f.role, p.role);
@@ -373,7 +379,7 @@ mod tests {
             Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap(),
         ));
         assert!(db
-            .get_filled_role_stats_in("rf", empty_window)
+            .get_filled_role_stats_in("rf", empty_window, StatsQueueScope::All)
             .await
             .unwrap()
             .is_empty());

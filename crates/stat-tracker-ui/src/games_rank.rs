@@ -14,8 +14,9 @@
 //! with one), and the queue as the queue chip names it: the `rank.queue`
 //! the upload sends (`games_queue`). A game with nothing to show keeps the
 //! plain "-" the column had before ranks were read, and so does a game
-//! whose confident title names a mode that is not Competitive (Quick
-//! Play, Stadium...), as the upload sends no rank for it.
+//! whose confident title names Quick Play, Stadium, Arcade or Custom, or
+//! whose queue slot is not Competitive: those games send no Competitive
+//! rank-screen fields (#901).
 
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, text, tooltip};
@@ -62,6 +63,11 @@ impl RankShown {
         let rank = g.rank_update.as_ref()?;
         let title = g.queue_title.as_ref().and_then(|t| t.confident_value());
         if title.is_some_and(stat_tracker::rank_queue::title_rules_out_competitive) {
+            return None;
+        }
+        if g.rank_slot
+            .is_some_and(|slot| !slot.queue.is_competitive_slot())
+        {
             return None;
         }
         let open_queue = title.is_some_and(stat_tracker::rank_queue::title_is_open);
@@ -246,7 +252,8 @@ fn title_case(text: &str) -> String {
 /// sentence as its tooltip. A game with no rank draws "-" as before, or
 /// "Rank not read" for a Competitive game whose rank screen gave nothing
 /// once the game has ended ([`crate::games_rank_gap`]). A game still being
-/// played keeps "-".
+/// played, and a finished game the tracker still holds open while the rank
+/// settles, keep "-".
 pub fn cell(g: &Game, in_progress: bool) -> Element<'static, Message> {
     let Some(shown) = RankShown::from_game(g) else {
         return crate::games_rank_gap::empty_cell(g, in_progress);

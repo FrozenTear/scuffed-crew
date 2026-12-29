@@ -451,11 +451,45 @@ pub(crate) async fn store_best_guess_on_close(
     data_dir: &std::path::Path,
     g: &mut ActiveGame,
 ) -> bool {
-    store_best_guess_on_close_with(store, data_dir, g, None).await
+    if g.session_created {
+        return false;
+    }
+    let Some(mut row) = g.best_guess.take() else {
+        return false;
+    };
+    row.session_id = g.session_id.clone();
+    if g.finished() {
+        row.outcome = g.outcome.to_string();
+        row.outcome_source = g.outcome_source.clone();
+        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
+    }
+    storage::append_match_log(data_dir, &row);
+    match daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await {
+        Ok(_) => {
+            tracing::info!(
+                target: "scuffed_stat_tracker",
+                session_id = %g.session_id,
+                suspect = ?row.suspect_fields,
+                "game closed with a stat never read for sure: stored the best guess, marked unsure"
+            );
+            g.session_created = true;
+            if g.finished() {
+                refresh_snapshot_game_finished(store, data_dir).await;
+            } else {
+                refresh_snapshot(store, data_dir).await;
+            }
+            true
+        }
+        Err(e) => {
+            tracing::warn!(target: "scuffed_stat_tracker", error = %e, session_id = %g.session_id, "best guess not stored");
+            false
+        }
+    }
 }
 
 /// Same close store as [`store_best_guess_on_close`]. `feed` is the board
 /// reader whose cache to keep. `None` uses the process live feed.
+#[cfg(test)]
 pub(crate) async fn store_best_guess_on_close_with(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,

@@ -152,10 +152,12 @@ fn read_attempts(
         });
     }
     let best = pick_attempt(&attempts)?;
-    if best.fit < BOARD_MIN_FIT {
-        return None;
-    }
-    Some(label(best))
+    gated_board_read(best.fit, label(best))
+}
+
+/// Mean score under [`BOARD_MIN_FIT`] is no board.
+fn gated_board_read(fit: f32, read: BoardHeroRead) -> Option<BoardHeroRead> {
+    (fit >= BOARD_MIN_FIT).then_some(read)
 }
 
 /// Higher mean score wins. A 6v6 winner whose last enemy role icon is under
@@ -237,20 +239,10 @@ fn matched_rgb(frame: Option<&DynamicImage>, board: &DynamicImage, pad: Option<u
             let (_, _, _, ch) =
                 crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
             let bottom = board.height().saturating_sub(ch);
-            widen(frame, pad, bottom).to_rgb8()
+            crate::shadow::heroes::hero_crop_bottom(frame, pad, bottom).to_rgb8()
         }
         _ => board.to_rgb8(),
     }
-}
-
-fn widen(frame: &DynamicImage, pad: u32, bottom: u32) -> DynamicImage {
-    let (x, y, cw, ch) =
-        crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
-    let x0 = x.saturating_sub(pad);
-    let height = ch
-        .saturating_add(bottom)
-        .min(frame.height().saturating_sub(y));
-    frame.crop_imm(x0, y, cw + (x - x0), height)
 }
 
 /// `w` x `h` is the scoreboard crop of some 16:9 frame, with or without the
@@ -259,16 +251,24 @@ fn is_saved_scoreboard_crop(w: u32, h: u32) -> bool {
     if h < 200 || w < 200 {
         return false;
     }
-    let guess = (h as f64 / 0.70).round() as i32;
-    for df in -48..=48 {
-        let fh = guess + df;
-        if fh < 480 {
-            continue;
-        }
-        let fh = fh as u32;
-        let fw = (fh as f64 * 16.0 / 9.0).round() as u32;
-        if crate::ocr::preprocess::is_frame_scoreboard_crop(fw, fh, w, h) {
-            return true;
+    // Unpadded guess, plus a second guess that treats `h` as a padded 5v5
+    // crop (about 7 px at 1440p, scaled). The +-48 window alone misses a
+    // padded crop once the frame is taller than about 6900 px.
+    let guesses = [
+        (h as f64 / 0.70).round() as i32,
+        ((h as f64 - 7.0 * (h as f64 / 0.70) / 1440.0) / 0.70).round() as i32,
+    ];
+    for guess in guesses {
+        for df in -48..=48 {
+            let fh = guess + df;
+            if fh < 480 {
+                continue;
+            }
+            let fh = fh as u32;
+            let fw = (fh as f64 * 16.0 / 9.0).round() as u32;
+            if crate::ocr::preprocess::is_frame_scoreboard_crop(fw, fh, w, h) {
+                return true;
+            }
         }
     }
     false
@@ -749,6 +749,22 @@ mod tests {
         }
         assert!(is_saved_scoreboard_crop(1664, 1007));
         assert!(!is_saved_scoreboard_crop(1664, 900));
+        // A padded 5v5 crop of a tall 16:9 frame used to fall outside +-48.
+        let (_, _, w, h5) = crate::ocr::preprocess::crop_scoreboard_rect_for(12480, 7020, 5);
+        assert!(is_saved_scoreboard_crop(w, h5), "7020p padded {w}x{h5}");
+    }
+
+    #[test]
+    fn board_min_fit_gate_keeps_0_75_and_drops_0_74() {
+        let read = BoardHeroRead {
+            reader: BOARD_HERO_RECOGNIZER_ID,
+            team_size: 5,
+            pack: "heroes-v1".into(),
+            fit_score: 0.75,
+            slots: Vec::new(),
+        };
+        assert!(gated_board_read(0.74, read.clone()).is_none());
+        assert!(gated_board_read(0.75, read).is_some());
     }
 
     fn bars(side: u32, horizontal: bool) -> image::RgbaImage {

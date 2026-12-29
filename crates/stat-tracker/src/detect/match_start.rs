@@ -701,10 +701,11 @@ fn publish_complete_vote_maps(raw: Vec<String>) -> Vec<String> {
 /// Card art (`cv-v1`) is tried first. When all three cards are sure and
 /// name three distinct canonical maps, those names are returned and OCR is
 /// not asked. A low-margin card falls back to the existing text matcher on
-/// the same top-centre crop ocr-v1 uses. Maps are published only when that
-/// combined read still names three distinct canonical maps. A partial list
-/// is withheld (`Vec::new()`), so session `map_candidates` stays empty and
-/// the candidate veto stays inactive.
+/// the same top-centre h/4 crop ocr-v1 uses (best-effort, not the card name
+/// band). OCR names replace the sure card names. Maps are published only
+/// when that OCR list still names three distinct canonical maps. A partial
+/// list is withheld (`Vec::new()`), so session `map_candidates` stays empty
+/// and the candidate veto stays inactive.
 fn vote_maps_cv(rgb: &RgbImage, ocr_upper: impl FnOnce() -> Option<String>) -> Vec<String> {
     vote_maps_cv_from_sure(crate::shadow::map_vote::sure_map_queries(rgb), ocr_upper)
 }
@@ -721,8 +722,11 @@ fn vote_maps_cv_from_sure(
     if let Some(text) = ocr_upper() {
         let maps = extract_map_names(&text);
         if !maps.is_empty() {
-            tracing::info!(maps = ?maps, "map vote names from OCR fallback");
-            return publish_complete_vote_maps(maps);
+            let published = publish_complete_vote_maps(maps);
+            if !published.is_empty() {
+                tracing::info!(maps = ?published, "map vote names from OCR fallback");
+            }
+            return published;
         }
     }
     Vec::new()

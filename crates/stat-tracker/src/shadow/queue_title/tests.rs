@@ -177,6 +177,33 @@ fn reads_each_known_title() {
     }
 }
 
+/// The reader has no class-name allowlist: a pack that names Quick Play,
+/// Unranked, Stadium, Arcade or Custom titles is loaded and the matched
+/// class is passed through as the pack spells it. Live reads of those
+/// titles still need Vision templates cut from real pre-game crops.
+#[test]
+fn pack_class_names_are_passed_through_without_an_allowlist() {
+    let labels = [
+        "QUICK PLAY: ROLE QUEUE",
+        "UNRANKED: OPEN QUEUE",
+        "STADIUM COMPETITIVE",
+        "STADIUM QUICK PLAY",
+        "COMPETITIVE STADIUM",
+        "QUICK PLAY STADIUM",
+        "ARCADE",
+        "CUSTOM GAME",
+    ];
+    for name in labels {
+        let set = pack_named(&[0], &[name]);
+        set.check().unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(set.classes[0].class, name);
+        let r = Reader::new(set);
+        let f = r.read_field(&frame(0, Screen::HeroBan, 230), Screen::HeroBan);
+        assert_eq!(f.value.as_deref(), Some(name), "{name}");
+        assert!(f.confidence >= MIN_SCORE, "{name}");
+    }
+}
+
 #[test]
 fn unknown_title_is_none() {
     let r = Reader::new(pack(&[0, 1]));

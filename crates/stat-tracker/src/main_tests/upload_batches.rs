@@ -56,7 +56,7 @@ async fn deathmatch_rows_stay_local() {
 }
 
 #[tokio::test]
-async fn arcade_and_stadium_rows_stay_local() {
+async fn arcade_rows_stay_local_and_stadium_uploads() {
     let dir = tempfile::tempdir().unwrap();
     let store = storage::LocalStore::open(dir.path()).await.unwrap();
     let local = [
@@ -65,7 +65,6 @@ async fn arcade_and_stadium_rows_stay_local() {
         ("ctf", "Ayutthaya", "Capture the Flag"),
         ("race", "Powder Keg Mine", "Payload Race"),
         ("shop", "Workshop Chamber", "Workshop"),
-        ("stadium", "Arena Victoriae", "Stadium"),
         ("temple", "Temple of Anubis", "Assault"),
     ];
     for (id, map, mode) in local {
@@ -82,6 +81,10 @@ async fn arcade_and_stadium_rows_stay_local() {
     mode_only.map_name = "Busan".into();
     mode_only.game_mode = "Assault".into();
     store.insert_match(mode_only).await.unwrap();
+    let mut stadium = test_match("stadium", "victory");
+    stadium.map_name = "Arena Victoriae".into();
+    stadium.game_mode = "Stadium".into();
+    store.insert_match(stadium).await.unwrap();
 
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_upload = std::sync::Arc::clone(&seen);
@@ -93,7 +96,12 @@ async fn arcade_and_stadium_rows_stay_local() {
         }
     })
     .await;
-    assert_eq!(*seen.lock().unwrap(), vec!["busan-row".to_string()]);
+    let mut uploaded = seen.lock().unwrap().clone();
+    uploaded.sort();
+    assert_eq!(
+        uploaded,
+        vec!["busan-row".to_string(), "stadium".to_string()]
+    );
     let rows = store.get_all_matches().await.unwrap();
     assert!(
         rows.iter().all(|row| row.synced),

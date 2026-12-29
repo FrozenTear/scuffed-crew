@@ -272,6 +272,7 @@ fn unfocused_analyze_keeps_the_save_and_text_fields_empty() {
     assert!(got.8.is_none());
     assert!(!got.9);
     assert!(got.11.is_none());
+    assert!(got.12.is_none());
 }
 
 /// The closure does nothing before the tabbed-out branch except start the

@@ -113,7 +113,7 @@ const PAGE_CSS: &str = r#"
   border: 1px solid var(--card-border);
   border-radius: var(--card-radius);
   box-shadow: var(--card-shadow);
-  scroll-margin-top: calc(var(--nav-height-used) + var(--space-section));
+  scroll-margin-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-section));
 }
 /* A card takes focus after its status changed and it moved to another
    section. */

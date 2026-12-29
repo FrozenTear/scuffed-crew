@@ -104,7 +104,10 @@ pub(crate) fn my_roles_path() -> &'static str {
 
 /// Another member. A blank id stays on this path and does not become `/me`.
 pub(crate) fn member_roles_path(member_id: &str) -> String {
-    format!("/api/stats/member/{member_id}/roles")
+    format!(
+        "/api/stats/member/{}/roles",
+        crate::util::encode_query(member_id)
+    )
 }
 
 /// `Tank` / `Damage` / `Support`, or `None` when the stored role is missing
@@ -191,7 +194,7 @@ pub(crate) fn kd_ratio(rows: &[RoleStats]) -> Option<f64> {
             deaths + row.avg_deaths * weight,
         )
     });
-    (deaths > 0.0).then(|| elims / deaths)
+    (deaths > 0.0).then_some(elims / deaths)
 }
 
 /// One "Time on role" row: the role, its games and its whole percent of all
@@ -309,6 +312,7 @@ mod tests {
             member_roles_path("member-1"),
             "/api/stats/member/member-1/roles"
         );
+        assert_eq!(member_roles_path("a/b"), "/api/stats/member/a%2Fb/roles");
         assert_ne!(member_roles_path("  "), my_roles_path());
         assert_ne!(member_roles_path(""), my_roles_path());
     }

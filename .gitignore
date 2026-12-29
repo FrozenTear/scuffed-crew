@@ -12,6 +12,8 @@
 # Synthetic (non-capture) end-reel layout for the nameplate POTG wake test.
 !crates/stat-tracker/tests/fixtures/end-reel/*.png
 target/
+# Standalone tracker example: running cargo in place should leave no untracked lockfile.
+docs/tracker/examples/780-board-hero-example/Cargo.lock
 .env
 data/secrets.env
 # restore.sh snapshot tree (database export and secrets.env). Never committed.

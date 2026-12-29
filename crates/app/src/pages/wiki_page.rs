@@ -87,8 +87,8 @@ const PAGE_CSS: &str = r#"
 }
 .wiki-revisions h2 {
   margin: 0;
-  /* Focused when History opens: land below the sticky top bar. */
-  scroll-margin-top: calc(var(--nav-height-used) + var(--space-section));
+  /* Focused when History opens: land below the sticky top bar and group strip. */
+  scroll-margin-top: calc(var(--nav-height-used) + var(--group-subnav-height, 0px) + var(--space-section));
   color: var(--text);
   font-family: var(--font-head);
   font-size: var(--text-lg);

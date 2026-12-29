@@ -33,7 +33,8 @@ pub const NOT_READ: &str = "Rank not read";
 /// rank only arrives after the game.
 pub fn rank_not_read(g: &Game, in_progress: bool) -> bool {
     !in_progress
-        && g.rank_slot.is_some_and(|slot| !slot.rank_read)
+        && g.rank_slot
+            .is_some_and(|slot| slot.queue.is_competitive_slot() && !slot.rank_read)
         && RankShown::from_game(g).is_none()
 }
 

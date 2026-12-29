@@ -8,7 +8,7 @@
 //! low-margin and the caller falls back to the existing text matcher.
 
 use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use image::RgbImage;
 
@@ -45,10 +45,10 @@ impl CardRead {
     }
 }
 
-static PACK: OnceLock<RwLock<Pack>> = OnceLock::new();
+static PACK: OnceLock<RwLock<Arc<Pack>>> = OnceLock::new();
 
-fn pack_lock() -> &'static RwLock<Pack> {
-    PACK.get_or_init(|| RwLock::new(Pack::load_or_embedded(Path::new(""))))
+fn pack_lock() -> &'static RwLock<Arc<Pack>> {
+    PACK.get_or_init(|| RwLock::new(Arc::new(Pack::load_or_embedded(Path::new("")))))
 }
 
 /// Load the on-disk pack when it is there, else keep the embedded seed.
@@ -59,11 +59,11 @@ pub fn install(data_dir: &Path) {
         maps = pack.set.slugs().len(),
         "map vote card-art pack loaded"
     );
-    *pack_lock().write().expect("map vote pack lock") = pack;
+    *pack_lock().write().expect("map vote pack lock") = Arc::new(pack);
 }
 
-fn current_pack() -> Pack {
-    pack_lock().read().expect("map vote pack lock").clone()
+fn current_pack() -> Arc<Pack> {
+    Arc::clone(&pack_lock().read().expect("map vote pack lock"))
 }
 
 /// Rec. 601 luminance in 0..1.
@@ -154,8 +154,12 @@ fn best_per_slug(query: &[f32], pack: &Pack) -> Vec<(String, f32)> {
 pub fn read_card(rgb: &RgbImage, cx: f64, pack: &Pack, mask: &[bool]) -> Option<CardRead> {
     let mut ranked: Vec<(String, f32)> = Vec::new();
     for &scale in &mask::SCALES {
-        let gray = crop_gray(rgb, cx, mask::CY, scale)?;
-        let feat = mask::feature_from_gray(&gray, mask)?;
+        let Some(gray) = crop_gray(rgb, cx, mask::CY, scale) else {
+            continue;
+        };
+        let Some(feat) = mask::feature_from_gray(&gray, mask) else {
+            continue;
+        };
         let this = best_per_slug(&feat, pack);
         if ranked.is_empty() {
             ranked = this;
@@ -187,7 +191,7 @@ pub fn read_cards(rgb: &RgbImage) -> [Option<CardRead>; 3] {
     let mask = active_mask();
     let mut out = [None, None, None];
     for (i, &cx) in mask::CX.iter().enumerate() {
-        if let Some(read) = read_card(rgb, cx, &pack, &mask)
+        if let Some(read) = read_card(rgb, cx, pack.as_ref(), &mask)
             && read.is_sure()
         {
             out[i] = Some(read);

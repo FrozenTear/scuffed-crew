@@ -9,11 +9,15 @@
 //!   current hero ban; a current hero select is no stage). A vote whose
 //!   three maps were not read does not advance.
 //! - Auto-return to Tonight at match start, always, whatever the hold or
-//!   the setting says. Match start also sets an in-match flag. While that
-//!   flag is set, a later locked-map stage does not auto-advance (a hero ban
-//!   read mid-match must not put Bans and picks up on stream). Match end
-//!   or the next map-vote stage clears the flag, so the next game can
-//!   auto-advance again, with or without a vote read in between.
+//!   the setting says. Match start sets an in-match flag only after a ban
+//!   (`MapLocked`) has been applied since the last vote or match end. A
+//!   stale Preferred Hero (`hero_select`) before any ban still returns to
+//!   Tonight, but leaves the flag clear, so the ban that follows can still
+//!   jump to Bans and picks. While the flag is set, a later locked-map
+//!   stage does not auto-advance (a hero ban read mid-match must not put
+//!   Bans and picks up on stream). Match end or the next map-vote stage
+//!   clears the flag, so the next game can auto-advance again, with or
+//!   without a vote read in between.
 //! - Match end also returns to Tonight (once, on the change).
 //! - The safe-page key jumps to Tonight and holds there, suppressing
 //!   auto-advance, until the next next-page press or the hold is cleared.
@@ -48,8 +52,9 @@
 //!   Detect publishes no loading or live-match phase (its loading-screen
 //!   check feeds only the opt-in screen saves), so the select or ban
 //!   screen going away with no known screen after it is the match start.
-//!   That errs toward Tonight: a gap between pre-game screens returns
-//!   early.
+//!   That errs toward Tonight: a gap between Preferred Hero and the ban
+//!   returns early. The in-match flag stays clear until a ban has been
+//!   applied, so that ban can still jump.
 //! - `in_game`: [`Stage::MatchStart`] (not produced by detect yet).
 //! - `match_end`, current: [`Stage::MatchEnd`].
 //! - any other stage no longer current: [`Stage::None`].
@@ -141,10 +146,17 @@ pub struct PageState {
     /// the hold and the in-match flag still load.
     #[serde(default, deserialize_with = "lenient_stage")]
     pub stage: Stage,
-    /// Set at [`Stage::MatchStart`], cleared at [`Stage::MatchEnd`] or the
-    /// next [`Stage::MapVote`]. While set, [`Stage::MapLocked`] does not
-    /// auto-advance.
+    /// Set at [`Stage::MatchStart`] only after a [`Stage::MapLocked`] has
+    /// been applied (or when the flag is already set). A match start from
+    /// a stale hero select before any ban leaves this clear, so the
+    /// following ban can still auto-advance. Cleared at [`Stage::MatchEnd`]
+    /// or the next [`Stage::MapVote`]. While set, [`Stage::MapLocked`] does
+    /// not auto-advance.
     pub in_match: bool,
+    /// On Bans and picks, the More maps list is open. Next-page opens it
+    /// first; a further next-page goes to Matchup. Prev closes it.
+    #[serde(default)]
+    pub more_maps_open: bool,
 }
 
 fn lenient_stage<'de, D>(deserializer: D) -> Result<Stage, D::Error>
@@ -169,8 +181,12 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
     {
         return state;
     }
+    // A stale hero select before any ban is treated as match start so
+    // Tonight comes back (Quick Play has no ban). It must not set
+    // in_match: Preferred Hero can go stale for longer than the freshness
+    // bound before the ban screen is read, and that ban still has to jump.
     let in_match = match stage {
-        Stage::MatchStart => true,
+        Stage::MatchStart => state.in_match || matches!(state.stage, Stage::MapLocked { .. }),
         Stage::MapVote { .. } | Stage::MatchEnd => false,
         _ => state.in_match,
     };
@@ -191,12 +207,32 @@ pub fn on_stage(state: PageState, stage: Stage, hold_stream_page: bool) -> PageS
         held: state.held,
         stage,
         in_match,
+        more_maps_open: page == Page::BansAndPicks
+            && state.page == Page::BansAndPicks
+            && state.more_maps_open,
     }
 }
 
 /// The next-page key: clears the hold and steps to the next in-match page,
 /// from Matchup back round to Tonight. From Tip it goes to Tonight.
+/// Callers that know whether Bans and picks has a More maps list should
+/// use [`next_page_with_more_maps`]. This form treats that list as absent,
+/// so a press on Bans and picks advances to Matchup.
 pub fn next_page(state: PageState) -> PageState {
+    next_page_with_more_maps(state, false)
+}
+
+/// Next-page, opening More maps first only when that list has rows
+/// (companion-spec.md section 4). A missing map or empty ban card has no
+/// list, so the press goes straight to Matchup.
+pub fn next_page_with_more_maps(state: PageState, has_more_maps: bool) -> PageState {
+    if state.page == Page::BansAndPicks && has_more_maps && !state.more_maps_open {
+        return PageState {
+            held: false,
+            more_maps_open: true,
+            ..state
+        };
+    }
     let page = match state.page.dot() {
         Some(i) => Page::IN_MATCH[(i + 1) % Page::IN_MATCH.len()],
         None => Page::Tonight,
@@ -204,17 +240,26 @@ pub fn next_page(state: PageState) -> PageState {
     PageState {
         page,
         held: false,
+        more_maps_open: false,
         ..state
     }
 }
 
 /// The previous-page key: steps back, from Tonight round to Matchup. While
 /// the hold is on, Tonight stays (only next page or a clear lifts it). From
-/// Tip it goes to Tonight.
+/// Tip it goes to Tonight. On Bans and picks, prev closes More maps if it
+/// is open.
 pub fn previous_page(state: PageState) -> PageState {
     if state.held {
         return PageState {
             page: Page::Tonight,
+            more_maps_open: false,
+            ..state
+        };
+    }
+    if state.page == Page::BansAndPicks && state.more_maps_open {
+        return PageState {
+            more_maps_open: false,
             ..state
         };
     }
@@ -223,7 +268,11 @@ pub fn previous_page(state: PageState) -> PageState {
         Some(i) => Page::IN_MATCH[(i + n - 1) % n],
         None => Page::Tonight,
     };
-    PageState { page, ..state }
+    PageState {
+        page,
+        more_maps_open: false,
+        ..state
+    }
 }
 
 /// The safe-page key: Tonight, held.
@@ -231,6 +280,7 @@ pub fn safe_page(state: PageState) -> PageState {
     PageState {
         page: Page::Tonight,
         held: true,
+        more_maps_open: false,
         ..state
     }
 }
@@ -400,15 +450,15 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..4 {
             s = next_page(s);
-            seen.push(s.page);
+            seen.push((s.page, s.more_maps_open));
         }
         assert_eq!(
             seen,
             [
-                Page::MapVote,
-                Page::BansAndPicks,
-                Page::Matchup,
-                Page::Tonight
+                (Page::MapVote, false),
+                (Page::BansAndPicks, false),
+                (Page::Matchup, false),
+                (Page::Tonight, false)
             ]
         );
         assert_eq!(previous_page(PageState::default()).page, Page::Matchup);
@@ -418,6 +468,41 @@ mod tests {
         };
         assert_eq!(next_page(tip).page, Page::Tonight);
         assert_eq!(previous_page(tip).page, Page::Tonight);
+    }
+
+    #[test]
+    fn more_maps_opens_on_next_and_closes_on_prev() {
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        let open = next_page_with_more_maps(bans, true);
+        assert_eq!(open.page, Page::BansAndPicks);
+        assert!(open.more_maps_open);
+        let closed = previous_page(open);
+        assert_eq!(closed.page, Page::BansAndPicks);
+        assert!(!closed.more_maps_open);
+        let open = next_page_with_more_maps(closed, true);
+        let matchup = next_page_with_more_maps(open, true);
+        assert_eq!(matchup.page, Page::Matchup);
+        assert!(!matchup.more_maps_open);
+        let back = previous_page(matchup);
+        assert_eq!(back.page, Page::BansAndPicks);
+        assert!(!back.more_maps_open);
+    }
+
+    #[test]
+    fn next_page_skips_more_maps_when_the_list_is_absent() {
+        let bans = PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        };
+        let next = next_page_with_more_maps(bans, false);
+        assert_eq!(next.page, Page::Matchup);
+        assert!(!next.more_maps_open);
+        let opened = next_page_with_more_maps(bans, true);
+        assert_eq!(opened.page, Page::BansAndPicks);
+        assert!(opened.more_maps_open);
     }
 
     #[test]
@@ -463,9 +548,43 @@ mod tests {
         let s = run(&[VOTE, LOCKED, Stage::MatchStart, LOCKED], false);
         assert_eq!(s.page, Page::Tonight);
         assert!(s.in_match);
+        // A match start with no ban yet (stale Preferred Hero) leaves
+        // in_match clear, so the ban that follows can still jump.
         let s = run(&[Stage::MatchStart, LOCKED], false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
+    }
+
+    #[test]
+    fn stale_preferred_hero_before_the_ban_does_not_block_the_jump() {
+        let s = run(&[VOTE, Stage::MatchStart], false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(!s.in_match);
+        let s = on_stage(s, LOCKED, false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
+        // After that ban, match start sets the flag and a later lock
+        // does not jump again.
+        let s = on_stage(s, Stage::MatchStart, false);
         assert_eq!(s.page, Page::Tonight);
         assert!(s.in_match);
+        let s = on_stage(s, LOCKED, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(s.in_match);
+    }
+
+    #[test]
+    fn hold_still_blocks_the_ban_jump_after_a_stale_preferred_hero() {
+        let s = run(&[VOTE, Stage::MatchStart], false);
+        let held = safe_page(s);
+        let s = on_stage(held, LOCKED, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(s.held);
+        assert!(!s.in_match);
+        // Hold the stream page also suppresses the jump.
+        let s = on_stage(run(&[VOTE, Stage::MatchStart], false), LOCKED, true);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(!s.in_match);
     }
 
     #[test]
@@ -487,7 +606,7 @@ mod tests {
             ..PageState::default()
         };
         assert_eq!(on_stage(keyed, Stage::None, false), keyed);
-        let s = run(&[Stage::MatchStart], false);
+        let s = run(&[LOCKED, Stage::MatchStart], false);
         let s = on_stage(s, Stage::None, false);
         assert_eq!(s.stage, Stage::MatchStart);
         let s = on_stage(s, LOCKED, false);

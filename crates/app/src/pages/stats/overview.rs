@@ -92,7 +92,15 @@ struct ModeChip {
 }
 
 fn mode_chips(maps: &[MapStats]) -> Vec<ModeChip> {
-    const ORDER: &[&str] = &["Escort", "Hybrid", "Control", "Push", "Flashpoint", "Clash"];
+    const ORDER: &[&str] = &[
+        "Escort",
+        "Hybrid",
+        "Control",
+        "Push",
+        "Flashpoint",
+        "Clash",
+        "Stadium",
+    ];
     let mut out = Vec::new();
     for &mode in ORDER {
         let total = Tally::sum(
@@ -125,7 +133,8 @@ fn games_text(n: u32) -> String {
 /// then role results, top heroes and mode results, then the full-width queue
 /// and role breakdown. `on_history` opens the History tab. `player` is the
 /// signed-in name the rank section's hidden summary and table caption use.
-/// The breakdown's queue and role signals are not the History filters.
+/// Breakdown queue chips and History queue chips both write `page_queue`.
+/// Breakdown role stays local to this section.
 pub(super) fn overview_tab(
     heroes: ApiResource<Vec<HeroStats>>,
     roles: ApiResource<Vec<RoleStats>>,
@@ -139,6 +148,9 @@ pub(super) fn overview_tab(
         rows: breakdown_rows,
         queue: queue_filter,
         role: role_filter,
+        page_cursor,
+        cursor_history,
+        season,
     } = breakdown;
     let role_err = roles.error.read().clone();
     let role_data = roles.data.read();
@@ -360,7 +372,14 @@ pub(super) fn overview_tab(
                     }
                 }
             }
-            {queue_role_section(breakdown_rows, queue_filter, role_filter)}
+            {queue_role_section(
+                breakdown_rows,
+                queue_filter,
+                role_filter,
+                page_cursor,
+                cursor_history,
+                season,
+            )}
         }
     }
 }
@@ -498,6 +517,9 @@ mod tests {
             rows: resource_of(rows),
             queue: use_signal(|| None),
             role: use_signal(|| "all".to_string()),
+            page_cursor: use_signal(|| None),
+            cursor_history: use_signal(|| vec![None]),
+            season: None,
         }
     }
 
@@ -675,8 +697,8 @@ mod tests {
             "overview and the queue breakdown each have one status line: {html}"
         );
         assert!(
-            html.contains("No games in this season."),
-            "an empty breakdown says the season has no games: {html}"
+            html.contains("No games logged yet."),
+            "an empty all-time breakdown does not say season: {html}"
         );
     }
 

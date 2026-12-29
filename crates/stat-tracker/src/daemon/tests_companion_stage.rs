@@ -33,7 +33,7 @@ fn each_game_phase_maps_to_its_stage() {
         "KINGS ROW".into(),
         "ILIOS".into(),
     ];
-    let vote = stage_of(&GamePhase::MapVote { maps: raw }, 10).unwrap();
+    let vote = stage_of(&GamePhase::MapVote { maps: raw }, 10, None).unwrap();
     assert_eq!(
         vote,
         CompanionStage::new(
@@ -43,7 +43,7 @@ fn each_game_phase_maps_to_its_stage() {
         )
     );
     // A vote read with no names is still the vote, with no maps.
-    let blank = stage_of(&GamePhase::MapVote { maps: Vec::new() }, 11).unwrap();
+    let blank = stage_of(&GamePhase::MapVote { maps: Vec::new() }, 11, None).unwrap();
     assert_eq!(blank.kind, StageKind::MapVote);
     assert!(blank.maps.is_empty());
     for (phase, kind) in [
@@ -53,11 +53,11 @@ fn each_game_phase_maps_to_its_stage() {
         (GamePhase::InGame, StageKind::InGame),
     ] {
         assert_eq!(
-            stage_of(&phase, 12),
+            stage_of(&phase, 12, None),
             Some(CompanionStage::new(kind, Vec::new(), 12))
         );
     }
-    assert_eq!(stage_of(&GamePhase::Unknown, 13), None);
+    assert_eq!(stage_of(&GamePhase::Unknown, 13, None), None);
 }
 
 #[test]
@@ -67,6 +67,7 @@ fn vote_maps_are_canonical_display_names_deduped() {
             maps: vec!["WATCHPOINT".into(), "GIBRALTAR".into()],
         },
         1,
+        None,
     )
     .unwrap();
     assert_eq!(watchpoint.maps, vec!["Watchpoint: Gibraltar"]);
@@ -84,6 +85,7 @@ fn vote_maps_are_canonical_display_names_deduped() {
             ],
         },
         2,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -99,7 +101,7 @@ fn vote_maps_are_canonical_display_names_deduped() {
 #[test]
 fn an_unknown_phase_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    publish(dir.path(), &GamePhase::Unknown, &no_word());
+    publish(dir.path(), &GamePhase::Unknown, &no_word(), None);
     assert!(!stat_tracker::ocr_status::status_path(dir.path()).exists());
 }
 
@@ -107,7 +109,7 @@ fn an_unknown_phase_writes_nothing() {
 fn publish_stamps_unix_seconds_from_the_clock() {
     let dir = tempfile::tempdir().unwrap();
     let before = chrono::Utc::now().timestamp();
-    publish(dir.path(), &GamePhase::HeroBan, &no_word());
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), None);
     let after = chrono::Utc::now().timestamp();
     let held = stat_tracker::ocr_status::read_status(dir.path())
         .unwrap()
@@ -126,7 +128,7 @@ fn publish_stamps_unix_seconds_from_the_clock() {
 fn run_loop_publishes_the_companion_stage_before_the_boundary_tick() {
     let body = fn_source("run_loop");
     let publish = body
-        .find("daemon::companion_stage::publish(data_dir, &phase, &tick)")
+        .find("daemon::companion_stage::publish(")
         .expect("run_loop publishes the companion stage");
     let tick = body
         .find("apply_poll_tick(")
@@ -155,26 +157,27 @@ fn only_a_confirmed_decided_result_is_a_match_end() {
 #[test]
 fn a_known_phase_wins_over_a_match_end_on_the_same_tick() {
     assert_eq!(
-        tick_stage(&GamePhase::Unknown, true, 20),
+        tick_stage(&GamePhase::Unknown, true, 20, None),
         Some(CompanionStage::new(StageKind::MatchEnd, Vec::new(), 20))
     );
-    assert_eq!(tick_stage(&GamePhase::Unknown, false, 20), None);
-    let vote = tick_stage(&GamePhase::MapVote { maps: Vec::new() }, true, 21).unwrap();
+    assert_eq!(tick_stage(&GamePhase::Unknown, false, 20, None), None);
+    let vote = tick_stage(&GamePhase::MapVote { maps: Vec::new() }, true, 21, None).unwrap();
     assert_eq!(vote.kind, StageKind::MapVote);
-    let ban = tick_stage(&GamePhase::HeroBan, true, 22).unwrap();
+    let ban = tick_stage(&GamePhase::HeroBan, true, 22, None).unwrap();
     assert_eq!(ban.kind, StageKind::HeroBan);
 }
 
 #[test]
 fn a_confirmed_result_publishes_match_end_over_the_last_lock() {
     let dir = tempfile::tempdir().unwrap();
-    publish(dir.path(), &GamePhase::HeroSelect, &no_word());
+    publish(dir.path(), &GamePhase::HeroSelect, &no_word(), None);
     assert_eq!(written(dir.path()).unwrap().kind, StageKind::HeroSelect);
     // One unconfirmed read leaves the lock in the file.
     publish(
         dir.path(),
         &GamePhase::Unknown,
         &word(Some(MatchOutcome::Defeat), false),
+        None,
     );
     assert_eq!(written(dir.path()).unwrap().kind, StageKind::HeroSelect);
     let before = chrono::Utc::now().timestamp();
@@ -182,6 +185,7 @@ fn a_confirmed_result_publishes_match_end_over_the_last_lock() {
         dir.path(),
         &GamePhase::Unknown,
         &word(Some(MatchOutcome::Defeat), true),
+        None,
     );
     let after = chrono::Utc::now().timestamp();
     let end = written(dir.path()).unwrap();
@@ -204,6 +208,137 @@ fn publish_into_an_unwritable_data_dir_does_not_panic() {
         &file,
         &GamePhase::Unknown,
         &word(Some(MatchOutcome::Victory), true),
+        None,
     );
-    publish(&file, &GamePhase::HeroBan, &no_word());
+    publish(&file, &GamePhase::HeroBan, &no_word(), None);
+}
+
+#[test]
+fn hero_ban_publishes_the_locked_map_when_it_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(
+        dir.path(),
+        &GamePhase::HeroBan,
+        &no_word(),
+        Some("CIRCUIT ROYAL"),
+    );
+    let held = written(dir.path()).unwrap();
+    assert_eq!(held.kind, StageKind::HeroBan);
+    assert_eq!(held.maps, vec!["Circuit Royal"]);
+}
+
+#[test]
+fn a_random_vote_winner_is_published_even_when_it_was_not_a_vote_card() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(
+        dir.path(),
+        &GamePhase::MapVote {
+            maps: vec!["HAVANA".into(), "ILIOS".into(), "BUSAN".into()],
+        },
+        &no_word(),
+        None,
+    );
+    publish(
+        dir.path(),
+        &GamePhase::HeroBan,
+        &no_word(),
+        Some("Circuit Royal"),
+    );
+    let held = written(dir.path()).unwrap();
+    assert_eq!(held.kind, StageKind::HeroBan);
+    assert_eq!(held.maps, vec!["Circuit Royal"]);
+}
+
+#[test]
+fn unread_or_unknown_locked_map_publishes_no_name() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), None);
+    assert!(written(dir.path()).unwrap().maps.is_empty());
+    publish(
+        dir.path(),
+        &GamePhase::HeroBan,
+        &no_word(),
+        Some("Atlantis"),
+    );
+    assert!(written(dir.path()).unwrap().maps.is_empty());
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some(""));
+    assert!(written(dir.path()).unwrap().maps.is_empty());
+}
+
+#[test]
+fn a_held_locked_map_survives_a_later_unread_tick_of_the_same_game() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(
+        dir.path(),
+        &GamePhase::PreferredHero,
+        &no_word(),
+        Some("Havana"),
+    );
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), None);
+    let held = written(dir.path()).unwrap();
+    assert_eq!(held.kind, StageKind::HeroBan);
+    assert_eq!(held.maps, vec!["Havana"]);
+}
+
+#[test]
+fn a_previous_game_map_does_not_leak_into_the_next_ban() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Ilios"));
+    assert_eq!(written(dir.path()).unwrap().maps, vec!["Ilios"]);
+    publish(
+        dir.path(),
+        &GamePhase::Unknown,
+        &word(Some(MatchOutcome::Victory), true),
+        None,
+    );
+    assert_eq!(written(dir.path()).unwrap().kind, StageKind::MatchEnd);
+    assert!(written(dir.path()).unwrap().maps.is_empty());
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), None);
+    let next = written(dir.path()).unwrap();
+    assert_eq!(next.kind, StageKind::HeroBan);
+    assert!(
+        next.maps.is_empty(),
+        "the previous game's map must not leak: {:?}",
+        next.maps
+    );
+
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Busan"));
+    publish(
+        dir.path(),
+        &GamePhase::MapVote { maps: Vec::new() },
+        &no_word(),
+        None,
+    );
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), None);
+    let after_vote = written(dir.path()).unwrap();
+    assert_eq!(after_vote.kind, StageKind::HeroBan);
+    assert!(
+        after_vote.maps.is_empty(),
+        "a new vote must clear the held map: {:?}",
+        after_vote.maps
+    );
+}
+
+#[test]
+fn disagreeing_locked_map_reads_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Ilios"));
+    publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Busan"));
+    assert!(written(dir.path()).unwrap().maps.is_empty());
+}
+
+#[test]
+fn lock_stage_maps_round_trip_and_old_json_without_maps_loads() {
+    let ban = CompanionStage::new(StageKind::HeroBan, vec!["Circuit Royal".into()], 5);
+    let text = serde_json::to_string(&ban).unwrap();
+    assert_eq!(serde_json::from_str::<CompanionStage>(&text).unwrap(), ban);
+    let old: CompanionStage =
+        serde_json::from_str(r#"{"kind":"hero_ban","since":5,"seen":5}"#).unwrap();
+    assert_eq!(old.kind, StageKind::HeroBan);
+    assert!(old.maps.is_empty());
+    let status: stat_tracker::ocr_status::Status = serde_json::from_str(
+        r#"{"pid": 3, "companion_stage": {"kind": "hero_ban", "since": 5, "seen": 5}}"#,
+    )
+    .unwrap();
+    assert!(status.companion_stage.unwrap().maps.is_empty());
 }

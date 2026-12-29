@@ -178,6 +178,48 @@ pub fn sittings(games: &[Game], gap: chrono::TimeDelta) -> Vec<Vec<&Game>> {
     out
 }
 
+/// Offset that is +2 until 01:00 UTC on 25 Oct 2026, then +1. That is the
+/// Oslo autumn fold: 02:30 happens twice.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct OsloFold;
+
+#[cfg(test)]
+impl chrono::TimeZone for OsloFold {
+    type Offset = chrono::FixedOffset;
+
+    fn from_offset(_offset: &Self::Offset) -> Self {
+        OsloFold
+    }
+
+    fn offset_from_local_date(
+        &self,
+        _local: &chrono::NaiveDate,
+    ) -> chrono::MappedLocalTime<Self::Offset> {
+        chrono::MappedLocalTime::Single(chrono::FixedOffset::east_opt(3600).unwrap())
+    }
+
+    fn offset_from_local_datetime(
+        &self,
+        _local: &chrono::NaiveDateTime,
+    ) -> chrono::MappedLocalTime<Self::Offset> {
+        chrono::MappedLocalTime::Single(chrono::FixedOffset::east_opt(3600).unwrap())
+    }
+
+    fn offset_from_utc_date(&self, _utc: &chrono::NaiveDate) -> Self::Offset {
+        chrono::FixedOffset::east_opt(3600).unwrap()
+    }
+
+    fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
+        let fold = chrono::NaiveDate::from_ymd_opt(2026, 10, 25)
+            .unwrap()
+            .and_hms_opt(1, 0, 0)
+            .unwrap();
+        let secs = if *utc < fold { 2 * 3600 } else { 3600 };
+        chrono::FixedOffset::east_opt(secs).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,47 +400,5 @@ mod tests {
         assert_eq!(head.summary, "1 game · 1-0");
         assert!(!head.title.contains(" to "), "{}", head.title);
         assert!(!head.summary.contains("min"), "{}", head.summary);
-    }
-}
-
-/// Offset that is +2 until 01:00 UTC on 25 Oct 2026, then +1. That is the
-/// Oslo autumn fold: 02:30 happens twice.
-#[cfg(test)]
-#[derive(Clone, Copy)]
-struct OsloFold;
-
-#[cfg(test)]
-impl chrono::TimeZone for OsloFold {
-    type Offset = chrono::FixedOffset;
-
-    fn from_offset(_offset: &Self::Offset) -> Self {
-        OsloFold
-    }
-
-    fn offset_from_local_date(
-        &self,
-        _local: &chrono::NaiveDate,
-    ) -> chrono::MappedLocalTime<Self::Offset> {
-        chrono::MappedLocalTime::Single(chrono::FixedOffset::east_opt(3600).unwrap())
-    }
-
-    fn offset_from_local_datetime(
-        &self,
-        _local: &chrono::NaiveDateTime,
-    ) -> chrono::MappedLocalTime<Self::Offset> {
-        chrono::MappedLocalTime::Single(chrono::FixedOffset::east_opt(3600).unwrap())
-    }
-
-    fn offset_from_utc_date(&self, _utc: &chrono::NaiveDate) -> Self::Offset {
-        chrono::FixedOffset::east_opt(3600).unwrap()
-    }
-
-    fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
-        let fold = chrono::NaiveDate::from_ymd_opt(2026, 10, 25)
-            .unwrap()
-            .and_hms_opt(1, 0, 0)
-            .unwrap();
-        let secs = if *utc < fold { 2 * 3600 } else { 3600 };
-        chrono::FixedOffset::east_opt(secs).unwrap()
     }
 }

@@ -262,8 +262,16 @@ for soname_prefix, version in pins.items():
         continue
     if not matched:
         sys.exit(f"manifest has no {soname_prefix}* row to compare with {version}")
+    def upstream(dpkg_ver):
+        # Epoch is optional (`1:1.0.9-1build5`). The notice filename holds
+        # the upstream version only, before the Debian revision.
+        ver = dpkg_ver.split(":", 1)[-1]
+        return ver.split("-", 1)[0]
+
     for row in matched:
-        recorded = row[3] + " " + row[5]
+        recorded = {upstream(row[3]), upstream(row[5])}
+        recorded.discard("")
+        recorded.discard("-")
         if version not in recorded:
             sys.exit(
                 f"{row[0]} notice is {version} but manifest has "

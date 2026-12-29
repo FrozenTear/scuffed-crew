@@ -47,10 +47,11 @@ pub(crate) fn is_db_txn_conflict(err: &DbError) -> bool {
 /// Text fallback for [`is_txn_conflict`]. SurrealDB words a conflict as
 /// "Transaction conflict: <reason>. This transaction can be retried" in 3.x
 /// and 4.x (RocksDB said "Resource busy", SurrealKV says "Transaction write
-/// conflict"; the reason is not matched).
+/// conflict"; the reason is not matched). Both phrases are required so a
+/// user value that only echoes "can be retried" is not treated as a conflict.
 pub(crate) fn is_txn_conflict_text(text: &str) -> bool {
     let msg = text.to_ascii_lowercase();
-    msg.contains("transaction conflict") || msg.contains("can be retried")
+    msg.contains("transaction conflict") && msg.contains("can be retried")
 }
 
 /// True when `err` is the unique-index rejection for `index`.

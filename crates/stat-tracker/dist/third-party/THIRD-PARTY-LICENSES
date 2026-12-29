@@ -71,9 +71,10 @@ Native libraries bundled in the tarball
                       copyright file for libffi 3.4.2-4. The GPL notices in
                       that file cover the libffi documentation and the Debian
                       packaging, not the library.
-                      These X and system libraries, plus libbsd.so.0 and
-                      libmd.so.0, are pulled into the OCR directory by host
-                      libraries the daemon links (Mesa libgbm, libwayland).
+
+These X and system libraries, plus libbsd.so.0 and libmd.so.0, are pulled
+into the OCR directory by host libraries the daemon links (Mesa libgbm,
+libwayland).
   native/MANIFEST.tsv
     Sonames copied into this tarball, and the dpkg version when the bundle
     step could see it. libgomp is not shipped. OpenMP is off in the

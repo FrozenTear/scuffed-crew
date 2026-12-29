@@ -132,16 +132,17 @@ pub(crate) fn best_role_ncc(
     let cx_px = gx as f32 + cx * gw as f32;
     let cy_px = gy as f32 + cy * gh as f32;
     let mut best = -1.0f32;
+    let mut patch = vec![0.0f32; pw * ph];
     for oy in [-2, -1, 0, 1, 2] {
         for ox in [-2, -1, 0, 1, 2] {
             let ncc = ncc_at_center(
                 rgb,
                 cx_px + (ox * step) as f32,
                 cy_px + (oy * step) as f32,
-                pw,
-                ph,
+                (pw, ph),
                 tmpl,
                 tmpl_norm,
+                &mut patch,
             );
             if ncc > best {
                 best = ncc;
@@ -159,14 +160,14 @@ fn ncc_at_center(
     rgb: &RgbImage,
     cx: f32,
     cy: f32,
-    pw: usize,
-    ph: usize,
+    size: (usize, usize),
     tmpl: &[f32; 256],
     tmpl_norm: f32,
+    patch: &mut [f32],
 ) -> f32 {
+    let (pw, ph) = size;
     let x0 = (cx - pw as f32 * 0.5).round() as i32;
     let y0 = (cy - ph as f32 * 0.5).round() as i32;
-    let mut patch = vec![0.0f32; pw * ph];
     let max_x = rgb.width().saturating_sub(1) as i32;
     let max_y = rgb.height().saturating_sub(1) as i32;
     for y in 0..ph {
@@ -177,7 +178,7 @@ fn ncc_at_center(
         }
     }
     let mut resampled = [0.0f32; 256];
-    resample_bilinear(&patch, pw, ph, &mut resampled);
+    resample_bilinear(patch, pw, ph, &mut resampled);
     ncc_mean_subtracted(&resampled, tmpl, tmpl_norm)
 }
 
@@ -262,7 +263,13 @@ mod tests {
 
     #[test]
     fn painted_templates_score_high_ncc_at_1440p_and_720p() {
-        for (w, h) in [(2560, 1440), (1280, 720)] {
+        for (w, h) in [
+            (2560, 1440),
+            (1920, 1080),
+            (1280, 720),
+            (2560, 1600),
+            (3440, 1440),
+        ] {
             let mut img = RgbImage::from_pixel(w, h, Rgb([16, 22, 48]));
             paint_template(&mut img, 0.1935, 0.2865, &TMPL_TANK, 90.0);
             paint_template(&mut img, 0.3801, 0.2870, &TMPL_DMG, 90.0);

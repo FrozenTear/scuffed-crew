@@ -1385,6 +1385,11 @@ mod tests {
             "db7 injected write failure"
         ));
         assert!(!is_plays_on_pair_conflict_text("Operation timed out"));
+        assert!(!is_plays_on_pair_conflict_text("can be retried"));
+        assert!(!is_plays_on_pair_conflict_text(
+            "found value 'this can be retried later'"
+        ));
+        assert!(!is_plays_on_pair_conflict_text("transaction conflict"));
     }
 
     #[test]
@@ -1674,5 +1679,104 @@ mod tests {
             Some("keep_b")
         );
         assert!(plays_on_pair_index_exists(&db.client).await.unwrap());
+    }
+
+    async fn set_joined_at(db: &Database, member_id: &str, team_id: &str, when: &str) {
+        db.client
+            .query("UPDATE $rid SET joined_at = <datetime>$joined")
+            .bind(("rid", pair_edge_rid(member_id, team_id)))
+            .bind(("joined", when.to_string()))
+            .await
+            .expect("set joined_at")
+            .check()
+            .expect("set joined_at check");
+    }
+
+    /// Pin join order with out-of-id-order timestamps and opposing
+    /// edge-id vs member_id tie breaks. Bob's edge is `5_bob_t1` and
+    /// Carol's is `3_carol_t1`, so `id ASC` and `member_id ASC` disagree.
+    #[tokio::test]
+    async fn roster_queries_order_by_joined_at_then_id() {
+        let db = seeded_db().await;
+        db.client
+            .query(
+                "CREATE member:carol SET user_id = 'uc', org_role = 'member', \
+                 display_name = 'Carol'; \
+                 CREATE team:t2 SET name = 'T2', game_id = 'g1'",
+            )
+            .await
+            .expect("seed carol and t2")
+            .check()
+            .expect("seed carol and t2 check");
+
+        db.add_to_roster("alice", "t1", TeamRole::Player)
+            .await
+            .expect("add alice");
+        db.add_to_roster("alice", "t2", TeamRole::Player)
+            .await
+            .expect("add alice t2");
+        // Custom keys so edge-id order (`3_carol_t1` then `5_bob_t1`) is the
+        // reverse of member_id order (`bob` then `carol`).
+        seed_legacy_edge(
+            &db,
+            "5_bob_t1",
+            "bob",
+            "t1",
+            "player",
+            "2026-01-02T00:00:00Z",
+            true,
+        )
+        .await;
+        seed_legacy_edge(
+            &db,
+            "3_carol_t1",
+            "carol",
+            "t1",
+            "player",
+            "2026-01-02T00:00:00Z",
+            true,
+        )
+        .await;
+
+        // Alice joined first. Bob and Carol share a later timestamp.
+        set_joined_at(&db, "alice", "t1", "2026-01-01T00:00:00Z").await;
+        // Alice's t2 edge is earlier than t1, and `5_alice_t1` < `5_alice_t2`,
+        // so id order would reverse join order.
+        set_joined_at(&db, "alice", "t2", "2025-12-01T00:00:00Z").await;
+
+        let roster = db.get_team_roster("t1").await.expect("roster");
+        let roster_members: Vec<&str> = roster.iter().map(|e| e.member_id.as_str()).collect();
+        assert_eq!(
+            roster_members,
+            ["alice", "carol", "bob"],
+            "same joined_at breaks ties on edge id ASC"
+        );
+        let roster_ids: Vec<&str> = roster.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(roster_ids, ["5_alice_t1", "3_carol_t1", "5_bob_t1"]);
+
+        let named = db.get_team_roster_named("t1").await.expect("named");
+        let named_members: Vec<&str> = named.iter().map(|e| e.member_id.as_str()).collect();
+        assert_eq!(
+            named_members,
+            ["alice", "bob", "carol"],
+            "same joined_at breaks ties on member_id ASC"
+        );
+
+        let teams = db.get_member_teams("alice").await.expect("member teams");
+        let team_ids: Vec<&str> = teams.iter().map(|e| e.team_id.as_str()).collect();
+        assert_eq!(team_ids, ["t2", "t1"]);
+        let team_edge_ids: Vec<&str> = teams.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(team_edge_ids, ["5_alice_t2", "5_alice_t1"]);
+
+        let pairs = db.list_active_roster_pairs().await.expect("pairs");
+        assert_eq!(
+            pairs,
+            [
+                ("alice".into(), "t1".into()),
+                ("alice".into(), "t2".into()),
+                ("bob".into(), "t1".into()),
+                ("carol".into(), "t1".into()),
+            ]
+        );
     }
 }

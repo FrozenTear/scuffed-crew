@@ -15,6 +15,69 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.7.1
+
+0.7.1 is the stable release of the tracker and desktop app for Overwatch. With Read my rank after Comp games on, the rank screen is read at 1920x1080 as well as 2560x1440. Companion Bans and picks now fills in per-map hints when hero bans start, and Heroes cards can show teammate hero pills.
+
+### Highlights
+
+- After a Competitive result, Games Rank keeps "-" until the rank screen settles. A Competitive game can also keep a rank from one sure late read when the rank screen never gave two matching reads.
+- Read teammate heroes from the Tab board and Read my hero from the HUD are opt-in and start off. Pairings name heroes only, never player names.
+- Heroes > Played > Cards keeps each hero card visible. When Random wins the map vote, a sure map read is kept, including with OCR off.
+- A stale Preferred Hero screen no longer blocks the jump to Bans and picks. Settings help for Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440.
+
+New since 0.7.1-alpha.4:
+
+- Settings help for Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440 (#1388, #968).
+- Mechanical Clippy fixes for rustc 1.101. They do not change tracker behaviour (#1385).
+- Vision docs and the board hero reader example picked up review nits from #1285. No tracker install change (#1372, #1291).
+
+Also in 0.7.1, from 0.7.1-alpha.1 to 0.7.1-alpha.4: Heroes cards can show teammate hero pills (#1298). Heroes > Played > Cards keeps a real card height (#1306). A Competitive game can keep a rank from one sure late read (#749). Stats no longer drop below a higher value already stored in the same game (#1287). The digit reader is cv-v9 (#774). Read my hero from the HUD is an opt-in setting, off by default (#1278, #1280, #1282, #1290). Read teammate heroes from the Tab board is an opt-in setting, off by default (#1309, #1311). With New reader on, map vote cards can be named from card art (#1318). Companion Bans and picks now draws the locked map and per-map hints (#1354, #1357, #1361). The tracker records Quick Play, Unranked, Stadium and other non-arcade queues when the title is read. Stadium maps still upload as Stadium. Live Quick Play, Unranked and Stadium title reads wait on the 0.8 queue-title-v1 templates (#901, #1336). A Tab on a rank or end screen no longer opens an empty game (#923, #1326). With Read my rank after Comp games on, rank-v1 reads 16:9 frames at 1080p as well as 1440p (#1319).
+
+The notes for each step, from 0.7.1-alpha.1 to 0.7.1-alpha.4, are in the full CHANGELOG. If you stayed on the stable channel, this is the first 0.7.1 build the app and bootstrap.sh offer you.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
+## 0.7.1-alpha.4
+
+0.7.1-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-24. Companion Bans and picks now fills in real per-map ban and hero pick hints when hero bans start, including when OCR is off and when Random wins the map vote. Queue tracking now covers Quick Play, Stadium, and other non-arcade modes alongside Competitive.
+
+### Highlights
+
+- Companion Bans and picks now fills in real per-map ban and hero pick hints live when hero bans start, including when OCR is off (using the new zero-OCR `locked-map-v1` title reader) and when a Random map wins the map vote.
+- Fixed a Companion bug where a stale Preferred Hero screen could block the automatic jump to Bans and picks.
+- When Random wins the map vote, the scoreboard map reader now keeps sure top-bar map reads instead of dropping them all match.
+- Queue tracking now covers Quick Play, Stadium, and other non-arcade modes alongside Competitive.
+
+A 0.7.1-alpha.3 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Companion Bans and picks now draws the locked map, Picks on this map, and ban hints instead of only the page indicator and footer (#1354).
+- A stale Preferred Hero screen no longer blocks the automatic jump to Bans and picks when hero bans start (#1353, closes #1202).
+- When Random wins the map vote, a sure top-bar map read is kept even when that map was not one of the three vote cards, including with OCR off (#1359, closes #1358).
+- New zero-OCR `locked-map-v1` title reader names the locked map from the top-right title, so the map can still be read when OCR is off (#1361).
+- The tracker publishes the live locked map name when hero bans start, so Companion Bans and picks can title the card and show per-map hints, including a Random map that was not on the vote cards (#1357).
+- Queue tracking now records Quick Play, Unranked, Stadium, and other non-arcade modes alongside Competitive. Arcade and Custom still send no rank (#1336, closes #901).
+- The desktop app Games queue labels now include the Quick Play and Stadium queue names (#1332).
+- Wave 1 nit sweep for docs, licenses, readers, and the Tab board (#1347).
+
+This branch also carries website and docs work that is not part of the tracker install: stats queue filters on the site and API (#1332, #1337, #1341, #1343, #1344), Wave 1 app and API nit sweeps (#1349, #1350), and moving tracker UX specs into docs/design (#1270).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1-alpha.4/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1-alpha.4 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.1-alpha.3
 
 0.7.1-alpha.3 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-22. A new opt-in setting, Read teammate heroes from the Tab board, can read teammates' hero portraits from the Tab scoreboard, and it starts off until you turn it on. After a Competitive game the Rank cell stays "-" until the rank screen settles, and a Tab on a rank or end screen no longer opens an empty game.
@@ -106,7 +169,6 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed
 
 Or extract the tarball and run `./install.sh`.
 
-
 ## 0.7.0
 
 0.7.0 is the stable release of the tracker and desktop app for Overwatch. It lets Settings capture the Overwatch window instead of a whole monitor, and shows which queue each Competitive game was played in when Read my rank after Comp games is on. The companion now has pages you step through with keys, and the tracker knows Hudson, the new Damage hero for Overwatch Season 6.
@@ -122,7 +184,7 @@ New since 0.7.0-alpha.5:
 
 - Role Queue games played as Tank keep the rank role. Before, the role icon cut lost the tip of the Tank shield, the role was stored at confidence 0, and the site showed "Role unknown" (#1243, closes #1238).
 - When the tracker restarts during pre-game, the queue title read before the restart is kept for that game, including when the new run holds pre-game frames that read weak or frames that are not this game (#1245, closes #1237, and #1251, closes #1248).
-- If you allow hero icon training crops, a career panel portrait that no known hero names is now kept as an unlabeled crop, so it can be labelled on the website later. The website stores it and shows it as Unlabeled (#1217, #1218, #1220).
+- If you allow hero icon training crops, a career panel portrait that no known hero name matches is now kept as an unlabeled crop, so it can be labelled on the website later. The website stores it and shows it as Unlabeled (#1217, #1218, #1220).
 - The Linux release tarball now includes third-party license texts under share/licenses/scuffed-stat-tracker. It no longer bundles JBIG-KIT or the OpenMP runtime (#1011, #1246).
 - Two Monday nit passes fixed small copy, docs, test and behaviour items, such as the tooltip after a failed Start or Restart and repeated log warnings when /proc cannot be read (#1240, #1251).
 

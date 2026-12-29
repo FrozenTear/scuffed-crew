@@ -1065,7 +1065,7 @@ mod tests {
             "Saving releases this game: it uploads once it ends."
         );
         assert_eq!(
-            line(&g, Some("Arena Victoriae"), false, true),
+            line(&g, Some("Hanamura"), false, true),
             "Games on this map stay on this computer: saving takes it off the Games tab."
         );
         g.outcome = crate::model::Outcome::Unknown;

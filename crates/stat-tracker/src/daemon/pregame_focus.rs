@@ -122,9 +122,11 @@ pub(crate) fn phase_history_after_unfocused(tick: FrameStability) -> FrameStabil
     tick
 }
 
-/// The event loop's analyze-task 12-tuple for a tabbed-out pre-game poll.
+/// The event loop's analyze-task tuple for a tabbed-out pre-game poll.
 /// Same shape as the focused poll's result, with only phase, stability and
-/// the classifier output filled. No text read and no saved picture.
+/// the classifier output filled. No text read and no saved picture. The
+/// last field is the locked-map read, always `None` here: a tabbed-out
+/// tick does not OCR the pick or ban map name.
 pub(crate) type UnfocusedAnalyze = (
     Option<(
         stat_tracker::model::MatchOutcome,
@@ -141,6 +143,7 @@ pub(crate) type UnfocusedAnalyze = (
     bool,
     Option<(Classified, Option<Arc<image::DynamicImage>>)>,
     Option<Arc<image::DynamicImage>>,
+    Option<String>,
 );
 
 /// Phase and classifier only. The event loop's tabbed-out poll branch
@@ -164,6 +167,7 @@ pub(crate) fn unfocused_analyze(
         None,
         false,
         read.pregame,
+        None,
         None,
     )
 }

@@ -791,6 +791,7 @@ pub(crate) fn row_is_local_only(row: &storage::PersonalMatch) -> bool {
     let sent = parse::uploaded_game_mode(row.display_map_name(), &row.game_mode);
     !parse::stats_row_is_tracked(row.display_map_name(), &row.game_mode)
         || !parse::stats_row_is_tracked(row.display_map_name(), &sent)
+        || sync::row_is_arcade_or_custom_on_stadium(row)
 }
 
 /// True when any snapshot of a session was read, or is shown, as a tracked

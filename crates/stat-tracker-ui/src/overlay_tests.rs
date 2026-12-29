@@ -321,6 +321,10 @@ fn a_decided_open_game_stays_open_when_last_activity_is_ahead_of_the_snapshot_cl
         table.contains("crate::games_state::now(app)"),
         "the Rank cell reads the wall clock, not app.clock"
     );
+    assert!(
+        !table.contains("open_session_id") || !table.contains("app.clock"),
+        "games_table.rs must not pass app.clock into open_session_id"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

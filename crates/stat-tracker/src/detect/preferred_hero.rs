@@ -27,14 +27,16 @@ const DIMMED_STRIDE: usize = 4;
 
 /// Top header band (above the centered title).
 const TOP_NAVY_BOX: [f32; 4] = [0.0, 0.0, 1.0, 0.14];
-/// Lower margins flanking the bottom-center READY button. On post-ban
-/// HeroSelect this vertical band (`y: 0.85..0.95`) is occupied by the
-/// horizontal hero portrait strip rather than solid dark navy chrome.
+/// Lower margins flanking the bottom-center READY button. Normal chrome
+/// requires these bands. The dimmed-overlay fallback accepts a frame from
+/// the top-band mean R/B only and does not re-check bottom navy.
 const BOTTOM_LEFT_NAVY_BOX: [f32; 4] = [0.04, 0.85, 0.38, 0.95];
 const BOTTOM_RIGHT_NAVY_BOX: [f32; 4] = [0.62, 0.85, 0.96, 0.95];
 
 /// Center-only top-sixth red-accent veto. Skips the top-right map-flag
 /// corner (for example Lijiang Tower) that previously vetoed real frames.
+/// The same box is used by [`has_dark_navy_chrome`] on the OCR fallback, so
+/// a top-right map flag no longer vetoes that path either.
 const BAN_RED_BOX: [f32; 4] = [0.15, 0.0, 0.82, 1.0 / 6.0];
 /// Centered title band for the HeroBan red-accent veto.
 const TITLE_RED_BOX: [f32; 4] = [0.08, 0.08, 0.92, 0.24];
@@ -315,8 +317,16 @@ pub fn is_preferred_hero(rgb: &RgbImage) -> bool {
         return false;
     };
     let top_navy = area.share(rgb, TOP_NAVY_BOX, is_navy);
-    let bottom_navy_left = area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy);
-    let bottom_navy_right = area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy);
+    // Bottom navy is only needed for the normal chrome path. When top navy
+    // already failed, the dimmed fallback decides and those scans can wait.
+    let (bottom_navy_left, bottom_navy_right) = if top_navy >= TOP_NAVY_MIN {
+        (
+            area.share(rgb, BOTTOM_LEFT_NAVY_BOX, is_navy),
+            area.share(rgb, BOTTOM_RIGHT_NAVY_BOX, is_navy),
+        )
+    } else {
+        (0.0, 0.0)
+    };
     let (dimmed_top_mean_r, dimmed_top_mean_b) =
         if top_navy >= TOP_NAVY_MIN && bottom_navy_left.min(bottom_navy_right) >= BOTTOM_NAVY_MIN {
             (0.0, 0.0)
@@ -363,6 +373,11 @@ pub fn is_preferred_hero(rgb: &RgbImage) -> bool {
 /// Whether `rgb` has the dark navy/indigo top and bottom chrome (without
 /// HeroBan red accents) that distinguishes pre-ban PreferredHero from post-ban
 /// HeroSelect's bright 3D stage background.
+///
+/// Unlike [`is_preferred_hero`], this OCR fallback still requires normal top
+/// and bottom navy. There is no dimmed-overlay path here, so a heavily
+/// dimmed N-key overlay that misses the layout check can fall through to
+/// Hero Select.
 pub fn has_dark_navy_chrome(rgb: &RgbImage) -> bool {
     let Some(area) = Area::from_rgb(rgb) else {
         return false;

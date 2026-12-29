@@ -17,7 +17,8 @@ use crate::rank_queue::RankSlot;
 /// here. A read with no tier (a role line, a banner word, change tags or
 /// hero SR alone) is left out, so it never hides an older game's real tier.
 fn ranked_slot(g: &Game) -> Option<RankSlot> {
-    g.rank_slot.filter(|s| s.tier_read)
+    g.rank_slot
+        .filter(|s| s.tier_read && s.queue.is_competitive_slot())
 }
 
 /// The newest ranked game of each slot ([`RankSlot::same_slot`]: queue and

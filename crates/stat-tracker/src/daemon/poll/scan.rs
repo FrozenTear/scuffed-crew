@@ -101,6 +101,8 @@ pub(crate) fn scan_poll_tick_with(
     };
     let words = detect::match_end::ResultWords::for_reader(use_new_reader);
     if !outcome_only && pregame_phase_skips_end_scans(&phase) {
+        // End-title and outcome stability stay frozen until the next
+        // Unknown or InGame scan, matching the unfocused pregame path.
         return PollScan {
             phase,
             words,

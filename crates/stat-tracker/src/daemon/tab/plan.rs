@@ -85,9 +85,10 @@ pub(crate) fn stats_regressed(
 /// Priority: the session's confirmed map > top-bar label OCR > the fuzzy
 /// scoreboard-text read. Map-vote names never appear here, the vote winner
 /// is unknowable at vote time (recording candidates as the played map was
-/// wrong ~2/3 of the time with 2+ candidates), but when candidates are known
-/// they veto OCR reads that aren't among them: the played map must be one of
-/// the voted maps, so a read outside the set is a misread.
+/// wrong ~2/3 of the time with 2+ candidates). When candidates are known
+/// they still veto OCR and text reads that aren't among them. A sure
+/// map-pack read is not passed through this helper: tests that cover that
+/// path call [`resolved_map`] with `panel_from_banner`.
 #[cfg(test)]
 pub(crate) fn resolve_map(
     session_map: Option<&str>,
@@ -95,7 +96,18 @@ pub(crate) fn resolve_map(
     text_read: &str,
     candidates: &[String],
 ) -> String {
-    resolved_map(session_map, panel_read, text_read, candidates).0
+    resolved_map(session_map, panel_read, text_read, candidates, false).0
+}
+
+/// Whether `name` may be stored when the session holds map-vote candidates.
+///
+/// An empty candidate list allows every read. A sure map-pack read
+/// (`sure_banner`) is allowed even when it is not one of the cards: Random
+/// can win the vote and pick any map in the pool. OCR and full-board text
+/// stay inside the list, so a weak or uncertain read outside it is still a
+/// misread.
+fn vote_allows(name: &str, candidates: &[String], sure_banner: bool) -> bool {
+    candidates.is_empty() || sure_banner || candidates.iter().any(|c| c == name)
 }
 
 /// The map to store, and which read supplied it.
@@ -107,44 +119,63 @@ pub(crate) fn resolve_map(
 /// [`MapSource::TextFallback`] and is not trusted for a poll split or a
 /// later different-map split until a top bar or an accolade agrees.
 ///
+/// `panel_from_banner` is a sure map-pack read (`shadow::top_bar_map`:
+/// score at least [`shadow::banner::FLOOR`], lead at least
+/// [`shadow::banner::MARGIN`]). That read is accepted even when it is not
+/// one of the vote candidates, the same way the accolade path keeps a map
+/// that is not on the 3-card list. OCR (`ocr = "off"` leaves
+/// `ocr_agrees = false`) does not have to agree. A flagged pack read never
+/// sets `panel_from_banner`, so a weak read outside the candidates is
+/// still dropped.
+///
 /// Residual risk (PR 163): a Gibraltar vote card read only as `WATCHPOINT`
 /// is not a candidate, because a bare watchpoint is not a map. The
-/// candidate veto can then drop a real Gibraltar top-bar read.
+/// candidate veto can then drop a real Gibraltar OCR top-bar read.
 pub(crate) fn resolved_map(
     session_map: Option<&str>,
     panel_read: Option<&str>,
     text_read: &str,
     candidates: &[String],
+    panel_from_banner: bool,
 ) -> (String, Option<boundary::MapSource>) {
-    let plausible = |m: &&str| candidates.is_empty() || candidates.iter().any(|c| c == m);
+    let panel_ok = |m: &str| vote_allows(m, candidates, panel_from_banner);
+    let text_ok = |m: &str| vote_allows(m, candidates, false);
     if let Some(map) = session_map.map(str::trim).filter(|name| !name.is_empty()) {
         let upgrade = panel_read
             .map(str::trim)
-            .filter(|panel| {
-                !panel.is_empty() && panel.eq_ignore_ascii_case(map) && plausible(panel)
-            })
+            .filter(|panel| !panel.is_empty() && panel.eq_ignore_ascii_case(map) && panel_ok(panel))
             .map(|_| boundary::MapSource::TopBar);
         return (map.to_string(), upgrade);
     }
-    let dropped = |m: &&str| {
-        if !plausible(m) {
-            tracing::debug!(
-                target: "scuffed_stat_tracker",
-                read = %m,
-                ?candidates,
-                "map read is not a vote candidate: dropping as misread"
-            );
+    if let Some(panel) = panel_read.map(str::trim).filter(|panel| !panel.is_empty()) {
+        if panel_ok(panel) {
+            if !candidates.is_empty() && !candidates.iter().any(|c| c == panel) {
+                tracing::info!(
+                    target: "scuffed_stat_tracker",
+                    map = %panel,
+                    ?candidates,
+                    "sure top-bar map is not a vote candidate"
+                );
+            }
+            return (panel.to_string(), Some(boundary::MapSource::TopBar));
         }
-    };
-    if let Some(panel) = panel_read.inspect(dropped).filter(plausible) {
-        return (panel.to_string(), Some(boundary::MapSource::TopBar));
+        tracing::debug!(
+            target: "scuffed_stat_tracker",
+            read = %panel,
+            ?candidates,
+            "map read is not a vote candidate: dropping as misread"
+        );
     }
-    if let Some(text) = Some(text_read)
-        .filter(|m| !m.is_empty())
-        .inspect(dropped)
-        .filter(plausible)
-    {
-        return (text.to_string(), Some(boundary::MapSource::TextFallback));
+    if let Some(text) = Some(text_read.trim()).filter(|m| !m.is_empty()) {
+        if text_ok(text) {
+            return (text.to_string(), Some(boundary::MapSource::TextFallback));
+        }
+        tracing::debug!(
+            target: "scuffed_stat_tracker",
+            read = %text,
+            ?candidates,
+            "map read is not a vote candidate: dropping as misread"
+        );
     }
     (String::new(), None)
 }
@@ -202,13 +233,20 @@ pub(crate) fn stage_capture(
         gate_seed(carried, carried_at, captured_at, &facts.held),
     );
     let (mut map_name, mut map_source) = if split {
-        resolved_map(None, facts.map_from_panel, facts.parsed_map, &[])
+        resolved_map(
+            None,
+            facts.map_from_panel,
+            facts.parsed_map,
+            &[],
+            facts.panel_from_banner,
+        )
     } else {
         resolved_map(
             req.session_map.as_deref(),
             facts.map_from_panel,
             facts.parsed_map,
             &req.map_candidates,
+            facts.panel_from_banner,
         )
     };
     let replacement = banner_replaces_text_fallback(req, facts, split);
@@ -290,10 +328,11 @@ pub(crate) fn carried_board(
 ///   (`member_map_edit`): a member's pick is never renamed, and its stored
 ///   mode is never rewritten.
 ///
-/// The vote-candidate veto applies, and a split is a new session that takes
-/// the read anyway. A trusted session map (top bar, accolade) is never
-/// replaced: the first trusted map wins. The top-bar OCR never replaces it,
-/// so `reader = "ocr-v1"` is unchanged.
+/// A sure banner outside the vote candidates still replaces: Random can
+/// win the vote, and the map pack already required a sure read. A split is
+/// a new session that takes the read anyway. A trusted session map (top
+/// bar, accolade) is never replaced: the first trusted map wins. The
+/// top-bar OCR never replaces it, so `reader = "ocr-v1"` is unchanged.
 pub(crate) fn banner_replaces_text_fallback(
     req: &CaptureRequest,
     facts: &BoardFacts<'_>,
@@ -324,9 +363,7 @@ pub(crate) fn banner_replaces_text_fallback(
         && req
             .prev_gate
             .is_some_and(|(_, age)| age <= STAT_SPLIT_MIN_GAP);
-    let plausible = req.map_candidates.is_empty() || req.map_candidates.iter().any(|c| c == banner);
-    (!trusted && window_open && plausible && !session.eq_ignore_ascii_case(banner))
-        .then(|| banner.to_string())
+    (!trusted && window_open && !session.eq_ignore_ascii_case(banner)).then(|| banner.to_string())
 }
 
 /// A row of the open session carries a member's own map choice (a map edit

@@ -97,7 +97,9 @@ for path in "${files[@]}"; do
         fail "${base} is not an ELF file"
     fi
     needed="$(readelf -d "${path}" | awk -F'[][]' '/NEEDED/ {print $2}')"
-    if printf '%s\n' "${needed}" | grep -q -E 'libjbig|libgomp|libtiff|libjpeg|libwebp|libgif|libopenjp'; then
+    # grep -q in a pipeline can SIGPIPE the writer under pipefail and fail
+    # open on a long NEEDED list. Match the captured list in this shell.
+    if [[ "${needed}" =~ libjbig|libgomp|libtiff|libjpeg|libwebp|libgif|libopenjp ]]; then
         fail "${base} NEEDED a library we do not ship"
     fi
     if [[ "${base}" == liblept.so.5* ]]; then

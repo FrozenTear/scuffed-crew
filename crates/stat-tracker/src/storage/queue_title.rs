@@ -18,10 +18,10 @@ impl LocalStore {
     /// statement (`storage::upload_queue`), as every payload write does. One
     /// that changes no uploaded byte leaves the queue, and a set-aside game,
     /// as it is: a warning, and, on a game with no rank screen read, a title
-    /// naming a mode that is not Competitive (QUICK, UNRANKED, ARCADE,
-    /// STADIUM, CUSTOM) or naming neither ROLE nor OPEN. On a game with a
-    /// rank screen read those titles do change the body, so they re-queue
-    /// it. Same rule as `attach_rank_update`.
+    /// naming Arcade or Custom, or naming neither ROLE nor OPEN. A Quick
+    /// Play or Stadium title adds `rank.queue` (#901), so it re-queues. On
+    /// a game with a rank screen read those titles do change the body, so
+    /// they re-queue it. Same rule as `attach_rank_update`.
     pub async fn attach_queue_title(
         &self,
         session_id: &str,

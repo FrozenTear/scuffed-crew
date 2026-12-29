@@ -122,7 +122,7 @@ async fn a_restart_during_pregame_keeps_the_queue_title() {
 }
 
 #[tokio::test]
-async fn a_restart_keeps_a_stadium_title_and_leaves_it_out_of_rank() {
+async fn a_restart_keeps_a_stadium_title_and_sends_stadium_queue() {
     let dir = tempfile::tempdir().unwrap();
     let read = reads("STADIUM", 0.91);
     stop_during_pregame(
@@ -142,10 +142,10 @@ async fn a_restart_keeps_a_stadium_title_and_leaves_it_out_of_rank() {
     let t = rows[0].queue_title.clone().expect("a queue title");
     assert_eq!(t.value.as_deref(), Some("STADIUM"));
     assert!(!t.unsure);
-    assert!(
-        crate::sync::rank_slot(&rows[0]).is_none(),
-        "a stadium title is not a competitive rank queue"
-    );
+    let slot = crate::sync::rank_slot(&rows[0]).expect("stadium sends rank.queue");
+    assert_eq!(slot.queue, scuffed_types::api::RankQueue::Stadium);
+    assert!(!slot.queue.is_competitive_slot());
+    assert!(!slot.tier_read);
 }
 
 #[tokio::test]

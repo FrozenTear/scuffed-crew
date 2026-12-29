@@ -21,8 +21,8 @@ pub(crate) const STEP_PERSONAL_MATCH: &str = "personal_match session dedupe/uniq
 pub(crate) const STEP_DB7: &str = "DB7 roster dedupe/unique index";
 pub(crate) const STEP_CROP_KIND: &str = "hero_icon kind backfill";
 
-/// Text fallback for [`is_transaction_conflict`]: "transaction conflict" or
-/// "can be retried" (see [`crate::errors::is_txn_conflict_text`]).
+/// Text fallback for [`is_transaction_conflict`]: both "transaction conflict"
+/// and "can be retried" (see [`crate::errors::is_txn_conflict_text`]).
 #[cfg(test)]
 fn text_is_transaction_conflict(text: &str) -> bool {
     crate::errors::is_txn_conflict_text(text)
@@ -1161,6 +1161,14 @@ mod tests {
         ));
         assert!(!text_is_transaction_conflict(
             "Database index `plays_on_member_team_idx` already contains [member:a, team:t]"
+        ));
+        assert!(!text_is_transaction_conflict("can be retried"));
+        assert!(!text_is_transaction_conflict(
+            "found value 'this can be retried later'"
+        ));
+        assert!(!text_is_transaction_conflict("transaction conflict"));
+        assert!(text_is_transaction_conflict(
+            "TRANSACTION CONFLICT: Resource busy. This transaction CAN BE RETRIED"
         ));
         assert!(!is_transaction_conflict(&DbError::Timeout));
     }

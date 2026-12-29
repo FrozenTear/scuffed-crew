@@ -12,7 +12,7 @@
 
 use dioxus::prelude::*;
 
-use scuffed_types::{BreakdownQueue, BreakdownStats, RankQueue};
+use scuffed_types::{BreakdownQueue, BreakdownStats, RankQueue, StatsQueueQuery};
 
 use crate::components::ui::inline_confirm::focus_element_by_id_soon;
 use crate::components::ui::{ChipButton, ChipRow, SkeletonBars};
@@ -21,15 +21,26 @@ use crate::pages::stats_member::{Col, StatsTable, rate_cell, stats_load_error};
 use crate::sample::Tally;
 
 use super::history_filter::ALL;
+use super::queue_filter::{
+    COMPETITIVE_LABEL, bucket_from_query, query_from_bucket, queue_wire, row_matches_queue,
+};
 use super::role::{known_role, role_result};
 use super::wr_text_class;
 
 /// Buckets in chip order. 5v5 and 6v6 stay separate.
-const QUEUE_ORDER: [BreakdownQueue; 6] = [
+const QUEUE_ORDER: [BreakdownQueue; 14] = [
     BreakdownQueue::Role5v5,
     BreakdownQueue::Open5v5,
     BreakdownQueue::Role6v6,
     BreakdownQueue::Open6v6,
+    BreakdownQueue::QuickPlayRole5v5,
+    BreakdownQueue::QuickPlayOpen5v5,
+    BreakdownQueue::QuickPlayRole6v6,
+    BreakdownQueue::QuickPlayOpen6v6,
+    BreakdownQueue::QuickPlay,
+    BreakdownQueue::StadiumComp,
+    BreakdownQueue::StadiumQp,
+    BreakdownQueue::Stadium,
     BreakdownQueue::Unknown,
     BreakdownQueue::None,
 ];
@@ -37,16 +48,24 @@ const QUEUE_ORDER: [BreakdownQueue; 6] = [
 /// Roles that always get a chip, before any extra bucket the rows contain.
 const ALWAYS_ROLES: [&str; 3] = ["Tank", "Damage", "Support"];
 
-pub(super) const QUEUE_NOT_READ_NOTE: &str =
-    "Queue not read: the rank screen did not name a queue.";
-pub(super) const QUEUE_NONE_NOTE: &str = "Not Competitive or older upload: Quick Play, arcade, or a game saved before the queue was stored.";
+pub(super) const QUEUE_UNKNOWN_NOTE: &str =
+    "Queue not read: unrecognized or newer queue values from the title, team size, or role line.";
+pub(super) const QUEUE_NONE_NOTE: &str = "Games with no rank field or confident queue title.";
 
 pub(super) const HISTORY_FILTER_NOTE: &str = "Queue applies to the whole season. Outcome, Role and Mode apply to the games loaded on this page.";
 
 const BREAKDOWN_TITLE_ID: &str = "breakdown-title";
 const LOADING_STATUS: &str = "Loading queue and role breakdown";
-const EMPTY_SEASON: &str = "No games in this season.";
 const EMPTY_FILTER: &str = "No games for this queue and role.";
+
+/// Empty breakdown copy. All time has no season to name, matching `stats_lead`.
+pub(super) fn empty_breakdown_line(season: Option<&str>) -> &'static str {
+    match season.map(str::trim).filter(|id| !id.is_empty()) {
+        None => "No games logged yet.",
+        Some("current") => "No games in this season.",
+        Some(_) => "No games in the season you picked.",
+    }
+}
 
 /// `rank.queue` as a breakdown bucket. No value is [`BreakdownQueue::None`].
 pub(super) fn breakdown_queue_from_rank(queue: Option<RankQueue>) -> BreakdownQueue {
@@ -55,6 +74,14 @@ pub(super) fn breakdown_queue_from_rank(queue: Option<RankQueue>) -> BreakdownQu
         Some(RankQueue::Open5v5) => BreakdownQueue::Open5v5,
         Some(RankQueue::Role6v6) => BreakdownQueue::Role6v6,
         Some(RankQueue::Open6v6) => BreakdownQueue::Open6v6,
+        Some(RankQueue::QuickPlayRole5v5) => BreakdownQueue::QuickPlayRole5v5,
+        Some(RankQueue::QuickPlayOpen5v5) => BreakdownQueue::QuickPlayOpen5v5,
+        Some(RankQueue::QuickPlayRole6v6) => BreakdownQueue::QuickPlayRole6v6,
+        Some(RankQueue::QuickPlayOpen6v6) => BreakdownQueue::QuickPlayOpen6v6,
+        Some(RankQueue::QuickPlay) => BreakdownQueue::QuickPlay,
+        Some(RankQueue::StadiumComp) => BreakdownQueue::StadiumComp,
+        Some(RankQueue::StadiumQp) => BreakdownQueue::StadiumQp,
+        Some(RankQueue::Stadium) => BreakdownQueue::Stadium,
         Some(RankQueue::Unknown) => BreakdownQueue::Unknown,
         None => BreakdownQueue::None,
     }
@@ -67,6 +94,14 @@ pub(super) fn queue_label(queue: BreakdownQueue) -> &'static str {
         BreakdownQueue::Open5v5 => "Open Queue 5v5",
         BreakdownQueue::Role6v6 => "Role Queue 6v6",
         BreakdownQueue::Open6v6 => "Open Queue 6v6",
+        BreakdownQueue::QuickPlayRole5v5 => "Quick Play Role Queue 5v5",
+        BreakdownQueue::QuickPlayOpen5v5 => "Quick Play Open Queue 5v5",
+        BreakdownQueue::QuickPlayRole6v6 => "Quick Play Role Queue 6v6",
+        BreakdownQueue::QuickPlayOpen6v6 => "Quick Play Open Queue 6v6",
+        BreakdownQueue::QuickPlay => "Quick Play",
+        BreakdownQueue::StadiumComp => "Stadium Competitive",
+        BreakdownQueue::StadiumQp => "Stadium Quick Play",
+        BreakdownQueue::Stadium => "Stadium",
         BreakdownQueue::Unknown => "Queue not read",
         BreakdownQueue::None => "Not Competitive or older upload",
     }
@@ -75,7 +110,7 @@ pub(super) fn queue_label(queue: BreakdownQueue) -> &'static str {
 /// One-line explanation for a bucket whose name is not the queue itself.
 pub(super) fn queue_note(queue: BreakdownQueue) -> Option<&'static str> {
     match queue {
-        BreakdownQueue::Unknown => Some(QUEUE_NOT_READ_NOTE),
+        BreakdownQueue::Unknown => Some(QUEUE_UNKNOWN_NOTE),
         BreakdownQueue::None => Some(QUEUE_NONE_NOTE),
         _ => None,
     }
@@ -155,6 +190,10 @@ pub(super) fn breakdown_queue_chip_id(queue: Option<BreakdownQueue>) -> String {
     }
 }
 
+pub(super) fn breakdown_competitive_chip_id() -> String {
+    "breakdown-queue-competitive".to_string()
+}
+
 pub(super) fn breakdown_role_chip_id(role: &str) -> String {
     let slug = if role.eq_ignore_ascii_case(ALL) {
         ALL.to_string()
@@ -178,6 +217,19 @@ pub(super) fn history_queue_chip_id(queue: Option<BreakdownQueue>) -> String {
     match queue {
         None => "history-queue-all".to_string(),
         Some(queue) => format!("history-queue-{}", queue.as_str()),
+    }
+}
+
+pub(super) fn history_competitive_chip_id() -> String {
+    "history-queue-competitive".to_string()
+}
+
+/// Visible queue cell. A missing `queue` is a dash, not the Unknown chip
+/// label: clicking Queue not read hides a row whose queue was never stored.
+pub(super) fn breakdown_queue_cell(queue: Option<BreakdownQueue>) -> &'static str {
+    match queue {
+        Some(queue) => queue_label(queue),
+        None => "-",
     }
 }
 
@@ -218,16 +270,12 @@ pub(super) fn per_game_text(value: f64) -> String {
 /// Rows the table shows. Averages are the server's, unchanged.
 pub(super) fn visible_breakdown_rows<'a>(
     rows: &'a [BreakdownStats],
-    queue: Option<BreakdownQueue>,
+    queue: Option<StatsQueueQuery>,
     role: &str,
 ) -> Vec<&'a BreakdownStats> {
     rows.iter()
         .filter(|row| {
-            let queue_ok = match (queue, row.queue) {
-                (None, _) => true,
-                (Some(want), Some(got)) => want == got,
-                (Some(_), None) => false,
-            };
+            let queue_ok = row_matches_queue(row.queue, queue);
             let role_ok = role.eq_ignore_ascii_case(ALL)
                 || row
                     .role
@@ -238,7 +286,7 @@ pub(super) fn visible_breakdown_rows<'a>(
         .collect()
 }
 
-pub(super) fn filters_active(queue: Option<BreakdownQueue>, role: &str) -> bool {
+pub(super) fn filters_active(queue: Option<StatsQueueQuery>, role: &str) -> bool {
     queue.is_some() || !role.eq_ignore_ascii_case(ALL)
 }
 
@@ -258,20 +306,22 @@ pub(super) fn history_empty_line(page_local: bool) -> &'static str {
 
 /// Match list path. `queue` is applied before paging, so the cursor walks
 /// the filtered season.
-pub(super) fn my_matches_path(cursor: Option<&str>, queue: Option<BreakdownQueue>) -> String {
+pub(super) fn my_matches_path(cursor: Option<&str>, queue: Option<StatsQueueQuery>) -> String {
     let mut path = match cursor {
         Some(cursor) => format!("/api/stats/me/matches?limit=25&cursor={cursor}"),
         None => "/api/stats/me/matches?limit=25".to_string(),
     };
-    if let Some(queue) = queue {
+    if let Some(wire) = queue_wire(queue) {
         path.push_str("&queue=");
-        path.push_str(queue.as_str());
+        path.push_str(wire);
     }
     path
 }
 
-pub(super) fn my_breakdown_path() -> &'static str {
-    "/api/stats/me/breakdown?group_by=queue,role"
+/// Unfiltered breakdown. Queue chips need every season bucket, so this path
+/// never takes `?queue=`. Season still comes from `fetch_path`.
+pub(super) fn my_breakdown_path() -> String {
+    "/api/stats/me/breakdown?group_by=queue,role".to_string()
 }
 
 /// Status line for this section only. Empty on failure so the error card
@@ -282,6 +332,7 @@ pub(super) fn breakdown_status(
     total: usize,
     visible: usize,
     filtered: bool,
+    season: Option<&str>,
 ) -> String {
     if loading {
         return LOADING_STATUS.to_string();
@@ -290,7 +341,7 @@ pub(super) fn breakdown_status(
         return String::new();
     }
     if total == 0 {
-        return EMPTY_SEASON.to_string();
+        return empty_breakdown_line(season).to_string();
     }
     if visible == 0 && filtered {
         return EMPTY_FILTER.to_string();
@@ -310,16 +361,23 @@ fn reset_page(
 /// argument list stays within the clippy cap.
 pub(super) struct BreakdownControls {
     pub rows: ApiResource<Vec<BreakdownStats>>,
-    pub queue: Signal<Option<BreakdownQueue>>,
+    pub queue: Signal<Option<StatsQueueQuery>>,
     pub role: Signal<String>,
+    pub page_cursor: Signal<Option<String>>,
+    pub cursor_history: Signal<Vec<Option<String>>>,
+    /// Picker value: `None` is all time, `current` follows the current season.
+    pub season: Option<String>,
 }
 
-/// "By queue and role", full width under Role results. Its queue and role
-/// signals are its own: nothing here reads the History filters.
+/// "By queue and role", full width under Role results. Queue chips write the
+/// page queue and restart History paging, the same as a History chip.
 pub(super) fn queue_role_section(
     breakdown: ApiResource<Vec<BreakdownStats>>,
-    mut queue_filter: Signal<Option<BreakdownQueue>>,
+    queue_filter: Signal<Option<StatsQueueQuery>>,
     mut role_filter: Signal<String>,
+    page_cursor: Signal<Option<String>>,
+    cursor_history: Signal<Vec<Option<String>>>,
+    season: Option<String>,
 ) -> Element {
     let failed = breakdown.error.read().is_some();
     let guard = breakdown.data.read();
@@ -336,16 +394,28 @@ pub(super) fn queue_role_section(
             .into_iter()
             .cloned()
             .collect();
-    let status = breakdown_status(loading, failed, rows.len(), visible.len(), filtered);
-    let queues = queue_chips(&rows, selected_queue);
+    let error = breakdown.error.read().clone();
+    let status = crate::pages::stats_member::status_or_refusal(
+        breakdown_status(
+            loading,
+            failed,
+            rows.len(),
+            visible.len(),
+            filtered,
+            season.as_deref(),
+        ),
+        "queue and role breakdown",
+        error.as_deref().filter(|_| failed),
+    );
+    let queues = queue_chips(&rows, bucket_from_query(selected_queue));
     let roles = role_chips(&rows);
     let notes: Vec<(BreakdownQueue, &'static str)> = queues
         .iter()
         .copied()
         .filter_map(|queue| queue_note(queue).map(|note| (queue, note)))
         .collect();
-    let error = breakdown.error.read().clone();
     let refresh = breakdown.refresh;
+    let competitive_pressed = selected_queue == Some(StatsQueueQuery::Competitive);
 
     rsx! {
         section { class: "ui-stack", aria_labelledby: BREAKDOWN_TITLE_ID,
@@ -356,7 +426,7 @@ pub(super) fn queue_role_section(
             } else if failed {
                 {stats_load_error("queue and role breakdown", error, refresh)}
             } else if rows.is_empty() {
-                p { class: "stats-state is-empty", "{EMPTY_SEASON}" }
+                p { class: "stats-state is-empty", "{empty_breakdown_line(season.as_deref())}" }
             } else {
                 div { class: "stats-view-toolbar",
                     div { class: "stats-view-filter",
@@ -368,7 +438,33 @@ pub(super) fn queue_role_section(
                                 class: "chip".to_string(),
                                 label: "All".to_string(),
                                 pressed: selected_queue.is_none(),
-                                onclick: move |_| queue_filter.set(None),
+                                onclick: move |_| {
+                                    select_history_queue(
+                                        queue_filter,
+                                        page_cursor,
+                                        cursor_history,
+                                        None,
+                                    )
+                                },
+                            }
+                            {
+                                rsx! {
+                                    ChipButton {
+                                        key: "{COMPETITIVE_LABEL}",
+                                        id: breakdown_competitive_chip_id(),
+                                        class: "chip".to_string(),
+                                        label: COMPETITIVE_LABEL.to_string(),
+                                        pressed: competitive_pressed,
+                                        onclick: move |_| {
+                                            select_history_queue(
+                                                queue_filter,
+                                                page_cursor,
+                                                cursor_history,
+                                                Some(StatsQueueQuery::Competitive),
+                                            )
+                                        },
+                                    }
+                                }
                             }
                             for queue in queues {
                                 Fragment { key: "{queue.as_str()}",
@@ -380,8 +476,15 @@ pub(super) fn queue_role_section(
                                                 id: breakdown_queue_chip_id(Some(queue)),
                                                 class: "chip".to_string(),
                                                 label: label,
-                                                pressed: selected_queue == Some(queue),
-                                                onclick: move |_| queue_filter.set(Some(queue)),
+                                                pressed: selected_queue == query_from_bucket(Some(queue)),
+                                                onclick: move |_| {
+                                                    select_history_queue(
+                                                        queue_filter,
+                                                        page_cursor,
+                                                        cursor_history,
+                                                        query_from_bucket(Some(queue)),
+                                                    )
+                                                },
                                             }
                                         }
                                     }
@@ -429,7 +532,15 @@ pub(super) fn queue_role_section(
                             id: "breakdown-clear-filters",
                             class: "btn is-ghost",
                             onclick: move |_| {
-                                queue_filter.set(None);
+                                // Clear filters drops the queue restriction
+                                // (All main queues), not the Competitive
+                                // page default. History uses the same target.
+                                select_history_queue(
+                                    queue_filter,
+                                    page_cursor,
+                                    cursor_history,
+                                    None,
+                                );
                                 role_filter.set(ALL.to_string());
                                 focus_element_by_id_soon(breakdown_queue_chip_id(None));
                             },
@@ -455,7 +566,7 @@ pub(super) fn queue_role_section(
                                     let tally = breakdown_tally(row);
                                     let rate = breakdown_rate_text(tally);
                                     let rate_class = wr_text_class(tally);
-                                    let queue = queue_label(row.queue.unwrap_or(BreakdownQueue::Unknown));
+                                    let queue = breakdown_queue_cell(row.queue);
                                     let role = role_bucket(row.role.as_deref().unwrap_or(""));
                                     let record = tally.record();
                                     let kd = kd_text(row.avg_elims, row.avg_deaths);
@@ -486,10 +597,10 @@ pub(super) fn queue_role_section(
 /// History queue chip click: remember the bucket and start the filtered
 /// list again at the first page. The cursor belongs to the previous filter.
 pub(super) fn select_history_queue(
-    mut queue_filter: Signal<Option<BreakdownQueue>>,
+    mut queue_filter: Signal<Option<StatsQueueQuery>>,
     page_cursor: Signal<Option<String>>,
     cursor_history: Signal<Vec<Option<String>>>,
-    queue: Option<BreakdownQueue>,
+    queue: Option<StatsQueueQuery>,
 ) {
     queue_filter.set(queue);
     reset_page(page_cursor, cursor_history);
@@ -562,17 +673,60 @@ mod tests {
             "Not Competitive or older upload"
         );
         assert_eq!(
+            queue_label(BreakdownQueue::QuickPlayRole5v5),
+            "Quick Play Role Queue 5v5"
+        );
+        assert_eq!(
+            queue_label(BreakdownQueue::QuickPlayOpen5v5),
+            "Quick Play Open Queue 5v5"
+        );
+        assert_eq!(
+            queue_label(BreakdownQueue::QuickPlayRole6v6),
+            "Quick Play Role Queue 6v6"
+        );
+        assert_eq!(
+            queue_label(BreakdownQueue::QuickPlayOpen6v6),
+            "Quick Play Open Queue 6v6"
+        );
+        assert_eq!(queue_label(BreakdownQueue::QuickPlay), "Quick Play");
+        assert_eq!(
+            queue_label(BreakdownQueue::StadiumComp),
+            "Stadium Competitive"
+        );
+        assert_eq!(queue_label(BreakdownQueue::StadiumQp), "Stadium Quick Play");
+        assert_eq!(queue_label(BreakdownQueue::Stadium), "Stadium");
+        assert_eq!(
             queue_note(BreakdownQueue::Unknown),
-            Some(QUEUE_NOT_READ_NOTE)
+            Some(QUEUE_UNKNOWN_NOTE)
         );
         assert_eq!(queue_note(BreakdownQueue::None), Some(QUEUE_NONE_NOTE));
         assert_eq!(queue_note(BreakdownQueue::Role5v5), None);
+        assert!(
+            !QUEUE_NONE_NOTE.to_lowercase().contains("quick play"),
+            "{QUEUE_NONE_NOTE}"
+        );
+        assert!(
+            QUEUE_NONE_NOTE.contains("no rank field")
+                || QUEUE_NONE_NOTE.contains("confident queue title"),
+            "{QUEUE_NONE_NOTE}"
+        );
+        assert!(
+            QUEUE_UNKNOWN_NOTE.contains("title")
+                && QUEUE_UNKNOWN_NOTE.contains("team size")
+                && QUEUE_UNKNOWN_NOTE.contains("role line"),
+            "{QUEUE_UNKNOWN_NOTE}"
+        );
+        assert_eq!(breakdown_queue_cell(None), "-");
+        assert_eq!(
+            breakdown_queue_cell(Some(BreakdownQueue::Unknown)),
+            "Queue not read"
+        );
         assert_ne!(
             queue_label(BreakdownQueue::Role5v5),
             queue_label(BreakdownQueue::Role6v6)
         );
         for text in [
-            QUEUE_NOT_READ_NOTE,
+            QUEUE_UNKNOWN_NOTE,
             QUEUE_NONE_NOTE,
             HISTORY_FILTER_NOTE,
             LOADING_STATUS,
@@ -640,8 +794,25 @@ mod tests {
                 .all(|row| (row.avg_damage - forbidden).abs() > 1.0),
             "a folded mean would not equal any server row: {forbidden}"
         );
-        let tank = visible_breakdown_rows(&rows, Some(BreakdownQueue::Role5v5), "Tank");
+        let tank = visible_breakdown_rows(
+            &rows,
+            Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5)),
+            "Tank",
+        );
         assert_eq!(tank.len(), 1);
+        let competitive = visible_breakdown_rows(&rows, Some(StatsQueueQuery::Competitive), ALL);
+        assert!(
+            competitive.iter().all(|row| matches!(
+                row.queue,
+                Some(
+                    BreakdownQueue::Role5v5
+                        | BreakdownQueue::Open5v5
+                        | BreakdownQueue::Role6v6
+                        | BreakdownQueue::Open6v6
+                )
+            )),
+            "{competitive:?}"
+        );
         assert_eq!(per_game_text(tank[0].avg_damage), "3000");
         assert_eq!(kd_text(tank[0].avg_elims, tank[0].avg_deaths), "2.50");
         assert_eq!(kd_text(4.0, 0.0), "-");
@@ -733,27 +904,50 @@ mod tests {
             "/api/stats/me/matches?limit=25"
         );
         assert_eq!(
-            my_matches_path(Some("abc"), Some(BreakdownQueue::Role5v5)),
+            my_matches_path(
+                Some("abc"),
+                Some(StatsQueueQuery::Bucket(BreakdownQueue::Role5v5))
+            ),
             "/api/stats/me/matches?limit=25&cursor=abc&queue=role_5v5"
         );
         assert_eq!(
-            my_matches_path(None, Some(BreakdownQueue::None)),
+            my_matches_path(None, Some(StatsQueueQuery::Bucket(BreakdownQueue::None))),
             "/api/stats/me/matches?limit=25&queue=none"
+        );
+        assert_eq!(
+            my_matches_path(None, Some(StatsQueueQuery::Competitive)),
+            "/api/stats/me/matches?limit=25&queue=competitive"
         );
         assert_eq!(
             my_breakdown_path(),
             "/api/stats/me/breakdown?group_by=queue,role"
         );
+        assert!(!my_breakdown_path().contains("queue="));
         assert_eq!(
-            breakdown_status(true, false, 0, 0, false),
+            breakdown_status(true, false, 0, 0, false, None),
             "Loading queue and role breakdown"
         );
-        assert_eq!(breakdown_status(false, true, 0, 0, false), "");
+        assert_eq!(breakdown_status(false, true, 0, 0, false, None), "");
         assert_eq!(
-            breakdown_status(false, false, 0, 0, false),
+            breakdown_status(false, false, 0, 0, false, None),
+            "No games logged yet."
+        );
+        assert_eq!(
+            breakdown_status(false, false, 0, 0, false, Some("current")),
             "No games in this season."
         );
-        assert_eq!(breakdown_status(false, false, 3, 3, false), "");
+        assert_eq!(
+            breakdown_status(false, false, 0, 0, false, Some("s4")),
+            "No games in the season you picked."
+        );
+        assert_eq!(empty_breakdown_line(None), "No games logged yet.");
+        assert!(!empty_breakdown_line(None).contains("season"));
+        assert_eq!(breakdown_status(false, false, 3, 3, false, None), "");
+        assert_eq!(
+            breakdown_competitive_chip_id(),
+            "breakdown-queue-competitive"
+        );
+        assert_eq!(history_competitive_chip_id(), "history-queue-competitive");
     }
 
     fn resource_of<T: Clone + 'static>(value: Option<T>) -> ApiResource<T> {
@@ -798,11 +992,18 @@ mod tests {
                 resource_of(Some(sample_rows())),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
             )
         }
         let html = render(view);
         assert!(html.contains(">By queue and role</h2>"), "{html}");
         assert!(html.contains("id=\"breakdown-queue-all\""), "{html}");
+        assert!(
+            html.contains("id=\"breakdown-queue-competitive\""),
+            "{html}"
+        );
         assert!(html.contains("id=\"breakdown-queue-role_5v5\""), "{html}");
         assert!(html.contains("id=\"breakdown-queue-role_6v6\""), "{html}");
         assert!(html.contains("id=\"breakdown-queue-none\""), "{html}");
@@ -830,7 +1031,7 @@ mod tests {
         assert!(html.contains("role=\"region\""), "{html}");
         assert!(html.contains("tabindex=\"0\""), "{html}");
         assert!(html.contains("<table"), "{html}");
-        assert!(html.contains("Not Competitive or older upload:"), "{html}");
+        assert!(html.contains(QUEUE_NONE_NOTE), "{html}");
         assert!(!html.contains("breakdown-clear-filters"), "{html}");
         assert!(
             html.contains("<p class=\"visually-hidden\" role=\"status\"></p>"),
@@ -854,6 +1055,9 @@ mod tests {
                 )])),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
             )
         }
         let html = render(with_unknown);
@@ -865,8 +1069,11 @@ mod tests {
         fn filtered_away() -> Element {
             queue_role_section(
                 resource_of(Some(sample_rows())),
-                use_signal(|| Some(BreakdownQueue::Open6v6)),
+                use_signal(|| Some(StatsQueueQuery::Bucket(BreakdownQueue::Open6v6))),
                 use_signal(|| "Tank".to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
             )
         }
         let html = render(filtered_away);
@@ -885,7 +1092,10 @@ mod tests {
             handler.contains("focus_element_by_id_soon(breakdown_queue_chip_id(None))"),
             "{handler}"
         );
-        assert!(handler.contains("queue_filter.set(None)"), "{handler}");
+        assert!(
+            handler.contains("select_history_queue(") && handler.contains("None"),
+            "{handler}"
+        );
         assert!(
             handler.contains("role_filter.set(ALL.to_string())"),
             "{handler}"
@@ -900,6 +1110,9 @@ mod tests {
                 resource_of(None::<Vec<BreakdownStats>>),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
             )
         }
         let html = render(loading);
@@ -916,10 +1129,14 @@ mod tests {
                 resource_of(Some(Vec::new())),
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
             )
         }
         let html = render(empty);
-        assert!(html.contains(EMPTY_SEASON), "{html}");
+        assert!(html.contains(empty_breakdown_line(None)), "{html}");
+        assert!(!html.contains("season"), "{html}");
         assert!(html.contains("stats-state is-empty"), "{html}");
         assert!(!html.contains("<table"), "{html}");
 
@@ -933,6 +1150,9 @@ mod tests {
                 breakdown,
                 use_signal(|| None),
                 use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
             )
         }
         let html = render(failed);
@@ -942,5 +1162,82 @@ mod tests {
             html.contains("<p class=\"visually-hidden\" role=\"status\"></p>"),
             "{html}"
         );
+
+        fn refused() -> Element {
+            let error = use_signal(|| Some("HTTP error 403: Forbidden".to_string()));
+            let breakdown = ApiResource {
+                error,
+                ..resource_of(None::<Vec<BreakdownStats>>)
+            };
+            queue_role_section(
+                breakdown,
+                use_signal(|| None),
+                use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
+            )
+        }
+        let html = render(refused);
+        assert!(
+            html.contains("role=\"status\">Couldn&#39;t load queue and role breakdown"),
+            "a 403 must be announced on the status line: {html}"
+        );
+        assert!(!html.contains(">Retry</button>"), "{html}");
+    }
+
+    #[test]
+    fn competitive_chip_is_pressed_and_clear_filters_returns_to_all() {
+        fn competitive() -> Element {
+            queue_role_section(
+                resource_of(Some(sample_rows())),
+                use_signal(|| Some(StatsQueueQuery::Competitive)),
+                use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
+            )
+        }
+        let html = render(competitive);
+        assert!(
+            html.contains("id=\"breakdown-queue-competitive\""),
+            "{html}"
+        );
+        let competitive_at = html.find("id=\"breakdown-queue-competitive\"").unwrap();
+        let competitive_tag = &html[html[..competitive_at].rfind('<').unwrap()
+            ..=competitive_at + html[competitive_at..].find('>').unwrap()];
+        assert!(
+            competitive_tag.contains("aria-pressed=\"true\""),
+            "{competitive_tag}"
+        );
+        let all_at = html.find("id=\"breakdown-queue-all\"").unwrap();
+        let all_tag =
+            &html[html[..all_at].rfind('<').unwrap()..=all_at + html[all_at..].find('>').unwrap()];
+        assert!(all_tag.contains("aria-pressed=\"false\""), "{all_tag}");
+
+        fn missing_queue() -> Element {
+            queue_role_section(
+                resource_of(Some(vec![BreakdownStats {
+                    queue: None,
+                    role: Some("Tank".into()),
+                    matches: 2,
+                    wins: 1,
+                    losses: 1,
+                    draws: 0,
+                    avg_elims: 1.0,
+                    avg_deaths: 1.0,
+                    avg_damage: 10.0,
+                    avg_healing: 20.0,
+                }])),
+                use_signal(|| None),
+                use_signal(|| ALL.to_string()),
+                use_signal(|| None),
+                use_signal(|| vec![None]),
+                None,
+            )
+        }
+        let html = render(missing_queue);
+        assert!(html.contains(">-</th>") || html.contains(">-</"), "{html}");
+        assert!(!html.contains("Queue not read"), "{html}");
     }
 }

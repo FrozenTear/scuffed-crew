@@ -577,10 +577,10 @@ fn a_feed_with_a_pack_on_disk_is_on_and_reads_frames() {
         &frame(),
     );
     assert_eq!(seen, Some(None));
-    // another size is no read either (logged once per run)
+    // a blank 1080p frame is unread; an unsupported size is no read either
     let small = RgbImage::new(1920, 1080);
     assert_eq!(read(&small), None);
-    assert_eq!(read(&small), None);
+    assert_eq!(read(&RgbImage::new(1280, 720)), None);
     // switched off with the same pack: no feed
     assert!(RankFeed::for_setting(RankSetting::Off, dir.path()).is_none());
 }
@@ -741,11 +741,11 @@ fn the_poll_loop_wires_the_feed_in_order() {
         "{tick_call}"
     );
     assert!(
-        run_loop.contains("rank_seen, rank_held_back, pregame, postgame)"),
+        run_loop.contains("rank_seen, rank_held_back, pregame, postgame, locked_map)"),
         "the analysis returns the flag next to its read"
     );
     assert!(
-        run_loop.contains("None, None, None, false, None, None)"),
+        run_loop.contains("None, None, None, false, None, None, None)"),
         "a failed analysis holds nothing back"
     );
     let game = at("daemon::rank::rank_game(st.active_game.as_ref())");

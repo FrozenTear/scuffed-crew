@@ -1866,7 +1866,7 @@ pub(crate) fn adlersbrunn_tab(
 ) -> (Option<String>, PreparedRow, String, String) {
     let top = choose_top_bar_map(true, || banner, None);
     let label = top_bar_raw_label(top.banner.as_ref(), None);
-    let (name, source) = resolved_map(None, top.map.as_deref(), "", &[]);
+    let (name, source) = resolved_map(None, top.map.as_deref(), "", &[], top.from_banner);
     let (mut staged, mut parsed) = staged_row("m1", &name, source);
     let row = prepare_capture_row(
         &mut parsed,

@@ -1338,7 +1338,7 @@ fn nameplate_looks_like_scoreboard(rgb: &RgbImage) -> bool {
     // FrozenTear accepted_020455 on 486219f: mustard team is human-bright but
     // most pixels fail is_potg_orange (val≤160 / dirtier sat). The wake
     // still sees enough neon specks + white names in the nameplate ROIs.
-    // Tab mustard slabs fill both lower halves; a POTG hero only warms the right.
+    // Tab mustard slabs fill both lower halves. Mustard under 0.30/0.25 is not a Tab slab.
     let mustard_l = playfield_hit_ratio(rgb, 0, 500, 500, 500, is_scoreboard_mustard);
     let mustard_r = playfield_hit_ratio(rgb, 500, 500, 500, 500, is_scoreboard_mustard);
     if mustard_l > 0.30 && mustard_r > 0.25 {
@@ -1403,7 +1403,7 @@ fn nameplate_gold_row_groups(rgb: &RgbImage) -> u32 {
     }
     groups
 }
-/// (white_y, white_h, orange_y, orange_h) permille.
+/// (white_y, white_h, orange_y, orange_h) permille. Bands overlap across pairs.
 /// [0] December 1440p: white 70.5-76%, orange 76.5-84.5%.
 /// [1] September 1440p: white 66.5-71.5%, orange 72.0-80.5%.
 const NAMEPLATE_PAIRS: [(u32, u32, u32, u32); 2] = [(705, 55, 765, 80), (665, 50, 720, 85)];

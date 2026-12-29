@@ -244,8 +244,8 @@ pub fn page_strings(page: &MapVotePage) -> Vec<String> {
 
 // ── drawing ──────────────────────────────────────────────────────────────
 
-const PILL_H: u32 = 26;
-const PILL_GAP: u32 = 6;
+pub(crate) const PILL_H: u32 = 26;
+pub(crate) const PILL_GAP: u32 = 6;
 /// Room for pills in a card: 360 less the panel and card padding (12 px
 /// each side) and their 1 px borders. iced draws a border inside the box,
 /// so the 2 px for borders only makes the estimate wrap a little sooner.
@@ -293,7 +293,7 @@ fn pill<'a>(
         .into()
 }
 
-fn hero_pill_view(h: &HeroPill) -> Element<'_, OverlayViewMessage> {
+pub(crate) fn hero_pill_view(h: &HeroPill) -> Element<'_, OverlayViewMessage> {
     // Under the floor the whole pill is muted; a rate is TEXT on the tint.
     let ink = if h.band.is_some() { TEXT } else { TEXT_3 };
     let body = row![
@@ -475,7 +475,7 @@ fn urbanist_units(c: char) -> (u32, u32) {
 
 /// Width of `s` in Urbanist Medium (`bold` false) or Bold (`bold` true) at
 /// `SIZE_META`, from the advance table.
-fn text_width(s: &str, bold: bool) -> f32 {
+pub(crate) fn text_width(s: &str, bold: bool) -> f32 {
     let units: u32 = s
         .chars()
         .map(|c| {

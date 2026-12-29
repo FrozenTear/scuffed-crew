@@ -162,6 +162,19 @@ printf '%s\n' "$unlisted_out" | grep -q 'soname libfoo.so.1 is not on the allowl
     || fail "an unlisted soname was accepted next to the X libraries: ${unlisted_out}"
 pass "an unlisted soname is still rejected in the OCR bundle"
 
+# Lookalikes of the X and system allowlist entries. A loosened pattern
+# such as libxcb.* would accept these and still pass the libfoo case.
+for soname in libxcbfoo.so.1 libxcb-render.so.0 libffi.so.80 libXau.so.60 libexpat.so.10; do
+    look="$TMP/ocr-lookalike-${soname}"
+    mkdir -p "$look"
+    cp "$TMP/ocr-x/"* "$look/"
+    elf_so "$look/$soname" libc.so.6
+    look_out="$(bash "$DIST/check-no-gpl-libs.sh" "$look" --require ocr 2>&1 || true)"
+    printf '%s\n' "$look_out" | grep -q "soname ${soname} is not on the allowlist" \
+        || fail "lookalike soname ${soname} was accepted: ${look_out}"
+done
+pass "lookalike X and system sonames are still rejected"
+
 mkdir -p "$TMP/ocr-x-nonotice" "$TMP/notices-no-xcb"
 cp "$TMP/ocr-x/"* "$TMP/ocr-x-nonotice/"
 cp -a "$DIST/third-party/." "$TMP/notices-no-xcb/"
@@ -366,3 +379,29 @@ if SST_SKIP_CARGO_ABOUT=1 \
     fail "an old libffi notice was accepted for 3.4.4"
 fi
 pass "a libffi dpkg version bump rejects the old notice"
+# A longer digit run must not match as a substring of the notice version.
+cp "$TMP/manifest-ok.tsv" "$TMP/manifest-substr.tsv"
+sed -i 's/1.6.37-3build5/1.6.370-1/g' "$TMP/manifest-substr.tsv"
+if SST_SKIP_CARGO_ABOUT=1 \
+    SST_RUST_NOTICES_FILE="$TMP/rust-notices.txt" \
+    SST_NATIVE_MANIFEST="$TMP/manifest-substr.tsv" \
+    bash "$DIST/stage-licenses.sh" "$TMP/stage-substr"; then
+    fail "notice 1.6.37 was accepted for dpkg version 1.6.370-1"
+fi
+pass "a notice version is not a substring of a longer dpkg version"
+
+# Dropping one of the new native notices must fail staging.
+expat_src="$DIST/third-party/native/libexpat-2.4.7-copyright"
+expat_bak="$TMP/libexpat-2.4.7-copyright"
+mv "$expat_src" "$expat_bak"
+restore_expat() { [[ -f "$expat_bak" ]] && mv "$expat_bak" "$expat_src"; }
+trap 'restore_expat; rm -rf "$TMP"' EXIT
+if SST_SKIP_CARGO_ABOUT=1 \
+    SST_RUST_NOTICES_FILE="$TMP/rust-notices.txt" \
+    bash "$DIST/stage-licenses.sh" "$TMP/stage-missing-expat"; then
+    restore_expat
+    fail "stage-licenses accepted a tree missing libexpat-2.4.7-copyright"
+fi
+restore_expat
+trap 'rm -rf "$TMP"' EXIT
+pass "a missing native notice fails stage-licenses"

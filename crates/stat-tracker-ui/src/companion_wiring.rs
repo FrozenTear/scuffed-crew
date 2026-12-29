@@ -66,6 +66,7 @@ fn new_companion_starts_on_tonight_and_keeps_hold() {
         held: true,
         stage: Stage::MapLocked { map_read: false },
         in_match: true,
+        more_maps_open: false,
     };
     save_page_state(dir.path(), saved).unwrap();
     let app = OverlayApp::load(&companion_cli(dir.path(), Some(FixtureKind::Empty)));

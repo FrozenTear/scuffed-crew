@@ -293,7 +293,16 @@ fn assert_parity(rgb: &RgbImage) {
 
 #[test]
 fn detects_steady_preferred_hero_across_resolutions_and_ultrawide() {
-    for (w, h) in [(2560, 1440), (1920, 1080), (1280, 720), (3440, 1440)] {
+    for (w, h) in [
+        (2560, 1440),
+        (1920, 1080),
+        (1280, 720),
+        (3440, 1440),
+        (2560, 1600),
+        (1921, 1081),
+        (1024, 768),
+        (640, 360),
+    ] {
         let rgb = preferred_hero_frame(w, h, false);
         let s = scores(&rgb);
         assert_parity(&rgb);
@@ -558,4 +567,21 @@ fn one_shot_detect_phase_returns_preferred_hero_on_layout() {
     let pref = preferred_hero_frame(1280, 720, false);
     let img = DynamicImage::ImageRgb8(pref.clone());
     assert_eq!(detect_phase_with_rgb(&img, &pref), GamePhase::PreferredHero);
+}
+
+#[test]
+fn empty_and_tiny_frames_are_not_preferred_hero() {
+    for (w, h) in [(0, 0), (1, 1), (8, 8)] {
+        let rgb = RgbImage::from_pixel(w, h, Rgb([16, 22, 48]));
+        assert!(!is_preferred_hero(&rgb), "{w}x{h}");
+    }
+}
+
+#[test]
+fn post_ban_hero_select_with_role_icons_is_not_preferred_hero() {
+    let mut rgb = post_ban_hero_select_frame(2560, 1440, false);
+    paint_role_icon(&mut rgb, 0.1935, 0.2865, &TMPL_TANK);
+    paint_role_icon(&mut rgb, 0.3801, 0.2870, &TMPL_DMG);
+    paint_role_icon(&mut rgb, 0.6503, 0.2874, &TMPL_SUP);
+    assert!(!is_preferred_hero(&rgb));
 }

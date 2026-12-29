@@ -858,12 +858,26 @@ const SHELL_CSS: &str = r#"
     .site-group-subnav a:focus-visible {
         outline-offset: calc(var(--focus-ring-width) * -1);
     }
+    /* linear-gradient sides are physical. RTL flips start and end below. */
     nav.site-group-subnav.has-more-end {
         mask-image: linear-gradient(to right, black calc(100% - var(--space-10)), transparent);
     }
     nav.site-group-subnav.has-more-start {
         mask-image: linear-gradient(to left, black calc(100% - var(--space-10)), transparent);
     }
+    :dir(rtl) nav.site-group-subnav.has-more-end,
+    nav.site-group-subnav.has-more-end:dir(rtl),
+    [dir="rtl"] nav.site-group-subnav.has-more-end,
+    nav.site-group-subnav.has-more-end[dir="rtl"] {
+        mask-image: linear-gradient(to left, black calc(100% - var(--space-10)), transparent);
+    }
+    :dir(rtl) nav.site-group-subnav.has-more-start,
+    nav.site-group-subnav.has-more-start:dir(rtl),
+    [dir="rtl"] nav.site-group-subnav.has-more-start,
+    nav.site-group-subnav.has-more-start[dir="rtl"] {
+        mask-image: linear-gradient(to right, black calc(100% - var(--space-10)), transparent);
+    }
+    /* Same specificity as the RTL single-edge rules, so this must follow them. */
     nav.site-group-subnav.has-more-start.has-more-end {
         mask-image: linear-gradient(to right, transparent, black var(--space-10),
             black calc(100% - var(--space-10)), transparent);
@@ -1121,6 +1135,8 @@ const SHELL_CSS: &str = r#"
         }
         /* Outer height is the 44px hit target plus the 1px border, matching
            the tab bar token. Patch Notes sticks to this exact box. */
+        /* :has() is baseline. Shown height is the 44px hit target plus the
+           1px border, matching the rendered outer box. */
         html:has(.site-group-subnav) {
             --group-subnav-height: calc(var(--hit-target-min) + 1px);
         }
@@ -1145,7 +1161,7 @@ const SHELL_CSS: &str = r#"
             -webkit-overflow-scrolling: touch;
             background: var(--surface);
             border-bottom: 1px solid var(--nav-border);
-            padding: 0 var(--space-2);
+            padding: 0 var(--space-page);
             height: calc(var(--hit-target-min) + 1px);
             min-height: calc(var(--hit-target-min) + 1px);
         }
@@ -1269,7 +1285,25 @@ fn group_subnav_entry_key(group: Option<&NavGroup>) -> String {
         .unwrap_or_default()
 }
 
-/// (more tabs before the left edge, more after the right edge).
+/// Overflow past the inline start and inline end of the strip.
+/// `rtl` swaps which physical edge is the start, so fade classes stay logical.
+fn group_subnav_overflow_edges(
+    rtl: bool,
+    nav_left: f64,
+    nav_right: f64,
+    first_left: f64,
+    first_right: f64,
+    last_left: f64,
+    last_right: f64,
+) -> (bool, bool) {
+    if rtl {
+        (first_right > nav_right + 1.0, last_left < nav_left - 1.0)
+    } else {
+        (first_left < nav_left - 1.0, last_right > nav_right + 1.0)
+    }
+}
+
+/// (more tabs before the inline start, more after the inline end).
 fn group_subnav_edges() -> (bool, bool) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -1277,9 +1311,25 @@ fn group_subnav_edges() -> (bool, bool) {
             .and_then(|w| w.document())
             .and_then(|d| d.get_element_by_id(GROUP_SUBNAV_ID))
         {
-            let left = nav.scroll_left();
-            let room = nav.scroll_width() - nav.client_width();
-            return (left > 1, room - left > 1);
+            let rtl = web_sys::window()
+                .and_then(|w| w.get_computed_style(&nav).ok().flatten())
+                .and_then(|style| style.get_property_value("direction").ok())
+                .is_some_and(|dir| dir.trim() == "rtl");
+            let nav_box = nav.get_bounding_client_rect();
+            if let (Some(first), Some(last)) = (nav.first_element_child(), nav.last_element_child())
+            {
+                let first_box = first.get_bounding_client_rect();
+                let last_box = last.get_bounding_client_rect();
+                return group_subnav_overflow_edges(
+                    rtl,
+                    nav_box.left(),
+                    nav_box.right(),
+                    first_box.left(),
+                    first_box.right(),
+                    last_box.left(),
+                    last_box.right(),
+                );
+            }
         }
     }
     (false, false)
@@ -1353,6 +1403,18 @@ pub(crate) fn SiteShell(subnav: Option<Element>, children: Element) -> Element {
             }
         },
     ));
+    // Viewport resize can hide or reveal overflow without a route change.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut group_edges = group_edges;
+        use_dom_listener(
+            || web_sys::window().map(Into::into),
+            "resize",
+            move |_| {
+                group_edges.set(group_subnav_edges());
+            },
+        );
+    }
     let (more_start, more_end) = group_edges();
     let group_edge_class = match (more_start, more_end) {
         (true, true) => " has-more-start has-more-end",
@@ -3453,6 +3515,17 @@ mod tests {
             notes.contains("id=\"site-group-subnav\""),
             "Strategies on keeps the Strategy strip on Patch Notes: {notes}"
         );
+        let meta = render(Who::Guest, "/strategy/meta", None);
+        assert!(
+            meta.contains("id=\"site-group-subnav\""),
+            "/strategy/meta keeps the Strategy strip: {meta}"
+        );
+        let meta_strip = group_subnav(&meta);
+        assert_eq!(
+            meta_strip.matches("aria-current").count(),
+            0,
+            "{meta_strip}"
+        );
         let notes_strip = group_subnav(&notes);
         let patch = section(notes_strip, "href=\"/patch-notes\"", "</a>");
         assert!(patch.contains("aria-current=\"page\""), "{patch}");
@@ -3496,6 +3569,13 @@ mod tests {
             !off.contains("site-group-subnav"),
             "Strategies off leaves Strategy with one entry: {off}"
         );
+        let (wide, _) = SHELL_CSS
+            .split_once("@media (max-width: 820px) {")
+            .expect("phone block");
+        assert!(
+            wide.contains("--group-subnav-height: 0px"),
+            "Strategies off keeps the default strip height at 0px: {wide}"
+        );
         let compete =
             render_with_settings(Who::Guest, "/leaderboards", settings_json_strategies(false));
         assert!(
@@ -3529,6 +3609,10 @@ mod tests {
         assert!(has_decl(&shown, "position: sticky"), "{shown}");
         assert!(has_decl(&shown, "top: var(--nav-height-used)"), "{shown}");
         assert!(has_decl(&shown, "z-index: 20"), "{shown}");
+        assert!(
+            has_decl(&shown, "padding: 0 var(--space-page)"),
+            "phone strip padding matches the spec: {shown}"
+        );
         assert!(
             has_decl(&shown, "overflow-x: auto") || shown.contains("overflow-x: auto"),
             "{shown}"
@@ -3574,7 +3658,71 @@ mod tests {
             .split("nav.site-group-subnav.has-more-end {")
             .nth(1)
             .expect("end fade");
-        assert!(fade[..fade.find('}').unwrap()].contains("var(--space-10)"));
+        let fade = &fade[..fade.find('}').unwrap()];
+        assert!(fade.contains("var(--space-10)"), "{fade}");
+        assert!(
+            fade.contains("to right"),
+            "LTR end fade uses a valid physical side: {fade}"
+        );
+        assert!(
+            !fade.contains("to inline-end") && !fade.contains("to inline-start"),
+            "logical gradient sides are invalid CSS Images 3: {fade}"
+        );
+        let start_fade = SHELL_CSS
+            .split("nav.site-group-subnav.has-more-start {")
+            .nth(1)
+            .expect("start fade");
+        let start_fade = &start_fade[..start_fade.find('}').unwrap()];
+        assert!(
+            start_fade.contains("to left"),
+            "LTR start fade uses a valid physical side: {start_fade}"
+        );
+        assert!(
+            !start_fade.contains("to inline-end") && !start_fade.contains("to inline-start"),
+            "logical gradient sides are invalid CSS Images 3: {start_fade}"
+        );
+        assert!(
+            SHELL_CSS.contains(":dir(rtl) nav.site-group-subnav.has-more-end")
+                && SHELL_CSS.contains("[dir=\"rtl\"] nav.site-group-subnav.has-more-end"),
+            "RTL end fade selector is present"
+        );
+        let rtl_end = SHELL_CSS
+            .split("nav.site-group-subnav.has-more-end[dir=\"rtl\"] {")
+            .nth(1)
+            .expect("rtl end fade");
+        assert!(
+            rtl_end[..rtl_end.find('}').unwrap()].contains("to left"),
+            "RTL end fade flips to the physical left: {rtl_end}"
+        );
+        let rtl_start = SHELL_CSS
+            .split("nav.site-group-subnav.has-more-start[dir=\"rtl\"] {")
+            .nth(1)
+            .expect("rtl start fade");
+        assert!(
+            rtl_start[..rtl_start.find('}').unwrap()].contains("to right"),
+            "RTL start fade flips to the physical right: {rtl_start}"
+        );
+        assert!(
+            !SHELL_CSS.contains("to inline-end") && !SHELL_CSS.contains("to inline-start"),
+            "group strip fades must not use invalid logical gradient sides"
+        );
+        let rtl_start_at = SHELL_CSS
+            .find("nav.site-group-subnav.has-more-start[dir=\"rtl\"] {")
+            .expect("rtl start fade rule");
+        let both_at = SHELL_CSS
+            .find("nav.site-group-subnav.has-more-start.has-more-end {")
+            .expect("both-edges fade rule");
+        assert!(
+            both_at > rtl_start_at,
+            "both-edges fade must follow the RTL single-edge rules so it wins in RTL"
+        );
+        let both = &SHELL_CSS[both_at..];
+        let both = &both[..both.find('}').unwrap()];
+        assert!(
+            both.contains("transparent, black var(--space-10)")
+                && both.contains("black calc(100% - var(--space-10)), transparent"),
+            "both-edges fade keeps a dual mask: {both}"
+        );
     }
 
     /// Sticky on `.site-group-subnav` cannot leave `div.site-subnav`, which
@@ -3676,18 +3824,55 @@ mod tests {
         let src = include_str!("shell.rs");
         let prod = src.split("#[cfg(test)]\nmod tests").next().unwrap();
         assert!(
-            prod.contains("site-group-subnav"),
-            "the strip id is in the shell"
-        );
-        assert!(
-            prod.contains("reveal_group_subnav_tab") || prod.contains("reveal_subnav_tab"),
+            prod.contains("reveal_group_subnav_tab(\"a.is-active\")"),
             "route change reveals the active strip tab"
         );
         assert!(
-            prod.contains("scrollIntoView")
-                || prod.contains("set_scroll_left")
-                || prod.contains("inline"),
-            "reveal scrolls the active tab into view"
+            prod.contains("nav.set_scroll_left(next.round() as i32)"),
+            "reveal writes the strip scroll offset"
+        );
+        assert!(
+            prod.contains("use_dom_listener") && prod.contains("\"resize\""),
+            "viewport resize remeasures strip overflow"
+        );
+    }
+
+    #[test]
+    fn group_subnav_overflow_edges_follow_inline_direction() {
+        // LTR: first tab clipped on the left, last tab clipped on the right.
+        assert_eq!(
+            group_subnav_overflow_edges(false, 0.0, 100.0, -8.0, 40.0, 80.0, 120.0),
+            (true, true)
+        );
+        assert_eq!(
+            group_subnav_overflow_edges(false, 0.0, 100.0, 0.0, 40.0, 60.0, 100.0),
+            (false, false)
+        );
+        // RTL: inline start is the right edge.
+        assert_eq!(
+            group_subnav_overflow_edges(true, 0.0, 100.0, 70.0, 112.0, -10.0, 30.0),
+            (true, true)
+        );
+        assert_eq!(
+            group_subnav_overflow_edges(true, 0.0, 100.0, 60.0, 100.0, 0.0, 40.0),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn signed_in_community_with_relay_on_lists_chat_on_the_strip() {
+        let _scene = Scene::new(Who::Member, "/members", None);
+        set_test_embedded_json(Some(settings_json()));
+        set_test_relay_availability(Some(RelayAvailability::On));
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let strip = group_subnav(&html);
+        assert!(strip.contains("href=\"/chat\""), "{strip}");
+        assert!(
+            strip.contains("aria-label=\"Community pages\"")
+                || html.contains("aria-label=\"Community pages\""),
+            "{html}"
         );
     }
 }

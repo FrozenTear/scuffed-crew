@@ -12,11 +12,11 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use surrealdb::types::Datetime as SurrealDatetime;
 use surrealdb_types::SurrealValue;
 
 use super::{
-    bind_stat_caps, season_filter, SeasonWindow, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
+    bind_queue_scope, bind_season, bind_stat_caps, queue_scope_sql, season_filter, SeasonWindow,
+    StatsQueueScope, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
 };
 use crate::{with_timeout, Database, DbResult};
 use scuffed_types::{
@@ -25,18 +25,6 @@ use scuffed_types::{
 
 const DAMAGE_INCLUDED_SQL: &str = "suspect_fields IS NONE OR NOT (suspect_fields CONTAINS 'dmg')";
 const HEALING_INCLUDED_SQL: &str = "suspect_fields IS NONE OR NOT (suspect_fields CONTAINS 'h')";
-
-/// No rank object, no queue field, or no queue string.
-/// `rank.queue.value IS NONE` covers a rank object whose queue was not read
-/// (`{value: null, confidence}`). A non-string value is the same bucket:
-/// [`BreakdownQueue::from_stored_queue_value`] ignores it.
-const QUEUE_NONE_SQL: &str = " AND (rank IS NONE OR rank.queue IS NONE OR rank.queue.value IS NONE OR type::is_string(rank.queue.value) = false)";
-
-/// A string `rank.queue.value` that is not one of the four known queues.
-const QUEUE_UNKNOWN_SQL: &str =
-    " AND type::is_string(rank.queue.value) AND rank.queue.value NOT IN $known_queues";
-
-const QUEUE_KNOWN_SQL: &str = " AND rank.queue.value = $queue";
 
 /// Filled role: a recognized stored role, or an empty/unrecognized one whose
 /// hero is currently that role. The three labels and the hero list are bound,
@@ -144,7 +132,7 @@ impl Totals {
 /// Inner row carries `queue_raw` as its own field so the outer `GROUP BY`
 /// key is that field. SurrealDB 3.2 collects a bare `rank.queue.value`
 /// projection into an array when it is not itself the group key.
-fn breakdown_sql(season: Option<SeasonWindow>) -> String {
+fn breakdown_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String {
     let sums = [
         sum_and_count("elims", ELIMS_PLAUSIBLE_SQL),
         sum_and_count("deaths", DEATHS_PLAUSIBLE_SQL),
@@ -175,11 +163,12 @@ fn breakdown_sql(season: Option<SeasonWindow>) -> String {
                 suspect_fields,
                 rank.queue.value AS queue_raw
             FROM personal_match
-            WHERE member_id = $mid{season}
+            WHERE member_id = $mid{season}{queue}
         )
         GROUP BY role, hero, queue_raw
         "#,
         season = season_filter(season),
+        queue = queue_scope_sql(scope),
     )
 }
 
@@ -228,29 +217,15 @@ fn fold_breakdown(
     out
 }
 
-fn queue_filter_sql(queue: Option<BreakdownQueue>) -> &'static str {
-    match queue {
-        None => "",
-        Some(BreakdownQueue::None) => QUEUE_NONE_SQL,
-        Some(BreakdownQueue::Unknown) => QUEUE_UNKNOWN_SQL,
-        Some(
-            BreakdownQueue::Role5v5
-            | BreakdownQueue::Open5v5
-            | BreakdownQueue::Role6v6
-            | BreakdownQueue::Open6v6,
-        ) => QUEUE_KNOWN_SQL,
-    }
-}
-
 fn list_sql(
     season: Option<SeasonWindow>,
-    queue: Option<BreakdownQueue>,
+    scope: StatsQueueScope,
     role: Option<HeroRole>,
 ) -> String {
     format!(
         "SELECT * FROM personal_match WHERE member_id = $mid{season}{queue}{role} ORDER BY played_at DESC LIMIT $lim START $off",
         season = season_filter(season),
-        queue = queue_filter_sql(queue),
+        queue = queue_scope_sql(scope),
         role = if role.is_some() { ROLE_FILTER_SQL } else { "" },
     )
 }
@@ -266,18 +241,16 @@ impl Database {
         member_id: &str,
         season: Option<SeasonWindow>,
         group_by: BreakdownGroupBy,
+        scope: StatsQueueScope,
     ) -> DbResult<Vec<BreakdownStats>> {
         with_timeout(async {
             let mut q = self
                 .client
-                .query(breakdown_sql(season))
+                .query(breakdown_sql(season, scope))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             let mut result = q.await?;
             let rows: Vec<BreakdownSourceRow> = result.take(0)?;
             Ok(fold_breakdown(rows, group_by))
@@ -285,50 +258,30 @@ impl Database {
         .await
     }
 
-    /// [`Database::list_personal_matches_in`] plus optional queue and filled
-    /// role filters. Both `None` is that query, including the extra row used
-    /// for paging. Filters are fixed SQL fragments with bound values, applied
-    /// before `LIMIT` / `START`.
+    /// [`Database::list_personal_matches_in`] plus a queue scope and an
+    /// optional filled role filter. [`StatsQueueScope::All`] with no role is
+    /// that query, including the extra row used for paging. Filters are
+    /// fixed SQL fragments with bound values, applied before `LIMIT` /
+    /// `START`.
     pub async fn list_personal_matches_scoped(
         &self,
         member_id: &str,
         limit: u32,
         offset: u32,
         season: Option<SeasonWindow>,
-        queue: Option<BreakdownQueue>,
+        scope: StatsQueueScope,
         role: Option<HeroRole>,
     ) -> DbResult<Vec<crate::types::PersonalMatch>> {
         with_timeout(async {
             let fetch = limit + 1;
             let mut q = self
                 .client
-                .query(list_sql(season, queue, role))
+                .query(list_sql(season, scope, role))
                 .bind(("mid", member_id.to_string()))
                 .bind(("lim", fetch))
                 .bind(("off", offset));
-            if let Some((start, end)) = season {
-                q = q
-                    .bind(("season_start", SurrealDatetime::from(start)))
-                    .bind(("season_end", SurrealDatetime::from(end)));
-            }
-            if let Some(queue) = queue {
-                match queue {
-                    BreakdownQueue::Unknown => {
-                        let known: Vec<String> = scuffed_types::known_rank_queue_wires()
-                            .into_iter()
-                            .map(str::to_string)
-                            .collect();
-                        q = q.bind(("known_queues", known));
-                    }
-                    BreakdownQueue::Role5v5
-                    | BreakdownQueue::Open5v5
-                    | BreakdownQueue::Role6v6
-                    | BreakdownQueue::Open6v6 => {
-                        q = q.bind(("queue", queue.as_str().to_string()));
-                    }
-                    BreakdownQueue::None => {}
-                }
-            }
+            q = bind_season(q, season);
+            q = bind_queue_scope(q, scope);
             if let Some(role) = role {
                 q = q
                     .bind(("role_label", role_label(role).to_string()))
@@ -426,6 +379,19 @@ mod tests {
                 "UPDATE personal_match SET rank = { queue: { value: $q, confidence: 1.0 } } WHERE session_id = $sid",
             )
             .bind(("q", value.to_string()))
+            .bind(("sid", sid.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+
+    async fn set_queue_numeric(db: &Database, sid: &str, value: i64) {
+        db.client
+            .query(
+                "UPDATE personal_match SET rank = { queue: { value: $q, confidence: 1.0 } } WHERE session_id = $sid",
+            )
+            .bind(("q", value))
             .bind(("sid", sid.to_string()))
             .await
             .unwrap()
@@ -606,7 +572,12 @@ mod tests {
         set_queue_value(&db, "sraw", "role_7v7").await;
 
         let both = db
-            .get_stats_breakdown_in(member, Some(window()), BreakdownGroupBy::QueueAndRole)
+            .get_stats_breakdown_in(
+                member,
+                Some(window()),
+                BreakdownGroupBy::QueueAndRole,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -635,7 +606,12 @@ mod tests {
         assert_eq!(row(&both, Some("role_6v6"), Some("Tank")).draws, 1);
 
         let by_queue = db
-            .get_stats_breakdown_in(member, Some(window()), BreakdownGroupBy::Queue)
+            .get_stats_breakdown_in(
+                member,
+                Some(window()),
+                BreakdownGroupBy::Queue,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert!(by_queue.iter().all(|r| r.role.is_none()));
@@ -652,12 +628,17 @@ mod tests {
         );
 
         let by_role = db
-            .get_stats_breakdown_in(member, Some(window()), BreakdownGroupBy::Role)
+            .get_stats_breakdown_in(
+                member,
+                Some(window()),
+                BreakdownGroupBy::Role,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert!(by_role.iter().all(|r| r.queue.is_none()));
         let plain = db
-            .get_filled_role_stats_in(member, Some(window()))
+            .get_filled_role_stats_in(member, Some(window()), StatsQueueScope::All)
             .await
             .unwrap();
         assert_eq!(by_role.len(), plain.len());
@@ -683,7 +664,7 @@ mod tests {
         );
 
         let all_time = db
-            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Role)
+            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Role, StatsQueueScope::All)
             .await
             .unwrap();
         assert_eq!(row(&all_time, None, Some("Support")).matches, 4);
@@ -692,7 +673,12 @@ mod tests {
             Utc.with_ymd_and_hms(2024, 6, 1, 0, 0, 0).unwrap(),
         ));
         assert!(db
-            .get_stats_breakdown_in(member, empty, BreakdownGroupBy::QueueAndRole)
+            .get_stats_breakdown_in(
+                member,
+                empty,
+                BreakdownGroupBy::QueueAndRole,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap()
             .is_empty());
@@ -786,7 +772,12 @@ mod tests {
 
         let season = Some(window());
         let both = db
-            .get_stats_breakdown_in(member, season, BreakdownGroupBy::QueueAndRole)
+            .get_stats_breakdown_in(
+                member,
+                season,
+                BreakdownGroupBy::QueueAndRole,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         let damage = row(&both, Some("role_5v5"), Some("Damage"));
@@ -800,7 +791,12 @@ mod tests {
         close(support.avg_elims, 0.0);
 
         let by_queue = db
-            .get_stats_breakdown_in(member, season, BreakdownGroupBy::Queue)
+            .get_stats_breakdown_in(
+                member,
+                season,
+                BreakdownGroupBy::Queue,
+                StatsQueueScope::All,
+            )
             .await
             .unwrap();
         assert_eq!(by_queue.len(), 1);
@@ -823,10 +819,13 @@ mod tests {
         );
 
         let by_role = db
-            .get_stats_breakdown_in(member, season, BreakdownGroupBy::Role)
+            .get_stats_breakdown_in(member, season, BreakdownGroupBy::Role, StatsQueueScope::All)
             .await
             .unwrap();
-        let plain = db.get_filled_role_stats_in(member, season).await.unwrap();
+        let plain = db
+            .get_filled_role_stats_in(member, season, StatsQueueScope::All)
+            .await
+            .unwrap();
         assert_eq!(by_role.len(), plain.len());
         for (got, expect) in by_role.iter().zip(plain.iter()) {
             assert_eq!(got.role.as_deref(), Some(expect.role.as_str()));
@@ -838,7 +837,7 @@ mod tests {
         }
 
         let all_time = db
-            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Queue)
+            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Queue, StatsQueueScope::All)
             .await
             .unwrap();
         assert_eq!(all_time[0].matches, 5);
@@ -967,10 +966,10 @@ mod tests {
         )
         .await
         .unwrap();
-        set_queue_value(&db, "raw-unknown", "stadium").await;
+        set_queue_value(&db, "raw-unknown", "role_7v7").await;
 
         let damage = Some(HeroRole::Damage);
-        let queue = Some(BreakdownQueue::Role6v6);
+        let queue = StatsQueueScope::Only(BreakdownQueue::Role6v6);
         let page = db
             .list_personal_matches_scoped(member, 2, 0, None, queue, damage)
             .await
@@ -994,17 +993,38 @@ mod tests {
         assert_eq!(sids(&tank), vec!["spaced-tank"]);
 
         let only_5 = db
-            .list_personal_matches_scoped(member, 10, 0, None, Some(BreakdownQueue::Role5v5), None)
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::Role5v5),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(sids(&only_5), vec!["other-queue"]);
         let none = db
-            .list_personal_matches_scoped(member, 10, 0, None, Some(BreakdownQueue::None), None)
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::None),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(sids(&none), vec!["no-rank"]);
         let unknown = db
-            .list_personal_matches_scoped(member, 10, 0, None, Some(BreakdownQueue::Unknown), None)
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::Unknown),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(sids(&unknown), vec!["raw-unknown"]);
@@ -1014,10 +1034,168 @@ mod tests {
             .await
             .unwrap();
         let scoped = db
-            .list_personal_matches_scoped(member, 20, 0, None, None, None)
+            .list_personal_matches_scoped(member, 20, 0, None, StatsQueueScope::All, None)
             .await
             .unwrap();
         assert_eq!(sids(&plain), sids(&scoped));
         assert_eq!(plain.len(), 8);
+    }
+
+    /// Empty stored role plus a folded hero alias still matches `?role=`.
+    /// `Soldier 76` fills Damage and `wrecking_ball` fills Tank, the same
+    /// way `/me/roles` counts them.
+    #[tokio::test]
+    async fn match_list_role_filter_matches_folded_hero_aliases() {
+        let db = test_db().await;
+        let member = "alias";
+        let at = |hour: u32| Utc.with_ymd_and_hms(2026, 7, 1, hour, 0, 0).unwrap();
+        db.upsert_personal_matches(
+            member,
+            &[
+                game(
+                    member,
+                    "soldier-alias",
+                    "Soldier 76",
+                    "",
+                    "victory",
+                    1,
+                    1,
+                    1,
+                    0,
+                    at(20),
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+                game(
+                    member,
+                    "wrecking-alias",
+                    "wrecking_ball",
+                    "",
+                    "victory",
+                    1,
+                    1,
+                    1,
+                    0,
+                    at(19),
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+                game(
+                    member,
+                    "ana-support",
+                    "Ana",
+                    "",
+                    "victory",
+                    1,
+                    1,
+                    1,
+                    0,
+                    at(18),
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let damage = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::All,
+                Some(HeroRole::Damage),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&damage), vec!["soldier-alias"]);
+
+        let tank = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::All,
+                Some(HeroRole::Tank),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&tank), vec!["wrecking-alias"]);
+
+        let support = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::All,
+                Some(HeroRole::Support),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&support), vec!["ana-support"]);
+    }
+
+    /// A numeric `rank.queue.value` is not a queue string, so the
+    /// `type::is_string(...) = false` arm puts the game in `none`.
+    #[tokio::test]
+    async fn numeric_queue_value_lands_in_none() {
+        let db = test_db().await;
+        let member = "numq";
+        let at = in_season();
+        db.upsert_personal_matches(
+            member,
+            &[
+                game(
+                    member,
+                    "numeric-queue",
+                    "Ana",
+                    "Support",
+                    "victory",
+                    4,
+                    1,
+                    100,
+                    200,
+                    at,
+                    None,
+                ),
+                game(
+                    member,
+                    "string-queue",
+                    "Reaper",
+                    "Damage",
+                    "defeat",
+                    3,
+                    2,
+                    80,
+                    0,
+                    at,
+                    Some(queue_rank(RankQueue::Role5v5)),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+        set_queue_numeric(&db, "numeric-queue", 5).await;
+
+        let none = db
+            .list_personal_matches_scoped(
+                member,
+                10,
+                0,
+                None,
+                StatsQueueScope::Only(BreakdownQueue::None),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(sids(&none), vec!["numeric-queue"]);
+
+        let both = db
+            .get_stats_breakdown_in(member, None, BreakdownGroupBy::Queue, StatsQueueScope::All)
+            .await
+            .unwrap();
+        assert_eq!(row(&both, Some("none"), None).matches, 1);
+        assert_eq!(row(&both, Some("role_5v5"), None).matches, 1);
     }
 }

@@ -68,7 +68,8 @@ fn december_nameplate_frame(name: [u8; 3]) -> RgbImage {
 /// White title y ~66-71%, gold battletag y ~72-80%.
 fn september_nameplate_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([40, 40, 40]));
-    for y in 238..256 {
+    // Keep white above Pair 1's 70.5% band so Pair 2 is required.
+    for y in 238..252 {
         for x in 40..260 {
             if x % 8 < 3 {
                 img.put_pixel(x, y, Rgb([235, 235, 235]));
@@ -110,9 +111,18 @@ fn september_nameplate_wakes() {
     let frame = september_nameplate_frame();
     let img = DynamicImage::ImageRgb8(frame.clone());
     let (orange, white) = pair_ratios(&frame, NAMEPLATE_PAIRS[1]);
+    let (p0_orange, p0_white) = pair_ratios(&frame, NAMEPLATE_PAIRS[0]);
     assert!(
         nameplate_potg_signal(&frame),
         "September 1440p position must wake (orange={orange:.4} white={white:.4})"
+    );
+    assert!(
+        orange >= NAMEPLATE_ORANGE_MIN && white >= NAMEPLATE_WHITE_MIN,
+        "Pair 2 must clear the cheap gate (orange={orange:.4} white={white:.4})"
+    );
+    assert!(
+        p0_white < NAMEPLATE_WHITE_MIN,
+        "Pair 1 white must miss so Pair 2 is required (white={p0_white:.4} orange={p0_orange:.4})"
     );
     assert!(
         detect_end_reel(&img, &frame),
@@ -161,7 +171,7 @@ fn chat_above_the_title_band_does_not_nameplate_wake() {
 }
 
 #[test]
-fn warm_hero_on_the_right_does_not_scoreboard_veto_a_nameplate() {
+fn mustard_on_both_lower_halves_under_the_pair_floors_does_not_veto_a_nameplate() {
     let mut frame = december_nameplate_frame([255, 148, 46]);
     // Muted mustard on both lower halves, above the old 0.12 / 0.10 pair
     // floors and below the raised 0.30 / 0.25 floors. Too dim for the

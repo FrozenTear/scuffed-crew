@@ -220,6 +220,7 @@ pub enum GameMode {
     Clash,
     PayloadRace,
     Assault,
+    Stadium,
 }
 
 impl std::fmt::Display for GameMode {
@@ -233,6 +234,7 @@ impl std::fmt::Display for GameMode {
             GameMode::Clash => write!(f, "Clash"),
             GameMode::PayloadRace => write!(f, "Payload Race"),
             GameMode::Assault => write!(f, "Assault (2CP)"),
+            GameMode::Stadium => write!(f, "Stadium"),
         }
     }
 }

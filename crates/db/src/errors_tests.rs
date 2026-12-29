@@ -60,6 +60,12 @@ fn conflict_text_fallback_and_its_limits() {
     }
     // The RocksDB-only reason on its own is not enough any more.
     assert!(!is_txn_conflict_text("Resource busy"));
+    // Either phrase alone is not enough: a stored value can echo one of them.
+    assert!(!is_txn_conflict_text("can be retried"));
+    assert!(!is_txn_conflict_text(
+        "found value 'this can be retried later'"
+    ));
+    assert!(!is_txn_conflict_text("transaction conflict"));
     for text in [
         "Database index `plays_on_member_team_idx` already contains [member:a, team:t]",
         &index_build_failed("plays_on_member_team_idx"),

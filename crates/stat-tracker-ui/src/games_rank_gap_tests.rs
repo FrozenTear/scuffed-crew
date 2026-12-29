@@ -62,10 +62,20 @@ fn a_rank_that_was_read_is_not_a_gap() {
 fn a_game_the_readers_did_not_touch_keeps_the_plain_dash() {
     // no title: the queue title reader was off, so nothing says Competitive
     assert!(!rank_not_read(&game_with(None, None), false));
-    // modes that are not Competitive send no rank at all
-    for word in ["QUICK PLAY", "UNRANKED", "ARCADE", "STADIUM", "CUSTOM GAME"] {
+    // Arcade and Custom send no rank at all. Quick Play and Stadium send
+    // a queue-only rank and still keep the plain "-": they are not a
+    // Competitive rank gap.
+    for word in ["ARCADE", "CUSTOM GAME"] {
         let g = game_with(Some(word), None);
         assert!(g.rank_slot.is_none(), "{word}");
+        assert!(!rank_not_read(&g, false), "{word}");
+    }
+    for word in ["QUICK PLAY", "UNRANKED", "STADIUM"] {
+        let g = game_with(Some(word), None);
+        assert!(
+            g.rank_slot.is_some_and(|s| !s.queue.is_competitive_slot()),
+            "{word}"
+        );
         assert!(!rank_not_read(&g, false), "{word}");
     }
 }
@@ -261,6 +271,8 @@ fn a_finished_open_competitive_game_keeps_the_plain_dash_until_rank_settles() {
         "the result is stored: {texts:?}"
     );
     assert_eq!(rank, ["-"], "{texts:?}");
+    let (closed_texts, closed_rank) = drawn_row_waiting(&g, false, false);
+    assert_eq!(closed_rank, ["Rank not read"], "{closed_texts:?}");
     assert!(rank_not_read(&g, false), "once the session closes");
 }
 

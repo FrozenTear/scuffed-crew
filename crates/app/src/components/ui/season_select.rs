@@ -1792,11 +1792,11 @@ mod tests {
             "my stats history paging must restart on any season move"
         );
         assert!(
-            stats.contains("season.fetch_path(role::my_roles_path())"),
+            stats.contains("season.fetch_path(&with_queue(role::my_roles_path(), page_queue()))"),
             "my stats role request must use the resolved filter"
         );
         assert!(
-            member.contains("season.fetch_path(&member_roles_path("),
+            member.contains("season.fetch_path(&with_queue(&member_roles_path("),
             "member role request must use the resolved filter"
         );
         assert!(boards.contains("season.fetch_path("));

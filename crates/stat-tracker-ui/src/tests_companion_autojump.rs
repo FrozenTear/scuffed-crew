@@ -509,6 +509,9 @@ mod hero_select_never_raises_bans_and_picks {
         let s = at(s, dir.path(), mid + stale_age(), false);
         assert_eq!(s.page, Page::Tonight);
         assert_eq!(s.stage, Stage::MatchStart);
+        // No ban was seen, so the in-match flag stays clear. Tonight is
+        // still the page, and a later ban in a game that has one can jump.
+        assert!(!s.in_match);
     }
 
     #[test]
@@ -545,7 +548,8 @@ mod hero_select_never_raises_bans_and_picks {
         assert_eq!(s.stage, Stage::MatchEnd);
         assert!(!s.in_match);
         // The select screen leaves with nothing known after it: match
-        // start, so in_match is set again and the page stays on Tonight.
+        // start, Tonight. No ban has been applied since match end, so
+        // in_match stays clear and the next game's ban can still jump.
         let gone = select + stale_age();
         assert_eq!(
             stage_from_status(dir.path(), Some(PID), gone, poll()),
@@ -554,7 +558,12 @@ mod hero_select_never_raises_bans_and_picks {
         let s = at(s, dir.path(), gone, false);
         assert_eq!(s.page, Page::Tonight);
         assert_eq!(s.stage, Stage::MatchStart);
-        assert!(s.in_match);
+        assert!(!s.in_match);
+        let next_ban = gone + 20;
+        write_stage(dir.path(), "hero_ban", "[]", next_ban, next_ban);
+        let s = at(s, dir.path(), next_ban, false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
     }
 
     #[test]
@@ -583,10 +592,10 @@ mod hero_select_never_raises_bans_and_picks {
     }
 
     #[test]
-    fn a_preferred_hero_select_that_goes_stale_before_the_ban_loses_the_jump() {
-        // Pins today's behaviour (#1206 nit 6): a select to ban gap longer
-        // than the bound reads as match start, so the ban that follows is
-        // a lock in the match and does not jump.
+    fn a_preferred_hero_select_that_goes_stale_before_the_ban_still_jumps() {
+        // A select to ban gap longer than the bound reads as match start
+        // and returns to Tonight, but no ban has been seen yet, so the
+        // ban that follows still jumps to Bans and picks (#1202).
         let dir = tempfile::tempdir().unwrap();
         write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
         let s = at(PageState::default(), dir.path(), NOW, false);
@@ -601,15 +610,100 @@ mod hero_select_never_raises_bans_and_picks {
         let s = at(s, dir.path(), select + stale_age(), false);
         assert_eq!(s.page, Page::Tonight);
         assert_eq!(s.stage, Stage::MatchStart);
-        assert!(s.in_match);
-        // The ban then comes up: the lock is recorded, but Bans and picks
-        // stays down.
+        assert!(!s.in_match);
+        // The ban then comes up and jumps.
         let ban = select + stale_age() + 2;
         write_stage(dir.path(), "hero_ban", "[]", ban, ban);
         let s = at(s, dir.path(), ban, false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert_eq!(s.stage, Stage::MapLocked { map_read: true });
+        assert!(!s.in_match);
+    }
+
+    #[test]
+    fn map_vote_then_preferred_hero_then_a_12s_gap_then_the_ban_jumps() {
+        // Live pre-game (#1202): map vote, Preferred Hero, then a gap of
+        // 12 s or more before the ban. The gap is past the new reader's
+        // 10 s bound, so the select goes stale first.
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::MapVote);
+        let select = NOW + 7;
+        write_stage(dir.path(), "hero_select", "[]", select, select);
+        let s = at(s, dir.path(), select, false);
+        assert_eq!(s.page, Page::MapVote);
+        let gap = 12i64;
+        assert!(gap >= stale_age());
+        let s = at(s, dir.path(), select + gap, false);
+        assert_eq!(s.page, Page::Tonight);
+        assert_eq!(s.stage, Stage::MatchStart);
+        assert!(!s.in_match);
+        let ban = select + gap;
+        write_stage(dir.path(), "hero_ban", "[]", ban, ban);
+        let s = at(s, dir.path(), ban, false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
+    }
+
+    #[test]
+    fn a_stale_hero_ban_returns_to_tonight_and_does_not_rejump() {
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "hero_ban", "[]", NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        assert_eq!(s.page, Page::BansAndPicks);
+        assert!(!s.in_match);
+        let s = at(s, dir.path(), NOW + stale_age(), false);
+        assert_eq!(s.page, Page::Tonight);
+        assert_eq!(s.stage, Stage::MatchStart);
+        assert!(s.in_match);
+        // The same stale ban on a later tick is still match start, which
+        // is already applied, so the page stays on Tonight.
+        let later = at(s, dir.path(), NOW + stale_age() + 30, false);
+        assert_eq!(later, s);
+        // A current ban after that real match start does not jump again.
+        let mid = NOW + 400;
+        write_stage(dir.path(), "hero_ban", "[]", mid, mid);
+        let s = at(s, dir.path(), mid, false);
         assert_eq!(s.page, Page::Tonight);
         assert_eq!(s.stage, Stage::MapLocked { map_read: true });
         assert!(s.in_match);
+    }
+
+    #[test]
+    fn hold_and_keys_still_win_after_a_stale_preferred_hero() {
+        let dir = tempfile::tempdir().unwrap();
+        write_stage(dir.path(), "map_vote", THREE, NOW, NOW);
+        let s = at(PageState::default(), dir.path(), NOW, false);
+        let select = NOW + 15;
+        write_stage(dir.path(), "hero_select", "[]", select, select);
+        let s = at(s, dir.path(), select, false);
+        let s = at(s, dir.path(), select + stale_age(), false);
+        assert_eq!(s.page, Page::Tonight);
+        assert!(!s.in_match);
+
+        let held = overlay_pages::safe_page(s);
+        let ban = select + stale_age() + 2;
+        write_stage(dir.path(), "hero_ban", "[]", ban, ban);
+        let blocked = at(held, dir.path(), ban, false);
+        assert_eq!(blocked.page, Page::Tonight);
+        assert!(blocked.held);
+        assert_eq!(blocked.stage, Stage::MapLocked { map_read: true });
+
+        // Hold the stream page also keeps Tonight when the ban arrives.
+        let held_setting = at(s, dir.path(), ban, true);
+        assert_eq!(held_setting.page, Page::Tonight);
+        assert!(!held_setting.in_match);
+
+        // Next page lifts the hold; a later ban is a new stage only if
+        // the held tick did not already record the lock. After the hold
+        // blocked the jump, the lock is already the stage, so the same
+        // ban does not pull Bans and picks up. Stepping with next page
+        // still works.
+        let stepped = overlay_pages::next_page(blocked);
+        assert!(!stepped.held);
+        assert_eq!(stepped.page, Page::MapVote);
+        assert_eq!(at(stepped, dir.path(), ban, false).page, Page::MapVote);
     }
 
     #[test]

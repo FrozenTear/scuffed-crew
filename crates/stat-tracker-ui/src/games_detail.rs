@@ -340,8 +340,9 @@ pub fn queue_warning(g: &Game) -> Option<&'static str> {
 /// The game's queue in words for the queue chip ("6V6 ROLE QUEUE",
 /// "6V6 queue unknown"), if the upload sends one: the `rank.queue` of the
 /// game's upload, through [`Game::rank_slot`] ([`crate::games_queue`]).
-/// `None` (no chip) with the readers off, or for a game that is not
-/// Competitive. Drawn in the Games list row and on the open game's map
+/// `None` (no chip) with the readers off, or for Arcade or Custom.
+/// Quick Play and Stadium show their own queue words (#901). Drawn in
+/// the Games list row and on the open game's map
 /// line ([`map_chips`]), and named in the Rank cell's tooltip.
 pub fn queue_value(g: &Game) -> Option<&'static str> {
     crate::games_queue::of_game(g)

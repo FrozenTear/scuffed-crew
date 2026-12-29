@@ -3,25 +3,17 @@
 //! Port of the Scuffed Vision prototype (`hero_tmpl_work/eval2.py`):
 //!
 //! * Rows: the light header bar is found first, then each team block in the
-//!   role-icon column is split into `team_size` equal rows. Pitch comes from
-//!   the block itself, never from fixed pixels, so the same code reads a match
-//!   board (76 px rows at 1440p), a Practice Range board (97 px) or a match
-//!   history team screen.
+//!   role-icon column is split into `team_size` equal rows.
 //! * Portrait box: right of the role-icon square, `0.46 * (row_h + 2)` from
 //!   the header's left edge, `row_h` square.
 //! * Matching: the portrait interior (6% margin cut) is area-resized to 40x40
 //!   colour and compared with each template by zero-mean normalised
-//!   correlation over the template's foreground mask (team-colour background
-//!   removed when the template was cut), with small shifts and scales 1.0
-//!   and 0.9. A box that runs past the bottom of the crop keeps that square's
-//!   scale: the missing rows stay out of the mask instead of stretching the
-//!   visible strip. A coarse pass at the centre picks the closest classes,
-//!   then only those get the full shift search.
-//! * Classes: one per hero, plus `?placeholder`, `skull` and `empty`, which
-//!   are never a hero.
-//! * Gate: a read is accepted when its score is at least [`MIN_SCORE`] and it
-//!   leads the next class by at least [`MIN_LEAD`]. Everything else is
-//!   flagged suspect and names no hero.
+//!   correlation over the template's foreground mask, with small shifts and
+//!   scales 1.0 and 0.9. A box past the bottom of the crop keeps that square's
+//!   scale: missing rows stay out of the mask.
+//! * Classes: one per hero, plus `?placeholder`, `skull` and `empty`.
+//! * Gate: score at least [`MIN_SCORE`] and lead at least [`MIN_LEAD`].
+//!   Everything else is flagged suspect and names no hero.
 //!
 //! Templates are not embedded. They are loaded at start from
 //! `<data_dir>/templates/heroes/` (`<hero-key>.png`, RGBA with alpha as the
@@ -46,15 +38,10 @@ use image::{DynamicImage, RgbImage, RgbaImage};
 use serde::Serialize;
 
 /// Identifies this recognizer's output in the log. Bump on any change that
-/// can move a read, score or suspect flag. `hero-v1.1`: [`MIN_SCORE`] 0.65.
-/// `hero-v1.2`: a clipped 5v5 board read without the wider re-crop is
-/// flagged ([`clipped_5v5`]). `hero-v1.3`: a portrait cut off by the bottom
-/// of the crop keeps the full square's scale. The missing rows stay out of
-/// the correlation instead of being stretched up to 40 px.
-pub const HERO_RECOGNIZER_ID: &str = "hero-v1.3";
-/// Minimum correlation for an accepted read. 0.65 since alpha.7: half-portrait
-/// patches from a clipped 5v5 board scored 0.60 to 0.64 with a 0.14 to 0.17
-/// lead and passed the old 0.55 gate as the wrong hero.
+/// can move a read, score or suspect flag. `hero-v1.4`: mixed clipped rows
+/// stay out of the mask, and a failed portrait is one Unknown slot.
+pub const HERO_RECOGNIZER_ID: &str = "hero-v1.4";
+/// Minimum correlation for an accepted read. 0.65 since alpha.7.
 pub const MIN_SCORE: f32 = 0.65;
 /// Minimum lead over the best other class for an accepted read.
 pub const MIN_LEAD: f32 = 0.10;
@@ -585,8 +572,10 @@ impl HeroTemplates {
             if t0.elapsed() > budget {
                 return Err(HeroError::OverBudget);
             }
-            let q = prep_view(view, portrait_box(hdr, band)).ok_or(HeroError::NoRows)?;
-            let mut read = self.read_patch(i, &q);
+            let mut read = match prep_view(view, portrait_box(hdr, band)) {
+                Some(q) => self.read_patch(i, &q),
+                None => unread_row(i),
+            };
             if clipped {
                 read.class = RowClass::Unknown;
                 read.hero = None;
@@ -601,12 +590,21 @@ impl HeroTemplates {
     }
 }
 
-/// A 5v5 header bar that starts at the image's left edge: the table runs
-/// past it, so the role-icon column and the portraits' left edge are cut off
-/// and rows and portrait boxes cannot be placed. On 20 real 1440p 5v5 crops
-/// read this way (no re-crop), 9 of 200 rows passed the gate, all 9 as the
-/// wrong hero. Every row of such a read is flagged; [`HeroSet::read_frame`]
-/// re-crops wider first, so only a read that still sees a clipped header is.
+fn unread_row(row: usize) -> HeroRead {
+    HeroRead {
+        row,
+        class: RowClass::Unknown,
+        hero: None,
+        best: String::new(),
+        score: 0.0,
+        lead: 0.0,
+        second: String::new(),
+        suspect: true,
+    }
+}
+
+/// A 5v5 header bar that starts at the image's left edge. Every row of such
+/// a read is flagged; [`HeroSet::read_frame`] re-crops wider first.
 fn clipped_5v5(team_size: usize, header_x0: usize) -> bool {
     team_size == 5 && header_x0 == 0
 }
@@ -768,7 +766,9 @@ impl HeroSet {
         if !(5..=6).contains(&team_size) {
             return Err(HeroError::Unsupported("team size"));
         }
-        let (pack, t) = self.set_for(scoreboard.height())?;
+        let (_, _, _, ch) =
+            crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
+        let (pack, t) = self.set_for(ch)?;
         let mut owned = None;
         let view = view_of(scoreboard, &mut owned);
         let hdr = find_header(view).ok_or(HeroError::NoHeader)?;
@@ -776,8 +776,6 @@ impl HeroSet {
             // A 5v5 crop may already include the bottom pad. The wide
             // re-crop keeps those rows. A 6v6 crop is the unpadded height,
             // so this adds nothing.
-            let (_, _, _, ch) =
-                crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
             let bottom = scoreboard.height().saturating_sub(ch);
             let wide = hero_crop_bottom(frame, pad, bottom);
             let mut wide_owned = None;
@@ -991,7 +989,7 @@ pub fn hero_crop(frame: &DynamicImage, pad: u32) -> DynamicImage {
 
 /// [`hero_crop`] with `bottom` extra rows under the unpadded crop, clamped
 /// to the frame. `bottom` is 0 for a 6v6 crop.
-fn hero_crop_bottom(frame: &DynamicImage, pad: u32, bottom: u32) -> DynamicImage {
+pub(crate) fn hero_crop_bottom(frame: &DynamicImage, pad: u32, bottom: u32) -> DynamicImage {
     let (x, y, cw, ch) =
         crate::ocr::preprocess::crop_scoreboard_rect(frame.width(), frame.height());
     let x0 = x.saturating_sub(pad);
@@ -1549,7 +1547,7 @@ mod tests {
             }],
         };
         let v: serde_json::Value = serde_json::to_value(&rec).unwrap();
-        assert_eq!(v["recognizer"], "hero-v1.3");
+        assert_eq!(v["recognizer"], "hero-v1.4");
         assert_eq!(v["hero_pack"], "heroes-v2");
         assert_eq!(v["recropped"], true);
         assert_eq!(v["rows"][0]["hero"], "ana");

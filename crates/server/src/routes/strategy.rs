@@ -881,6 +881,7 @@ fn parse_game_mode_str(s: &str) -> GameMode {
         "clash" => GameMode::Clash,
         "payload_race" => GameMode::PayloadRace,
         "assault" => GameMode::Assault,
+        "stadium" => GameMode::Stadium,
         // Also accept the display/competitive format
         "competitive" => GameMode::Control,
         _ => GameMode::Control,

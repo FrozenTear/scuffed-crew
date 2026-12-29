@@ -153,13 +153,18 @@ fn the_slot_is_the_queue_and_role_the_upload_sends() {
         ),
         // A title-only rank object still has a slot (queue, no role).
         (Some("ROLE QUEUE"), Some(6), None, Some(RankQueue::Role6v6)),
-        // R2: not Competitive, even with a rank screen read.
-        (Some("ROLE QUEUE: QUICK PLAY"), Some(6), Some("Tank"), None),
+        // Quick Play: queue-only slot, never a Competitive value.
+        (
+            Some("ROLE QUEUE: QUICK PLAY"),
+            Some(6),
+            Some("Tank"),
+            Some(RankQueue::QuickPlayRole6v6),
+        ),
         (
             Some("OPEN QUEUE: 6V6 QUICK PLAY"),
             Some(6),
             Some("Open"),
-            None,
+            Some(RankQueue::QuickPlayOpen6v6),
         ),
         // R8: a title naming no queue and no rank screen read.
         (Some("COMPETITIVE"), Some(6), None, None),
@@ -249,7 +254,7 @@ fn the_newest_rank_is_kept_per_queue_and_role() {
             &row(Some("ROLE QUEUE"), None, Some("Tank"), Some("BRONZE")),
             40,
         ),
-        // Quick Play with a rank read, and a title-only game: left out.
+        // Quick Play with a rank read: left out of Competitive slots.
         game_at(
             &row(
                 Some("ROLE QUEUE: QUICK PLAY"),

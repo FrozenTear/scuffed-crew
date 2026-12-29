@@ -242,6 +242,12 @@ pub const fn map_slug(map: MapName) -> &'static str {
         MapName::Suravasa => "suravasa",
         MapName::Hanaoka => "hanaoka",
         MapName::ThroneOfAnubis => "throne_of_anubis",
+        MapName::ArenaVictoriae => "arena_victoriae",
+        MapName::Gogadoro => "gogadoro",
+        MapName::WuxingUniversityWaterCollege => "wuxing_university_water_college",
+        MapName::PlaceLacroix => "place_lacroix",
+        MapName::RedwoodDam => "redwood_dam",
+        MapName::Serenza => "serenza",
     }
 }
 
@@ -304,6 +310,7 @@ pub fn game_mode_api_str(mode: GameMode) -> &'static str {
         GameMode::Clash => "clash",
         GameMode::PayloadRace => "payload_race",
         GameMode::Assault => "assault",
+        GameMode::Stadium => "stadium",
     }
 }
 
@@ -347,8 +354,13 @@ mod tests {
 
     #[test]
     fn every_map_has_a_picker_row_and_a_pinned_serde_id() {
-        assert_eq!(PICKABLE_MAPS.len(), MapName::ALL.len());
-        for &map in MapName::ALL {
+        let picker_maps: Vec<_> = MapName::ALL
+            .iter()
+            .copied()
+            .filter(|map| map.game_mode() != GameMode::Stadium)
+            .collect();
+        assert_eq!(PICKABLE_MAPS.len(), picker_maps.len());
+        for map in picker_maps {
             let slug = map_slug(map);
             assert!(
                 PICKABLE_MAPS.iter().any(|m| m.id == slug),
