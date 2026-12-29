@@ -20,6 +20,10 @@ use crate::parse::{self, NameMatch};
 /// Extra own-row name reads allowed in one session after the first miss.
 pub const MAX_TAG_ATTEMPTS: u8 = 3;
 
+/// Sessions kept in the attempt map. Older ids are dropped so the map
+/// cannot grow for the life of the process.
+const MAX_TRACKED_SESSIONS: usize = 64;
+
 fn attempts() -> &'static Mutex<HashMap<String, u8>> {
     static ATTEMPTS: OnceLock<Mutex<HashMap<String, u8>>> = OnceLock::new();
     ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -40,8 +44,17 @@ pub fn note_attempt(session_id: &str) {
         return;
     }
     let mut map = attempts().lock().unwrap_or_else(|e| e.into_inner());
+    if !map.contains_key(session_id) && map.len() >= MAX_TRACKED_SESSIONS {
+        map.clear();
+    }
     let n = map.entry(session_id.to_string()).or_insert(0);
     *n = n.saturating_add(1);
+}
+
+/// How many sessions the attempt map currently holds. Tests only.
+#[cfg(test)]
+pub fn tracked_sessions() -> usize {
+    attempts().lock().unwrap_or_else(|e| e.into_inner()).len()
 }
 
 /// Use `name_match` only when it named the chosen own row and that row is
@@ -69,9 +82,72 @@ pub fn tag_from_own_row_read(
     canonical_saved_name(saved, found.name).map(str::to_string)
 }
 
+/// Canonical saved name for this Tab's own row. A trusted `name_match` on
+/// that row wins. Under ocr-v1 (or an ocr-v1 fallback) the rows already
+/// read are reused. Otherwise only that row is read, from the unpadded
+/// scoreboard. A panic or a failed read leaves the capture untagged.
+#[allow(clippy::too_many_arguments)]
+pub fn account_from_frame(
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row_idx: Option<usize>,
+    own_row_suspect: bool,
+    name_match: Option<&NameMatch>,
+    rows: &[RowOcrResult],
+    names_already_read: bool,
+    read_account: bool,
+    saved: &[String],
+    names: &NameSwitch,
+) -> Option<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        account_from_frame_inner(
+            scoreboard,
+            team_size,
+            row_idx,
+            own_row_suspect,
+            name_match,
+            rows,
+            names_already_read,
+            read_account,
+            saved,
+            names,
+        )
+    }))
+    .ok()
+    .flatten()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_from_frame_inner(
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    row_idx: Option<usize>,
+    own_row_suspect: bool,
+    name_match: Option<&NameMatch>,
+    rows: &[RowOcrResult],
+    names_already_read: bool,
+    read_account: bool,
+    saved: &[String],
+    names: &NameSwitch,
+) -> Option<String> {
+    if let Some(index) = match_index_for_own_row(name_match, row_idx, own_row_suspect) {
+        return tag_capture(saved, Some(index), None);
+    }
+    if !read_account || own_row_suspect || saved.len() < 2 {
+        return None;
+    }
+    let row_idx = row_idx?;
+    if names_already_read {
+        let row = rows.get(row_idx)?;
+        return tag_from_own_row_read(row, row_idx, saved);
+    }
+    read_own_row_account(scoreboard, team_size, row_idx, saved, names)
+}
+
 /// Read only `row_idx` and match it against `saved`. Prefers names-v1 when
 /// the pack is loaded. Falls back to a single-row Tesseract read only when
 /// OCR is on. Returns the canonical saved name, never the raw read.
+/// `scoreboard` must be the unpadded crop: rows are placed from its height.
 pub fn read_own_row_account(
     scoreboard: &DynamicImage,
     team_size: usize,
@@ -209,6 +285,56 @@ mod tests {
     fn ambiguous_own_row_read_does_not_tag() {
         let row = named_row("Player");
         assert_eq!(tag_from_own_row_read(&row, 0, &saved()), None);
+    }
+
+    #[test]
+    fn ocr_v1_reuses_the_row_already_read() {
+        let board = DynamicImage::new_rgb8(8, 8);
+        let rows = vec![named_row("Other"), named_row("PlayerTwo")];
+        assert_eq!(
+            account_from_frame(
+                &board,
+                5,
+                Some(1),
+                false,
+                None,
+                &rows,
+                true,
+                true,
+                &saved(),
+                &NameSwitch::off(),
+            )
+            .as_deref(),
+            Some("PlayerTwo")
+        );
+    }
+
+    #[test]
+    fn a_panic_in_the_account_read_leaves_the_capture_untagged() {
+        let board = DynamicImage::new_rgb8(8, 8);
+        let tagged = std::panic::catch_unwind(|| {
+            account_from_frame(
+                &board,
+                5,
+                Some(99),
+                false,
+                None,
+                &[],
+                true,
+                true,
+                &saved(),
+                &NameSwitch::off(),
+            )
+        });
+        assert_eq!(tagged.ok().flatten(), None);
+    }
+
+    #[test]
+    fn the_attempt_map_stays_bounded() {
+        for i in 0..(MAX_TRACKED_SESSIONS + 8) {
+            note_attempt(&format!("bound-{i}"));
+        }
+        assert!(tracked_sessions() <= MAX_TRACKED_SESSIONS);
     }
 
     #[test]

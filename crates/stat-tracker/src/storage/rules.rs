@@ -355,3 +355,10 @@ pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
     }
     games
 }
+
+/// Account to upload for one session: every stored snapshot, including
+/// ones already synced. Resolving only the unsynced subset can miss an
+/// earlier read or a disagreement.
+pub fn resolve_upload_account(session: &[PersonalMatch]) -> Option<String> {
+    crate::account::resolve_game_account(session.iter().map(|row| row.account.as_deref()))
+}

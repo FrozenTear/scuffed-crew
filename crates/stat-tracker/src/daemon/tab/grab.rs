@@ -135,6 +135,8 @@ pub(crate) async fn handle_capture(
     let session_map = req.session_map.as_deref();
     let allow_banner_recovery = req.allow_banner_recovery;
 
+    let read_account =
+        should_read_account(store, session_id, own_names, ctx.playing_on.as_deref()).await;
     let injected = take_injected_capture();
     let (analysis, board_override) = if let Some(injected) = injected {
         injected
@@ -164,6 +166,7 @@ pub(crate) async fn handle_capture(
                     session_map_known: session_map.is_some(),
                     shadow_on: ctx.shadow.is_some(),
                     use_new_reader: ctx.use_new_reader,
+                    read_account,
                 };
                 let own_seeds = own_seeds.clone();
                 let names = names.clone();
@@ -392,7 +395,11 @@ pub(crate) async fn handle_capture(
         team_size,
         frame: frame_img,
         shadow_input,
+        account_read,
     } = analysis;
+    if read_account && account_read.is_none() {
+        stat_tracker::account_tag::note_attempt(session_id);
+    }
     if ctx.use_new_reader {
         // R9-2: a probe Tab's verdict is the finished game's, whose
         // session exists; the fresh id may never be used.
@@ -576,19 +583,7 @@ pub(crate) async fn handle_capture(
             // name named the row (a highlight alone, a seed, or the career
             // hero).
             parsed.name_recognizer = name_recognizer.map(|id| id.as_str().to_string());
-            parsed.account = tag_parsed_account(
-                store,
-                session_id,
-                own_names,
-                ctx.playing_on.as_deref(),
-                name_match.as_ref(),
-                player_row_idx,
-                own_row.as_ref(),
-                scoreboard_img.as_ref(),
-                team_size,
-                &ctx.names,
-            )
-            .await;
+            parsed.account = tag_parsed_account(own_names, ctx.playing_on.as_deref(), account_read);
             // R9-2: a Tab past the grace window of a finished game. This
             // board decides whether it continues that game (then the capture
             // is that game's, with its false result cleared when the board

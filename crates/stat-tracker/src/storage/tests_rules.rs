@@ -101,6 +101,26 @@ fn latest_per_game_keeps_an_earlier_account_and_untags_a_tie() {
     assert_eq!(games[0].account, None);
 }
 
+#[tokio::test]
+async fn upload_account_uses_synced_snapshots_the_unsynced_batch_omits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(dir.path()).await.unwrap();
+    let mut earlier = snap("upload-acct", 4);
+    earlier.account = Some("PlayerOne".into());
+    store.insert_match(earlier).await.unwrap();
+    super::tests::mark_current(&store).await;
+    let mut later = snap("upload-acct", 9);
+    later.account = Some("PlayerTwo".into());
+    store.insert_match(later).await.unwrap();
+
+    let unsynced = store.get_unsynced().await.unwrap();
+    let staged = latest_per_game(unsynced);
+    assert_eq!(staged[0].account.as_deref(), Some("PlayerTwo"));
+
+    let session = store.get_session_snapshots("upload-acct").await.unwrap();
+    assert_eq!(resolve_upload_account(&session), None);
+}
+
 #[test]
 fn legacy_personal_match_json_loads_without_account() {
     let raw = r#"{

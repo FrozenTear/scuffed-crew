@@ -530,6 +530,9 @@ struct FrameAnalysis {
     frame: image::DynamicImage,
     /// Shadow recognizer input; `None` unless shadow mode is on.
     shadow_input: Option<shadow::worker::ShadowInput>,
+    /// Canonical saved name from the own-row read on the unpadded
+    /// scoreboard. `None` when the capture stays untagged.
+    account_read: Option<String>,
 }
 
 /// Result of the blocking vision pass: a full analysis, or a cheap rejection
