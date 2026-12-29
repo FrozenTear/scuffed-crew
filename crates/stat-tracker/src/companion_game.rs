@@ -185,6 +185,14 @@ fn writer_fresh(game: &CompanionGame, live_session: Option<&str>, now: i64) -> b
 /// Remembered maps for this tick, or `None` when they cannot be tied to
 /// the current Overwatch process.
 pub fn current(data_dir: &Path, now: i64) -> Option<CompanionGame> {
+    current_tied_to_game(data_dir, now, true)
+}
+
+fn current_tied_to_game(
+    data_dir: &Path,
+    now: i64,
+    require_live_daemon: bool,
+) -> Option<CompanionGame> {
     let game = load(data_dir)?;
     if !memory_fresh(&game, data_dir, now) {
         return None;
@@ -193,7 +201,11 @@ pub fn current(data_dir: &Path, now: i64) -> Option<CompanionGame> {
     if game.ow_pid != 0 && !process_still(game.ow_pid, game.ow_start_ticks) {
         return None;
     }
-    if !daemon_alive(data_dir) {
+    // The Companion reader requires a live tracker. Daemon start cannot:
+    // `pid_is_live_tracker_started` rejects the caller's own pid, and
+    // `reconcile_on_start` runs in that daemon right after it writes
+    // `daemon.pid`.
+    if require_live_daemon && !daemon_alive(data_dir) {
         return None;
     }
     if game_over(data_dir, game.session_id.as_deref()) {
@@ -248,7 +260,7 @@ fn same_content(a: &CompanionGame, b: &CompanionGame) -> bool {
 /// Drop memory that is not this Overwatch process, then keep the file
 /// when the same process is still running. Called at daemon start.
 pub fn reconcile_on_start(data_dir: &Path, now: i64) {
-    if current(data_dir, now).is_none() {
+    if current_tied_to_game(data_dir, now, false).is_none() {
         clear(data_dir);
     }
 }
@@ -379,7 +391,6 @@ mod tests {
     }
 
     fn tracker_standin() -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::OnceLock;
         static BIN: OnceLock<PathBuf> = OnceLock::new();
         BIN.get_or_init(|| {
@@ -388,29 +399,52 @@ mod tests {
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).unwrap();
+            let src = dir.join("standin.c");
             let bin = dir.join("scuffed-stat-tracker");
-            std::fs::copy("/bin/sleep", &bin).unwrap();
-            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&bin, perms).unwrap();
+            std::fs::write(
+                &src,
+                "#include <unistd.h>\nint main(void){for(;;)pause();}\n",
+            )
+            .unwrap();
+            let status = std::process::Command::new("cc")
+                .args(["-O2", "-o"])
+                .arg(&bin)
+                .arg(&src)
+                .status()
+                .expect("cc");
+            assert!(status.success(), "stand-in compile failed");
             bin
         })
         .clone()
     }
 
-    fn write_live_daemon(dir: &Path) {
-        let child = std::process::Command::new(tracker_standin())
-            .arg("3600")
+    struct LiveDaemon {
+        child: std::process::Child,
+    }
+
+    impl Drop for LiveDaemon {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn write_live_daemon(dir: &Path) -> LiveDaemon {
+        let mut child = std::process::Command::new(tracker_standin())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "stand-in tracker exited immediately"
+        );
         let pid = child.id();
-        std::mem::forget(child);
         let ticks = crate::proc_id::proc_start_ticks(pid).expect("start ticks");
         std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
         assert!(daemon_alive(dir), "stand-in tracker must count as live");
+        LiveDaemon { child }
     }
 
     fn tick(
@@ -428,7 +462,7 @@ mod tests {
     #[test]
     fn vote_and_lock_survive_a_later_unknown_tick() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -473,7 +507,7 @@ mod tests {
     #[test]
     fn match_end_clears_the_remembered_game() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -501,7 +535,7 @@ mod tests {
     #[test]
     fn a_new_vote_after_a_lock_starts_a_new_game() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -545,7 +579,7 @@ mod tests {
     #[test]
     fn a_different_locked_map_replaces_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -589,7 +623,7 @@ mod tests {
     #[test]
     fn an_old_write_past_the_bound_is_not_used() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -607,7 +641,7 @@ mod tests {
     #[test]
     fn a_session_change_does_not_keep_the_old_maps() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         std::fs::write(
@@ -645,7 +679,7 @@ mod tests {
     #[test]
     fn daemon_start_keeps_memory_for_the_same_overwatch_process() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -662,9 +696,42 @@ mod tests {
     }
 
     #[test]
+    fn daemon_start_keeps_memory_when_daemon_pid_is_this_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let ticks = crate::proc_id::proc_start_ticks(pid).expect("start ticks");
+        let t = now();
+        let game = CompanionGame {
+            ow_pid: pid,
+            ow_start_ticks: Some(ticks),
+            session_id: None,
+            vote_maps: vec!["Havana".into(), "Busan".into(), "Rialto".into()],
+            locked_map: Some("Dorado".into()),
+            updated_at: t,
+        };
+        save(dir.path(), &game).unwrap();
+        std::fs::write(dir.path().join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+        assert!(
+            !daemon_alive(dir.path()),
+            "the Companion reader must not treat this process as the daemon"
+        );
+        reconcile_on_start(dir.path(), t + 2);
+        assert!(
+            path(dir.path()).exists(),
+            "daemon start must keep memory for the same Overwatch process"
+        );
+        let kept = load(dir.path()).expect("memory file");
+        assert_eq!(kept.locked_map.as_deref(), Some("Dorado"));
+        assert_eq!(
+            kept.vote_maps,
+            ["Havana".to_string(), "Busan".into(), "Rialto".into()]
+        );
+    }
+
+    #[test]
     fn empty_process_names_keep_memory_tied_to_the_session() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -689,7 +756,7 @@ mod tests {
     #[test]
     fn a_decided_or_missing_session_does_not_keep_maps_after_a_missed_match_end() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         std::fs::write(
@@ -722,7 +789,7 @@ mod tests {
     #[test]
     fn a_later_game_with_no_new_stage_does_not_keep_the_previous_map() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         std::fs::write(
@@ -760,7 +827,7 @@ mod tests {
     #[test]
     fn a_dead_daemon_pid_file_does_not_keep_maps() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(
@@ -781,7 +848,7 @@ mod tests {
     #[test]
     fn a_live_unfinished_session_keeps_maps_past_the_sitting_window() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         std::fs::write(
@@ -807,7 +874,7 @@ mod tests {
     #[test]
     fn a_gone_session_is_dropped_instead_of_carried_forward() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         std::fs::write(
@@ -841,7 +908,7 @@ mod tests {
     #[test]
     fn the_first_vote_after_a_session_opens_is_stored_on_that_session() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         std::fs::write(
@@ -886,7 +953,7 @@ mod tests {
     #[test]
     fn an_unchanged_tick_does_not_rewrite_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        write_live_daemon(dir.path());
+        let _daemon = write_live_daemon(dir.path());
         let names = self_names();
         let t = now();
         tick(

@@ -190,7 +190,6 @@ fn bans_and_picks_does_not_rebuild_when_nothing_changed() {
 }
 
 fn tracker_standin() -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::OnceLock;
     static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -199,34 +198,57 @@ fn tracker_standin() -> std::path::PathBuf {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("standin.c");
         let bin = dir.join("scuffed-stat-tracker");
-        std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
+        std::fs::write(
+            &src,
+            "#include <unistd.h>\nint main(void){for(;;)pause();}\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("cc")
+            .args(["-O2", "-o"])
+            .arg(&bin)
+            .arg(&src)
+            .status()
+            .expect("cc");
+        assert!(status.success(), "stand-in compile failed");
         bin
     })
     .clone()
 }
 
-fn write_live_daemon(dir: &Path) {
-    let child = std::process::Command::new(tracker_standin())
-        .arg("3600")
+struct LiveDaemon {
+    child: std::process::Child,
+}
+
+impl Drop for LiveDaemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn write_live_daemon(dir: &Path) -> LiveDaemon {
+    let mut child = std::process::Command::new(tracker_standin())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "stand-in tracker exited immediately"
+    );
     let pid = child.id();
-    std::mem::forget(child);
     let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
     std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+    LiveDaemon { child }
 }
 
 #[test]
 fn bans_and_picks_rebuilds_when_the_remembered_locked_map_changes() {
     let dir = tempfile::tempdir().unwrap();
-    write_live_daemon(dir.path());
+    let _daemon = write_live_daemon(dir.path());
     save_page_state(
         dir.path(),
         PageState {

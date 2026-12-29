@@ -341,7 +341,6 @@ fn live_status_locked_map_is_read_and_unknown_fails_closed() {
 }
 
 fn tracker_standin() -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::OnceLock;
     static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -350,31 +349,54 @@ fn tracker_standin() -> std::path::PathBuf {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("standin.c");
         let bin = dir.join("scuffed-stat-tracker");
-        std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
+        std::fs::write(
+            &src,
+            "#include <unistd.h>\nint main(void){for(;;)pause();}\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("cc")
+            .args(["-O2", "-o"])
+            .arg(&bin)
+            .arg(&src)
+            .status()
+            .expect("cc");
+        assert!(status.success(), "stand-in compile failed");
         bin
     })
     .clone()
 }
 
-fn write_live_daemon(dir: &std::path::Path) {
-    let child = std::process::Command::new(tracker_standin())
-        .arg("3600")
+struct LiveDaemon {
+    child: std::process::Child,
+}
+
+impl Drop for LiveDaemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn write_live_daemon(dir: &std::path::Path) -> LiveDaemon {
+    let mut child = std::process::Command::new(tracker_standin())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "stand-in tracker exited immediately"
+    );
     let pid = child.id();
-    std::mem::forget(child);
     let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
     std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+    LiveDaemon { child }
 }
 
-fn write_game_memory(dir: &std::path::Path, locked: &str, updated_at: i64) {
+fn write_game_memory(dir: &std::path::Path, locked: &str, updated_at: i64) -> LiveDaemon {
     let pid = std::process::id();
     let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
     let body = serde_json::json!({
@@ -389,7 +411,7 @@ fn write_game_memory(dir: &std::path::Path, locked: &str, updated_at: i64) {
         serde_json::to_vec(&body).unwrap(),
     )
     .unwrap();
-    write_live_daemon(dir);
+    write_live_daemon(dir)
 }
 
 #[test]
@@ -401,7 +423,7 @@ fn locked_map_stays_after_the_stage_goes_stale_and_through_the_match() {
     };
     let now = chrono::Utc::now().timestamp();
     let poll = Duration::from_secs(1);
-    write_game_memory(dir.path(), "Circuit Royal", now);
+    let _daemon = write_game_memory(dir.path(), "Circuit Royal", now);
     let pid = std::process::id();
     let stale = now - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
     std::fs::write(
@@ -417,7 +439,7 @@ fn locked_map_stays_after_the_stage_goes_stale_and_through_the_match() {
     );
     // Daemon restart: new live pid file, leftover lock stage from the old
     // pid. Memory still belongs to this Overwatch game.
-    write_live_daemon(dir.path());
+    let _daemon_restart = write_live_daemon(dir.path());
     std::fs::write(
         stat_tracker::ocr_status::status_path(dir.path()),
         format!(
@@ -440,7 +462,7 @@ fn leftover_lock_after_a_missed_match_end_does_not_fill_bans() {
         ..PageState::default()
     };
     let now = chrono::Utc::now().timestamp();
-    write_game_memory(dir.path(), "Circuit Royal", now);
+    let _daemon = write_game_memory(dir.path(), "Circuit Royal", now);
     std::fs::write(
         dir.path().join("active_game.json"),
         r#"{"session_id":"game-a","outcome":"victory"}"#,
@@ -468,7 +490,7 @@ fn a_dead_daemon_pid_does_not_fill_bans_from_memory() {
         ..PageState::default()
     };
     let now = chrono::Utc::now().timestamp();
-    write_game_memory(dir.path(), "Circuit Royal", now);
+    let _daemon = write_game_memory(dir.path(), "Circuit Royal", now);
     std::fs::write(dir.path().join("daemon.pid"), "1\n1\n").unwrap();
     assert_eq!(
         locked_map_name(dir.path(), &pages, None, now, Duration::from_secs(1)),

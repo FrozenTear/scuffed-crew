@@ -447,7 +447,6 @@ fn vote_names_need_the_map_vote_page_and_a_current_stage() {
 }
 
 fn tracker_standin() -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::OnceLock;
     static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -456,31 +455,59 @@ fn tracker_standin() -> std::path::PathBuf {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("standin.c");
         let bin = dir.join("scuffed-stat-tracker");
-        std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
+        std::fs::write(
+            &src,
+            "#include <unistd.h>\nint main(void){for(;;)pause();}\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("cc")
+            .args(["-O2", "-o"])
+            .arg(&bin)
+            .arg(&src)
+            .status()
+            .expect("cc");
+        assert!(status.success(), "stand-in compile failed");
         bin
     })
     .clone()
 }
 
-fn write_live_daemon(dir: &std::path::Path) {
-    let child = std::process::Command::new(tracker_standin())
-        .arg("3600")
+struct LiveDaemon {
+    child: std::process::Child,
+}
+
+impl Drop for LiveDaemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn write_live_daemon(dir: &std::path::Path) -> LiveDaemon {
+    let mut child = std::process::Command::new(tracker_standin())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "stand-in tracker exited immediately"
+    );
     let pid = child.id();
-    std::mem::forget(child);
     let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
     std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+    LiveDaemon { child }
 }
 
-fn write_game_memory(dir: &std::path::Path, vote: &[&str], locked: Option<&str>, updated_at: i64) {
+fn write_game_memory(
+    dir: &std::path::Path,
+    vote: &[&str],
+    locked: Option<&str>,
+    updated_at: i64,
+) -> LiveDaemon {
     let pid = std::process::id();
     let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
     let body = serde_json::json!({
@@ -495,7 +522,7 @@ fn write_game_memory(dir: &std::path::Path, vote: &[&str], locked: Option<&str>,
         serde_json::to_vec(&body).unwrap(),
     )
     .unwrap();
-    write_live_daemon(dir);
+    write_live_daemon(dir)
 }
 
 #[test]
@@ -507,7 +534,7 @@ fn vote_names_stay_after_the_stage_goes_stale_or_moves_on() {
         page: Page::MapVote,
         ..PageState::default()
     };
-    write_game_memory(
+    let _daemon = write_game_memory(
         dir.path(),
         &["Havana", "Busan", "Rialto"],
         Some("Havana"),
