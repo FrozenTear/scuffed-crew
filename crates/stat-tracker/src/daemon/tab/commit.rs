@@ -136,6 +136,7 @@ pub(crate) async fn store_held_board_in(
         team_size: None,
         outcome_source: stored.source,
         teammate_heroes: None,
+        enemy_heroes: None,
     };
     storage::append_match_log(data_dir, &row);
     let stored_outcome = row.outcome.clone();

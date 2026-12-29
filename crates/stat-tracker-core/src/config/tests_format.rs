@@ -145,6 +145,7 @@ fn sample(full: bool) -> Config {
         rank_reader: full,
         hud_own_hero_reader: full,
         board_hero_reader: full,
+        save_enemy_heroes: full,
         share_stat_pictures: full,
         share_report_pictures: full,
         capture_only_on_screen: !full,

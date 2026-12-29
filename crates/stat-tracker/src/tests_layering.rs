@@ -34,7 +34,6 @@
 //! given one here.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
 /// The would-be crates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Crate {
@@ -45,7 +44,6 @@ enum Crate {
     Vision,
     Top,
 }
-
 impl Crate {
     /// May code in `self` use `to`?
     fn may_use(self, to: Crate) -> bool {
@@ -78,6 +76,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("sandbox", Crate::Core),
     ("setup", Crate::Core),
     ("suspect", Crate::Core),
+    ("enemy_heroes", Crate::Core),
     ("teammate_heroes", Crate::Core),
     ("unsure_rule", Crate::Core),
     ("version", Crate::Core),
@@ -101,6 +100,8 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("shadow", Crate::Vision),
     ("board_hero_setting", Crate::Top),
     ("board_heroes_game", Crate::Top),
+    ("enemy_hero_setting", Crate::Top),
+    ("enemy_heroes_game", Crate::Top),
     ("games", Crate::Top),
     ("query", Crate::Top),
     ("reader_apply", Crate::Top),
@@ -111,7 +112,6 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("tests_readme_config", Crate::Top),
     ("tests_release_pins", Crate::Top),
 ];
-
 /// The crates split so far: directory under `crates/`, would-be crate, lib
 /// name. `stat-tracker` holds every crate not yet extracted; an extraction
 /// PR adds its crate here and the test then walks its `src/` from `lib.rs`.
