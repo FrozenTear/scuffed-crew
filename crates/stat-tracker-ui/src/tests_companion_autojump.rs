@@ -354,19 +354,28 @@ fn a_new_vote_takes_bans_and_picks_back_to_tonight() {
 }
 
 #[test]
-fn the_app_tick_writes_the_jump_and_the_return_to_the_page_file() {
-    let (dir, mut app) = crate::fixtures::test_app();
-    app.fixture = None;
-    app.daemon.pid = Some(PID);
+fn the_overlay_tick_writes_the_jump_and_the_return_to_the_page_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("daemon.pid"), format!("{PID}\n")).unwrap();
+    let cli = crate::cli::Cli {
+        data_dir: dir.path().to_path_buf(),
+        fixture: None,
+        seasons_url: None,
+        companion: true,
+        help: false,
+        version: false,
+        replace: false,
+    };
+    let mut overlay = crate::overlay::OverlayApp::load(&cli);
     let now = chrono::Utc::now().timestamp();
     write_stage(dir.path(), "hero_ban", "[]", now, now);
-    app.tick_companion_pages();
+    overlay.refresh();
     assert_eq!(load_page_state(dir.path()).page, Page::BansAndPicks);
 
     // The lock went stale long ago: the next tick returns to Tonight.
     let old = now - 600;
     write_stage(dir.path(), "hero_ban", "[]", old, old);
-    app.tick_companion_pages();
+    overlay.refresh();
     let state = load_page_state(dir.path());
     assert_eq!(state.page, Page::Tonight);
     assert!(state.in_match);
@@ -408,37 +417,41 @@ fn a_lock_stays_current_for_10_s_on_the_new_reader_and_14_s_on_classic() {
 }
 
 #[test]
-fn the_app_tick_takes_the_bound_from_the_saved_reader_and_poll() {
-    use stat_tracker::config::ReaderSetting;
+fn the_overlay_tick_takes_the_bound_from_the_saved_reader_and_poll() {
+    use stat_tracker::config::{CLASSIC_POLL_INTERVAL, NEW_READER_POLL_INTERVAL};
     // A lock last seen 12 s ago (13 s if the clock ticks over): past the
     // 10 s bound of a 1.5 s poll, inside the 14 s bound of a 4 s poll.
     let cases = [
         (
             "new reader, automatic",
-            ReaderSetting::New,
-            None,
+            NEW_READER_POLL_INTERVAL,
             Page::Tonight,
         ),
         (
             "ocr-v1, automatic",
-            ReaderSetting::OcrV1,
-            None,
+            CLASSIC_POLL_INTERVAL,
             Page::BansAndPicks,
         ),
         (
             "new reader, poll_interval_ms 4000",
-            ReaderSetting::New,
-            Some(4_000),
+            std::time::Duration::from_millis(4_000),
             Page::BansAndPicks,
         ),
     ];
-    for (name, reader, poll_ms, want) in cases {
-        let (dir, mut app) = crate::fixtures::test_app();
-        app.fixture = None;
-        app.daemon.pid = Some(PID);
-        app.saved_config.reader = reader;
-        app.saved_config.auto_detect.poll_interval_secs = None;
-        app.saved_config.auto_detect.poll_interval_ms = poll_ms;
+    for (name, poll, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("daemon.pid"), format!("{PID}\n")).unwrap();
+        let cli = crate::cli::Cli {
+            data_dir: dir.path().to_path_buf(),
+            fixture: None,
+            seasons_url: None,
+            companion: true,
+            help: false,
+            version: false,
+            replace: false,
+        };
+        let mut overlay = crate::overlay::OverlayApp::load(&cli);
+        overlay.poll = poll;
         let up = PageState {
             page: Page::BansAndPicks,
             stage: Stage::MapLocked { map_read: true },
@@ -447,7 +460,7 @@ fn the_app_tick_takes_the_bound_from_the_saved_reader_and_poll() {
         crate::companion_keys::save_page_state(dir.path(), up).unwrap();
         let seen = chrono::Utc::now().timestamp() - 12;
         write_stage(dir.path(), "hero_ban", "[]", seen, seen);
-        app.tick_companion_pages();
+        overlay.refresh();
         assert_eq!(load_page_state(dir.path()).page, want, "{name}");
     }
 }

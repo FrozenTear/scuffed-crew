@@ -3,8 +3,9 @@
 //! Settings live in `ui_state.json` with the hide bind, so they never count
 //! as changes waiting: they are not `config.toml` keys. The desktop app
 //! handles the evdev binds and the `companion_next`, `companion_prev` and
-//! `companion_safe` file triggers, writes `<data_dir>/companion_page.json`,
-//! and applies auto-advance and auto-return from the status file's
+//! `companion_safe` file triggers, and writes those steps to
+//! `<data_dir>/companion_page.json`. The overlay tick applies auto-advance
+//! and auto-return from the status file's
 //! `companion_stage` (the C3 shape), through `read_companion_stage` and the
 //! C3 freshness bound (see [`stage_from_status`]). A missing pid, a pid
 //! that does not match, a `seen` more than
@@ -37,8 +38,10 @@ pub const NEXT_TRIGGER: &str = "companion_next";
 pub const PREV_TRIGGER: &str = "companion_prev";
 pub const SAFE_TRIGGER: &str = "companion_safe";
 
-/// How often the companion re-reads the page file, so a key press is not
-/// a second late. Snapshot refresh still short-circuits on mtime.
+/// How often the companion overlay ticks: it re-reads the page file, applies
+/// the status-file stage to the page, and refreshes the snapshot when its
+/// mtime changed. Bans and picks rebuilds only when the snapshot mtime, the
+/// page, More maps or the companion stage changed.
 pub const COMPANION_TICK: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Next, previous and safe-page binds, plus "Hold the stream page".
@@ -140,19 +143,34 @@ pub fn load_page_state(data_dir: &Path) -> PageState {
 
 /// Written to a temporary file in the same folder and renamed into place,
 /// so the companion, which reads the file every tick, never sees a half
-/// written file (a torn read loads as the default page).
+/// written file (a torn read loads as the default page). The tmp name
+/// includes this process id and a counter, so the overlay and the GUI
+/// never share one tmp file.
 pub fn save_page_state(data_dir: &Path, state: PageState) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let bytes = serde_json::to_vec_pretty(&state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let path = page_file(data_dir);
-    let tmp = data_dir.join("companion_page.json.tmp");
-    std::fs::write(&tmp, bytes)?;
+    let tmp = page_tmp_path(data_dir);
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     Ok(())
+}
+
+fn page_tmp_path(data_dir: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    data_dir.join(format!(
+        "companion_page.json.{}.{n}.tmp",
+        std::process::id()
+    ))
 }
 
 pub fn load_page_keys(data_dir: &Path) -> PageKeys {
@@ -363,29 +381,12 @@ impl TrackerApp {
         Task::none()
     }
 
-    /// File triggers and auto-advance from the status file.
+    /// File triggers for next, previous and safe page. The overlay tick
+    /// owns the status-file stage switch, so this tick does not write
+    /// auto-advance or auto-return.
     pub(crate) fn tick_companion_pages(&mut self) {
         if let Some(cmd) = consume_page_triggers(&self.data_dir, &mut self.page_triggers) {
             let _ = self.apply_companion_page(cmd);
-        }
-        let state = load_page_state(&self.data_dir);
-        let now = chrono::Utc::now().timestamp();
-        let poll = self
-            .saved_config
-            .auto_detect
-            .poll_interval(self.saved_config.reader.is_new());
-        let next = apply_status(
-            state,
-            &self.data_dir,
-            self.daemon.pid,
-            now,
-            poll,
-            self.page_keys.hold_stream_page,
-        );
-        if next != state
-            && let Err(e) = save_page_state(&self.data_dir, next)
-        {
-            tracing::warn!(error = %e, "failed to write companion_page.json");
         }
     }
 }
@@ -791,6 +792,63 @@ mod tests {
         assert_eq!(held, first, "the old file was rewritten in place");
         assert_eq!(load_page_state(dir.path()), second);
         assert!(!dir.path().join("companion_page.json.tmp").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .filter(|name| {
+                let name = name.to_string_lossy();
+                name.starts_with("companion_page.json.") && name.ends_with(".tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "tmp leftovers: {leftovers:?}");
+    }
+
+    /// Overlay and GUI are two processes. A leftover shared tmp must not be
+    /// renamed over the page, and this process's tmp name includes its pid.
+    #[test]
+    fn page_writes_use_a_per_process_tmp_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = PageState {
+            page: Page::BansAndPicks,
+            held: true,
+            ..PageState::default()
+        };
+        save_page_state(dir.path(), first).unwrap();
+        std::fs::write(dir.path().join("companion_page.json.tmp"), b"{not json").unwrap();
+        let second = PageState {
+            page: Page::Matchup,
+            held: true,
+            ..PageState::default()
+        };
+        save_page_state(dir.path(), second).unwrap();
+        assert_eq!(load_page_state(dir.path()), second);
+        assert_eq!(
+            std::fs::read(dir.path().join("companion_page.json.tmp")).unwrap(),
+            b"{not json",
+            "save must not rename a shared companion_page.json.tmp"
+        );
+        let name = page_tmp_path(dir.path())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.contains(&std::process::id().to_string()),
+            "tmp name {name} should include the pid"
+        );
+        assert_ne!(name, "companion_page.json.tmp");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                n.starts_with("companion_page.json.")
+                    && n.ends_with(".tmp")
+                    && n != "companion_page.json.tmp"
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "tmp leftovers: {leftovers:?}");
     }
 
     #[test]

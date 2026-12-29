@@ -179,7 +179,12 @@ impl RankFastPoll {
 /// (not slowed mid-match, not floored out of a match as a per-grab
 /// screenshot route is), is not one of those per-grab routes, and the
 /// tick's frame was not a screenshot taken instead of the stream's.
-fn paces_fast(st: &SessionState, now: Instant, regular: Duration, from_stream: bool) -> bool {
+pub(crate) fn paces_fast(
+    st: &SessionState,
+    now: Instant,
+    regular: Duration,
+    from_stream: bool,
+) -> bool {
     paces_fast_on(
         capture::shot_route(),
         capture::stream_route_active(),

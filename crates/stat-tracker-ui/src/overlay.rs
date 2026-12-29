@@ -1111,7 +1111,10 @@ pub(crate) struct OverlayApp {
     list_warn_logged: Option<String>,
     process_check: ProcessCheck,
     /// The tracker poll, for the vote stage freshness bound.
-    poll: Duration,
+    pub(crate) poll: Duration,
+    /// Last Bans and picks rebuild inputs. A tick that sees the same
+    /// snapshot mtime, page, More maps and companion stage keeps the model.
+    bans_key: Option<crate::overlay_bans_refresh::BansRefreshKey>,
 }
 
 impl OverlayApp {
@@ -1166,6 +1169,8 @@ impl OverlayApp {
             season: &season,
             reader_on: config.bans_picks_reader,
         });
+        let bans_key =
+            crate::overlay_bans_refresh::BansRefreshKey::read(&cli.data_dir, mtime, &model.pages);
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
@@ -1177,6 +1182,7 @@ impl OverlayApp {
             list_warn_logged,
             process_check,
             poll,
+            bans_key: Some(bans_key),
         }
     }
 
@@ -1227,26 +1233,41 @@ impl OverlayApp {
                 self.poll = config.auto_detect.poll_interval(config.reader.is_new());
             }
         }
+        if self.fixture.is_none() {
+            crate::companion_overlay::apply_stage_on_overlay_tick(
+                &self.data_dir,
+                self.poll,
+                keys.hold_stream_page,
+            );
+        }
         self.model.pages = crate::companion_keys::load_page_state(&self.data_dir);
         self.model.map_vote = vote_page(&self.data_dir, &self.model, self.poll);
-        let loaded = snapshot::load_with_status(&self.data_dir);
-        let games = games_from_snapshot(&loaded.snapshot);
-        let seasons = seasons::load_cache(&self.data_dir);
-        let persisted = seasons::load_ui_state(&self.data_dir);
-        let season = seasons::resolve_selection(persisted, &seasons.seasons);
-        let reader_on = stat_tracker::config::Config::load()
-            .unwrap_or_default()
-            .bans_picks_reader;
-        self.model.bans_picks = bans_page(BansPageInput {
-            data_dir: &self.data_dir,
-            fixture: self.fixture,
-            model: &self.model,
-            poll: self.poll,
-            games: &games,
-            seasons: &seasons.seasons,
-            season: &season,
-            reader_on,
-        });
+        let bans_key = crate::overlay_bans_refresh::BansRefreshKey::read(
+            &self.data_dir,
+            self.snapshot_mtime,
+            &self.model.pages,
+        );
+        if self.bans_key.as_ref() != Some(&bans_key) {
+            let loaded = snapshot::load_with_status(&self.data_dir);
+            let games = games_from_snapshot(&loaded.snapshot);
+            let seasons = seasons::load_cache(&self.data_dir);
+            let persisted = seasons::load_ui_state(&self.data_dir);
+            let season = seasons::resolve_selection(persisted, &seasons.seasons);
+            let reader_on = stat_tracker::config::Config::load()
+                .unwrap_or_default()
+                .bans_picks_reader;
+            self.model.bans_picks = bans_page(BansPageInput {
+                data_dir: &self.data_dir,
+                fixture: self.fixture,
+                model: &self.model,
+                poll: self.poll,
+                games: &games,
+                seasons: &seasons.seasons,
+                season: &season,
+                reader_on,
+            });
+            self.bans_key = Some(bans_key);
+        }
         self.model.safe_bind = keys.safe_bind;
         self.model.hotkey_hint = hint;
     }

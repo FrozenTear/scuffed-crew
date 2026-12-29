@@ -42,7 +42,7 @@ fn companion_page_message_and_tick_write_the_page_file() {
     let _ = app.update(Message::Tick);
     assert_eq!(load_page_state(dir.path()).page, Page::BansAndPicks);
 
-    app.daemon.pid = Some(7);
+    std::fs::write(dir.path().join("daemon.pid"), "7\n").unwrap();
     let seen = chrono::Utc::now().timestamp();
     let status = stat_tracker::ocr_status::status_path(dir.path());
     std::fs::write(
@@ -52,9 +52,8 @@ fn companion_page_message_and_tick_write_the_page_file() {
         ),
     )
     .unwrap();
-    // Tick's refresh_view clears a pid that is not a live tracker, so
-    // call the page tick directly after setting the live pid.
-    app.tick_companion_pages();
+    let mut overlay = OverlayApp::load(&companion_cli(dir.path(), None));
+    overlay.refresh();
     assert_eq!(load_page_state(dir.path()).page, Page::Tonight);
 }
 
