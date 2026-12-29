@@ -16,7 +16,8 @@ pub const NEEDS_LOOK_FILTER_LABEL: &str = "Needs a look ×";
 /// The games the Games tab lists: the season, role, hero, map and outcome
 /// filters, then the "Needs a look" filter when it is on.
 pub fn shown_games(app: &TrackerApp) -> Vec<&Game> {
-    let mut shown = filter_games(&app.games, &app.games_filter());
+    let mut shown =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.games_filter()));
     if app.needs_look_filter {
         let live = app.live_game_session.as_deref();
         shown.retain(|g| crate::nav::counts_as_needs_look(g, live));
@@ -28,7 +29,8 @@ pub fn shown_games(app: &TrackerApp) -> Vec<&Game> {
 /// to the window, not the padded content.
 pub fn view(app: &TrackerApp, content_width: f32, window_width: f32) -> Element<'_, Message> {
     let header_only = app.header_filter();
-    let option_pool = filter_games(&app.games, &header_only);
+    let option_pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &header_only));
     let heroes = distinct_heroes(&option_pool);
     let maps = distinct_maps(&option_pool);
     if app.nav_style == crate::nav::NavStyle::TopTabs {
@@ -51,6 +53,9 @@ pub fn view(app: &TrackerApp, content_width: f32, window_width: f32) -> Element<
             true,
             Message::Nav(crate::nav::Msg::ClearNeedsLook),
         ));
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
     }
     col = col.push(filter_bar(app, &heroes, &maps));
 

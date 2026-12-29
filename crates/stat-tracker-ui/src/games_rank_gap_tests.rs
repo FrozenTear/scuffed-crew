@@ -226,6 +226,7 @@ fn drawn_row(g: &Game, in_progress: bool) -> (Vec<String>, Vec<String>) {
         in_progress,
         false,
         false,
+        None,
     );
     let mut tree = Tree::new(&row);
     let node = row.as_widget_mut().layout(
@@ -328,6 +329,7 @@ fn drawn_row_waiting(
         rank_waiting,
         false,
         false,
+        None,
     );
     let mut tree = Tree::new(&row);
     let node = row.as_widget_mut().layout(

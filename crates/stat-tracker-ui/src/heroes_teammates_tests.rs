@@ -800,6 +800,25 @@ fn panel_pills_follow_panel_filters_other_cards_keep_page_filters() {
 }
 
 #[test]
+fn teammate_pairings_follow_the_selected_account() {
+    let mut main_game = game("Lucio", Outcome::Win, 1, Some(vec![Some("Reinhardt")]));
+    main_game.account = Some("PlayerOne".into());
+    let mut alt_game = game("Lucio", Outcome::Win, 2, Some(vec![Some("Ana")]));
+    alt_game.account = Some("PlayerTwo".into());
+    let (_dir, mut app) = app_with(vec![main_game, alt_game]);
+    app.saved_config.player_name = Some("PlayerOne".into());
+    app.saved_config.player_names = vec!["PlayerTwo".into()];
+    app.account_view = stat_tracker::account::AccountView::Named("PlayerTwo".into());
+    let rows = pairings(&card_games(&app, "Lucio"), "Lucio");
+    let names: Vec<_> = rows.iter().map(|r| r.hero.as_str()).collect();
+    assert_eq!(names, ["Ana"]);
+    app.account_view = stat_tracker::account::AccountView::Main;
+    let rows = pairings(&card_games(&app, "Lucio"), "Lucio");
+    let names: Vec<_> = rows.iter().map(|r| r.hero.as_str()).collect();
+    assert_eq!(names, ["Reinhardt"]);
+}
+
+#[test]
 fn accessible_names_match_the_spec() {
     assert_eq!(toggle_name("Lucio"), "Teammates with Lucio");
     let games = rated_lucio(7, 3, "Reinhardt");

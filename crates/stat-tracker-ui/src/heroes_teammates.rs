@@ -299,7 +299,7 @@ pub fn card_games<'a>(app: &'a TrackerApp, own: &str) -> Vec<&'a Game> {
     } else {
         QueueSize::All
     };
-    let filtered = filter_games(&app.games, &filter);
+    let filtered = crate::account_filter::filter_games(app, filter_games(&app.games, &filter));
     let settled = crate::overview_page::settled(app, &filtered);
     settled
         .into_iter()
@@ -452,7 +452,8 @@ impl std::fmt::Display for MapChoice {
 }
 
 pub fn map_choices(app: &TrackerApp) -> Vec<MapChoice> {
-    let pool = filter_games(&app.games, &app.header_filter());
+    let pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
     let mut out = vec![MapChoice(None)];
     out.extend(
         crate::aggregate::distinct_maps(&pool)
@@ -544,7 +545,7 @@ pub fn reconcile_panel(app: &mut TrackerApp) {
     }
     let mut filter = crate::heroes_page::stats_filter(app);
     filter.map = None;
-    let filtered = filter_games(&app.games, &filter);
+    let filtered = crate::account_filter::filter_games(app, filter_games(&app.games, &filter));
     let shown = crate::overview_page::settled(app, &filtered);
     if shown.is_empty() {
         app.heroes_page.teammates.panel = None;

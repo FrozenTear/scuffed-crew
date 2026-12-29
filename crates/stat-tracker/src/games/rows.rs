@@ -11,6 +11,16 @@ pub fn games_from_snapshot(snap: &Snapshot) -> Vec<Game> {
     // Snapshot is already newest-first / latest-per-game; keep first row per session.
     // Deathmatch stays in the local store and is never part of the totals or
     // the history list. The mode or the map (Château Guillard) is enough.
+    let mut accounts: std::collections::HashMap<String, Vec<Option<String>>> =
+        std::collections::HashMap::new();
+    for m in &snap.matches {
+        if !m.session_id.is_empty() {
+            accounts
+                .entry(m.session_id.clone())
+                .or_default()
+                .push(m.account.clone());
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for m in &snap.matches {
@@ -26,7 +36,12 @@ pub fn games_from_snapshot(snap: &Snapshot) -> Vec<Game> {
             continue;
         }
         if seen.insert(m.session_id.clone()) {
-            out.push(Game::from_match(m));
+            let mut game = Game::from_match(m);
+            if let Some(tags) = accounts.get(&m.session_id) {
+                game.account =
+                    crate::account::resolve_game_account(tags.iter().map(|t| t.as_deref()));
+            }
+            out.push(game);
         }
     }
     out
@@ -169,6 +184,7 @@ mod tests {
             team_size: None,
             outcome_source: None,
             teammate_heroes: None,
+            account: None,
             enemy_heroes: None,
         }
     }

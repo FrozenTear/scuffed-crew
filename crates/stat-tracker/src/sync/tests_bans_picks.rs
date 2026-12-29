@@ -226,6 +226,7 @@ fn a_row_with_no_read_uploads_the_same_bytes_as_before() {
     let old_body = scuffed_types::api::StatsUploadRequest {
         matches: new_body.matches.iter().map(|m| (**m).clone()).collect(),
         deleted_sessions: deleted.clone(),
+        main_account: None,
     };
     let a = serde_json::to_string(&new_body).unwrap();
     assert_eq!(

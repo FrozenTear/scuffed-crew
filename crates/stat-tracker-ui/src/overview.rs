@@ -17,13 +17,31 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         return crate::overview_page::view(app, content_width);
     }
     let filter = app.header_filter();
-    let tonight_all = tonight_games(&app.games, app.clock);
+    let account_games: Vec<Game> =
+        crate::account_filter::filter_games(app, app.games.iter().collect())
+            .into_iter()
+            .cloned()
+            .collect();
+    let tonight_all = tonight_games(&account_games, app.clock);
     let tonight: Vec<&Game> = tonight_all
         .into_iter()
         .filter(|g| app.roles.matches(g.role))
         .collect();
-    let stats = aggregate_filtered(&app.games, &filter);
-    let all_time = aggregate(&app.games, None, None);
+    let stats = aggregate_filtered(
+        &crate::account_filter::filter_games(app, app.games.iter().collect())
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        &filter,
+    );
+    let all_time = aggregate(
+        &crate::account_filter::filter_games(app, app.games.iter().collect())
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        None,
+        None,
+    );
 
     let tonight_shelf = tonight_shelf(
         &tonight,
@@ -66,6 +84,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             app.restart_need(),
             app.package_probe(),
         ));
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
     }
     col = col.push(tonight_shelf).push(heroes_shelf).push(bottom);
     col.into()

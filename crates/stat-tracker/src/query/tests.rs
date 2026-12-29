@@ -34,6 +34,7 @@ fn game(sid: &str, hero: &str, role: Role, outcome: Outcome, mins: i64) -> Game 
         team_size: None,
         match_times: None,
         teammate_heroes: None,
+        account: None,
     }
 }
 

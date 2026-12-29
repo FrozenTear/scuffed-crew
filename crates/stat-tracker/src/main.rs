@@ -28,6 +28,9 @@ struct DaemonCtx {
     /// `player_name` first, then `player_names`. The Tab name match tries
     /// each one.
     own_names: Vec<String>,
+    /// Manual playing-on override, already resolved against saved names.
+    /// `None` tags from the scoreboard name match.
+    playing_on: Option<String>,
     capture_output: Option<String>,
     auto_detect: config::AutoDetectConfig,
     /// Quiet period before a finished game is closed. Already clamped so it
@@ -528,6 +531,11 @@ struct FrameAnalysis {
     frame: image::DynamicImage,
     /// Shadow recognizer input; `None` unless shadow mode is on.
     shadow_input: Option<shadow::worker::ShadowInput>,
+    /// Canonical saved name from the own-row read on the unpadded
+    /// scoreboard. `None` when the capture stays untagged.
+    account_read: Option<String>,
+    /// An own-row name read ran for [`Self::account_read`].
+    account_read_spent: bool,
 }
 
 /// Result of the blocking vision pass: a full analysis, or a cheap rejection

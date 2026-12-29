@@ -88,6 +88,7 @@ fn tab(
         session_map_known: false,
         shadow_on: false,
         use_new_reader: new,
+        read_account: false,
     };
     let a = match analyze_frame(
         img,

@@ -446,6 +446,9 @@ impl DerefMut for UploadEntry {
 pub struct UploadRequest {
     pub matches: Vec<UploadEntry>,
     pub deleted_sessions: Vec<String>,
+    /// Local main account, omitted when unknown or invalid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_account: Option<String>,
 }
 
 /// True when this row must stay on the machine until the member picks
@@ -534,6 +537,10 @@ pub fn upload_request(matches: &[PersonalMatch], deleted_sessions: &[String]) ->
                     .as_deref()
                     .filter(|id| !id.is_empty())
                     .map(str::to_string),
+                account: m
+                    .account
+                    .as_deref()
+                    .and_then(scuffed_types::api::normalize_upload_account),
             };
             Some(UploadEntry {
                 entry,
@@ -547,5 +554,17 @@ pub fn upload_request(matches: &[PersonalMatch], deleted_sessions: &[String]) ->
     UploadRequest {
         matches: entries,
         deleted_sessions: deleted_sessions.to_vec(),
+        main_account: None,
     }
+}
+
+/// [`upload_request`] with the tracker's local main account on the body.
+pub fn upload_request_with_main(
+    matches: &[PersonalMatch],
+    deleted_sessions: &[String],
+    main_account: Option<&str>,
+) -> UploadRequest {
+    let mut request = upload_request(matches, deleted_sessions);
+    request.main_account = main_account.and_then(scuffed_types::api::normalize_upload_account);
+    request
 }

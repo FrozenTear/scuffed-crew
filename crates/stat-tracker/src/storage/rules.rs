@@ -313,12 +313,18 @@ pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
     let mut seen = std::collections::HashSet::new();
     let mut legacy: std::collections::HashMap<String, Vec<PersonalMatch>> =
         std::collections::HashMap::new();
+    let mut accounts: std::collections::HashMap<String, Vec<Option<String>>> =
+        std::collections::HashMap::new();
     let mut games: Vec<PersonalMatch> = Vec::new();
     for m in matches {
         if m.session_id.is_empty() {
             games.push(m);
             continue;
         }
+        accounts
+            .entry(m.session_id.clone())
+            .or_default()
+            .push(m.account.clone());
         if seen.insert(m.session_id.clone()) {
             if m.heroes_played.is_empty() {
                 legacy.insert(m.session_id.clone(), vec![m.clone()]);
@@ -343,6 +349,16 @@ pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
         if let Some(snaps) = legacy.remove(&g.session_id) {
             g.heroes_played = derive_hero_segments(&snaps, &g.segment_resolutions);
         }
+        if let Some(tags) = accounts.remove(&g.session_id) {
+            g.account = crate::account::resolve_game_account(tags.iter().map(|t| t.as_deref()));
+        }
     }
     games
+}
+
+/// Account to upload for one session: every stored snapshot, including
+/// ones already synced. Resolving only the unsynced subset can miss an
+/// earlier read or a disagreement.
+pub fn resolve_upload_account(session: &[PersonalMatch]) -> Option<String> {
+    crate::account::resolve_game_account(session.iter().map(|row| row.account.as_deref()))
 }

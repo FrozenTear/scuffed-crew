@@ -688,7 +688,8 @@ where
     let claims = storage::SyncClaim::capture(&unsynced);
     let mut newest_first = unsynced;
     newest_first.reverse(); // get_unsynced is played_at ASC
-    let staged = storage::latest_per_game(newest_first);
+    let mut staged = storage::latest_per_game(newest_first);
+    resolve_upload_accounts(store, &mut staged).await;
     let (review_held, to_upload): (Vec<_>, Vec<_>) =
         staged.into_iter().partition(sync::row_needs_review);
     if !review_held.is_empty() {
@@ -1102,6 +1103,30 @@ where
     }
     tracing::info!(target: "scuffed_stat_tracker", uploaded, quarantined, requests, "sync pass finished");
     sync::SyncAttempt::Uploaded
+}
+
+/// Replace each staged game's account with the resolve over every stored
+/// snapshot of that session, synced or not.
+pub(crate) async fn resolve_upload_accounts(
+    store: &storage::LocalStore,
+    games: &mut [storage::PersonalMatch],
+) {
+    for game in games {
+        if game.session_id.is_empty() {
+            continue;
+        }
+        match store.get_session_snapshots(&game.session_id).await {
+            Ok(snaps) => game.account = storage::resolve_upload_account(&snaps),
+            Err(e) => {
+                tracing::error!(
+                    target: "scuffed_stat_tracker",
+                    error = %e,
+                    "failed to read session snapshots for the upload account"
+                );
+                game.account = None;
+            }
+        }
+    }
 }
 
 pub(crate) async fn clear_acknowledged_tombstones(
