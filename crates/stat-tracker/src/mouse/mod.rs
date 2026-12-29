@@ -15,6 +15,8 @@ mod capture;
 #[cfg(target_os = "linux")]
 mod device;
 #[cfg(target_os = "linux")]
+mod devices;
+#[cfg(target_os = "linux")]
 mod focus;
 #[cfg(target_os = "linux")]
 mod packet;
@@ -29,6 +31,8 @@ mod tremor;
 
 #[cfg(all(test, target_os = "linux"))]
 mod redlines_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod tests_devices;
 #[cfg(all(test, target_os = "linux"))]
 mod tests_synth;
 #[cfg(all(test, target_os = "linux"))]

@@ -33,24 +33,6 @@ fn is_keyboard_key(code: u16) -> bool {
         || code == KEY_TAB
 }
 
-/// Indices of one node per `physical_path()`. Nodes with no path stay.
-/// The first node of a shared path wins, so a sorted open list is stable.
-pub fn one_per_physical_path<'a>(paths: impl IntoIterator<Item = Option<&'a str>>) -> Vec<usize> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for (i, path) in paths.into_iter().enumerate() {
-        match path.filter(|p| !p.is_empty()) {
-            Some(p) => {
-                if seen.insert(p.to_string()) {
-                    out.push(i);
-                }
-            }
-            None => out.push(i),
-        }
-    }
-    out
-}
-
 /// True when this device is a mouse we may open for passive delta reads.
 pub fn is_mouse_device(caps: &DeviceCaps, selector: Option<&str>) -> bool {
     if !caps.rel_x || !caps.rel_y || !caps.btn_left {
@@ -152,22 +134,5 @@ pub fn mouse_caps() -> DeviceCaps {
         btn_tool_finger: false,
         buttonpad: false,
         direct: false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn multi_node_receivers_keep_one_node_per_physical_path() {
-        let keep = one_per_physical_path([
-            Some("usb-receiver"),
-            Some("usb-receiver"),
-            Some("usb-other"),
-            None,
-            Some(""),
-        ]);
-        assert_eq!(keep, vec![0, 2, 3, 4]);
     }
 }

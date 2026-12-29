@@ -1,8 +1,8 @@
 //! When the companion rebuilds the Bans and picks model.
 //!
-//! Rebuild only when the snapshot mtime, the page, More maps, or the
-//! companion stage changed. A 250 ms tick that sees the same four keeps
-//! the last model.
+//! Rebuild only when the snapshot mtime, the page, More maps, the
+//! companion stage, or the remembered locked map changed. A 250 ms tick
+//! that sees the same five keeps the last model.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -16,6 +16,8 @@ pub struct BansRefreshKey {
     pub page: Page,
     pub more_maps_open: bool,
     pub stage: Option<StageKey>,
+    /// Remembered locked map for this game, from [`stat_tracker::companion_game::locked_map`].
+    pub remembered_map: Option<String>,
 }
 
 /// The live companion stage fields the bans card reads.
@@ -33,6 +35,10 @@ impl BansRefreshKey {
             page: pages.page,
             more_maps_open: pages.more_maps_open,
             stage: live_stage(data_dir),
+            remembered_map: stat_tracker::companion_game::locked_map(
+                data_dir,
+                chrono::Utc::now().timestamp(),
+            ),
         }
     }
 }

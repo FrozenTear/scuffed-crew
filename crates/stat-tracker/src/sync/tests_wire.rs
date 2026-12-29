@@ -54,6 +54,7 @@ pub(super) fn row(hero: &str, map: &str, mode: &str) -> PersonalMatch {
         team_size: None,
         outcome_source: None,
         teammate_heroes: None,
+        enemy_heroes: None,
     }
 }
 
@@ -211,4 +212,29 @@ fn upload_never_sends_the_game_start_and_end() {
     assert_eq!(parsed.matches.len(), 1, "the row itself uploads");
     assert!(!body.contains("match_times"), "{body}");
     assert!(!body.contains("ended_at"), "{body}");
+}
+
+/// Enemy heroes stay on this computer: an upload of a row that has them
+/// sends the same body as a row without them, and no `enemy_heroes` key.
+#[test]
+fn upload_never_sends_enemy_heroes() {
+    let plain = row("Ana", "Busan", "Control");
+    let without = body_of(std::slice::from_ref(&plain));
+    let mut with = plain;
+    with.enemy_heroes = Some(crate::teammate_heroes::BoardHeroes {
+        reader: crate::teammate_heroes::BOARD_V1.into(),
+        slots: (0..5)
+            .map(|_| crate::teammate_heroes::BoardHeroSlot {
+                hero: Some("ana".into()),
+                confidence: 0.9,
+                reads: 1,
+                frames: 1,
+            })
+            .collect(),
+    });
+    crate::enemy_heroes::validate_enemy_heroes(with.enemy_heroes.as_ref().unwrap()).unwrap();
+    let uploaded = body_of(std::slice::from_ref(&with));
+    assert_eq!(uploaded, without, "enemy_heroes must not change the upload");
+    assert!(!uploaded.contains("enemy_heroes"), "{uploaded}");
+    assert!(!uploaded.contains("teammate_heroes"), "{uploaded}");
 }

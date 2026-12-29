@@ -264,6 +264,14 @@ pub struct Config {
     /// crate).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub board_hero_reader: bool,
+    /// Opt-in local save of enemy heroes from the Tab board ("Save enemy
+    /// heroes from the Tab board"): stores enemy hero portraits on the
+    /// game. Heroes only, never names. Needs [`Self::board_hero_reader`]
+    /// (or its env override) on, because the slots come from that board
+    /// read. Off (also when missing) and not written while off. The
+    /// daemon reads it at start. Nothing here is uploaded or exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_enemy_heroes: bool,
     /// Opt-in "Share stat pictures": upload the grayscale stat area after
     /// each game to help train the reader (no names, kept 30 days on the
     /// server). Separate from [`Self::share_report_pictures`]. Off (also when
@@ -439,6 +447,7 @@ impl Default for Config {
             rank_reader: false,
             hud_own_hero_reader: false,
             board_hero_reader: false,
+            save_enemy_heroes: false,
             share_stat_pictures: false,
             share_report_pictures: false,
             capture_only_on_screen: true,

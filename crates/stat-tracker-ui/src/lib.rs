@@ -36,6 +36,7 @@ mod companion_wiring;
 mod copy_rules;
 pub mod daemon;
 mod dialog_focus;
+mod enemy_hero_setting;
 mod filter_chips;
 pub mod fixtures;
 mod fixtures_bans;
@@ -90,6 +91,8 @@ mod overlay_bans;
 mod overlay_bans_refresh;
 mod overlay_map_vote;
 mod overlay_marks;
+mod overlay_matchup;
+mod overlay_matchup_refresh;
 pub mod overlay_pages;
 #[cfg(feature = "companion")]
 pub mod overlay_shell;
@@ -151,6 +154,8 @@ mod tests_companion_autojump;
 mod tests_companion_fast_page;
 #[cfg(test)]
 mod tests_dialog_scroll;
+#[cfg(test)]
+mod tests_fake_tracker;
 #[cfg(test)]
 mod tests_settings_to_config;
 #[cfg(test)]

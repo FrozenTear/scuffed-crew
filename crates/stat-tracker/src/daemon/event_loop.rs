@@ -939,6 +939,12 @@ pub(crate) async fn run_loop(
                             stat_tracker::replace::shutdown_time_left,
                         )
                         .await;
+                        daemon::companion_stage::associate_after_tick(
+                            data_dir,
+                            &phase,
+                            daemon::companion_stage::match_ended(&tick),
+                            st.active_game.as_ref().filter(|g| !g.finished()).map(|g| g.session_id.as_str()),
+                        );
                         if wrote.is_err() || stat_tracker::replace::shutdown_requested() {
                             shutdown_from_signal(
                                 &mut st,
@@ -953,6 +959,16 @@ pub(crate) async fn run_loop(
                             .await;
                             return Ok(());
                         }
+                        daemon::companion_stage::note_game_memory(
+                            data_dir,
+                            &phase,
+                            &tick,
+                            locked_map.as_deref(),
+                            &ctx.game_process_names,
+                            st.active_game
+                                .as_ref()
+                                .map(|g| (g.session_id.as_str(), g.finished())),
+                        );
                         // The post-game saves see the tick after the
                         // decision, so a confirmed outcome opens their
                         // window. Switch off: nothing is checked.

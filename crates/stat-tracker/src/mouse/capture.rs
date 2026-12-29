@@ -1,10 +1,10 @@
 //! Dedicated passive evdev capture thread. Never grabs a device.
 
-use super::device::{caps_from_device, is_mouse_device, one_per_physical_path};
+use super::device::{caps_from_device, is_mouse_device};
+use super::devices::MatchCapture;
 use super::focus::{FocusSnapshot, MouseFocusSource, evaluate_source, keep_samples};
 use super::packet::{PacketOut, PacketState, keep_report};
 use super::reader::read_event_batch;
-use super::session::MatchBuffer;
 use super::types::{MatchMouseSummary, MouseTelemetryConfig};
 use evdev::raw_stream::RawDevice;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -39,7 +39,6 @@ enum Cmd {
 
 struct OpenMouse {
     path: String,
-    physical_path: Option<String>,
     device: RawDevice,
     packet: PacketState,
 }
@@ -184,7 +183,7 @@ fn capture_loop(
     tracing::info!(target: "scuffed_stat_tracker", "mouse telemetry: capture thread started");
     let mut devices = open_mice(config.device.as_deref());
     log_open_result(&devices);
-    let mut match_buf: Option<MatchBuffer> = None;
+    let mut match_buf: Option<MatchCapture> = None;
     let mut match_start_mono: Option<f64> = None;
     let mut snapshot: Option<FocusSnapshot> = None;
     let mut last_focus = Instant::now() - FOCUS_PERIOD;
@@ -202,7 +201,7 @@ fn capture_loop(
                 if let Some(prev) = match_buf.take() {
                     prev.discard();
                 }
-                match_buf = Some(MatchBuffer::new(session_id, recovered));
+                match_buf = Some(MatchCapture::new(session_id, recovered));
                 match_start_mono = Some(monotonic_secs());
                 for mouse in &mut devices {
                     mouse.packet = PacketState::default();
@@ -210,7 +209,7 @@ fn capture_loop(
             }
             Ok(Cmd::MatchEnded { session_id, reply }) => {
                 let summary = match match_buf.take() {
-                    Some(buf) if buf.session_id == session_id => Some(buf.finish()),
+                    Some(buf) if buf.session_id() == session_id => Some(buf.finish()),
                     Some(buf) => {
                         match_buf = Some(buf);
                         None
@@ -223,7 +222,7 @@ fn capture_loop(
             Ok(Cmd::MatchDiscarded { session_id }) => {
                 if match_buf
                     .as_ref()
-                    .is_some_and(|b| b.session_id == session_id)
+                    .is_some_and(|b| b.session_id() == session_id)
                 {
                     if let Some(buf) = match_buf.take() {
                         buf.discard();
@@ -268,7 +267,7 @@ fn capture_loop(
             if devices.is_empty()
                 && let Some(buf) = match_buf.as_mut()
             {
-                buf.note_device_lost();
+                buf.note_all_devices_lost();
             }
         }
 
@@ -303,24 +302,24 @@ fn capture_loop(
 
         let mut lost = false;
         for (i, mouse) in devices.iter_mut().enumerate() {
-            if rc > 0 && fds[i].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            let poll_gone =
+                rc > 0 && fds[i].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
+            let gone = poll_gone
+                || drain_device(
+                    mouse,
+                    keep,
+                    confirmed_since_mono,
+                    match_start_mono,
+                    match_buf.as_mut(),
+                );
+            if gone {
                 lost = true;
-                continue;
-            }
-            if drain_device(
-                mouse,
-                keep,
-                confirmed_since_mono,
-                match_start_mono,
-                match_buf.as_mut(),
-            ) {
-                lost = true;
+                if let Some(buf) = match_buf.as_mut() {
+                    buf.note_device_lost(&mouse.path);
+                }
             }
         }
         if lost {
-            if let Some(buf) = match_buf.as_mut() {
-                buf.note_device_lost();
-            }
             refresh_mice(
                 &mut devices,
                 config.device.as_deref(),
@@ -355,17 +354,7 @@ fn open_mice(selector: Option<&str>) -> Vec<OpenMouse> {
     if out.is_empty() {
         log_open_issue(issue.unwrap_or(MouseOpenIssue::NoMouse));
     }
-    keep_one_per_receiver(out)
-}
-
-fn keep_one_per_receiver(devices: Vec<OpenMouse>) -> Vec<OpenMouse> {
-    let keep = one_per_physical_path(devices.iter().map(|m| m.physical_path.as_deref()));
-    devices
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| keep.contains(i))
-        .map(|(_, mouse)| mouse)
-        .collect()
+    out
 }
 
 fn list_event_nodes() -> Vec<String> {
@@ -414,7 +403,6 @@ fn open_one_mouse(path_str: &str, selector: Option<&str>) -> std::io::Result<Opt
     );
     Ok(Some(OpenMouse {
         path: path_str.to_string(),
-        physical_path: caps.physical_path,
         device,
         packet: PacketState::default(),
     }))
@@ -481,7 +469,7 @@ fn refresh_mice(
     keep: bool,
     confirmed_since_mono: Option<f64>,
     match_start_mono: Option<f64>,
-    mut match_buf: Option<&mut MatchBuffer>,
+    mut match_buf: Option<&mut MatchCapture>,
 ) {
     for mouse in devices.iter_mut() {
         let _ = drain_device(
@@ -493,6 +481,16 @@ fn refresh_mice(
         );
     }
     let present = list_event_nodes();
+    let lost: Vec<String> = devices
+        .iter()
+        .filter(|mouse| !present.iter().any(|path| path == &mouse.path))
+        .map(|mouse| mouse.path.clone())
+        .collect();
+    if let Some(buf) = match_buf.as_mut() {
+        for path in &lost {
+            buf.note_device_lost(path);
+        }
+    }
     devices.retain(|mouse| present.iter().any(|path| path == &mouse.path));
     for path in present {
         if devices.iter().any(|mouse| mouse.path == path) {
@@ -502,8 +500,6 @@ fn refresh_mice(
             devices.push(mouse);
         }
     }
-    let grouped = keep_one_per_receiver(std::mem::take(devices));
-    devices.extend(grouped);
 }
 
 /// Probe read access without opening a device. Used while the toggle is
@@ -590,7 +586,7 @@ fn drain_device(
     keep: bool,
     confirmed_since_mono: Option<f64>,
     match_start_mono: Option<f64>,
-    mut match_buf: Option<&mut MatchBuffer>,
+    mut match_buf: Option<&mut MatchCapture>,
 ) -> bool {
     loop {
         match read_event_batch(mouse.device.as_raw_fd()) {
@@ -603,7 +599,7 @@ fn drain_device(
                     match mouse.packet.push(sample.event) {
                         PacketOut::SynDropped => {
                             if let Some(buf) = match_buf.as_mut() {
-                                buf.note_syn_dropped();
+                                buf.note_syn_dropped(&mouse.path);
                             }
                         }
                         PacketOut::Report { dx, dy } => {
@@ -611,7 +607,7 @@ fn drain_device(
                             let keep_this = keep_report(keep, pending_t, confirmed_since_mono);
                             if let (Some(buf), Some(start)) = (match_buf.as_mut(), match_start_mono)
                             {
-                                buf.push_delta(pending_t - start, dx, dy, keep_this);
+                                buf.push_delta(&mouse.path, pending_t - start, dx, dy, keep_this);
                             }
                         }
                         PacketOut::None => {}

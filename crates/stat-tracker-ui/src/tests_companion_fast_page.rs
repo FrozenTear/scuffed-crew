@@ -1,6 +1,7 @@
 //! Overlay 250 ms tick applies the stage-to-page switch, the GUI tick does
 //! not rewrite the same page file, and Bans and picks rebuilds only when
-//! the snapshot, page, More maps or companion stage changed.
+//! the snapshot, page, More maps, companion stage or remembered locked map
+//! changed.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -185,6 +186,59 @@ fn bans_and_picks_does_not_rebuild_when_nothing_changed() {
         overlay.model.bans_picks.missing_map.as_deref(),
         Some("sentinel-not-rebuilt"),
         "a companion stage change must rebuild Bans and picks"
+    );
+}
+
+fn write_live_daemon(dir: &Path) -> crate::tests_fake_tracker::LiveDaemon {
+    crate::tests_fake_tracker::LiveDaemon::start(dir)
+}
+
+#[test]
+fn bans_and_picks_rebuilds_when_the_remembered_locked_map_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = write_live_daemon(dir.path());
+    save_page_state(
+        dir.path(),
+        PageState {
+            page: Page::BansAndPicks,
+            ..PageState::default()
+        },
+    )
+    .unwrap();
+    let mut overlay = live_overlay(dir.path());
+    overlay.model.pages.page = Page::BansAndPicks;
+    save_page_state(dir.path(), overlay.model.pages).unwrap();
+    overlay.refresh();
+    overlay.model.bans_picks.missing_map = Some("sentinel-not-rebuilt".into());
+
+    let pid = std::process::id();
+    let ticks = stat_tracker::proc_id::proc_start_ticks(pid).expect("start ticks");
+    let now = chrono::Utc::now().timestamp();
+    let body = serde_json::json!({
+        "ow_pid": pid,
+        "ow_start_ticks": ticks,
+        "locked_map": "Circuit Royal",
+        "updated_at": now,
+    });
+    std::fs::write(
+        dir.path().join(stat_tracker::companion_game::FILE_NAME),
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    overlay.refresh();
+    assert_ne!(
+        overlay.model.bans_picks.missing_map.as_deref(),
+        Some("sentinel-not-rebuilt"),
+        "a remembered locked map appearing must rebuild Bans and picks"
+    );
+
+    overlay.model.bans_picks.missing_map = Some("sentinel-not-rebuilt".into());
+    std::fs::remove_file(dir.path().join(stat_tracker::companion_game::FILE_NAME)).unwrap();
+    overlay.refresh();
+    assert_ne!(
+        overlay.model.bans_picks.missing_map.as_deref(),
+        Some("sentinel-not-rebuilt"),
+        "a remembered locked map going away must rebuild Bans and picks"
     );
 }
 

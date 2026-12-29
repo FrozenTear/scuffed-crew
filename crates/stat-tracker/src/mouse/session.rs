@@ -8,10 +8,9 @@ use super::types::{
 use zeroize::Zeroize;
 
 #[cfg(test)]
-pub(super) static DROP_ZEROED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-#[cfg(test)]
-pub(super) static DROP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+thread_local! {
+    pub(super) static DROP_ZEROED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// One live match buffer.
 #[derive(Debug)]
@@ -21,23 +20,41 @@ pub struct MatchBuffer {
     by: Vec<f64>,
     quality: MouseQuality,
     captured_bins: usize,
-    unconfirmed_ns: u64,
-    last_tick_ns: Option<u64>,
+    movement: u64,
 }
 
 impl MatchBuffer {
     pub fn new(session_id: String, recovered: bool) -> Self {
         Self {
             session_id,
-            bx: Vec::with_capacity(MAX_BINS),
-            by: Vec::with_capacity(MAX_BINS),
+            bx: Vec::new(),
+            by: Vec::new(),
             quality: MouseQuality {
                 partial: recovered,
                 ..MouseQuality::default()
             },
             captured_bins: 0,
-            unconfirmed_ns: 0,
-            last_tick_ns: None,
+            movement: 0,
+        }
+    }
+
+    /// Sum of `|dx| + |dy|` over kept deltas.
+    pub fn movement(&self) -> u64 {
+        self.movement
+    }
+
+    pub fn syn_dropped(&self) -> u32 {
+        self.quality.syn_dropped
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.quality.device_lost
+    }
+
+    pub fn set_match_quality(&mut self, recovered: bool, focus_unconfirmed_ms: u64) {
+        self.quality.focus_unconfirmed_ms = focus_unconfirmed_ms;
+        if recovered {
+            self.quality.partial = true;
         }
     }
 
@@ -48,18 +65,6 @@ impl MatchBuffer {
     pub fn note_device_lost(&mut self) {
         self.quality.device_lost = true;
         self.quality.partial = true;
-    }
-
-    /// Advance match time. `keep` is the fail-closed focus verdict.
-    pub fn tick(&mut self, now_ns: u64, keep: bool) {
-        if let Some(prev) = self.last_tick_ns {
-            let dt = now_ns.saturating_sub(prev);
-            if !keep {
-                self.unconfirmed_ns = self.unconfirmed_ns.saturating_add(dt);
-            }
-        }
-        self.last_tick_ns = Some(now_ns);
-        self.quality.focus_unconfirmed_ms = self.unconfirmed_ns / 1_000_000;
     }
 
     /// Add a relative delta at match-relative time `t` seconds.
@@ -76,6 +81,7 @@ impl MatchBuffer {
             self.quality.buffer_overflow = true;
             return;
         }
+        self.reserve_bins();
         self.ensure_len(k + 1);
         if self.quality.buffer_overflow {
             return;
@@ -83,6 +89,20 @@ impl MatchBuffer {
         self.bx[k] += f64::from(dx);
         self.by[k] += f64::from(dy);
         self.captured_bins = self.captured_bins.max(k + 1);
+        self.movement = self
+            .movement
+            .saturating_add(u64::from(dx.unsigned_abs()) + u64::from(dy.unsigned_abs()));
+    }
+
+    /// Reserve the full bin capacity once, so later growth never reallocates
+    /// and leaves a copy of raw samples in freed memory.
+    fn reserve_bins(&mut self) {
+        if self.bx.capacity() < MAX_BINS {
+            self.bx.reserve_exact(MAX_BINS - self.bx.len());
+        }
+        if self.by.capacity() < MAX_BINS {
+            self.by.reserve_exact(MAX_BINS - self.by.len());
+        }
     }
 
     fn ensure_len(&mut self, n: usize) {
@@ -95,6 +115,11 @@ impl MatchBuffer {
             self.bx.resize(n, 0.0);
             self.by.resize(n, 0.0);
         }
+    }
+
+    #[cfg(test)]
+    pub fn bin_capacity(&self) -> usize {
+        self.bx.capacity().min(self.by.capacity())
     }
 
     /// True when every kept bin is zero.
@@ -130,6 +155,7 @@ impl MatchBuffer {
     }
 
     /// Drop the match and zero the bins.
+    #[cfg(test)]
     pub fn discard(mut self) {
         self.zero_buffers();
     }
@@ -140,6 +166,7 @@ impl MatchBuffer {
         self.bx.clear();
         self.by.clear();
         self.captured_bins = 0;
+        self.movement = 0;
     }
 }
 
@@ -148,43 +175,46 @@ impl Drop for MatchBuffer {
         #[cfg(test)]
         let probe = (
             self.bx.as_ptr(),
-            self.bx.capacity(),
+            self.bx.len(),
             self.by.as_ptr(),
-            self.by.capacity(),
+            self.by.len(),
         );
         self.zero_buffers();
         #[cfg(test)]
         {
-            let (xp, xc, yp, yc) = probe;
-            let zeroed = capacity_is_zero(xp, xc) && capacity_is_zero(yp, yc);
-            DROP_ZEROED.store(zeroed, std::sync::atomic::Ordering::SeqCst);
+            let (xp, xl, yp, yl) = probe;
+            // Only initialized elements are read. Spare capacity is reserved
+            // and never written, so it is not part of the check.
+            let zeroed = initialized_are_zero(xp, xl) && initialized_are_zero(yp, yl);
+            DROP_ZEROED.with(|flag| flag.set(zeroed));
         }
     }
 }
 
 #[cfg(test)]
-fn capacity_is_zero(ptr: *const f64, cap: usize) -> bool {
-    if cap == 0 {
+fn initialized_are_zero(ptr: *const f64, len: usize) -> bool {
+    if len == 0 {
         return true;
     }
-    (0..cap).all(|i| unsafe { *ptr.add(i) } == 0.0)
+    // SAFETY: `len` is the Vec length saved before Drop zeroized and
+    // cleared the buffer. clear keeps the allocation, and those slots
+    // were initialized, so reading them is defined.
+    (0..len).all(|i| unsafe { *ptr.add(i) } == 0.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
 
     #[test]
     fn drop_impl_zeroizes_backing_bins() {
-        let _guard = DROP_LOCK.lock().expect("drop lock");
-        DROP_ZEROED.store(false, Ordering::SeqCst);
+        DROP_ZEROED.with(|flag| flag.set(false));
         let mut buf = MatchBuffer::new("drop".into(), false);
         buf.push_delta(0.01, 7, -3, true);
         assert!(!buf.bins_are_zero());
         drop(buf);
         assert!(
-            DROP_ZEROED.load(Ordering::SeqCst),
+            DROP_ZEROED.with(|flag| flag.get()),
             "Drop must zero the backing bins, not only skip a panic"
         );
     }

@@ -435,6 +435,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         anyhow::bail!("{err}");
     }
     let _pid_guard = acquire_pid_guard(&config.data_dir)?;
+    stat_tracker::companion_game::reconcile_on_start(
+        &config.data_dir,
+        chrono::Utc::now().timestamp(),
+    );
 
     // One client for the whole process. An unsafe URL logs once here and
     // leaves sync off, including the startup player-name fetch, so the
@@ -743,6 +747,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         // or its env override is on.
         board_heroes: daemon::board_heroes::BoardHeroFeed::for_config(
             config.board_hero_reader,
+            config.save_enemy_heroes,
             &config.data_dir,
             board_store,
         ),

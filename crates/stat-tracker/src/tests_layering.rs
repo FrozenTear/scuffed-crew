@@ -45,7 +45,6 @@ enum Crate {
     Vision,
     Top,
 }
-
 impl Crate {
     /// May code in `self` use `to`?
     fn may_use(self, to: Crate) -> bool {
@@ -78,10 +77,12 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("sandbox", Crate::Core),
     ("setup", Crate::Core),
     ("suspect", Crate::Core),
+    ("enemy_heroes", Crate::Core),
     ("teammate_heroes", Crate::Core),
     ("unsure_rule", Crate::Core),
     ("version", Crate::Core),
     ("boundary", Crate::Game),
+    ("companion_game", Crate::Top),
     ("capture_gate", Crate::Game),
     ("game_running", Crate::Game),
     ("input", Crate::Game),
@@ -101,17 +102,19 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("shadow", Crate::Vision),
     ("board_hero_setting", Crate::Top),
     ("board_heroes_game", Crate::Top),
+    ("enemy_hero_setting", Crate::Top),
+    ("enemy_heroes_game", Crate::Top),
     ("games", Crate::Top),
     ("query", Crate::Top),
     ("reader_apply", Crate::Top),
     ("report", Crate::Top),
     ("tab_retry", Crate::Top),
+    ("tests_fake_tracker", Crate::Top),
     ("tests_file_size", Crate::Top),
     ("tests_layering", Crate::Top),
     ("tests_readme_config", Crate::Top),
     ("tests_release_pins", Crate::Top),
 ];
-
 /// The crates split so far: directory under `crates/`, would-be crate, lib
 /// name. `stat-tracker` holds every crate not yet extracted; an extraction
 /// PR adds its crate here and the test then walks its `src/` from `lib.rs`.
@@ -131,9 +134,7 @@ fn crate_of(module: &[String]) -> Option<Crate> {
         .max_by_key(|(prefix, _)| prefix.len())
         .map(|(_, krate)| *krate)
 }
-
 // ------------------------------------------------------------------ lexer
-
 #[path = "tests_layering_lex.rs"]
 mod lex;
 use lex::{blank, closing, is_ident, item_end, skip_ws, starts_with};
@@ -173,7 +174,6 @@ fn cfg_regions(t: &[char], needs_test: impl Fn(&str) -> bool) -> Vec<(usize, usi
     }
     out
 }
-
 // ------------------------------------------------------------ module tree
 
 struct Source {

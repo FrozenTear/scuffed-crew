@@ -13,6 +13,7 @@ fn store_backups_are_tracker_data() {
         "matches.jsonl",
         "live_snapshot.json",
         "tracker.sock",
+        "companion_game.json",
     ] {
         assert!(is_tracker_data_name(name), "{name}");
     }

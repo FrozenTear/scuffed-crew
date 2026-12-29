@@ -177,6 +177,58 @@ pub(crate) fn read_locked_map_frame(
     stat_tracker::detect::locked_map::read_if_lock_screen(phase, img)
 }
 
+/// Lock map tied to the session that lock belongs to. Written after the
+/// session for that lock is settled. The companion carries the lock map
+/// only when this session_id matches the live unfinished game.
+pub(crate) const LOCK_SESSION_FILE: &str = "companion_lock_session.json";
+
+fn lock_phase(phase: &GamePhase) -> bool {
+    matches!(
+        phase,
+        GamePhase::PreferredHero | GamePhase::HeroBan | GamePhase::HeroSelect | GamePhase::InGame
+    )
+}
+
+fn write_lock_session(data_dir: &Path, session: &str, map: Option<&str>) {
+    let path = data_dir.join(LOCK_SESSION_FILE);
+    let body = serde_json::json!({
+        "pid": std::process::id(),
+        "session_id": session,
+        "map": map,
+    });
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, body.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// After the boundary decision: bind this tick's lock to the open
+/// session, or clear the bind when the game ends or a new vote starts.
+/// A leftover lock is not rebound to a later session.
+pub(crate) fn associate_after_tick(
+    data_dir: &Path,
+    phase: &GamePhase,
+    ended: bool,
+    session: Option<&str>,
+) {
+    let path = data_dir.join(LOCK_SESSION_FILE);
+    let Some(session) = session.map(str::trim).filter(|s| !s.is_empty()) else {
+        let _ = std::fs::remove_file(&path);
+        return;
+    };
+    if ended || matches!(phase, GamePhase::MapVote { .. }) {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    if lock_phase(phase) {
+        let map = stat_tracker::companion_stage::companion_stage_for(data_dir)
+            .and_then(|stage| (stage.maps.len() == 1).then(|| stage.maps[0].clone()));
+        write_lock_session(data_dir, session, map.as_deref());
+    }
+    // Unknown phase: keep an association that already names this session.
+    // A leftover lock from an earlier session is not rebound.
+}
+
 /// Write this tick's stage into the status file when there is one. Only
 /// the status file is touched; a failed write is logged and retried by
 /// the core publisher, and never stops the poll.
@@ -195,4 +247,27 @@ pub(crate) fn publish(
     if let Some(stage) = tick_stage(phase, ended, now, held_map.as_deref()) {
         publish_companion_stage(data_dir, Some((stage.kind, stage.maps, stage.since)));
     }
+}
+
+/// Record Map vote and Bans and picks memory after the session boundary.
+pub(crate) fn note_game_memory(
+    data_dir: &Path,
+    phase: &GamePhase,
+    tick: &crate::daemon::ResolvedWordTick,
+    locked_read: Option<&str>,
+    names: &[String],
+    session: Option<(&str, bool)>,
+) {
+    let now = chrono::Utc::now().timestamp();
+    let ended = match_ended(tick);
+    let held_map = hold_locked_map(data_dir, phase, ended, locked_read, now);
+    stat_tracker::companion_game::note_tick(
+        data_dir,
+        phase,
+        ended,
+        held_map.as_deref(),
+        names,
+        session,
+        now,
+    );
 }

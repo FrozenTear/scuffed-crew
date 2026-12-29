@@ -2,9 +2,9 @@
 // here at the path it had in this crate, so `stat_tracker::config::…` and
 // `crate::config::…` keep resolving.
 pub use stat_tracker_core::{
-    companion_stage, config, fs_mode, hero_auth, host_probe, model, ocr_status, omp, parse, perf,
-    perf_log, proc_id, rank_queue, replace, sandbox, setup, suspect, teammate_heroes, unsure_rule,
-    version,
+    companion_stage, config, enemy_heroes, fs_mode, hero_auth, host_probe, model, ocr_status, omp,
+    parse, perf, perf_log, proc_id, rank_queue, replace, sandbox, setup, suspect, teammate_heroes,
+    unsure_rule, version,
 };
 
 pub mod board_hero_setting;
@@ -12,7 +12,10 @@ pub mod board_heroes_game;
 pub mod boundary;
 pub mod capture;
 pub mod capture_gate;
+pub mod companion_game;
 pub mod detect;
+pub mod enemy_hero_setting;
+pub mod enemy_heroes_game;
 pub mod frame;
 pub mod game_running;
 pub mod games;
@@ -43,6 +46,10 @@ mod tests_release_pins;
 /// No tracker source file grows past its size cap (0.6 G1).
 #[cfg(test)]
 mod tests_file_size;
+
+/// Fake live tracker process for tests.
+#[cfg(test)]
+mod tests_fake_tracker;
 
 /// The README's `config.toml` examples load as written.
 #[cfg(test)]

@@ -167,34 +167,18 @@ pub(crate) fn view_summaries_before(
     games: &[Game],
     session_id: &str,
 ) -> ViewSummaries {
-    let mut loaded = view_summaries(data_dir, games, &[session_id]);
     let Some(selected) = games.iter().find(|g| g.session_id == session_id) else {
-        return loaded;
+        return view_summaries(data_dir, games, &[session_id]);
     };
-    let before = selected.played_at;
-    let mut older: Vec<&Game> = games.iter().filter(|g| g.played_at < before).collect();
-    older.sort_by_key(|g| std::cmp::Reverse(g.played_at));
-    let mut guard = lock_cache();
-    let cache = guard
-        .as_mut()
-        .expect("mouse summary cache is filled before use");
-    let mut good = 0usize;
-    for game in older {
-        if good >= BASELINE_WINDOW {
-            break;
-        }
-        ensure_loaded(cache, data_dir, &game.session_id);
-        if let Some(summary) = cache.by_id.get(&game.session_id)
-            && good_sample(summary)
-        {
-            good += 1;
-        }
-    }
-    loaded.by_id = cache.by_id.clone();
-    loaded
+    view_summaries_before_time(
+        data_dir,
+        games,
+        &[session_id],
+        selected.played_at.timestamp(),
+    )
 }
 
-/// Load the sitting and the last 20 good-sample games before `before`.
+/// Load `extra_ids` and the last 20 good-sample games before `before`.
 pub(crate) fn view_summaries_before_time(
     data_dir: &Path,
     games: &[Game],
@@ -254,6 +238,7 @@ pub(crate) struct MetricCopy {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OverviewCopy {
     pub baseline_games: usize,
+    pub learning_games: usize,
     pub session_games: usize,
     pub tonight_ready: bool,
     pub through_ready: bool,
@@ -280,6 +265,11 @@ pub(crate) fn overview_copy(
         None => baseline_count(all_newest_first, None),
     };
     let session_games = session_good_count(sitting_oldest_first);
+    let learning_games = if before.is_some() {
+        baseline_games + session_games
+    } else {
+        baseline_games
+    };
     let tonight_ready = baseline_games >= BASELINE_MIN;
     let through_ready = session_games >= DRIFT_MIN;
     let base = match before {
@@ -361,6 +351,7 @@ pub(crate) fn overview_copy(
     }
     OverviewCopy {
         baseline_games,
+        learning_games,
         session_games,
         tonight_ready,
         through_ready,
@@ -488,10 +479,10 @@ fn card(copy: OverviewCopy, numbers_open: bool) -> Element<'static, Message> {
         body = body.push(learn_block(
             format!(
                 "Learning your usual: {} of {} games",
-                copy.baseline_games.min(BASELINE_MIN),
+                copy.learning_games.min(BASELINE_MIN),
                 BASELINE_MIN
             ),
-            copy.baseline_games,
+            copy.learning_games,
             BASELINE_MIN,
         ));
     }
@@ -515,7 +506,14 @@ fn card(copy: OverviewCopy, numbers_open: bool) -> Element<'static, Message> {
         ));
     }
 
-    if !copy.tonight_ready && !copy.through_ready {
+    if !copy.tonight_ready && copy.learning_games >= BASELINE_MIN {
+        body = body.push(
+            text("Comparisons start next session.")
+                .size(SIZE_LABEL)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+        );
+    } else if !copy.tonight_ready && !copy.through_ready {
         body = body.push(
             text("Comparisons appear once there are enough games.")
                 .size(SIZE_LABEL)
@@ -729,6 +727,7 @@ mod tests {
         assert!(!copy.tonight_ready);
         assert!(!copy.through_ready);
         assert_eq!(copy.baseline_games, 0);
+        assert_eq!(copy.learning_games, 1);
         assert_eq!(copy.session_games, 1);
         assert!(copy.numbers.is_empty());
     }
@@ -809,6 +808,37 @@ mod tests {
             assert!(!lower.contains("accuracy"));
             assert!(!lower.contains("overshoot"));
         }
+    }
+
+    #[test]
+    fn learning_counts_the_current_session_and_waits_for_the_next() {
+        let mut sitting = Vec::new();
+        let mut all = Vec::new();
+        for i in 0..4 {
+            let s = summary(&format!("b{i}"), 80, -1.40, 0.05, 140.0, false);
+            all.push(timed(&format!("b{i}"), i, s));
+        }
+        for i in 0..6 {
+            let s = summary(&format!("t{i}"), 80, -1.41, 0.05, 140.0, false);
+            sitting.push(s.clone());
+            all.push(timed(&format!("t{i}"), 20 + i, s));
+        }
+        all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let copy = overview_copy(&sitting, &all, Some(20), true);
+        assert!(!copy.tonight_ready);
+        assert_eq!(copy.baseline_games, 4);
+        assert_eq!(copy.learning_games, 10);
+        assert_eq!(copy.session_games, 6);
+
+        let first: Vec<_> = sitting.clone();
+        let first_only: Vec<_> = first
+            .iter()
+            .enumerate()
+            .map(|(i, s)| timed(&s.session_id, 20 + i as i64, s.clone()))
+            .collect();
+        let first_copy = overview_copy(&first, &first_only, Some(20), true);
+        assert_eq!(first_copy.baseline_games, 0);
+        assert_eq!(first_copy.learning_games, 6);
     }
 
     #[test]

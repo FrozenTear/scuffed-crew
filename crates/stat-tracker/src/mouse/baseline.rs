@@ -62,32 +62,36 @@ pub fn baseline_from(
     games_newest_first: &[TimedSummary],
     skip_session: Option<&str>,
 ) -> Option<MouseBaseline> {
-    let picked = baseline_games(games_newest_first, skip_session);
-    if picked.len() < BASELINE_MIN {
-        return None;
-    }
-    Some(MouseBaseline {
-        games: picked.len(),
-        sparc: median_opt(picked.iter().filter_map(|s| s.flick.median_primary_sparc)),
-        tremor: median_opt(
-            picked
-                .iter()
-                .filter_map(|s| s.tracking.lateral_tremor_ratio),
-        ),
-        corrections: median_opt(picked.iter().filter_map(|s| correction_share(s))),
-    })
+    baseline_from_window(games_newest_first, skip_session, None)
 }
 
 /// How many good-sample games sit in the baseline window, capped at
 /// [`BASELINE_WINDOW`]. Used for the not-enough-games line.
 pub fn baseline_count(games_newest_first: &[TimedSummary], skip_session: Option<&str>) -> usize {
-    baseline_games(games_newest_first, skip_session).len()
+    baseline_games(games_newest_first, skip_session, None).len()
 }
 
 /// Last [`BASELINE_WINDOW`] good-sample games played before `before`.
 /// Used by Overview so tonight is not compared with itself.
 pub fn baseline_before(games_newest_first: &[TimedSummary], before: i64) -> Option<MouseBaseline> {
-    let picked = games_before(games_newest_first, before);
+    baseline_from_window(games_newest_first, None, Some(before))
+}
+
+/// How many good-sample games sit before `before`, capped at
+/// [`BASELINE_WINDOW`].
+pub fn baseline_count_before(games_newest_first: &[TimedSummary], before: i64) -> usize {
+    baseline_games(games_newest_first, None, Some(before)).len()
+}
+
+fn baseline_from_window(
+    games_newest_first: &[TimedSummary],
+    skip_session: Option<&str>,
+    before: Option<i64>,
+) -> Option<MouseBaseline> {
+    baseline_picked(&baseline_games(games_newest_first, skip_session, before))
+}
+
+fn baseline_picked(picked: &[&MatchMouseSummary]) -> Option<MouseBaseline> {
     if picked.len() < BASELINE_MIN {
         return None;
     }
@@ -103,38 +107,18 @@ pub fn baseline_before(games_newest_first: &[TimedSummary], before: i64) -> Opti
     })
 }
 
-/// How many good-sample games sit before `before`, capped at
-/// [`BASELINE_WINDOW`].
-pub fn baseline_count_before(games_newest_first: &[TimedSummary], before: i64) -> usize {
-    games_before(games_newest_first, before).len()
-}
-
-fn games_before(games_newest_first: &[TimedSummary], before: i64) -> Vec<&MatchMouseSummary> {
-    let mut picked: Vec<&MatchMouseSummary> = Vec::new();
-    for game in games_newest_first {
-        if game.played_at >= before {
-            continue;
-        }
-        if !good_sample(&game.summary) {
-            continue;
-        }
-        picked.push(&game.summary);
-        if picked.len() == BASELINE_WINDOW {
-            break;
-        }
-    }
-    picked
-}
-
 fn baseline_games<'a>(
     games_newest_first: &'a [TimedSummary],
     skip_session: Option<&str>,
+    before: Option<i64>,
 ) -> Vec<&'a MatchMouseSummary> {
-    let cutoff = skip_session.and_then(|id| {
-        games_newest_first
-            .iter()
-            .find(|g| g.session_id == id)
-            .map(|g| g.played_at)
+    let cutoff = before.or_else(|| {
+        skip_session.and_then(|id| {
+            games_newest_first
+                .iter()
+                .find(|g| g.session_id == id)
+                .map(|g| g.played_at)
+        })
     });
     let mut picked: Vec<&MatchMouseSummary> = Vec::new();
     for game in games_newest_first {

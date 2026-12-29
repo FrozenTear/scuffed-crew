@@ -502,8 +502,9 @@ tracker_data_name() {
     case "$1" in
         stats.surrealkv|vacuum.tmp|vacuum.last-size|live_snapshot.json|live_snapshot.json.tmp|\
         matches.jsonl|commands|daemon.pid|daemon.log|daemon.log.1|debug|shadow|\
-        tessdata|active_game.json|sync_auth.json|portraits|ui_state.json|\
+        tessdata|active_game.json|companion_hud_hero.json|companion_lock_session.json|sync_auth.json|portraits|ui_state.json|\
         report-kit|run.marker|last_crash.marker|ocr_switch.json|ocr_switch.json.tmp|\
+        companion_game.json|companion_game.json.tmp|\
         update-install.log|tracker.sock|training_crops|mouse-summaries|\
         mouse_status.json)
             return 0
