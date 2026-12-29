@@ -37,6 +37,7 @@ mod companion_wiring;
 mod copy_rules;
 pub mod daemon;
 mod dialog_focus;
+mod enemy_hero_setting;
 mod filter_chips;
 pub mod fixtures;
 mod fixtures_bans;

@@ -77,6 +77,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("sandbox", Crate::Core),
     ("setup", Crate::Core),
     ("suspect", Crate::Core),
+    ("enemy_heroes", Crate::Core),
     ("teammate_heroes", Crate::Core),
     ("unsure_rule", Crate::Core),
     ("version", Crate::Core),
@@ -101,6 +102,8 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("shadow", Crate::Vision),
     ("board_hero_setting", Crate::Top),
     ("board_heroes_game", Crate::Top),
+    ("enemy_hero_setting", Crate::Top),
+    ("enemy_heroes_game", Crate::Top),
     ("games", Crate::Top),
     ("query", Crate::Top),
     ("reader_apply", Crate::Top),
@@ -131,9 +134,7 @@ fn crate_of(module: &[String]) -> Option<Crate> {
         .max_by_key(|(prefix, _)| prefix.len())
         .map(|(_, krate)| *krate)
 }
-
 // ------------------------------------------------------------------ lexer
-
 #[path = "tests_layering_lex.rs"]
 mod lex;
 use lex::{blank, closing, is_ident, item_end, skip_ws, starts_with};
@@ -173,7 +174,6 @@ fn cfg_regions(t: &[char], needs_test: impl Fn(&str) -> bool) -> Vec<(usize, usi
     }
     out
 }
-
 // ------------------------------------------------------------ module tree
 
 struct Source {

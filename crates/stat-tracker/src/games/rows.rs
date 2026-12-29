@@ -185,6 +185,7 @@ mod tests {
             outcome_source: None,
             teammate_heroes: None,
             account: None,
+            enemy_heroes: None,
         }
     }
 

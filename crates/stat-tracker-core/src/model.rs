@@ -359,6 +359,16 @@ pub struct PersonalMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
     pub account: Option<String>,
+    /// Enemy hero slots from this game's scoreboard
+    /// ([`crate::teammate_heroes::BoardHeroes`]). Heroes only, never player
+    /// names, BattleTags or member ids. `None` when saving is off, the
+    /// board reader is off, no board frame passed, the payload failed the
+    /// privacy check, or the game was recorded before this field existed.
+    /// `Some` always has 5 slots (5v5) or 6 (6v6). Local only: omitted
+    /// from JSON when absent, so an older row reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[surreal(default)]
+    pub enemy_heroes: Option<crate::teammate_heroes::BoardHeroes>,
 }
 
 /// A game's real start and end ([`PersonalMatch::match_times`]). Either is
@@ -1025,6 +1035,7 @@ mod outcome_source_tests {
         let row: PersonalMatch = serde_json::from_str(raw).unwrap();
         assert!(row.outcome_source.is_none());
         assert!(row.teammate_heroes.is_none());
+        assert!(row.enemy_heroes.is_none());
         assert_eq!(row.outcome, "victory");
         assert_eq!(row.display_outcome(), "victory");
     }
@@ -1076,6 +1087,49 @@ mod outcome_source_tests {
         assert!(omitted.teammate_heroes.is_none());
         let omitted_json = serde_json::to_value(&omitted).unwrap();
         assert!(omitted_json.get("teammate_heroes").is_none());
+        assert!(omitted.enemy_heroes.is_none());
+        assert!(omitted_json.get("enemy_heroes").is_none());
+    }
+
+    #[test]
+    fn enemy_hero_slots_round_trip_and_stay_heroes_only() {
+        let raw = r#"{
+            "hero": "Lucio",
+            "map_name": "Ilios",
+            "game_mode": "Control",
+            "role": "Support",
+            "outcome": "victory",
+            "elims": 10,
+            "deaths": 2,
+            "assists": 8,
+            "damage": 1000,
+            "healing": 4000,
+            "mitigation": 0,
+            "played_at": "2026-11-01T12:00:00Z",
+            "enemy_heroes": {
+                "reader": "board-v1",
+                "slots": [
+                    {"hero": "reinhardt", "confidence": 0.91, "reads": 1, "frames": 1},
+                    {"confidence": 0.0, "reads": 0, "frames": 1},
+                    {"hero": "ana", "confidence": 0.88, "reads": 1, "frames": 1},
+                    {"hero": "kiriko", "confidence": 0.77, "reads": 1, "frames": 1},
+                    {"hero": "cassidy", "confidence": 0.80, "reads": 1, "frames": 1}
+                ]
+            }
+        }"#;
+        let row: PersonalMatch = serde_json::from_str(raw).unwrap();
+        let stored = row.enemy_heroes.as_ref().expect("slots");
+        assert_eq!(stored.reader, "board-v1");
+        assert_eq!(stored.slots.len(), 5);
+        assert_eq!(stored.slots[0].hero.as_deref(), Some("reinhardt"));
+        assert!(stored.slots[1].hero.is_none());
+        crate::enemy_heroes::validate_enemy_heroes(stored).unwrap();
+        let json = serde_json::to_value(&row).unwrap();
+        let enemy = json.get("enemy_heroes").expect("enemy_heroes");
+        let text = enemy.to_string();
+        assert!(!text.contains("battletag"), "{text}");
+        assert!(!text.contains("member_id"), "{text}");
+        crate::enemy_heroes::validate_enemy_heroes_json(enemy).unwrap();
     }
 
     #[test]

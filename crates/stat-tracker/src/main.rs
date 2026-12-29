@@ -78,7 +78,8 @@ struct DaemonCtx {
     hud_own_hero: Option<std::sync::Mutex<daemon::hud_own_hero::HudOwnHeroFeed>>,
     /// The opt-in Tab board teammate hero reader
     /// ([`daemon::board_heroes`]): `None` unless config `board_hero_reader`
-    /// or its env override turns it on.
+    /// or its env override turns it on. Enemy heroes are saved from the
+    /// same read only when config `save_enemy_heroes` is also on.
     board_heroes: Option<daemon::board_heroes::BoardHeroFeed>,
 }
 

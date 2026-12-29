@@ -180,6 +180,7 @@ fn row(game: usize, capture: usize) -> PersonalMatch {
         outcome_source: None,
         teammate_heroes: None,
         account: None,
+        enemy_heroes: None,
     }
 }
 

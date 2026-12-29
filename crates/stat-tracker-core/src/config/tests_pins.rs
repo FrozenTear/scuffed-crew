@@ -122,6 +122,7 @@ fn every_field_set() -> Config {
         rank_reader: true,
         hud_own_hero_reader: true,
         board_hero_reader: true,
+        save_enemy_heroes: true,
         share_stat_pictures: true,
         share_report_pictures: true,
         capture_only_on_screen: false,
@@ -180,6 +181,7 @@ live_upload = false
 rank_reader = true
 hud_own_hero_reader = true
 board_hero_reader = true
+save_enemy_heroes = true
 share_stat_pictures = true
 share_report_pictures = true
 capture_only_on_screen = false
@@ -294,6 +296,7 @@ fn pin_key_order() {
             "rank_reader",
             "hud_own_hero_reader",
             "board_hero_reader",
+            "save_enemy_heroes",
             "share_stat_pictures",
             "share_report_pictures",
             "capture_only_on_screen",
@@ -362,6 +365,10 @@ fn pin_minimal_file_field_values() {
     assert!(
         !c.board_hero_reader,
         "the Tab board teammate hero reader starts off"
+    );
+    assert!(
+        !c.save_enemy_heroes,
+        "saving enemy heroes from the Tab board starts off"
     );
 }
 

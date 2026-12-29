@@ -291,9 +291,9 @@ pub(crate) fn test_match(session_id: &str, outcome: &str) -> storage::PersonalMa
         outcome_source: None,
         teammate_heroes: None,
         account: None,
+        enemy_heroes: None,
     }
 }
-
 // ---- S1: the OCR on/off switch (`ocr` in config.toml).
 
 /// A 1080p stand-in for a Tab frame: a bright header band with six dark
