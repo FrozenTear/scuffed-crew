@@ -153,7 +153,7 @@ pub struct MatchSession {
 }
 
 /// Open SurrealKV handle plus the directory flock taken before it.
-struct Engine {
+pub(super) struct Engine {
     db: Surreal<surrealdb::engine::local::Db>,
     writer_lock: Arc<StoreDirLock>,
 }
@@ -195,17 +195,27 @@ pub struct LocalStore {
     timeline_migrated: Arc<std::sync::atomic::AtomicBool>,
     /// Stored-data revision ([`LocalStore::rev`]): moves on every write.
     rev: Arc<std::sync::atomic::AtomicU64>,
+    /// Writes that have started and not yet finished. A swap waits until
+    /// this is zero while holding the engine write lock.
+    writes_in_progress: Arc<std::sync::atomic::AtomicU32>,
+    /// Exclusive lock on `stats.owner`, taken before recovery so only the
+    /// store owner may repair an interrupted swap. Held for the store's life.
+    #[allow(dead_code)]
+    owner_lock: Arc<StoreDirLock>,
     /// Set by [`Self::hold_writer_lock_until_exit`]; a swap then leaks a dup
     /// of the new directory lock too.
     hold_lock_until_exit: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
+pub(super) const STORE_OWNER_LOCK: &str = "stats.owner";
 
 /// Advisory exclusive lock on the store directory inode.
 ///
 /// SurrealKV is single-writer. The pid file is not a lock. `flock` does not
 /// block creating files inside the directory; it only conflicts with another
 /// `flock` on this inode, which is what a second `LocalStore::open` takes.
-struct StoreDirLock(std::fs::File);
+pub(super) struct StoreDirLock(std::fs::File);
 
 /// `LocalStore::open` refused because another process (or an earlier open in
 /// this one) still holds the store-directory flock.
@@ -230,7 +240,28 @@ pub fn is_store_busy(err: &(dyn std::error::Error + Send + Sync + 'static)) -> b
     err.is::<StoreBusy>()
 }
 
-fn lock_store_dir(
+fn lock_owner_file(
+    data_dir: &Path,
+) -> Result<StoreDirLock, Box<dyn std::error::Error + Send + Sync>> {
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(STORE_OWNER_LOCK);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(StoreDirLock(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StoreBusy {
+            path: data_dir.join("stats.surrealkv"),
+        }
+        .into()),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+pub(super) fn lock_store_dir(
     db_path: &Path,
 ) -> Result<StoreDirLock, Box<dyn std::error::Error + Send + Sync>> {
     let file = std::fs::File::open(db_path)?;
@@ -261,6 +292,9 @@ impl LocalStore {
         data_dir: &Path,
         pack_keys: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        // Only the owner may recover or clean vacuum leftovers. The owner
+        // lock is on a path the swap never renames.
+        let owner_lock = Arc::new(lock_owner_file(data_dir)?);
         idle_vacuum::recover_interrupted_swap(data_dir)?;
         let engine = open_engine(data_dir).await?;
         let db_path = data_dir.join("stats.surrealkv");
@@ -273,6 +307,8 @@ impl LocalStore {
             deleted_here: Arc::default(),
             timeline_migrated: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
+            writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            owner_lock,
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
@@ -297,8 +333,18 @@ impl LocalStore {
     }
 
     pub(super) fn rev_guard(&self) -> RevGuard {
+        self.writes_in_progress
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.rev.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        RevGuard(self.rev.clone())
+        RevGuard {
+            rev: self.rev.clone(),
+            writes: self.writes_in_progress.clone(),
+        }
+    }
+
+    pub(super) fn writes_in_progress(&self) -> u32 {
+        self.writes_in_progress
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Keep the store-directory flock until this process exits.
@@ -342,7 +388,17 @@ async fn open_engine(data_dir: &Path) -> Result<Engine, Box<dyn std::error::Erro
     crate::fs_mode::tighten_private_dir(&db_path);
     // Take the single-writer lock before SurrealKV opens the directory.
     let writer_lock = Arc::new(lock_store_dir(&db_path)?);
+    open_engine_with_lock(data_dir, writer_lock).await
+}
 
+/// Reopen SurrealKV, reusing `writer_lock` when this process already holds it.
+pub(super) async fn open_engine_with_lock(
+    data_dir: &Path,
+    writer_lock: Arc<StoreDirLock>,
+) -> Result<Engine, Box<dyn std::error::Error + Send + Sync>> {
+    let db_path = data_dir.join("stats.surrealkv");
+    std::fs::create_dir_all(&db_path)?;
+    crate::fs_mode::tighten_private_dir(&db_path);
     let db = Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
         .await?;
     db.use_ns("stat_tracker").use_db("local").await?;
@@ -377,11 +433,16 @@ async fn open_engine(data_dir: &Path) -> Result<Engine, Box<dyn std::error::Erro
 }
 
 /// Bumps the store revision again when dropped (see [`LocalStore::rev`]).
-pub(super) struct RevGuard(Arc<std::sync::atomic::AtomicU64>);
+pub(super) struct RevGuard {
+    rev: Arc<std::sync::atomic::AtomicU64>,
+    writes: Arc<std::sync::atomic::AtomicU32>,
+}
 
 impl Drop for RevGuard {
     fn drop(&mut self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.rev.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.writes
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 

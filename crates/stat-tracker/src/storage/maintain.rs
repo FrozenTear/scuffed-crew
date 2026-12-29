@@ -4,9 +4,9 @@
 //! dominated by dead data (see [`LocalStore::vacuum`] below). Manual
 //! `--vacuum` already compacts, but nothing ran unless the user remembered.
 //! These helpers run at daemon start (pid-guard held, store not yet open):
-//! recover an interrupted vacuum swap, rotate `daemon.log`, and prune old
-//! pre-vacuum backups. Auto-vacuum itself runs later, only while Overwatch
-//! is not running (see [`super::idle_vacuum`]).
+//! rotate `daemon.log` and prune old pre-vacuum backups. Swap recovery runs
+//! when the store owner opens it. Auto-vacuum itself runs later, only while
+//! Overwatch is not running (see [`super::idle_vacuum`]).
 
 use std::path::{Path, PathBuf};
 
@@ -211,13 +211,12 @@ pub fn forget_last_vacuum_size(data_dir: &Path) {
 }
 
 /// Run maintenance under the pid guard, before the daemon opens the store:
-/// recover an interrupted swap, rotate the log, prune backups. Auto-vacuum
-/// is not run here: a bloated store used to hold tracking for minutes.
+/// rotate the log and prune backups. Auto-vacuum is not run here: a bloated
+/// store used to hold tracking for minutes. Swap recovery runs at open,
+/// after the owner lock is taken.
 pub async fn startup_maintenance(
     data_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    super::idle_vacuum::recover_interrupted_swap(data_dir)?;
-
     match rotate_daemon_log(data_dir, DAEMON_LOG_MAX_BYTES) {
         Ok(true) => tracing::info!(
             max_mb = DAEMON_LOG_MAX_BYTES / (1024 * 1024),
@@ -257,7 +256,6 @@ impl LocalStore {
     pub async fn vacuum(
         data_dir: &Path,
     ) -> Result<(usize, usize, usize), Box<dyn std::error::Error + Send + Sync>> {
-        super::idle_vacuum::recover_interrupted_swap(data_dir)?;
         let fresh_dir = data_dir.join("vacuum.tmp");
         if fresh_dir.exists() {
             std::fs::remove_dir_all(&fresh_dir)?;
@@ -278,10 +276,8 @@ impl LocalStore {
         };
 
         let fresh = LocalStore::open(&fresh_dir).await?;
-        for mut m in matches.iter().cloned() {
-            // Record ids belong to the old store; fresh inserts mint new ones.
-            m.id = None;
-            fresh.insert_match(m).await?;
+        for m in matches.iter().cloned() {
+            fresh.copy_match_kept(m).await?;
         }
         for s in &sessions {
             fresh.create_session_kept(s).await?;

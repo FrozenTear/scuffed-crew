@@ -115,6 +115,7 @@ impl LocalStore {
         if session_id.is_empty() {
             return Ok(());
         }
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query(
@@ -147,6 +148,7 @@ impl LocalStore {
         &self,
         t: &TimelineRecord,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query(

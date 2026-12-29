@@ -15,6 +15,10 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## Unreleased
+
+- Startup no longer waits for auto-vacuum, so the tracker can read pre-game screens right away. Compaction runs later, only while Overwatch is confirmed not running. If the game starts, or the game state cannot be read, the live store is kept. A crash between the two vacuum renames is recovered at the next open. The growth needed before the next auto-vacuum is at least 8 MB and a quarter of the size the last vacuum left, so a large store is compacted less often (#1410).
+
 ## 0.8.0-alpha.1
 
 0.8.0-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-29. Companion can show how you do on the current map, and stats pages can split games by saved account name. Optional local mouse stats stay off until you turn them on.
@@ -30,7 +34,6 @@ A 0.7.1-alpha.4 or 0.7.1 install is offered this build only when Get alpha updat
 
 Every change in this build:
 
-- Startup no longer waits for auto-vacuum, so the tracker can read pre-game screens right away. Compaction runs later, only while Overwatch is confirmed not running. If the game starts, or the game state cannot be read, the live store is kept. A crash between the two vacuum renames is recovered at the next open. The growth needed before the next auto-vacuum is at least 8 MB and a quarter of the size the last vacuum left, so a large store is compacted less often (#1410).
 - Companion Matchup now draws the current map, win rate with the current or most played hero on that map (per-map floor of 5 decided games), and the same ban hints as Bans and picks. Against-enemy and teammate-pairing sections stay hidden. Stadium games stay out of Matchup averages. There is no automatic switch to Matchup. When Read my hero from the HUD is on and has confirmed a hero for this game, Matchup uses that hero first. The HUD hero is not uploaded (#1384, closes #1377).
 - With two or more saved names, a trusted own-row name read tags the game with the matching saved name. Settings shows Main account and Playing on. Games, Heroes, Maps, Overview and Seasons share an account switcher. Untagged games count toward main. Companion is unchanged. Until the API ships, uploaded account fields are ignored by the server (#1391, refs #1333).
 - Opt-in local mouse telemetry: Slice 1 added the local capture module, and Slice 2 wires it into the daemon, Settings, and Games. Off by default. With it off, no mouse device is opened. Samples stay in RAM. Only a per-match summary is stored under `mouse-summaries/`, and it is not uploaded, exported, or shown on Companion. Each match uses only the mouse that moved most. Linux only (#1368, #1387, refs #1365).

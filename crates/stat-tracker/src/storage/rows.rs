@@ -102,6 +102,7 @@ impl LocalStore {
         );
         match_data.outcome = stored.outcome;
         match_data.outcome_source = stored.source;
+        match_data.id = None;
         let created: Option<PersonalMatch> = self
             .db()
             .await
@@ -190,6 +191,27 @@ impl LocalStore {
         let mut matches: Vec<PersonalMatch> = result.take(0)?;
         self.hydrate_rows(&mut matches).await?;
         Ok(matches)
+    }
+
+    /// Copy a row into a compact store, keeping its record id so
+    /// `mark_synced` and `UPDATE $id` still hit the same row after a swap.
+    pub(super) async fn copy_match_kept(
+        &self,
+        mut match_data: PersonalMatch,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _rev = self.rev_guard();
+        let Some(id) = match_data.id.clone() else {
+            return Err("compact copy: match row has no record id".into());
+        };
+        match_data.id = None;
+        self.db()
+            .await
+            .query("UPSERT $rid CONTENT $row RETURN NONE")
+            .bind(("rid", id))
+            .bind(("row", match_data))
+            .await?
+            .check()?;
+        Ok(())
     }
 
     /// [`Self::get_all_matches`] as stored, without the `hero_timeline`
@@ -393,6 +415,7 @@ impl LocalStore {
         self.db().await.query("DELETE hero_timeline").await?;
         super::clear_mouse_summaries(&self.data_dir);
         super::clear_mouse_status(&self.data_dir);
+        super::idle_vacuum::clear_vacuum_leftovers(&self.data_dir);
         tracing::info!("cleared all match data from local store");
         Ok(())
     }

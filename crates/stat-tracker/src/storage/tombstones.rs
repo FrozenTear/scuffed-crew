@@ -132,6 +132,7 @@ impl LocalStore {
         &self,
         session_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")

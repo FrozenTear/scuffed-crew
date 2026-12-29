@@ -6,13 +6,14 @@
 //! A crash between the two directory renames is recovered at the next open.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::maintain::{
-    PRE_VACUUM_BACKUPS_KEEP, auto_vacuum_due, last_vacuum_size, list_pre_vacuum_backups,
-    next_pre_vacuum_backup_path, prune_pre_vacuum_backups, store_live_path, store_size_bytes,
+    PRE_VACUUM_BACKUPS_KEEP, auto_vacuum_due, last_vacuum_size, next_pre_vacuum_backup_path,
+    prune_pre_vacuum_backups, store_live_path, store_size_bytes,
 };
-use super::{Engine, LocalStore, lock_released_within, open_engine};
+use super::{Engine, LocalStore, lock_released_within};
 
 /// Compact copy lives here until the swap: `vacuum.tmp/stats.surrealkv`.
 pub const VACUUM_TMP_DIR: &str = "vacuum.tmp";
@@ -61,56 +62,49 @@ pub enum CompactOutcome {
     Stopped(CompactStop),
 }
 
+/// Drop the swap marker and any `vacuum.tmp` copy. Clear paths call this
+/// so a later open cannot resurrect deleted data.
+pub fn clear_vacuum_leftovers(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join(SWAP_MARKER_FILE));
+    let tmp = data_dir.join(VACUUM_TMP_DIR);
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
 /// If a previous swap died between the two renames, put a usable store
-/// back at `stats.surrealkv`. Safe to call when nothing is wrong.
+/// back at `stats.surrealkv`. Runs only for the store owner, and only when
+/// the swap marker is present. An unfinished `vacuum.tmp` is never promoted.
 pub fn recover_interrupted_swap(
     data_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let live = store_live_path(data_dir);
-    let tmp_store = data_dir.join(VACUUM_TMP_DIR).join("stats.surrealkv");
     let marker = data_dir.join(SWAP_MARKER_FILE);
+    if !marker.exists() {
+        return Ok(());
+    }
 
+    let live = store_live_path(data_dir);
     if live.exists() {
-        if marker.exists() {
-            let _ = std::fs::remove_file(&marker);
-        }
-        // A leftover compact copy is stale once the live store is present.
-        let tmp = data_dir.join(VACUUM_TMP_DIR);
-        if tmp.exists() {
-            let _ = std::fs::remove_dir_all(&tmp);
-        }
+        clear_vacuum_leftovers(data_dir);
         return Ok(());
     }
 
-    // Live directory is missing. Prefer a finished compact copy, then the
-    // backup named in the marker, then the newest pre-vacuum backup.
-    if tmp_store.is_dir() {
-        std::fs::rename(&tmp_store, &live)?;
-        crate::fs_mode::tighten_private_tree(&live);
-        let _ = std::fs::remove_dir_all(data_dir.join(VACUUM_TMP_DIR));
-        let _ = std::fs::remove_file(&marker);
-        tracing::warn!(
-            path = %live.display(),
-            "restored the compacted store after an interrupted vacuum swap"
-        );
-        return Ok(());
-    }
-
-    let backup =
-        marker_backup(data_dir).or_else(|| list_pre_vacuum_backups(data_dir).into_iter().next());
-    if let Some(backup) = backup
-        && backup.is_dir()
-    {
+    // Live directory is missing and a swap was in progress. Restore the
+    // pre-vacuum backup named in the marker. Do not promote vacuum.tmp:
+    // that copy may be unfinished.
+    if let Some(backup) = marker_backup(data_dir) {
         std::fs::rename(&backup, &live)?;
         crate::fs_mode::tighten_private_tree(&live);
-        let _ = std::fs::remove_file(&marker);
+        clear_vacuum_leftovers(data_dir);
         tracing::warn!(
             path = %live.display(),
             from = %backup.display(),
             "restored the pre-vacuum store after an interrupted vacuum swap"
         );
+        return Ok(());
     }
-    Ok(())
+
+    Err("vacuum swap marker is present but the live store and its backup are missing".into())
 }
 
 fn marker_backup(data_dir: &Path) -> Option<PathBuf> {
@@ -157,17 +151,41 @@ struct Snapshot {
     rev: u64,
 }
 
-async fn take_snapshot(
+async fn take_snapshot<F, Fut>(
     store: &LocalStore,
-) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(Snapshot {
-        matches: store.get_all_matches_raw().await?,
-        sessions: store.get_all_sessions().await?,
-        tombstones: store.get_pending_tombstones().await?,
-        timelines: store.all_timelines().await?,
-        migrated: store.timeline_migrated(),
-        rev: store.rev(),
-    })
+    mut during_snapshot: F,
+) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    for _ in 0..8 {
+        let mut waited = 0u32;
+        while store.writes_in_progress() > 0 {
+            if waited >= 40 {
+                return Err("a store write is still in progress".into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            waited += 1;
+        }
+        let rev = store.rev();
+        during_snapshot().await;
+        let matches = store.get_all_matches_raw().await?;
+        let sessions = store.get_all_sessions().await?;
+        let tombstones = store.get_pending_tombstones().await?;
+        let timelines = store.all_timelines().await?;
+        if store.writes_in_progress() == 0 && store.rev() == rev {
+            return Ok(Snapshot {
+                matches,
+                sessions,
+                tombstones,
+                timelines,
+                migrated: store.timeline_migrated(),
+                rev,
+            });
+        }
+    }
+    Err("could not take a stable store snapshot".into())
 }
 
 async fn write_snapshot(
@@ -175,12 +193,11 @@ async fn write_snapshot(
     snap: &Snapshot,
     abort: &AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    for mut m in snap.matches.iter().cloned() {
+    for m in snap.matches.iter().cloned() {
         if abort.load(Ordering::Acquire) {
             return Err("aborted".into());
         }
-        m.id = None;
-        fresh.insert_match(m).await?;
+        fresh.copy_match_kept(m).await?;
     }
     for s in &snap.sessions {
         if abort.load(Ordering::Acquire) {
@@ -242,9 +259,26 @@ fn clear_tmp(data_dir: &Path) {
 pub async fn compact_open_store<F, Fut>(
     store: &LocalStore,
     abort: &AtomicBool,
+    after_snapshot: F,
+) -> Result<CompactOutcome, Box<dyn std::error::Error + Send + Sync>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    compact_open_store_with(store, abort, || async {}, after_snapshot).await
+}
+
+/// [`compact_open_store`] with a hook that runs after the revision is read
+/// and before the rows, so a test can write in that window.
+pub async fn compact_open_store_with<D, DFut, F, Fut>(
+    store: &LocalStore,
+    abort: &AtomicBool,
+    mut during_snapshot: D,
     mut after_snapshot: F,
 ) -> Result<CompactOutcome, Box<dyn std::error::Error + Send + Sync>>
 where
+    D: FnMut() -> DFut,
+    DFut: std::future::Future<Output = ()>,
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
@@ -257,7 +291,7 @@ where
             return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
         }
         clear_tmp(&data_dir);
-        let snap = take_snapshot(store).await?;
+        let snap = take_snapshot(store, &mut during_snapshot).await?;
         after_snapshot().await;
         if abort.load(Ordering::Acquire) {
             clear_tmp(&data_dir);
@@ -284,17 +318,14 @@ where
         verify_copy(&fresh_dir, &snap).await?;
         wait_closed(&fresh_dir).await?;
 
-        if abort.load(Ordering::Acquire) {
-            clear_tmp(&data_dir);
-            return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
+        match store.swap_with_compact(snap.rev, abort).await? {
+            SwapAttempt::Swapped => {}
+            SwapAttempt::Aborted => {
+                clear_tmp(&data_dir);
+                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
+            }
+            SwapAttempt::Stale => continue,
         }
-        if store.rev() != snap.rev {
-            // A GUI edit, sync mark, or other idle write landed. Copy again
-            // so that write is in the compacted store.
-            continue;
-        }
-
-        store.swap_with_compact().await?;
         let after = store_size_bytes(&data_dir);
         super::maintain::record_vacuum_size(&data_dir, after);
         if let Ok(n) = prune_pre_vacuum_backups(&data_dir, PRE_VACUUM_BACKUPS_KEEP)
@@ -348,22 +379,69 @@ impl LocalStore {
     }
 
     /// Close the live engine, swap in the verified compact copy, reopen.
-    /// Call only when the copy matches the live revision.
+    /// Rechecks `expected_rev` and `abort` while holding the engine write
+    /// lock. A write that has started cannot straddle the swap.
     pub(super) async fn swap_with_compact(
         &self,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        expected_rev: u64,
+        abort: &AtomicBool,
+    ) -> Result<SwapAttempt, Box<dyn std::error::Error + Send + Sync>> {
         let data_dir = self.data_dir.clone();
         let mut slot = self.engine.write().await;
+        if abort.load(Ordering::Acquire) {
+            return Ok(SwapAttempt::Aborted);
+        }
+        if self.writes_in_progress() > 0 || self.rev() != expected_rev {
+            return Ok(SwapAttempt::Stale);
+        }
         let old = slot.take().ok_or("local store engine is closed")?;
         drop(old.db);
         // The directory flock may still be held until exit; SurrealKV's own
         // LOCK is what says the close finished.
-        wait_closed(&data_dir).await?;
+        if let Err(e) = wait_closed(&data_dir).await {
+            self.reopen_into_slot(&mut slot, &data_dir).await?;
+            return Err(e);
+        }
         drop(old.writer_lock);
 
-        swap_compact_into_live(&data_dir)?;
+        #[cfg(test)]
+        if FAIL_NEXT_SWAP.swap(false, Ordering::AcqRel) {
+            self.reopen_into_slot(&mut slot, &data_dir).await?;
+            return Err("injected swap failure".into());
+        }
+        if let Err(e) = swap_compact_into_live(&data_dir) {
+            let _ = recover_interrupted_swap(&data_dir);
+            self.reopen_into_slot(&mut slot, &data_dir).await?;
+            return Err(e);
+        }
 
-        let engine: Engine = open_engine(&data_dir).await?;
+        if let Err(e) = self.reopen_into_slot(&mut slot, &data_dir).await {
+            let _ = recover_interrupted_swap(&data_dir);
+            self.reopen_into_slot(&mut slot, &data_dir).await?;
+            return Err(e);
+        }
+        drop(slot);
+        if self.timeline_marker().await.unwrap_or(false) {
+            self.set_timeline_migrated(true);
+        }
+        Ok(SwapAttempt::Swapped)
+    }
+
+    async fn reopen_into_slot(
+        &self,
+        slot: &mut Option<Engine>,
+        data_dir: &Path,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let db_path = data_dir.join("stats.surrealkv");
+        let writer_lock = match super::lock_store_dir(&db_path) {
+            Ok(lock) => Arc::new(lock),
+            Err(_) => self
+                .writer_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        };
+        let engine: Engine = super::open_engine_with_lock(data_dir, writer_lock).await?;
         *self.writer_lock.lock().unwrap_or_else(|e| e.into_inner()) = engine.writer_lock.clone();
         if self.hold_lock_until_exit.load(Ordering::Acquire)
             && let Ok(dup) = engine.writer_lock.0.try_clone()
@@ -371,13 +449,20 @@ impl LocalStore {
             std::mem::forget(dup);
         }
         *slot = Some(engine);
-        drop(slot);
-        if self.timeline_marker().await.unwrap_or(false) {
-            self.set_timeline_migrated(true);
-        }
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SwapAttempt {
+    Swapped,
+    Aborted,
+    Stale,
+}
+
+/// Next swap fails once, then clears. Tests only.
+#[cfg(test)]
+pub static FAIL_NEXT_SWAP: AtomicBool = AtomicBool::new(false);
 
 /// Whether idle auto-vacuum should start for this data dir and game state.
 pub fn idle_compact_due(data_dir: &Path, game: GameIdle) -> bool {

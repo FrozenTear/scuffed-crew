@@ -438,6 +438,7 @@ impl LocalStore {
                     .check()?;
             }
         }
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query("UPSERT $rid SET version = $v RETURN NONE")

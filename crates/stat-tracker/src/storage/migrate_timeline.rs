@@ -334,6 +334,7 @@ impl LocalStore {
     pub(super) async fn write_timeline_marker(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query("UPSERT $rid SET timeline_v = $v, migrated_at = time::now() RETURN NONE")
