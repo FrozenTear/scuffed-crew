@@ -16,7 +16,7 @@ use super::errors::{SyncUploadError, parse_upload_error_body, server_error_text}
 use super::visibility::{
     MAX_BODY_BYTES, StatsVisibility, parse_hero_icon_consent, parse_stats_visibility,
 };
-use super::wire::upload_request;
+use super::wire::upload_request_with_main;
 
 /// Daemon-token route for the member's config. It carries `player_name` and,
 /// on servers that send it, `stats_visibility`.
@@ -264,7 +264,12 @@ impl SyncClient {
             .http
             .post(&url)
             .bearer_auth(&creds.token)
-            .json(&upload_request(matches, deleted_sessions))
+            .json(&{
+                let main = crate::config::Config::load()
+                    .ok()
+                    .and_then(|c| crate::account::resolved_main(&c));
+                upload_request_with_main(matches, deleted_sessions, main.as_deref())
+            })
             .send()
             .await
             .map_err(|e| SyncUploadError::plain(send_error_text(&e)))?;

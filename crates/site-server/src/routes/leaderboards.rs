@@ -588,8 +588,10 @@ mod cache_http_tests {
                 recognizer: Some(scuffed_types::RECOGNIZER_OCR_V1.into()),
                 suspect_fields: Vec::new(),
                 name_recognizer: None,
+                account: None,
             }],
             deleted_sessions: vec![],
+            main_account: None,
         }
     }
 

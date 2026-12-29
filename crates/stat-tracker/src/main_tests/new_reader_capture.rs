@@ -195,6 +195,8 @@ async fn handle_capture_new_reader_keeps_11_when_the_next_read_is_1() {
             frame,
             shadow_input: None,
             frame_outcome_source: None,
+            account_read: None,
+            account_read_spent: false,
         }
     }
     fn board_for(elims: u32) -> shadow::BoardRead {
@@ -243,6 +245,7 @@ async fn handle_capture_new_reader_keeps_11_when_the_next_read_is_1() {
         store: store.clone(),
         sync_client: None,
         own_names: Vec::new(),
+        playing_on: None,
         capture_output: None,
         auto_detect: config::AutoDetectConfig::default(),
         finished_game_close: Duration::from_secs(90),
@@ -374,6 +377,8 @@ async fn result_evidence_is_saved_only_with_the_new_reader() {
             shadow_input: None,
             map_from_banner: false,
             frame_outcome_source: None,
+            account_read: None,
+            account_read_spent: false,
         }
     };
     let mut fields = vec![shadow::FieldRead {
@@ -413,6 +418,7 @@ async fn result_evidence_is_saved_only_with_the_new_reader() {
             store: store.clone(),
             sync_client: None,
             own_names: Vec::new(),
+            playing_on: None,
             capture_output: None,
             auto_detect: config::AutoDetectConfig::default(),
             finished_game_close: Duration::from_secs(90),

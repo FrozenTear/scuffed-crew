@@ -390,6 +390,9 @@ pub fn view<'a>(
 
     let mut col = column![].spacing(16).width(Fill);
     col = col.push(controls(app, state));
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
+    }
     let chips = crate::filter_chips::bar(app, heroes, maps, state.filters_open);
     if state.filters_open || crate::filter_chips::active_count(app) > 0 {
         col = col.push(chips);
@@ -588,6 +591,7 @@ fn table<'a>(
             rank_waiting,
             open,
             focused,
+            crate::account_filter::row_account_label(app, g),
         ));
         if open {
             body = body.push(crate::games_panel::panel(
@@ -1334,7 +1338,16 @@ mod tests {
                 let width = window - 2.0 * crate::theme::page_gutter(window);
                 let cols = games_rows::columns(grid);
                 let map_at = cols.iter().position(|(c, _)| *c == Col::Map).unwrap();
-                let mut row = game_row(g, &cols, TabState::default(), false, false, false, false);
+                let mut row = game_row(
+                    g,
+                    &cols,
+                    TabState::default(),
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                );
                 let mut tree = Tree::new(&row);
                 let node = row.as_widget_mut().layout(
                     &mut tree,

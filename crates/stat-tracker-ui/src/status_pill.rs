@@ -878,7 +878,7 @@ pub(crate) fn menu_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
 /// Where the menu goes on a `width` px window: its top edge, and its right
 /// edge in from the window's (the gutter, and the chip when it shows).
 pub fn menu_offset(app: &TrackerApp, width: f32) -> (f32, f32) {
-    let count = crate::nav::needs_look_count(&app.games, app.live_game_session.as_deref());
+    let count = crate::nav::needs_look_for_account(app);
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);

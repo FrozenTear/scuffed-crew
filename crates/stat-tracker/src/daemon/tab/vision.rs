@@ -119,6 +119,9 @@ pub(crate) struct FrameFlags {
     pub(crate) shadow_on: bool,
     /// `reader = "new"`: the banner read may supply the top-bar map.
     pub(crate) use_new_reader: bool,
+    /// Spend an own-row name read for the account tag. The crop used is
+    /// the unpadded `scoreboard`, not the 5v5 portrait pad.
+    pub(crate) read_account: bool,
 }
 
 /// The blocking vision/OCR pass over one Tab frame, extracted from
@@ -141,6 +144,7 @@ pub(crate) fn analyze_frame(
         session_map_known,
         shadow_on,
         use_new_reader,
+        read_account,
     } = flags;
     // Outcome: prefer the open game's result (read off the accolade
     // screen by the poller); else the accolade and rank-screen word reads
@@ -432,6 +436,33 @@ pub(crate) fn analyze_frame(
         rows = read_cells();
     }
 
+    // Own-row account tag. Stat rows sit on the unpadded `scoreboard`;
+    // the 5v5 portrait pad changes the height those rows are placed from.
+    // ocr-v1 reuses the names already read. A panic or a miss leaves None.
+    // A board the new reader already refuses is not read: that Tab is
+    // retried or rejected, and a refused board must not spend an attempt.
+    let board_refused = use_new_reader
+        && ocr_fallback.is_none()
+        && match &board {
+            Some(board) => reader_apply::board_refusal(board, team_size).is_some(),
+            None => true,
+        };
+    let names_already_read = !use_new_reader || ocr_fallback.is_some();
+    let account = stat_tracker::account_tag::account_read_from_frame(
+        &scoreboard,
+        team_size,
+        row_idx,
+        own_row.as_ref().is_some_and(|row| row.suspect()),
+        name_match.as_ref(),
+        &rows,
+        names_already_read,
+        read_account && !board_refused,
+        &own_names,
+        names,
+    );
+    let account_read = account.name;
+    let account_read_spent = account.spent;
+
     FrameAnalysisOutcome::Analyzed(Box::new(FrameAnalysis {
         frame_outcome,
         frame_outcome_source,
@@ -461,6 +492,8 @@ pub(crate) fn analyze_frame(
         own_seed_verdict,
         team_size,
         frame: img,
+        account_read,
+        account_read_spent,
     }))
 }
 

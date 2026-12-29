@@ -1,7 +1,7 @@
 use iced::widget::{Row, column};
 use iced::{Element, Fill};
 
-use crate::aggregate::aggregate_filtered;
+use crate::aggregate::{aggregate_games, filter_games};
 use crate::app::{Message, TrackerApp};
 use crate::layout::heroes_columns;
 use crate::model::Screen;
@@ -12,11 +12,16 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     if app.nav_style == crate::nav::NavStyle::TopTabs {
         return crate::heroes_page::view(app, content_width);
     }
-    let stats = aggregate_filtered(&app.games, &app.header_filter());
+    let shown =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
+    let stats = aggregate_games(&shown);
     let cols = heroes_columns(content_width);
     let mut col = column![].spacing(GRID_GAP).width(Fill);
     if let Some(title) = crate::nav::classic_title(app, Screen::Heroes) {
         col = col.push(title);
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
     }
 
     if stats.heroes.is_empty() {

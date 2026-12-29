@@ -719,6 +719,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         store,
         sync_client: upload_client(sync_client, config.live_upload),
         own_names: config.own_player_names(),
+        playing_on: stat_tracker::account::resolved_playing_on(&config),
         capture_output: config.capture_output.clone(),
         auto_detect: config.auto_detect,
         finished_game_close: finished_game_close_after(config.finished_game_close_secs),

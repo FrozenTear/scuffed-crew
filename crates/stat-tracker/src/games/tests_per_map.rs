@@ -41,6 +41,7 @@ fn game(map: &str, hero: &str, outcome: Outcome) -> Game {
         team_size: None,
         match_times: None,
         teammate_heroes: None,
+        account: None,
     }
 }
 

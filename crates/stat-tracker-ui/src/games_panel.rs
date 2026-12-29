@@ -632,7 +632,7 @@ fn stats_column<'a>(
             means: None,
         }
     } else {
-        detail::averages(g, &app.games)
+        detail::averages(g, crate::account_filter::same_account_games(app, g))
     };
     let tiles: Vec<Element<'static, Message>> = Stat::ALL
         .iter()

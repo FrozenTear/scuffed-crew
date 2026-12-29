@@ -54,6 +54,7 @@ pub(super) fn row(hero: &str, map: &str, mode: &str) -> PersonalMatch {
         team_size: None,
         outcome_source: None,
         teammate_heroes: None,
+        account: None,
         enemy_heroes: None,
     }
 }
@@ -200,6 +201,30 @@ fn upload_of_an_ocr_v1_row_adds_only_the_recognizer_tag() {
 
 /// A game's real start and end stay on this computer: an upload of a row
 /// that has them sends no `match_times` key and neither time.
+#[test]
+fn upload_sends_account_when_known_and_omits_it_when_missing() {
+    let mut tagged = row("Ana", "Busan", "Control");
+    tagged.account = Some("PlayerOne#99".into());
+    let json = serde_json::to_value(upload_request(&[tagged], &[])).unwrap();
+    assert_eq!(json["matches"][0]["account"], "PlayerOne");
+    assert!(json.get("main_account").is_none());
+
+    let plain = row("Ana", "Busan", "Control");
+    let json = serde_json::to_value(upload_request(&[plain], &[])).unwrap();
+    assert!(json["matches"][0].get("account").is_none());
+
+    let mut tagged = row("Ana", "Busan", "Control");
+    tagged.account = Some("PlayerOne".into());
+    let json = serde_json::to_value(crate::sync::upload_request_with_main(
+        &[tagged],
+        &[],
+        Some("PlayerTwo"),
+    ))
+    .unwrap();
+    assert_eq!(json["main_account"], "PlayerTwo");
+    assert_eq!(json["matches"][0]["account"], "PlayerOne");
+}
+
 #[test]
 fn upload_never_sends_the_game_start_and_end() {
     let mut timed = row("Ana", "Busan", "Control");

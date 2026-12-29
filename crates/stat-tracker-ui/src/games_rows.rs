@@ -698,6 +698,7 @@ pub(crate) mod tests {
             team_size: None,
             match_times: None,
             teammate_heroes: None,
+            account: None,
         }
     }
 
