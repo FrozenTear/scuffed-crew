@@ -265,6 +265,14 @@ pub fn needs_look_count(games: &[Game], live: Option<&str>) -> usize {
         .count()
 }
 
+/// Needs a look for the account the stats pages are showing.
+pub fn needs_look_for_account(app: &crate::app::TrackerApp) -> usize {
+    crate::account_filter::visible_games(app)
+        .into_iter()
+        .filter(|g| counts_as_needs_look(g, app.live_game_session.as_deref()))
+        .count()
+}
+
 /// Why one game needs a look. A game has one reason, so Seasons and
 /// Overview add up to [`needs_look_count`]. A closed game with no result
 /// is no outcome, even when the map or hero is also missing. An unknown
@@ -402,7 +410,7 @@ pub fn classic_title(app: &TrackerApp, screen: Screen) -> Option<Element<'static
 /// Top bar: title, tabs, status and the needs-a-look chip, on one line
 /// when it fits ([`crate::nav_fit::layout`]), else on two.
 pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
-    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
+    let count = needs_look_for_account(app);
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
@@ -542,7 +550,7 @@ fn status_element<'a>(
 #[cfg(test)]
 pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
     use iced::advanced::widget::Tree;
-    let count = needs_look_count(&app.games, app.live_game_session.as_deref());
+    let count = needs_look_for_account(app);
     let status = tracker_status::header_status_for(app);
     let last_game = tracker_status::last_game_when(&app.games, app.clock);
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
@@ -847,6 +855,7 @@ mod tests {
             team_size: None,
             match_times: None,
             teammate_heroes: None,
+            account: None,
         }
     }
 

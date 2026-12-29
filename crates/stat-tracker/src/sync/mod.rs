@@ -69,7 +69,7 @@ pub use training_store::{
 pub use visibility::{StatsVisibility, parse_hero_icon_consent, parse_stats_visibility};
 pub use wire::{
     UploadEntry, UploadRequest, rank_slot, row_held_off_upload, row_is_arcade_or_custom_on_stadium,
-    row_needs_review, upload_request,
+    row_needs_review, upload_request, upload_request_with_main,
 };
 pub(crate) use wire::{queue_title_changes_upload, rank_update_changes_upload};
 

@@ -37,6 +37,8 @@ pub(super) fn row_is_tracked(m: &PersonalMatch) -> bool {
 pub(super) struct Keep {
     /// Session id to "a tracked row is kept".
     seen: std::collections::HashMap<String, bool>,
+    /// Each capture's own account tag, newest first, keyed by session.
+    accounts: std::collections::HashMap<String, Vec<Option<String>>>,
     pub(super) rows: Vec<PersonalMatch>,
 }
 
@@ -47,6 +49,10 @@ impl Keep {
             self.rows.push(m);
             return;
         }
+        self.accounts
+            .entry(m.session_id.clone())
+            .or_default()
+            .push(m.account.clone());
         match self.seen.get(&m.session_id).copied() {
             None => {
                 self.seen.insert(m.session_id.clone(), row_is_tracked(&m));
@@ -57,6 +63,19 @@ impl Keep {
                 self.rows.push(m);
             }
             Some(_) => {}
+        }
+    }
+
+    /// Put the game's resolved account on every kept row of that session.
+    pub(super) fn resolve_accounts(&mut self) {
+        for row in &mut self.rows {
+            if row.session_id.is_empty() {
+                continue;
+            }
+            if let Some(tags) = self.accounts.get(&row.session_id) {
+                row.account =
+                    crate::account::resolve_game_account(tags.iter().map(|t| t.as_deref()));
+            }
         }
     }
 }
@@ -157,6 +176,7 @@ impl LocalStore {
                 keep.push(m);
             }
         }
+        keep.resolve_accounts();
         Ok(Snapshot {
             matches: keep.rows,
             sessions: self.get_all_sessions().await?,

@@ -234,7 +234,10 @@ pub const HIDDEN: crate::overview_chips::Hidden = crate::overview_chips::Hidden 
 
 /// The games the Heroes stats count: [`stats_filter`] less the open game.
 pub fn shown_games(app: &TrackerApp) -> Vec<&Game> {
-    crate::overview_page::settled(app, &filter_games(&app.games, &stats_filter(app)))
+    crate::account_filter::filter_games(
+        app,
+        crate::overview_page::settled(app, &filter_games(&app.games, &stats_filter(app))),
+    )
 }
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
@@ -255,6 +258,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         return crate::heroes_banned_view::view(app, content_width);
     }
     if !crate::overview_page::shows_filters(app) {
+        if let Some(switcher) = crate::account_filter::switcher(app) {
+            col = col.push(switcher);
+        }
         return col
             .push(widgets::empty_surface(empty_copy(&app.games)))
             .into();
@@ -265,10 +271,14 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
     let page = app.heroes_page.clone();
     let t = tiers(&stats.heroes, page.sort, &last);
     // All time and every role, like the top bar's Needs a look count.
-    let unknown = app.games.iter().filter(|g| !known(&g.hero)).count();
+    let unknown = crate::account_filter::visible_games(app)
+        .into_iter()
+        .filter(|g| !known(&g.hero))
+        .count();
     let roomy = crate::overview_page::window_for(content_width) >= ROOMY_FROM;
 
-    let pool = filter_games(&app.games, &app.header_filter());
+    let pool =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
     let maps = crate::aggregate::distinct_maps(&pool);
     col = col.push(crate::overview_page::chip_row_except(
         app,
@@ -277,6 +287,9 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         crate::overview_page::chips_fold(content_width),
         HIDDEN,
     ));
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
+    }
     let carded = t.rated.len() + t.record.len();
     col = col.push(
         Row::new()

@@ -164,6 +164,7 @@ fn new_match(stats: PlayerStats, hero: String, map_name: String, outcome: &str) 
         team_size: None,
         outcome_source: None,
         teammate_heroes: None,
+        account: None,
         enemy_heroes: None,
     }
 }

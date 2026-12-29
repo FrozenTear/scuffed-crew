@@ -2,11 +2,12 @@
 // here at the path it had in this crate, so `stat_tracker::config::…` and
 // `crate::config::…` keep resolving.
 pub use stat_tracker_core::{
-    companion_stage, config, enemy_heroes, fs_mode, hero_auth, host_probe, model, ocr_status, omp,
-    parse, perf, perf_log, proc_id, rank_queue, replace, sandbox, setup, suspect, teammate_heroes,
-    unsure_rule, version,
+    account, companion_stage, config, enemy_heroes, fs_mode, hero_auth, host_probe, model,
+    ocr_status, omp, parse, perf, perf_log, proc_id, rank_queue, replace, sandbox, setup, suspect,
+    teammate_heroes, unsure_rule, version,
 };
 
+pub mod account_tag;
 pub mod board_hero_setting;
 pub mod board_heroes_game;
 pub mod boundary;

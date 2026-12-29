@@ -1,7 +1,7 @@
 use iced::widget::{Row, column, space};
 use iced::{Element, Fill};
 
-use crate::aggregate::aggregate_filtered;
+use crate::aggregate::{aggregate_games, filter_games};
 use crate::app::{Message, TrackerApp};
 use crate::layout::maps_columns;
 use crate::model::Screen;
@@ -11,11 +11,16 @@ use crate::widgets;
 pub const MAPS_EMPTY: &str = "No maps in this window";
 
 pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
-    let stats = aggregate_filtered(&app.games, &app.header_filter());
+    let shown =
+        crate::account_filter::filter_games(app, filter_games(&app.games, &app.header_filter()));
+    let stats = aggregate_games(&shown);
     let cols = maps_columns(content_width);
     let mut col = column![].spacing(GRID_GAP).width(Fill);
     if let Some(title) = crate::nav::classic_title(app, Screen::Maps) {
         col = col.push(title);
+    }
+    if let Some(switcher) = crate::account_filter::switcher(app) {
+        col = col.push(switcher);
     }
 
     if stats.maps.is_empty() {

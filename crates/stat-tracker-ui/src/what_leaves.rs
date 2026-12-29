@@ -46,7 +46,7 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 6] = [
     (
         "Game uploads, while Upload games is on",
         &[
-            "After each game, your own row: hero, role, map, mode, result, eliminations, deaths, assists, damage, healing, mitigation and when it was played.",
+            "After each game, your own row: hero, role, map, mode, result, eliminations, deaths, assists, damage, healing, mitigation, when it was played, the in-game name of the account you were playing on when the tracker knows it, and the main account name.",
             "With it: whether you edited the game, which reader read it and which numbers it was not sure of.",
             BANS_PICKS_LINE,
             RANK_LINE,

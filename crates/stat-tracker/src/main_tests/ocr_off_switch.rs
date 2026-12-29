@@ -30,6 +30,7 @@ fn with_ocr_off_a_tab_frame_is_analysed_without_ocr_and_is_not_a_failed_capture(
             shadow_on: false,
             // `ocr = "off"` implies the new reader
             use_new_reader: true,
+            read_account: false,
         },
         // no own-name seed yet: a first run
         Vec::new(),
@@ -235,6 +236,7 @@ async fn own_process_tab_pass_with_ocr_off() {
             shadow_on: false,
             // `ocr = "off"` implies the new reader
             use_new_reader: true,
+            read_account: false,
         },
         // no own-name seed yet: a first run
         Vec::new(),
@@ -318,6 +320,7 @@ async fn own_process_tab_pass_with_ocr_off() {
             session_map_known: false,
             shadow_on: false,
             use_new_reader: true,
+            read_account: false,
         },
         Vec::new(),
         &names::NameSwitch::off(),
