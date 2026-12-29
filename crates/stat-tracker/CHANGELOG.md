@@ -15,6 +15,41 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## 0.8.0-alpha.1
+
+0.8.0-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-29. Companion can show how you do on the current map, and stats pages can split games by saved account name. Optional local mouse stats stay off until you turn them on.
+
+### Highlights
+
+- Companion Matchup shows the current map, your win rate with the current or most played hero there, and the ban hints. With Read my hero from the HUD on, it uses that confirmed hero first.
+- With two or more saved names, games are tagged with the matching name, one account is main in Settings, and Games, Heroes, Maps, Overview and Seasons can switch accounts. Older untagged games count toward main.
+- Local mouse telemetry stays off until you turn it on. A recorded game can then show Mouse stability on its expanded Games row. Those stats stay on this PC.
+- When you page by hand, Companion Map vote and Bans and picks keep this game's maps for the whole game, including after you reopen Companion. They reset on a new game or a new map.
+
+A 0.7.1-alpha.4 or 0.7.1 install is offered this build only when Get alpha updates is on in Settings.
+
+Every change in this build:
+
+- Companion Matchup now draws the current map, win rate with the current or most played hero on that map (per-map floor of 5 decided games), and the same ban hints as Bans and picks. Against-enemy and teammate-pairing sections stay hidden. Stadium games stay out of Matchup averages. There is no automatic switch to Matchup. When Read my hero from the HUD is on and has confirmed a hero for this game, Matchup uses that hero first. The HUD hero is not uploaded (#1384, closes #1377).
+- With two or more saved names, a trusted own-row name read tags the game with the matching saved name. Settings shows Main account and Playing on. Games, Heroes, Maps, Overview and Seasons share an account switcher. Untagged games count toward main. Companion is unchanged. Until the API ships, uploaded account fields are ignored by the server (#1391, refs #1333).
+- Opt-in local mouse telemetry: Slice 1 added the local capture module, and Slice 2 wires it into the daemon, Settings, and Games. Off by default. With it off, no mouse device is opened. Samples stay in RAM. Only a per-match summary is stored under `mouse-summaries/`, and it is not uploaded, exported, or shown on Companion. Each match uses only the mouse that moved most. Linux only (#1368, #1387, refs #1365).
+- Companion keeps the current game's Map vote and Bans and picks pages available for the whole game when paging by hand, including after reopening, and resets on a new game or new map. Auto page switching still uses only the live stage (#1389).
+- With Save enemy heroes and the Tab board hero reader both on, a game stores which enemy heroes were on the Tab board. One passing hero read is enough. Heroes only, never player names. The field stays on this computer: no upload, no export, nothing in report bundles. Saving stays off by default (#1395, refs #780).
+- Companion Bans and picks opens sooner when hero bans start. The companion overlay switches to that page on its own quarter-second tick, and the tracker looks at the pre-game screens a bit more often so the second confirming read comes sooner. The two-read confirm is unchanged (#1381, closes #1376).
+- A running tracker waits while Overwatch is in a game before the hourly pack check, retries a pack whose outer size or checksum does not match, refuses hero and bans-picks packs whose pictures do not open, and keeps the old pack in memory when a reload fails. An unfinished game left idle no longer holds pack reload (#1379, closes #1121 through #1132).
+- Monday Wave 2 tracker nit sweep: vacuum backup names, store `wal` mode, Companion and queue copy, and related tests (#1374).
+- Complete four-ban results frames are kept when an accepted roster or the wait window ends the ban-results wait. Incomplete or unconfirmed candidates still drop (#1371).
+
+This branch also carries CI work that is not part of the tracker install: checks now run for `wip/0.8` (#1370).
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.8.0-alpha.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.8.0-alpha.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.1-alpha.4
 
 0.7.1-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-24. Companion Bans and picks now fills in real per-map ban and hero pick hints when hero bans start, including when OCR is off and when Random wins the map vote. Queue tracking now covers Quick Play, Stadium, and other non-arcade modes alongside Competitive.
@@ -48,20 +83,6 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed
 ```
 
 Or extract the tarball and run `./install.sh`.
-
-## Unreleased
-
-- Companion Bans and picks opens sooner when hero bans start. The companion overlay switches to that page on its own quarter-second tick, and the tracker looks at the pre-game screens a bit more often so the second confirming read comes sooner. The two-read confirm is unchanged.
-- Monday Wave 2 tracker nit sweep: vacuum backup names, store `wal` mode, Companion and queue copy, and related tests.
-- After a Competitive result is stored, the Games Rank cell keeps "-" while the tracker still has that game open and the rank screen can still settle, instead of flashing "Rank not read" and then the rank (#1099).
-- The faster poll after the accolade screen opens only after a confirmed result word, and only when rank-v1 can read the frame size, 16:9 at 1080p or 1440p (#1110, #1113).
-- A Tab on a rank or end screen no longer opens an empty session, including more than 120 s after the last board and when the map was not trusted. The finished game stays open so a later rank read still belongs to it. A board, or a rejected frame with no result read on that frame, still starts the next game, even when a result is only pending from an earlier poll (#923).
-- With New reader on, the map vote cards are named from card art (`cv-v1`, pack `map-vote-v1`) so the companion Map vote page can show the three maps. A card the art reader is not sure of still falls back to the vote OCR text when OCR is on. Classic `ocr-v1` is unchanged.
-- Monotonic stats (elims, assists, deaths, damage, healing, mitigation) no longer drop unflagged below the highest board-supported value stored earlier in the same game, and an unsure read that matches an older lower confirmed value no longer confirms once a higher read has been seen (#1269).
-- When the rank update screen gives no two reads in a row that agree, the rank can now still be kept from a read taken at least 12 seconds after the tracker first read that screen, when the reader was sure of it and no other read of the screen disagrees. Time the computer spends asleep, or a jump of its clock, does not count toward the 12 seconds. When the tracker pauses because another window is focused (the focus gate, where it can tell which window is in front), the first read after the pause starts the 12 seconds again, and reads from before the pause no longer count toward them. An alt-tab the focus gate does not see (on GNOME Wayland, where it cannot tell another window is in front, or with **Only capture while Overwatch is in front** off) is not a pause, and the time away still counts. A screen the tracker read only once, or only once since a pause, still gets no rank from a lone read (#749).
-- Uploads, report kits and shadow logs now name the digit reader cv-v9 (cv-v9-noocr with OCR off). A correct 3 in a bright cell whose closest look-alike is an 8 can now stop being marked unsure; values read are the same as cv-v8 (#774).
-- New opt-in setting **Read my hero from the HUD** (Settings, Capture and reading, Readers), off by default. When on, the tracker learns the hero portrait in the bottom-left corner of your screen from heroes your scoreboard already confirmed, then follows hero switches during a game. For now it only writes the hero to the tracker log; nothing new is uploaded and the site is unchanged. Its pictures stay on your PC under `private/hud-own-hero` and are removed on uninstall, with or without purge. If its pictures cannot be loaded or saved, it stops or skips with one warning in Tracker health and games still record. `STAT_TRACKER_HUD_OWN_HERO_RECOGNIZER` overrides the setting. The portrait crop now follows the 16:9 game area on ultrawide and 16:10 screens, and a linked `private` folder is refused.
-- With Read my rank after Comp games on, rank-v1 now reads the rank update screen on 16:9 frames at 1080p as well as 1440p (#1005).
 
 ## 0.7.0
 
