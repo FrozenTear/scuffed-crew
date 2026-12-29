@@ -7,8 +7,8 @@ use iced::widget::{button, column, container, responsive, row, rule, space, text
 use iced::{Alignment, Element, Fill, Length, Padding, Theme};
 use stat_tracker::mouse::{
     BASELINE_MIN, LOW_BURSTS, MatchMouseSummary, TimedSummary, Verdict, bar_place, baseline_count,
-    baseline_from, compare, correction_share, corrections_words, provisional, smoothness_words,
-    steadiness_words,
+    baseline_from, compare, correction_share, corrections_words, good_sample, provisional,
+    smoothness_words, steadiness_words,
 };
 use stat_tracker::storage;
 
@@ -189,6 +189,31 @@ fn correction_secondary(share: Option<f64>) -> String {
     }
 }
 
+/// Learning progress counts earlier good-sample games, plus this game when
+/// it is a good sample. Comparisons still wait for 10 earlier games.
+fn learning_games(earlier: usize, current: &MatchMouseSummary) -> usize {
+    earlier.saturating_add(usize::from(good_sample(current)))
+}
+
+fn learning_title(learned: usize) -> String {
+    format!(
+        "Learning your usual: {} of {BASELINE_MIN} games",
+        learned.min(BASELINE_MIN)
+    )
+}
+
+fn learning_footer(learned: usize) -> &'static str {
+    if learned >= BASELINE_MIN {
+        "Your usual is ready. Comparisons start with your next game."
+    } else {
+        "Once you have 10 games, each new game is compared with your usual."
+    }
+}
+
+fn compared_line(games: usize) -> String {
+    format!("This game vs your usual from {games} earlier games")
+}
+
 fn panel(
     summary: &MatchMouseSummary,
     status: Option<&storage::MouseStatus>,
@@ -242,24 +267,24 @@ fn panel(
             .color(TEXT_2),
         );
     } else if baseline_games < BASELINE_MIN {
+        let learned = learning_games(baseline_games, summary);
         body = body.push(
-            text(format!(
-                "Learning your usual: {baseline_games} of {BASELINE_MIN} games"
-            ))
-            .size(SIZE_BODY)
-            .font(FONT_BOLD)
-            .color(TEXT),
+            text(learning_title(learned))
+                .size(SIZE_BODY)
+                .font(FONT_BOLD)
+                .color(TEXT),
         );
-        body = body.push(progress_steps(baseline_games, BASELINE_MIN));
+        body = body.push(progress_steps(learned, BASELINE_MIN));
         body = body.push(
-            text("Comparisons appear after 10 games.")
+            text(learning_footer(learned))
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
         );
     } else {
+        let used = baseline.map(|b| b.games).unwrap_or(baseline_games);
         body = body.push(
-            text("Compared with your last 20 games")
+            text(compared_line(used))
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(TEXT_2),
@@ -556,14 +581,122 @@ mod tests {
         assert!(narrow < 1600.0, "stacked cards height {narrow}");
     }
 
+    fn timed(id: &str, at: i64, s: MatchMouseSummary) -> TimedSummary {
+        TimedSummary {
+            session_id: id.into(),
+            played_at: at,
+            summary: s,
+        }
+    }
+
+    fn good_game(id: &str) -> MatchMouseSummary {
+        let mut s = summary(80, Some(-1.38), Some(0.06), 9);
+        s.session_id = id.into();
+        s
+    }
+
+    fn earlier_good(n: usize) -> Vec<TimedSummary> {
+        let mut games: Vec<TimedSummary> = (0..n)
+            .map(|i| {
+                let id = format!("g{i}");
+                timed(&id, i as i64, good_game(&id))
+            })
+            .collect();
+        games.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        games
+    }
+
     #[test]
-    fn learning_state_has_no_cards() {
-        assert!(baseline_count(&[], Some("s1")) < BASELINE_MIN);
-        let title = format!("Learning your usual: 4 of {BASELINE_MIN} games");
-        assert_eq!(title, "Learning your usual: 4 of 10 games");
+    fn first_good_game_counts_as_one_of_ten() {
+        let current = good_game("now");
+        assert!(good_sample(&current));
+        assert_eq!(learning_games(0, &current), 1);
         assert_eq!(
-            "Comparisons appear after 10 games.",
-            "Comparisons appear after 10 games."
+            learning_title(learning_games(0, &current)),
+            "Learning your usual: 1 of 10 games"
         );
+        assert_eq!(
+            learning_footer(learning_games(0, &current)),
+            "Once you have 10 games, each new game is compared with your usual."
+        );
+        assert!(baseline_count(&[], Some("now")) < BASELINE_MIN);
+        assert!(baseline_from(&[], Some("now")).is_none());
+    }
+
+    #[test]
+    fn partial_or_low_sample_current_game_does_not_count() {
+        let mut partial = good_game("partial");
+        partial.quality.partial = true;
+        assert!(!good_sample(&partial));
+        assert_eq!(learning_games(0, &partial), 0);
+        assert_eq!(learning_games(4, &partial), 4);
+        assert_eq!(
+            learning_title(learning_games(0, &partial)),
+            "Learning your usual: 0 of 10 games"
+        );
+
+        let low = summary(38, Some(-1.38), Some(0.06), 4);
+        assert!(!good_sample(&low));
+        assert_eq!(learning_games(0, &low), 0);
+        assert_eq!(learning_games(9, &low), 9);
+        assert_eq!(
+            learning_footer(learning_games(9, &low)),
+            "Once you have 10 games, each new game is compared with your usual."
+        );
+    }
+
+    #[test]
+    fn tenth_good_game_stays_in_learning_until_next_game() {
+        let current = good_game("now");
+        let mut games = earlier_good(9);
+        games.insert(0, timed("now", 9, current.clone()));
+        assert_eq!(baseline_count(&games, Some("now")), 9);
+        assert!(baseline_from(&games, Some("now")).is_none());
+        assert!(baseline_count(&games, Some("now")) < BASELINE_MIN);
+
+        let learned = learning_games(9, &current);
+        assert_eq!(learned, 10);
+        assert_eq!(
+            learning_title(learned),
+            "Learning your usual: 10 of 10 games"
+        );
+        assert_eq!(
+            learning_footer(learned),
+            "Your usual is ready. Comparisons start with your next game."
+        );
+        assert!(!learning_title(learned).contains('\u{2014}'));
+        assert!(!learning_footer(learned).contains('\u{2014}'));
+    }
+
+    #[test]
+    fn comparisons_use_only_earlier_games() {
+        let mut current = good_game("now");
+        current.flick.median_primary_sparc = Some(-2.0);
+        current.tracking.lateral_tremor_ratio = Some(0.20);
+        let mut games = earlier_good(10);
+        games.insert(0, timed("now", 10, current));
+        assert_eq!(baseline_count(&games, Some("now")), 10);
+        assert!(baseline_count(&games, Some("now")) >= BASELINE_MIN);
+        let base = baseline_from(&games, Some("now")).expect("baseline from earlier games");
+        assert_eq!(base.games, 10);
+        assert_eq!(base.sparc, Some(-1.38));
+        assert_eq!(base.tremor, Some(0.06));
+        assert_eq!(
+            compared_line(base.games),
+            "This game vs your usual from 10 earlier games"
+        );
+    }
+
+    #[test]
+    fn compared_line_uses_the_games_in_the_baseline() {
+        let mut games = earlier_good(25);
+        games.insert(0, timed("now", 25, good_game("now")));
+        let base = baseline_from(&games, Some("now")).expect("baseline");
+        assert_eq!(base.games, 20);
+        assert_eq!(
+            compared_line(base.games),
+            "This game vs your usual from 20 earlier games"
+        );
+        assert!(!compared_line(base.games).contains('\u{2014}'));
     }
 }
