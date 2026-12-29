@@ -34,6 +34,62 @@
 # link = "https://github.com/example/example/releases/tag/v0.6.0-alpha.3.1"
 
 [[entry]]
+version = "v0.7.0"
+date = "2026-12-16"
+added = [
+    "Settings can capture the Overwatch window instead of a whole monitor.",
+    "With Read my rank after Comp games on, Competitive games keep the queue they were played in, and the Games Rank column shows the rank read after a Comp game as text.",
+    "In the top tabs layout, the Heroes tab has a When banned view. Ban votes are not counted, and the win rate shows from 10 decided games.",
+    "The companion has pages you step through with keys. It opens Bans and picks when the hero ban starts, unless Hold the stream page is on, and it has a Map vote page.",
+    "The tracker knows Hudson, the new Damage hero for Overwatch Season 6.",
+]
+changed = [
+    "In the default top tabs layout, the status at the top starts, restarts and stops the tracker and asks you before stopping or restarting during a match.",
+    "Settings shows a bar while typed settings are not saved, and leaving Settings with unsaved typed changes asks you first.",
+    "A running tracker picks up new reader packs between games, without a restart.",
+]
+fixed = [
+    "Role Queue games played as Tank keep the rank role.",
+    "When the tracker restarts during pre-game, the queue title read before the restart is kept for that game.",
+    "An update that would install a tracker or desktop app which cannot load stops before it replaces what you have.",
+]
+link = "https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.7.0"
+
+[[entry]]
+version = "v0.6.1"
+date = "2026-11-27"
+changed = [
+    "With Read bans and picks on, the tracker now reads the bans and your ban votes in 1920x1080 games too, not only at 2560x1440. A 1080p game no longer ends up with no bans at all.",
+    "Picks are still read at 2560x1440 only. A 1080p game gets its bans and ban votes but no picks, and Tracker health says why.",
+    "Like at 2560x1440, only the values are sent with your game uploads, never a picture.",
+    "The app menu entry, the service description and the tracker help text say Overwatch.",
+]
+fixed = [
+    "A 1080p game recorded on 0.6.0 or older is not read again and keeps its empty bans. Your next 1080p game is the first to get them.",
+]
+link = "https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.6.1"
+
+[[entry]]
+version = "v0.6.0"
+date = "2026-11-23"
+added = [
+    "The desktop app has a new look, with Overview, Games, Heroes, Maps and Seasons tabs and a rebuilt Settings page.",
+    "Read my rank after Comp games is available. With it on, the tracker reads your rank screen after each Competitive game at 2560x1440 and sends the rank with your game uploads. It starts off.",
+    "Each game card shows the bans and picks the tracker read. With Read bans and picks on, those values are sent with your game uploads, never a picture, and only at 2560x1440. Reads pause while another window is in front of Overwatch.",
+]
+changed = [
+    "Memory stays flat over days of running, instead of climbing past 1 GB.",
+    "You can save more than one in-game name, so a game on an alt account still finds your row.",
+    "If you allow training crops on the website, the tracker sends the kinds you turned on. Delete my training crops, in Settings, removes them from the website.",
+]
+fixed = [
+    "A game the site refuses no longer holds up newer games, and shows why the site refused it.",
+    "The Games tab shows a game's real length when the tracker saw its start and its result. A game recorded on 0.5.0, or one whose start or result was missed, shows a floor such as 9:14+.",
+    "A new Overwatch game is much less likely to save an earlier game's final stats.",
+]
+link = "https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.6.0"
+
+[[entry]]
 version = "v0.6.0-alpha.3.1"
 date = "2026-11-15"
 added = [
