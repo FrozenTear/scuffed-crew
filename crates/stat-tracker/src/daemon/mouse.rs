@@ -9,8 +9,10 @@ use stat_tracker::mouse::{
     MouseCaptureHandle, MouseFocusRead, MouseFocusSource, MouseOpenIssue, MouseTelemetryConfig,
     probe_mouse_access,
 };
+use std::sync::Mutex;
+#[cfg(not(test))]
+use std::sync::OnceLock;
 use std::sync::mpsc::Receiver;
-use std::sync::{Mutex, OnceLock};
 
 struct LiveFocus(std::sync::Arc<dyn daemon::focus::FocusSource>);
 
@@ -38,22 +40,38 @@ struct Runtime {
     data_dir: std::path::PathBuf,
 }
 
-static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
-
-fn runtime() -> &'static Mutex<Runtime> {
-    RUNTIME.get_or_init(|| {
-        Mutex::new(Runtime {
+impl Runtime {
+    fn empty() -> Self {
+        Self {
             handle: None,
             capturing: None,
             recovered_pending: false,
             pending: Vec::new(),
             data_dir: std::path::PathBuf::new(),
-        })
-    })
+        }
+    }
 }
 
+/// Production keeps one process-wide runtime. Tests run in parallel, and
+/// other daemon tests also reach start, stop, tick and on_retired, so each
+/// test thread gets its own runtime.
+#[cfg(not(test))]
+static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    static RUNTIME: Mutex<Runtime> = Mutex::new(Runtime::empty());
+}
+
+#[cfg(not(test))]
 fn with_runtime<T>(f: impl FnOnce(&mut Runtime) -> T) -> T {
-    f(&mut runtime().lock().unwrap_or_else(|e| e.into_inner()))
+    let runtime = RUNTIME.get_or_init(|| Mutex::new(Runtime::empty()));
+    f(&mut runtime.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(test)]
+fn with_runtime<T>(f: impl FnOnce(&mut Runtime) -> T) -> T {
+    RUNTIME.with(|runtime| f(&mut runtime.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
 /// Start capture when the config flag is on. Off opens nothing.
