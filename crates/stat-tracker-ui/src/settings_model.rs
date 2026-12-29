@@ -183,6 +183,7 @@ impl AdvancedSection {
                 "rank_reader",
                 "hud_own_hero_reader",
                 "board_hero_reader",
+                "save_enemy_heroes",
                 "shadow_recognizer",
                 "ocr_threads",
                 "share_report_pictures",
@@ -607,6 +608,8 @@ pub enum ConfigEdit {
     HudOwnHeroReader(bool),
     /// Read teammate heroes from the Tab board (`board_hero_reader`).
     BoardHeroReader(bool),
+    /// Save enemy heroes from the Tab board (`save_enemy_heroes`).
+    SaveEnemyHeroes(bool),
     /// Share stat pictures (`share_stat_pictures`).
     ShareStatPictures(bool),
     /// Report pictures (`share_report_pictures`).
@@ -659,6 +662,7 @@ impl ConfigEdit {
             ConfigEdit::RankReader(on) => config.rank_reader = on,
             ConfigEdit::HudOwnHeroReader(on) => config.hud_own_hero_reader = on,
             ConfigEdit::BoardHeroReader(on) => config.board_hero_reader = on,
+            ConfigEdit::SaveEnemyHeroes(on) => config.save_enemy_heroes = on,
             ConfigEdit::ShareStatPictures(on) => config.share_stat_pictures = on,
             ConfigEdit::ShareReportPictures(on) => config.share_report_pictures = on,
             ConfigEdit::CaptureOnlyOnScreen(on) => config.capture_only_on_screen = on,

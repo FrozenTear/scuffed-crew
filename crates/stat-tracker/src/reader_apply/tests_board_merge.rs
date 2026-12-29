@@ -358,6 +358,7 @@ fn row(hero: &str, map: &str, mode: &str) -> PersonalMatch {
         team_size: None,
         outcome_source: None,
         teammate_heroes: None,
+        enemy_heroes: None,
     }
 }
 
