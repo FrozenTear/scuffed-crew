@@ -44,7 +44,6 @@ enum Crate {
     Vision,
     Top,
 }
-
 impl Crate {
     /// May code in `self` use `to`?
     fn may_use(self, to: Crate) -> bool {
@@ -92,6 +91,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("detect", Crate::Vision),
     ("frame", Crate::Vision),
     ("mapcrops", Crate::Vision),
+    ("account_tag", Crate::Vision),
     ("names", Crate::Vision),
     ("ocr", Crate::Vision),
     ("ocr_switch", Crate::Vision),

@@ -84,12 +84,13 @@ pub(crate) fn check_icon(size: f32) -> Element<'static, Message> {
 
 /// Player and sessions.
 pub(crate) fn player(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
-    divided(vec![
-        crate::settings_keys::names_row(app, demo),
-        crate::settings_account::main_row(app, demo),
-        crate::settings_account::playing_row(app, demo),
-        crate::settings_rows::session_window_row(app),
-    ])
+    let mut rows = vec![crate::settings_keys::names_row(app, demo)];
+    if crate::account_filter::saved_names(&app.saved_config).len() >= 2 {
+        rows.push(crate::settings_account::main_row(app, demo));
+        rows.push(crate::settings_account::playing_row(app, demo));
+    }
+    rows.push(crate::settings_rows::session_window_row(app));
+    divided(rows)
 }
 
 /// Companion: the saved "Show Companion during games" switch, then the

@@ -1,5 +1,6 @@
 //! The Tab capture.
 
+mod account;
 mod cells;
 mod commit;
 mod finished_board;
@@ -12,6 +13,7 @@ mod stat_reads;
 mod tests_map_vote_gate;
 mod vision;
 
+pub(crate) use account::*;
 pub(crate) use cells::*;
 pub(crate) use commit::*;
 pub(crate) use finished_board::*;

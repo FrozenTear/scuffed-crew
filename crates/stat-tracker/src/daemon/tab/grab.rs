@@ -576,11 +576,19 @@ pub(crate) async fn handle_capture(
             // name named the row (a highlight alone, a seed, or the career
             // hero).
             parsed.name_recognizer = name_recognizer.map(|id| id.as_str().to_string());
-            parsed.account = stat_tracker::account::tag_capture(
+            parsed.account = tag_parsed_account(
+                store,
+                session_id,
                 own_names,
-                name_match.as_ref().map(|m| m.name),
                 ctx.playing_on.as_deref(),
-            );
+                name_match.as_ref(),
+                player_row_idx,
+                own_row.as_ref(),
+                scoreboard_img.as_ref(),
+                team_size,
+                &ctx.names,
+            )
+            .await;
             // R9-2: a Tab past the grace window of a finished game. This
             // board decides whether it continues that game (then the capture
             // is that game's, with its false result cleared when the board

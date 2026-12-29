@@ -91,6 +91,14 @@ fn latest_per_game_keeps_an_earlier_account_and_untags_a_tie() {
     b.account = Some("PlayerTwo".into());
     let games = latest_per_game(vec![b, a]);
     assert_eq!(games[0].account, None);
+
+    let mut first = snap("u", 1);
+    first.account = Some("PlayerOne".into());
+    let mut second = snap("u", 2);
+    second.account = Some("PlayerTwo".into());
+    let third = snap("u", 3);
+    let games = latest_per_game(vec![third, second, first]);
+    assert_eq!(games[0].account, None);
 }
 
 #[test]

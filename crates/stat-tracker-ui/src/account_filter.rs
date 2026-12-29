@@ -15,15 +15,45 @@ use crate::theme::{SIZE_META, TEXT_2};
 
 /// Dropdown value for the account switcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountPick(pub AccountView);
+pub struct AccountPick {
+    pub view: AccountView,
+    label: String,
+}
+
+impl AccountPick {
+    fn new(view: AccountView, main: Option<&str>) -> Self {
+        let label = match &view {
+            AccountView::Main => main.unwrap_or("Account").to_string(),
+            AccountView::All => "All accounts".into(),
+            AccountView::Named(name) => name.clone(),
+        };
+        Self { view, label }
+    }
+}
 
 impl std::fmt::Display for AccountPick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            AccountView::Main => f.write_str("Main"),
-            AccountView::All => f.write_str("All accounts"),
-            AccountView::Named(name) => f.write_str(name),
+        f.write_str(&self.label)
+    }
+}
+
+fn names_eq(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The view in effect: a Named account that is no longer saved falls back
+/// to main.
+pub fn effective_view(app: &TrackerApp) -> AccountView {
+    match &app.account_view {
+        AccountView::Named(name)
+            if saved_names(&app.saved_config)
+                .iter()
+                .any(|saved| names_eq(saved, name)) =>
+        {
+            AccountView::Named(name.clone())
         }
+        AccountView::Named(_) => AccountView::Main,
+        other => other.clone(),
     }
 }
 
@@ -39,16 +69,17 @@ pub fn filter_games<'a>(app: &TrackerApp, games: Vec<&'a Game>) -> Vec<&'a Game>
         return games;
     }
     let main = resolved_main(&app.saved_config);
+    let view = effective_view(app);
     games
         .into_iter()
-        .filter(|g| game_in_view(g.account.as_deref(), &app.account_view, main.as_deref()))
+        .filter(|g| game_in_view(g.account.as_deref(), &view, main.as_deref()))
         .collect()
 }
 
 /// True when game rows should name the account.
 pub fn show_account_on_rows(app: &TrackerApp) -> bool {
     switcher_visible(&saved_names(&app.saved_config))
-        && matches!(app.account_view, AccountView::All)
+        && matches!(effective_view(app), AccountView::All)
 }
 
 /// Label for a row: the tagged name, or the main name when untagged.
@@ -73,23 +104,24 @@ pub fn switcher(app: &TrackerApp) -> Option<Element<'_, Message>> {
         return None;
     }
     let main = resolved_main(&app.saved_config);
-    let mut options = vec![AccountPick(AccountView::Main)];
+    let main_name = main.as_deref();
+    let mut options = vec![AccountPick::new(AccountView::Main, main_name)];
     for name in &saved {
-        if main
-            .as_deref()
-            .is_some_and(|m| m.eq_ignore_ascii_case(name))
-        {
+        if main_name.is_some_and(|m| names_eq(m, name)) {
             continue;
         }
-        options.push(AccountPick(AccountView::Named(name.clone())));
+        options.push(AccountPick::new(
+            AccountView::Named(name.clone()),
+            main_name,
+        ));
     }
-    options.push(AccountPick(AccountView::All));
-    let selected = AccountPick(app.account_view.clone());
+    options.push(AccountPick::new(AccountView::All, main_name));
+    let selected = AccountPick::new(effective_view(app), main_name);
     Some(
         row![
             text("Account").size(SIZE_META).color(TEXT_2),
             dropdown(options, Some(selected), |pick: AccountPick| {
-                Message::SelectAccount(pick.0)
+                Message::SelectAccount(pick.view)
             }),
         ]
         .spacing(8)

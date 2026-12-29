@@ -7,6 +7,7 @@ pub use stat_tracker_core::{
     unsure_rule, version,
 };
 
+pub mod account_tag;
 pub mod board_hero_setting;
 pub mod board_heroes_game;
 pub mod boundary;

@@ -11,7 +11,7 @@ use crate::settings_update::Msg;
 
 const MAIN_HELP: &str =
     "Games with no account count toward this name. The first saved name is the default.";
-const PLAYING_HELP: &str = "Automatic tags each new game from the name on your scoreboard row. A chosen name tags every new game with that name.";
+const PLAYING_HELP: &str = "Automatic tags each new game from the name on your scoreboard row. A chosen name tags every new game with that name. A change applies after the tracker restarts.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NamePick(String);
