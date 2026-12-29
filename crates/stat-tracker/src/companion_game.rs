@@ -390,61 +390,10 @@ mod tests {
         chrono::Utc::now().timestamp()
     }
 
-    fn tracker_standin() -> PathBuf {
-        use std::sync::OnceLock;
-        static BIN: OnceLock<PathBuf> = OnceLock::new();
-        BIN.get_or_init(|| {
-            let dir = std::env::temp_dir().join(format!(
-                "scuffed-stat-tracker-standin-{}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            let src = dir.join("standin.c");
-            let bin = dir.join("scuffed-stat-tracker");
-            std::fs::write(
-                &src,
-                "#include <unistd.h>\nint main(void){for(;;)pause();}\n",
-            )
-            .unwrap();
-            let status = std::process::Command::new("cc")
-                .args(["-O2", "-o"])
-                .arg(&bin)
-                .arg(&src)
-                .status()
-                .expect("cc");
-            assert!(status.success(), "stand-in compile failed");
-            bin
-        })
-        .clone()
-    }
-
-    struct LiveDaemon {
-        child: std::process::Child,
-    }
-
-    impl Drop for LiveDaemon {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    fn write_live_daemon(dir: &Path) -> LiveDaemon {
-        let mut child = std::process::Command::new(tracker_standin())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "stand-in tracker exited immediately"
-        );
-        let pid = child.id();
-        let ticks = crate::proc_id::proc_start_ticks(pid).expect("start ticks");
-        std::fs::write(dir.join("daemon.pid"), format!("{pid}\n{ticks}\n")).unwrap();
+    fn write_live_daemon(dir: &Path) -> crate::tests_fake_tracker::LiveDaemon {
+        let daemon = crate::tests_fake_tracker::LiveDaemon::start(dir);
         assert!(daemon_alive(dir), "stand-in tracker must count as live");
-        LiveDaemon { child }
+        daemon
     }
 
     fn tick(

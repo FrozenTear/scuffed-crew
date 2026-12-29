@@ -45,6 +45,10 @@ mod tests_release_pins;
 #[cfg(test)]
 mod tests_file_size;
 
+/// Fake live tracker process for tests.
+#[cfg(test)]
+mod tests_fake_tracker;
+
 /// The README's `config.toml` examples load as written.
 #[cfg(test)]
 mod tests_readme_config;

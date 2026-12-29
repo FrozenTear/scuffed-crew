@@ -150,6 +150,8 @@ mod tests_companion_fast_page;
 #[cfg(test)]
 mod tests_dialog_scroll;
 #[cfg(test)]
+mod tests_fake_tracker;
+#[cfg(test)]
 mod tests_settings_to_config;
 #[cfg(test)]
 mod tests_uninstall_names;
