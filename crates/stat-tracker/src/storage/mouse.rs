@@ -47,7 +47,8 @@ fn safe_session_id(session_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Write one match summary. Overwrites the same session id.
+/// Write one match summary. Writes a temp file and renames it into place so
+/// an overwrite changes the summaries directory mtime.
 pub fn save_mouse_summary<T: Serialize>(
     data_dir: &Path,
     session_id: &str,
@@ -60,8 +61,14 @@ pub fn save_mouse_summary<T: Serialize>(
     std::fs::create_dir_all(&dir)?;
     crate::fs_mode::tighten_private_dir(&dir);
     let path = summary_path(data_dir, session_id);
+    let tmp = dir.join(format!("{session_id}.json.tmp"));
     let bytes = serde_json::to_vec_pretty(summary)?;
-    std::fs::write(&path, bytes)?;
+    std::fs::write(&tmp, bytes)?;
+    crate::fs_mode::tighten_private_file(&tmp);
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     crate::fs_mode::tighten_private_file(&path);
     Ok(())
 }
@@ -97,38 +104,12 @@ pub fn list_mouse_summary_ids(data_dir: &Path) -> Vec<String> {
     ids
 }
 
-/// One summary file in a directory stamp: session id, modified time, length.
-pub type MouseSummaryFileStamp = (String, Option<std::time::SystemTime>, u64);
-
-/// Directory stamp used to refresh a summary cache. Includes each file's
-/// modified time and length so an overwrite of an existing session is visible.
-pub type MouseSummariesStamp = (Option<std::time::SystemTime>, Vec<MouseSummaryFileStamp>);
-
-/// Directory stamp used to refresh a summary cache.
-pub fn mouse_summaries_stamp(data_dir: &Path) -> MouseSummariesStamp {
-    let dir = summaries_dir(data_dir);
-    let dir_mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
-    let mut files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Some(id) = name.strip_suffix(".json") else {
-                continue;
-            };
-            if !safe_session_id(id) {
-                continue;
-            }
-            let meta = entry.metadata().ok();
-            let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            files.push((id.to_string(), mtime, len));
-        }
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    (dir_mtime, files)
+/// Modified time of the summaries directory. One stat, no per-file stats.
+/// Atomic writes rename into this directory, so an overwrite changes it.
+pub fn mouse_summaries_dir_mtime(data_dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(summaries_dir(data_dir))
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// Drop the summary for one deleted session.

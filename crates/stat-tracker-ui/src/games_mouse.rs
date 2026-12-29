@@ -11,15 +11,15 @@ use stat_tracker::mouse::{
 use stat_tracker::storage;
 
 use crate::app::{Message, TrackerApp};
-use crate::overview_mouse::{cached_summary, timed_summaries};
+use crate::overview_mouse::view_summaries;
 use crate::small_sample::not_enough;
 use crate::theme::{FONT_BOLD, FONT_MEDIUM, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_2};
 
 pub(crate) fn view(app: &TrackerApp, session_id: &str) -> Option<Element<'static, Message>> {
-    let summary: MatchMouseSummary = cached_summary(&app.data_dir, &app.games, session_id)?;
-    let games = timed_summaries(&app.data_dir, &app.games);
-    let baseline = baseline_from(&games, Some(session_id));
-    let n = baseline_count(&games, Some(session_id));
+    let loaded = view_summaries(&app.data_dir, &app.games, &[session_id]);
+    let summary: MatchMouseSummary = loaded.get(session_id)?;
+    let baseline = baseline_from(&loaded.timed_newest_first, Some(session_id));
+    let n = baseline_count(&loaded.timed_newest_first, Some(session_id));
     Some(panel(
         &summary,
         storage::load_mouse_status(&app.data_dir).as_ref(),

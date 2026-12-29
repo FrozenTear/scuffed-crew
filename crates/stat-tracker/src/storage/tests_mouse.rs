@@ -42,6 +42,11 @@ async fn mouse_summary_round_trips_and_delete_session_removes_it() {
     store.insert_match(snap("s1", 1)).await.unwrap();
     save_mouse_summary(dir.path(), "s1", &sample("s1")).unwrap();
     assert_eq!(list_mouse_summary_ids(dir.path()), vec!["s1".to_string()]);
+    assert!(
+        !dir.path().join("mouse-summaries/s1.json.tmp").exists(),
+        "atomic write must not leave the temp file"
+    );
+    save_mouse_summary(dir.path(), "s1", &sample("s1")).unwrap();
     let loaded: serde_json::Value = load_mouse_summary(dir.path(), "s1").expect("stored");
     assert_eq!(loaded["session_id"], "s1");
     assert!(loaded["flick"]["median_primary_sparc"].is_null());
