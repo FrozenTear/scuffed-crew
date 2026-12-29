@@ -1,6 +1,9 @@
 //! Tests for `daemon/companion_stage.rs`.
 
-use super::companion_stage::{hold_locked_map, match_ended, publish, stage_of, tick_stage};
+use super::companion_stage::{
+    LOCK_SESSION_FILE, associate_after_tick, hold_locked_map, match_ended, publish, stage_of,
+    tick_stage,
+};
 use crate::daemon::ResolvedWordTick;
 use crate::main_tests::fn_source;
 use stat_tracker::companion_stage::{CompanionStage, StageKind};
@@ -372,6 +375,54 @@ fn daemon_startup_installs_the_locked_map_pack() {
         install > new_reader,
         "locked-map install is not only inside the new-reader block"
     );
+}
+
+#[test]
+fn published_lock_association_names_the_session_the_lock_belongs_to() {
+    let dir = tempfile::tempdir().unwrap();
+    publish(
+        dir.path(),
+        &GamePhase::MapVote {
+            maps: vec!["HAVANA".into(), "ILIOS".into()],
+        },
+        &no_word(),
+        None,
+    );
+    associate_after_tick(
+        dir.path(),
+        &GamePhase::MapVote {
+            maps: vec!["HAVANA".into()],
+        },
+        false,
+        Some("vote-session"),
+    );
+    assert!(!dir.path().join(LOCK_SESSION_FILE).exists());
+
+    publish(
+        dir.path(),
+        &GamePhase::HeroBan,
+        &no_word(),
+        Some("CIRCUIT ROYAL"),
+    );
+    associate_after_tick(dir.path(), &GamePhase::HeroBan, false, Some("vote-session"));
+    let published: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join(LOCK_SESSION_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(published["pid"], std::process::id());
+    assert_eq!(published["session_id"], "vote-session");
+    assert_eq!(published["map"], "Circuit Royal");
+
+    associate_after_tick(dir.path(), &GamePhase::Unknown, false, Some("later-tab"));
+    let held: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join(LOCK_SESSION_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(
+        held["session_id"], "vote-session",
+        "a leftover lock is not rebound to a later Tab session"
+    );
+
+    associate_after_tick(dir.path(), &GamePhase::Unknown, true, Some("vote-session"));
+    assert!(!dir.path().join(LOCK_SESSION_FILE).exists());
 }
 
 #[test]

@@ -396,6 +396,8 @@ pub struct OverlayModel {
     pub map_vote: crate::overlay_map_vote::MapVotePage,
     /// The Bans and picks page for the locked map, or the unread-map line.
     pub bans_picks: crate::overlay_bans::BansPicksPage,
+    /// The Matchup page for the locked map and current hero.
+    pub matchup: crate::overlay_matchup::MatchupPage,
 }
 
 impl OverlayModel {
@@ -475,6 +477,12 @@ pub fn build_model(
             true,
             false,
         ),
+        matchup: crate::overlay_matchup::build_page(
+            &in_window.iter().copied().cloned().collect::<Vec<_>>(),
+            None,
+            None,
+            true,
+        ),
     }
 }
 
@@ -505,6 +513,9 @@ pub fn content_height(model: &OverlayModel) -> u32 {
         }
         if model.pages.page == Page::BansAndPicks {
             h += GRID_GAP as u32 + crate::overlay_bans::body_height(&model.bans_picks);
+        }
+        if model.pages.page == Page::Matchup {
+            h += GRID_GAP as u32 + crate::overlay_matchup::body_height(&model.matchup);
         }
         if model.hotkey_hint.is_some() {
             h += 22;
@@ -671,14 +682,17 @@ pub fn view<'a>(model: &'a OverlayModel) -> Element<'a, OverlayViewMessage> {
     let mut body = column![page_indicator(&model.pages)]
         .spacing(GRID_GAP)
         .width(Fill);
-    // Tonight, Map vote and Bans and picks have content; Matchup and Tip
-    // show the indicator and the footer. Nothing hint-related is ever
+    // Tonight, Map vote, Bans and picks, and Matchup have content; Tip
+    // shows the indicator and the footer. Nothing hint-related is ever
     // drawn on Tonight.
     if model.pages.page == Page::MapVote {
         body = body.push(crate::overlay_map_vote::view(&model.map_vote));
     }
     if model.pages.page == Page::BansAndPicks {
         body = body.push(crate::overlay_bans::view(&model.bans_picks));
+    }
+    if model.pages.page == Page::Matchup {
+        body = body.push(crate::overlay_matchup::view(&model.matchup));
     }
     if model.pages.page == Page::Tonight {
         body = body.push(header_row(model));
@@ -1115,6 +1129,8 @@ pub(crate) struct OverlayApp {
     /// Last Bans and picks rebuild inputs. A tick that sees the same
     /// snapshot mtime, page, More maps and companion stage keeps the model.
     bans_key: Option<crate::overlay_bans_refresh::BansRefreshKey>,
+    /// Last Matchup rebuild inputs, including season files and live map.
+    matchup_key: Option<crate::overlay_matchup_refresh::MatchupRefreshKey>,
 }
 
 impl OverlayApp {
@@ -1169,8 +1185,26 @@ impl OverlayApp {
             season: &season,
             reader_on: config.bans_picks_reader,
         });
+        model.matchup = matchup_page(MatchupPageInput {
+            data_dir: &cli.data_dir,
+            fixture: cli.fixture,
+            model: &model,
+            poll,
+            games: &games,
+            seasons: &seasons.seasons,
+            season: &season,
+            reader_on: config.bans_picks_reader,
+        });
         let bans_key =
             crate::overlay_bans_refresh::BansRefreshKey::read(&cli.data_dir, mtime, &model.pages);
+        let matchup_key = crate::overlay_matchup_refresh::MatchupRefreshKey::read(
+            &cli.data_dir,
+            mtime,
+            &model.pages,
+            Utc::now().timestamp(),
+            poll,
+            config.bans_picks_reader,
+        );
         let surface_height = content_height(&model);
         Self {
             data_dir: cli.data_dir.clone(),
@@ -1183,6 +1217,7 @@ impl OverlayApp {
             process_check,
             poll,
             bans_key: Some(bans_key),
+            matchup_key: Some(matchup_key),
         }
     }
 
@@ -1268,6 +1303,35 @@ impl OverlayApp {
             });
             self.bans_key = Some(bans_key);
         }
+        let reader_on = stat_tracker::config::Config::load()
+            .unwrap_or_default()
+            .bans_picks_reader;
+        let matchup_key = crate::overlay_matchup_refresh::MatchupRefreshKey::read(
+            &self.data_dir,
+            self.snapshot_mtime,
+            &self.model.pages,
+            Utc::now().timestamp(),
+            self.poll,
+            reader_on,
+        );
+        if self.matchup_key.as_ref() != Some(&matchup_key) {
+            let loaded = snapshot::load_with_status(&self.data_dir);
+            let games = games_from_snapshot(&loaded.snapshot);
+            let seasons = seasons::load_cache(&self.data_dir);
+            let persisted = seasons::load_ui_state(&self.data_dir);
+            let season = seasons::resolve_selection(persisted, &seasons.seasons);
+            self.model.matchup = matchup_page(MatchupPageInput {
+                data_dir: &self.data_dir,
+                fixture: self.fixture,
+                model: &self.model,
+                poll: self.poll,
+                games: &games,
+                seasons: &seasons.seasons,
+                season: &season,
+                reader_on,
+            });
+            self.matchup_key = Some(matchup_key);
+        }
         self.model.safe_bind = keys.safe_bind;
         self.model.hotkey_hint = hint;
     }
@@ -1337,6 +1401,31 @@ fn bans_page(input: BansPageInput<'_>) -> crate::overlay_bans::BansPicksPage {
         input.reader_on,
         input.model.pages.more_maps_open,
     )
+}
+
+struct MatchupPageInput<'a> {
+    data_dir: &'a Path,
+    fixture: Option<FixtureKind>,
+    model: &'a OverlayModel,
+    poll: Duration,
+    games: &'a [Game],
+    seasons: &'a [Season],
+    season: &'a SeasonSel,
+    reader_on: bool,
+}
+
+fn matchup_page(input: MatchupPageInput<'_>) -> crate::overlay_matchup::MatchupPage {
+    let now = Utc::now().timestamp();
+    let (locked, hero) = crate::overlay_matchup::live_context(
+        input.data_dir,
+        &input.model.pages,
+        input.fixture,
+        now,
+        input.poll,
+        DEFAULT_SESSION_WINDOW_SECS,
+    );
+    let hint = hint_games(input.games, input.fixture, input.seasons, input.season);
+    crate::overlay_matchup::build_page(&hint, locked.as_deref(), hero.as_deref(), input.reader_on)
 }
 
 /// Layer-shell runner. Needs a Wayland compositor; this Cloud Agent VM does not

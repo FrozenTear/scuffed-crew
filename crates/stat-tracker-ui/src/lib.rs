@@ -88,6 +88,8 @@ mod overlay_bans;
 mod overlay_bans_refresh;
 mod overlay_map_vote;
 mod overlay_marks;
+mod overlay_matchup;
+mod overlay_matchup_refresh;
 pub mod overlay_pages;
 #[cfg(feature = "companion")]
 pub mod overlay_shell;

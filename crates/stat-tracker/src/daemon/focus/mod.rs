@@ -599,6 +599,14 @@ pub(crate) async fn shutdown() {
     kwin::shutdown().await;
 }
 
+/// True only when a good read says another window is focused. Unreadable,
+/// off, unknown, or no gate fails open.
+pub(crate) fn knows_other_window() -> bool {
+    GUARD
+        .get()
+        .is_some_and(|guard| guard.status() == FocusGateStatus::NotFocused)
+}
+
 /// The daemon's focus check. With no gate set up (tests), reads go on.
 pub(crate) async fn check(now: Instant) -> GateDecision {
     check_with(GUARD.get(), now).await
