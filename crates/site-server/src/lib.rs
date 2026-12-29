@@ -10,6 +10,7 @@ pub mod link_poll;
 pub mod login_lockout;
 pub mod membership_policy;
 pub mod nostr_rate_limit;
+pub mod nostr_status;
 pub mod notifications;
 pub mod packs;
 mod public_cache;

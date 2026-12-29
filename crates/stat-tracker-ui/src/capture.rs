@@ -104,7 +104,43 @@ pub(crate) fn model_install_message(
     }
 }
 
+/// Run `job` on its own thread with a [`ENGINE_STACK_SIZE`] stack and a
+/// current-thread runtime, and await its result.
+///
+/// The jobs below open the embedded SurrealDB store. iced runs tasks on
+/// Tokio workers with the 2 MiB default stack, which SurrealDB 4.x (it
+/// recurses on the native stack) asks to be 10 MiB. Only these store paths
+/// move; the rest of the GUI keeps its threads as they are.
+///
+/// [`ENGINE_STACK_SIZE`]: stat_tracker::storage::ENGINE_STACK_SIZE
+async fn on_store_thread<F, Fut>(job: F) -> Result<String, String>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("store-job".into())
+        .stack_size(stat_tracker::storage::ENGINE_STACK_SIZE)
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .thread_stack_size(stat_tracker::storage::ENGINE_STACK_SIZE)
+                .build()
+                .map_err(|e| format!("Could not start the store runtime: {e}"))
+                .and_then(|rt| rt.block_on(job()));
+            let _ = tx.send(result);
+        })
+        .map_err(|e| format!("Could not start the store thread: {e}"))?;
+    rx.await
+        .map_err(|_| "The store thread stopped before it finished".to_string())?
+}
+
 pub async fn vacuum_store(data_dir: std::path::PathBuf) -> Result<String, String> {
+    on_store_thread(move || vacuum_store_here(data_dir)).await
+}
+
+async fn vacuum_store_here(data_dir: std::path::PathBuf) -> Result<String, String> {
     if crate::daemon::is_daemon_running(&data_dir) {
         return Err("Stop the tracker before compacting stored data".into());
     }
@@ -121,6 +157,10 @@ pub async fn vacuum_store(data_dir: std::path::PathBuf) -> Result<String, String
 }
 
 pub async fn clear_store(data_dir: std::path::PathBuf) -> Result<String, String> {
+    on_store_thread(move || clear_store_here(data_dir)).await
+}
+
+async fn clear_store_here(data_dir: std::path::PathBuf) -> Result<String, String> {
     if crate::daemon::is_daemon_running(&data_dir) {
         return Err("Tracker started while confirming. Stop it first".into());
     }

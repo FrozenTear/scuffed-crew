@@ -16,6 +16,8 @@ target/
 docs/tracker/examples/780-board-hero-example/Cargo.lock
 .env
 data/secrets.env
+# restore.sh snapshot tree (database export and secrets.env). Never committed.
+data/restore/
 # Runtime uploads (host volume / local dev)
 data/uploads/
 # Tracker bug-report zips (REPORTS_DIR default). Not the web root.

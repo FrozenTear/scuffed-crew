@@ -154,7 +154,10 @@ impl Database {
     /// classified (officer history does not become world-readable).
     pub async fn list_all_team_channels(&self) -> DbResult<Vec<TeamChannel>> {
         with_timeout(async {
-            let mut result = self.client.query("SELECT * FROM team_channel").await?;
+            let mut result = self
+                .client
+                .query("SELECT * FROM team_channel ORDER BY created_at ASC, id ASC")
+                .await?;
             let channels: Vec<DbTeamChannel> = result.take(0)?;
             Ok(channels.into_iter().map(db_to_team_channel).collect())
         })
@@ -170,7 +173,10 @@ impl Database {
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM team_channel WHERE group_type = 'officer'")
+                .query(
+                    "SELECT * FROM team_channel WHERE group_type = 'officer' \
+                     ORDER BY created_at ASC, id ASC",
+                )
                 .await?;
             let rows: Vec<DbTeamChannel> = result.take(0)?;
             Ok(rows.into_iter().map(|r| r.group_id).collect())
@@ -242,7 +248,10 @@ impl Database {
         with_timeout(async {
             let mut result = self
                 .client
-                .query("SELECT * FROM group_last_seen WHERE member_id = $mid")
+                .query(
+                    "SELECT * FROM group_last_seen WHERE member_id = $mid \
+                     ORDER BY group_id ASC, id ASC",
+                )
                 .bind(("mid", mid))
                 .await?;
             let entries: Vec<DbGroupLastSeen> = result.take(0)?;

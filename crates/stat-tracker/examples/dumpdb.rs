@@ -12,8 +12,17 @@ use std::collections::BTreeMap;
 
 use stat_tracker::{config::Config, parse, storage, storage::LocalStore};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // `#[tokio::main]`'s runtime, with 10 MiB worker stacks for the embedded
+    // SurrealDB engine.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(storage::ENGINE_STACK_SIZE)
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let repair = std::env::args().any(|a| a == "repair" || a == "fix-heroes");
     let config = Config::load().map_err(|e| e.to_string())?;
     let store = LocalStore::open(&config.data_dir)

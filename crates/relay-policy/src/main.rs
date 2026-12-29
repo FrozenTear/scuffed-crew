@@ -180,6 +180,8 @@ fn main() {
     // Start the tokio runtime for async DB operations.
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // 10 MiB worker stacks for the SurrealDB SDK.
+        .thread_stack_size(scuffed_db::RUNTIME_THREAD_STACK_SIZE)
         .build()
         .expect("failed to build tokio runtime");
 
