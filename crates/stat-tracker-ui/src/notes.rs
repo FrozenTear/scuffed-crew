@@ -1079,7 +1079,7 @@ still visible
     #[test]
     fn update_notes_prefer_github_body_and_fall_back_to_the_bundle() {
         let remote_two = "\
-Prebuilt Linux x86_64 build of the Overwatch 2 stat tracker (daemon + Iced GUI).
+Prebuilt Linux x86_64 build of the Overwatch stat tracker (daemon + Iced GUI).
 
 Player summary from GitHub.
 
