@@ -26,6 +26,7 @@ pub(crate) fn is_tracker_data_name(name: &str) -> bool {
             | "tessdata"
             | "active_game.json"
             | "companion_hud_hero.json"
+            | "companion_lock_session.json"
             | "sync_auth.json"
             | "portraits"
             | "ui_state.json"

@@ -7,9 +7,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use image::{DynamicImage, Rgb, RgbImage};
-use stat_tracker::detect::MatchOutcome;
 use stat_tracker::detect::hud_own_hero::{HudOwnHeroSetting, HudReader, STABLE_FRAMES, cache_path};
+use stat_tracker::detect::{GamePhase, MatchOutcome};
 
+use super::companion_stage::publish;
 use super::hud_own_hero::{HudOwnHeroFeed, LEARN_WINDOW, after_capture, tick};
 
 fn wave(x: f32, y: f32, freq: f32, angle: f32, phase: f32) -> f32 {
@@ -186,6 +187,31 @@ fn confirmed_hero_is_published_for_the_companion_and_cleared_with_the_game() {
     let next = game("s2");
     tick(Some(&feed), Some(&next), false, &hero_frame(0));
     assert!(!dir.path().join("companion_hud_hero.json").exists());
+    assert!(feed.lock().unwrap().confirmed().is_none());
+}
+
+/// A current lock screen is not a gameplay portrait, so the reader does
+/// not confirm from it. After that stage goes stale, portraits read again.
+#[test]
+fn a_current_lock_screen_is_not_read_as_a_gameplay_portrait() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = on(dir.path());
+    let g = game("s1");
+    teach(&feed, &g, 0, "D.Va");
+    publish(
+        dir.path(),
+        &GamePhase::HeroBan,
+        &crate::daemon::ResolvedWordTick {
+            signal: None,
+            signal_confirmed: false,
+            accolade_map: None,
+            source: None,
+        },
+        None,
+    );
+    for _ in 0..STABLE_FRAMES {
+        tick(Some(&feed), Some(&g), false, &hero_frame(0));
+    }
     assert!(feed.lock().unwrap().confirmed().is_none());
 }
 

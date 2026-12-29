@@ -337,6 +337,15 @@ fn write_active_opened(
     std::fs::write(dir.join("active_game.json"), body.to_string()).unwrap();
 }
 
+fn write_lock_session(dir: &Path, pid: u32, session: &str, map: &str) {
+    let body = serde_json::json!({
+        "pid": pid,
+        "session_id": session,
+        "map": map
+    });
+    std::fs::write(dir.join("companion_lock_session.json"), body.to_string()).unwrap();
+}
+
 fn write_hud_hero(dir: &Path, pid: u32, session: &str, hero: &str) {
     let body = serde_json::json!({
         "pid": pid,
@@ -376,6 +385,7 @@ fn live_lock_and_in_match_active_game_keep_map_and_hero() {
         ts,
     );
     write_active(dir.path(), "Circuit Royal", "Widowmaker", "unknown", now);
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
     let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(map.as_deref(), Some("Circuit Royal"));
     assert_eq!(hero.as_deref(), Some("Widowmaker"));
@@ -420,6 +430,7 @@ fn stale_lock_carries_the_map_until_the_first_tab() {
         stale,
     );
     write_open_session(dir.path(), opened);
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
     let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(
         map.as_deref(),
@@ -592,7 +603,7 @@ fn later_game_with_no_pregame_does_not_show_the_previous_map() {
 }
 
 #[test]
-fn unsealed_previous_session_does_not_fill_matchup() {
+fn unsealed_live_session_still_shows_without_a_newer_game_signal() {
     let dir = tempfile::tempdir().unwrap();
     let pages = PageState {
         page: Page::Matchup,
@@ -620,10 +631,11 @@ fn unsealed_previous_session_does_not_fill_matchup() {
     );
     let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(
-        (map, hero),
-        (None, None),
-        "an earlier session opened before this lock is not the current game"
+        map.as_deref(),
+        Some("Circuit Royal"),
+        "without a current vote or a lock bound to another session, the live game still shows"
     );
+    assert_eq!(hero.as_deref(), Some("Widowmaker"));
 }
 
 #[test]
@@ -788,6 +800,141 @@ fn refresh_rebuilds_when_season_files_or_live_inputs_change() {
 }
 
 #[test]
+fn lock_more_than_sixty_seconds_after_map_vote_still_shows_map_and_hero() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let now = Utc::now();
+    let ts = now.timestamp();
+    let poll = Duration::from_secs(1);
+    let daemon = LiveDaemon::start(dir.path());
+    let opened = now - chrono::TimeDelta::seconds(90);
+    write_status(
+        dir.path(),
+        daemon.pid,
+        "map_vote",
+        r#"["Havana","Ilios"]"#,
+        opened.timestamp(),
+    );
+    write_open_session(dir.path(), opened);
+    write_status(
+        dir.path(),
+        daemon.pid,
+        "hero_select",
+        r#"["Circuit Royal"]"#,
+        opened.timestamp() + 20,
+    );
+    write_status(
+        dir.path(),
+        daemon.pid,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        opened.timestamp() + 40,
+    );
+    let later = ts;
+    write_status_since(
+        dir.path(),
+        daemon.pid,
+        "hero_select",
+        r#"["Circuit Royal"]"#,
+        later,
+        later - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1,
+    );
+    write_active_opened(
+        dir.path(),
+        "Circuit Royal",
+        "Widowmaker",
+        "unknown",
+        now,
+        opened,
+    );
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!(map.as_deref(), Some("Circuit Royal"));
+    assert_eq!(hero.as_deref(), Some("Widowmaker"));
+}
+
+#[test]
+fn live_game_with_no_lock_stage_shows_tab_map_and_hero() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let now = Utc::now();
+    let ts = now.timestamp();
+    let poll = Duration::from_secs(1);
+    let _daemon = LiveDaemon::start(dir.path());
+    write_active(dir.path(), "Havana", "Ana", "unknown", now);
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!(map.as_deref(), Some("Havana"));
+    assert_eq!(hero.as_deref(), Some("Ana"));
+}
+
+#[test]
+fn missed_match_end_with_sealed_session_shows_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let now = Utc::now();
+    let ts = now.timestamp();
+    let poll = Duration::from_secs(1);
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    let daemon = LiveDaemon::start(dir.path());
+    write_status_since(
+        dir.path(),
+        daemon.pid,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
+    write_active(dir.path(), "Circuit Royal", "Widowmaker", "victory", now);
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!((map, hero), (None, None));
+}
+
+#[test]
+fn later_tab_game_does_not_carry_the_earlier_lock_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = PageState {
+        page: Page::Matchup,
+        ..PageState::default()
+    };
+    let now = Utc::now();
+    let ts = now.timestamp();
+    let poll = Duration::from_secs(1);
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    let daemon = LiveDaemon::start(dir.path());
+    write_status_since(
+        dir.path(),
+        daemon.pid,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
+    let body = serde_json::json!({
+        "session_id": "live-2",
+        "outcome": "unknown",
+        "map": "Havana",
+        "opened_at": now.to_rfc3339(),
+        "last_activity": now.to_rfc3339(),
+        "hero_auth": { "accepted_hero": "Ana" }
+    });
+    std::fs::write(dir.path().join("active_game.json"), body.to_string()).unwrap();
+    let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
+    assert_eq!(map.as_deref(), Some("Havana"));
+    assert_eq!(hero.as_deref(), Some("Ana"));
+}
+
+#[test]
 fn hud_hero_is_used_before_the_tab_hero() {
     let dir = tempfile::tempdir().unwrap();
     let pages = PageState {
@@ -806,6 +953,7 @@ fn hud_hero_is_used_before_the_tab_hero() {
         ts,
     );
     write_active(dir.path(), "Circuit Royal", "Widowmaker", "unknown", now);
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
     write_hud_hero(dir.path(), daemon.pid, "live-1", "ana");
     let (map, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(map.as_deref(), Some("Circuit Royal"));
@@ -831,6 +979,7 @@ fn tab_hero_is_used_when_the_hud_hero_is_missing() {
         ts,
     );
     write_active(dir.path(), "Circuit Royal", "Widowmaker", "unknown", now);
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
     let (_, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(hero.as_deref(), Some("Widowmaker"));
 }
@@ -854,6 +1003,7 @@ fn hud_hero_does_not_carry_into_the_next_game() {
         ts,
     );
     write_active(dir.path(), "Circuit Royal", "Widowmaker", "unknown", now);
+    write_lock_session(dir.path(), daemon.pid, "live-1", "Circuit Royal");
     write_hud_hero(dir.path(), daemon.pid, "live-1", "ana");
     let (_, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(hero.as_deref(), Some("Ana"));
@@ -867,6 +1017,15 @@ fn hud_hero_does_not_carry_into_the_next_game() {
         "hero_auth": { "accepted_hero": "Mercy" }
     });
     std::fs::write(dir.path().join("active_game.json"), body.to_string()).unwrap();
+    let stale = ts - stat_tracker::companion_stage::seen_current_for_secs(poll) - 1;
+    write_status_since(
+        dir.path(),
+        daemon.pid,
+        "hero_ban",
+        r#"["Circuit Royal"]"#,
+        stale,
+        stale,
+    );
     let (_, hero) = live_context(dir.path(), &pages, None, ts, poll, 1800);
     assert_eq!(
         hero.as_deref(),

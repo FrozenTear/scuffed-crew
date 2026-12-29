@@ -3,8 +3,8 @@
 //! Rebuild only when an input the page depends on changed: the snapshot,
 //! the page, the live companion stage, whether that stage is still
 //! current, the live unfinished game, the season selection in
-//! `ui_state.json`, `seasons.json`, the bans reader switch, and the
-//! confirmed HUD hero file.
+//! `ui_state.json`, `seasons.json`, the bans reader switch, the confirmed
+//! HUD hero file, and the lock-to-session file.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -30,6 +30,7 @@ pub struct MatchupRefreshKey {
     pub seasons_mtime: Option<SystemTime>,
     pub reader_on: bool,
     pub hud_hero_mtime: Option<SystemTime>,
+    pub lock_session_mtime: Option<SystemTime>,
 }
 
 impl MatchupRefreshKey {
@@ -46,7 +47,11 @@ impl MatchupRefreshKey {
             .as_ref()
             .is_some_and(|s| stat_tracker::companion_stage::stage_is_current(s.seen, now, poll));
         let lock_carry_open = live_stage_full(data_dir).as_ref().is_some_and(|s| {
-            crate::overlay_matchup::lock_carry_open(s, active_game_opened_at(data_dir))
+            crate::overlay_matchup::lock_carry_open(
+                s,
+                lock_session_id(data_dir).as_deref(),
+                live_session_id(data_dir).as_deref(),
+            )
         });
         Self {
             snapshot_mtime,
@@ -66,6 +71,7 @@ impl MatchupRefreshKey {
             seasons_mtime: file_mtime(&crate::seasons::cache_path(data_dir)),
             reader_on,
             hud_hero_mtime: file_mtime(&data_dir.join("companion_hud_hero.json")),
+            lock_session_mtime: file_mtime(&data_dir.join("companion_lock_session.json")),
         }
     }
 }
@@ -75,13 +81,28 @@ fn live_stage_full(data_dir: &Path) -> Option<stat_tracker::companion_stage::Com
     stat_tracker::companion_stage::read_companion_stage(data_dir, pid)
 }
 
-fn active_game_opened_at(data_dir: &Path) -> Option<chrono::DateTime<Utc>> {
+fn lock_session_id(data_dir: &Path) -> Option<String> {
+    let pid = crate::overlay_matchup::live_daemon_pid(data_dir)?;
+    let bytes = std::fs::read(data_dir.join("companion_lock_session.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if v.get("pid").and_then(|p| p.as_u64()) != Some(u64::from(pid)) {
+        return None;
+    }
+    v.get("session_id")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn live_session_id(data_dir: &Path) -> Option<String> {
     let bytes = std::fs::read(data_dir.join("active_game.json")).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let raw = v.get("opened_at")?.as_str()?;
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    v.get("session_id")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn live_stage(data_dir: &Path) -> Option<StageKey> {

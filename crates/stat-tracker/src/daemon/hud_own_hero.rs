@@ -525,10 +525,11 @@ fn open_session(game: Option<&crate::ActiveGame>) -> Option<&str> {
 /// and fsync) run on the feed's background worker thread so disk I/O cannot
 /// stall Tab key handling.
 ///
-/// Note: every non-cheap tick of an open game is read, including killcam,
-/// death-spectate, and alt-tabbed frames when the focus gate is unreadable
-/// or off. That only reaches the log today; add a screen/focus check before
-/// any consumer uses the confirmed hero.
+/// Frames where the focus gate knows another window has focus are not
+/// read. Unreadable, off, or unknown focus still reads. A current map
+/// vote, lock screen, or match end is not a gameplay portrait and is
+/// skipped. Killcam and death-spectate have no cheap detector here, so
+/// those frames can still be read.
 pub(crate) fn tick(
     feed: Option<&Mutex<HudOwnHeroFeed>>,
     game: Option<&crate::ActiveGame>,
@@ -544,8 +545,35 @@ pub(crate) fn tick(
     if cheap || open.is_none() || feed.stopped() {
         return;
     }
+    if crate::daemon::focus::knows_other_window() || current_non_gameplay_screen(&feed.data_dir) {
+        return;
+    }
     let read = feed.reader.read_frame(frame);
     feed.observe(read, Instant::now());
+}
+
+/// True when the last companion stage is still current and is a vote,
+/// lock screen, or match end. A leftover lock after the screen goes is
+/// not current, so in-match portraits still read.
+fn current_non_gameplay_screen(data_dir: &Path) -> bool {
+    let Some(stage) = stat_tracker::companion_stage::companion_stage_for(data_dir) else {
+        return false;
+    };
+    let now = chrono::Utc::now().timestamp();
+    if !stat_tracker::companion_stage::stage_is_current(
+        stage.seen,
+        now,
+        std::time::Duration::from_secs(1),
+    ) {
+        return false;
+    }
+    matches!(
+        stage.kind,
+        stat_tracker::companion_stage::StageKind::MapVote
+            | stat_tracker::companion_stage::StageKind::HeroBan
+            | stat_tracker::companion_stage::StageKind::HeroSelect
+            | stat_tracker::companion_stage::StageKind::MatchEnd
+    )
 }
 
 /// After a Tab capture report: a taken board whose hero came from a

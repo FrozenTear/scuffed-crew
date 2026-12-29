@@ -9,13 +9,13 @@
 //! that data exists.
 //!
 //! Live play reads the locked map from a current hero ban or hero select
-//! stage, then from the live unfinished `active_game.json` of the same
-//! game. The daemon opens that file when the lock screen starts a
-//! session, so the lock map can carry after the screen goes and before
-//! Tab. Carry needs that open session from the live daemon. A leftover
-//! lock with no open session, a session opened before this lock, a dead
-//! daemon, match end, or a new map vote shows muted copy, never a blank
-//! card. `--fixture sample` pins Circuit Royal and Widowmaker.
+//! stage, then from the live unfinished `active_game.json`. The daemon
+//! binds the lock map to the session that lock belongs to. Carry needs
+//! that session_id to match the live unfinished game from the live
+//! daemon. A leftover lock from an earlier session, a sealed game, a
+//! dead daemon, match end, or a new map vote does not carry. A live game
+//! with no lock stage still shows its Tab map and hero. `--fixture sample`
+//! pins Circuit Royal and Widowmaker.
 //!
 //! When the opt-in HUD hero reader has confirmed a hero for this open
 //! session, that name is used first. Otherwise the Tab hero is used.
@@ -276,10 +276,6 @@ fn single_known_map(maps: &[String]) -> Option<String> {
     (names.len() == 1).then(|| names.remove(0))
 }
 
-/// Slack between the lock sighting and the session `opened_at` the
-/// daemon writes on that same start screen.
-const LOCK_OPEN_SLACK_SECS: i64 = 60;
-
 /// Live tracker pid for Matchup. Unlike [`crate::daemon::read_pid`], the
 /// process must still be the daemon. The pid file is left in place.
 pub(crate) fn live_daemon_pid(data_dir: &Path) -> Option<u32> {
@@ -300,27 +296,29 @@ fn lock_stage_kind(kind: stat_tracker::companion_stage::StageKind) -> bool {
     )
 }
 
-fn parse_opened_at(v: &serde_json::Value) -> Option<DateTime<Utc>> {
-    let raw = v.get("opened_at")?;
-    let s = raw.as_str()?;
-    DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-/// The open session belongs to this lock sighting when the daemon opened
-/// it at or after the lock, within [`LOCK_OPEN_SLACK_SECS`] before it.
-fn session_belongs_to_lock(opened_at: DateTime<Utc>, stage_since: i64) -> bool {
-    opened_at.timestamp() + LOCK_OPEN_SLACK_SECS >= stage_since
+/// Session the live daemon bound to the last lock, if the file matches
+/// this pid.
+fn lock_session_id(data_dir: &Path) -> Option<String> {
+    let pid = live_daemon_pid(data_dir)?;
+    let bytes = std::fs::read(data_dir.join("companion_lock_session.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if v.get("pid").and_then(|p| p.as_u64()) != Some(u64::from(pid)) {
+        return None;
+    }
+    v.get("session_id")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// True when a leftover lock may still name the open session.
 pub fn lock_carry_open(
     stage: &stat_tracker::companion_stage::CompanionStage,
-    opened_at: Option<DateTime<Utc>>,
+    lock_session: Option<&str>,
+    live_session: Option<&str>,
 ) -> bool {
-    lock_stage_kind(stage.kind)
-        && opened_at.is_some_and(|at| session_belongs_to_lock(at, stage.since))
+    lock_stage_kind(stage.kind) && lock_session.is_some() && lock_session == live_session
 }
 
 fn parse_last_activity(v: &serde_json::Value) -> Option<DateTime<Utc>> {
@@ -335,7 +333,6 @@ fn parse_last_activity(v: &serde_json::Value) -> Option<DateTime<Utc>> {
 struct LiveGame {
     map: Option<String>,
     hero: Option<String>,
-    opened_at: Option<DateTime<Utc>>,
     session: Option<String>,
 }
 
@@ -370,12 +367,7 @@ fn live_active_game(data_dir: &Path, window_secs: u64, now: DateTime<Utc>) -> Op
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    Some(LiveGame {
-        map,
-        hero,
-        opened_at: parse_opened_at(&v),
-        session,
-    })
+    Some(LiveGame { map, hero, session })
 }
 
 /// Confirmed HUD hero for this open session, from the live daemon.
@@ -398,9 +390,9 @@ fn live_hud_hero(data_dir: &Path, session: &str) -> Option<String> {
 /// Locked map and current hero for this companion tick.
 ///
 /// Sample fixture pins Circuit Royal and Widowmaker. Live play uses a
-/// current lock from the live daemon, then the unfinished session that
-/// lock opened. A leftover lock carries only while that same session is
-/// still open. Anything else is unread.
+/// current lock from the live daemon, then the unfinished game. A leftover
+/// lock carries only when the daemon bound it to that same session. A
+/// live game with no lock stage still shows its Tab map and hero.
 pub fn live_context(
     data_dir: &Path,
     pages: &PageState,
@@ -426,19 +418,26 @@ pub fn live_context(
     // being in the future.
     let stage = live_stage(data_dir);
     let live = live_active_game(data_dir, window_secs, Utc::now());
-    let opened_at = live.as_ref().and_then(|g| g.opened_at);
     let live_map = live.as_ref().and_then(|g| g.map.clone());
     let live_hero = live.as_ref().and_then(|g| g.hero.clone());
     let session = live.as_ref().and_then(|g| g.session.clone());
+    let bound = lock_session_id(data_dir);
+    let stage_current = stage.as_ref().is_some_and(|stage| {
+        stat_tracker::companion_stage::stage_is_current(stage.seen, now, poll)
+    });
     let current_lock = stage.as_ref().and_then(|stage| {
-        (lock_stage_kind(stage.kind)
-            && stat_tracker::companion_stage::stage_is_current(stage.seen, now, poll))
-        .then(|| single_known_map(&stage.maps))
-        .flatten()
+        (lock_stage_kind(stage.kind) && stage_current)
+            .then(|| single_known_map(&stage.maps))
+            .flatten()
+    });
+    let newer_game = stage.as_ref().is_some_and(|stage| {
+        stage_current
+            && (stage.kind == stat_tracker::companion_stage::StageKind::MapVote
+                || (lock_stage_kind(stage.kind) && bound.as_deref() != session.as_deref()))
     });
     let same_game = stage
         .as_ref()
-        .is_some_and(|stage| lock_carry_open(stage, opened_at));
+        .is_some_and(|stage| lock_carry_open(stage, bound.as_deref(), session.as_deref()));
     let carried = same_game
         .then(|| {
             stage
@@ -446,14 +445,13 @@ pub fn live_context(
                 .and_then(|stage| single_known_map(&stage.maps))
         })
         .flatten();
-    // A current lock titles the card. The open session map wins once Tab
-    // has named it, but only when that session belongs to this lock.
-    // Before Tab, the carried lock map fills the early-match gap.
-    let map = current_lock
-        .or_else(|| same_game.then_some(live_map).flatten())
-        .or(carried);
-    let tab_hero = same_game.then_some(live_hero).flatten();
-    let hud_hero = same_game
+    // A current lock titles the card. The live game's own Tab map and
+    // hero show when no newer game is starting. Before Tab, the carried
+    // lock map fills the early-match gap for the bound session.
+    let live_map = (!newer_game).then_some(live_map).flatten();
+    let map = current_lock.or(live_map).or(carried);
+    let tab_hero = (!newer_game).then_some(live_hero).flatten();
+    let hud_hero = (!newer_game)
         .then(|| {
             session
                 .as_deref()
