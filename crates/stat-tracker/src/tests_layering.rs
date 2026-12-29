@@ -45,7 +45,6 @@ enum Crate {
     Vision,
     Top,
 }
-
 impl Crate {
     /// May code in `self` use `to`?
     fn may_use(self, to: Crate) -> bool {
@@ -83,6 +82,7 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("unsure_rule", Crate::Core),
     ("version", Crate::Core),
     ("boundary", Crate::Game),
+    ("companion_game", Crate::Top),
     ("capture_gate", Crate::Game),
     ("game_running", Crate::Game),
     ("input", Crate::Game),
@@ -109,12 +109,12 @@ const CRATE_OF: &[(&str, Crate)] = &[
     ("reader_apply", Crate::Top),
     ("report", Crate::Top),
     ("tab_retry", Crate::Top),
+    ("tests_fake_tracker", Crate::Top),
     ("tests_file_size", Crate::Top),
     ("tests_layering", Crate::Top),
     ("tests_readme_config", Crate::Top),
     ("tests_release_pins", Crate::Top),
 ];
-
 /// The crates split so far: directory under `crates/`, would-be crate, lib
 /// name. `stat-tracker` holds every crate not yet extracted; an extraction
 /// PR adds its crate here and the test then walks its `src/` from `lib.rs`.

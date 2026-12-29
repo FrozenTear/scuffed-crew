@@ -140,6 +140,13 @@ fn run_loop_publishes_the_companion_stage_before_the_boundary_tick() {
         publish < tick,
         "the companion publish must come before apply_poll_tick"
     );
+    let memory = body
+        .find("daemon::companion_stage::note_game_memory(")
+        .expect("run_loop records companion game memory");
+    assert!(
+        tick < memory,
+        "companion game memory must be recorded after apply_poll_tick"
+    );
 }
 
 #[test]

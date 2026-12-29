@@ -248,3 +248,26 @@ pub(crate) fn publish(
         publish_companion_stage(data_dir, Some((stage.kind, stage.maps, stage.since)));
     }
 }
+
+/// Record Map vote and Bans and picks memory after the session boundary.
+pub(crate) fn note_game_memory(
+    data_dir: &Path,
+    phase: &GamePhase,
+    tick: &crate::daemon::ResolvedWordTick,
+    locked_read: Option<&str>,
+    names: &[String],
+    session: Option<(&str, bool)>,
+) {
+    let now = chrono::Utc::now().timestamp();
+    let ended = match_ended(tick);
+    let held_map = hold_locked_map(data_dir, phase, ended, locked_read, now);
+    stat_tracker::companion_game::note_tick(
+        data_dir,
+        phase,
+        ended,
+        held_map.as_deref(),
+        names,
+        session,
+        now,
+    );
+}

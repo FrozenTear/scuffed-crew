@@ -141,6 +141,49 @@ fn comm_matches(comm: &str, targets: &[String]) -> bool {
     targets.contains(&comm.to_lowercase())
 }
 
+/// First live process whose `comm` matches `names`, with its start ticks.
+/// Empty `names` finds nothing: without a name there is no Overwatch
+/// identity to remember.
+pub fn find_named_process(names: &[String]) -> Option<(u32, Option<u64>)> {
+    if names.is_empty() {
+        return None;
+    }
+    let targets: Vec<String> = names
+        .iter()
+        .map(|n| n.to_lowercase().chars().take(COMM_LEN).collect())
+        .collect();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_text) = name.to_str() else {
+            continue;
+        };
+        if !pid_text.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
+            && comm_matches(comm.trim(), &targets)
+        {
+            return Some((pid, crate::proc_id::proc_start_ticks(pid)));
+        }
+    }
+    None
+}
+
+/// True when `pid` is still alive and its start ticks match `start_ticks`.
+/// A missing start time on either side is not a match.
+pub fn process_still(pid: u32, start_ticks: Option<u64>) -> bool {
+    let Some(expected) = start_ticks else {
+        return false;
+    };
+    crate::proc_id::proc_start_ticks(pid) == Some(expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

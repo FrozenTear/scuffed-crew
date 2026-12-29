@@ -959,6 +959,16 @@ pub(crate) async fn run_loop(
                             .await;
                             return Ok(());
                         }
+                        daemon::companion_stage::note_game_memory(
+                            data_dir,
+                            &phase,
+                            &tick,
+                            locked_map.as_deref(),
+                            &ctx.game_process_names,
+                            st.active_game
+                                .as_ref()
+                                .map(|g| (g.session_id.as_str(), g.finished())),
+                        );
                         // The post-game saves see the tick after the
                         // decision, so a confirmed outcome opens their
                         // window. Switch off: nothing is checked.
