@@ -618,6 +618,14 @@ pub(crate) fn live_source_for_mouse(data_dir: &std::path::Path) -> Option<Arc<dy
     source_kind(&DesktopEnv::from_env()).map(|kind| make_source(kind, data_dir))
 }
 
+/// True only when a good read says another window is focused. Unreadable,
+/// off, unknown, or no gate fails open.
+pub(crate) fn knows_other_window() -> bool {
+    GUARD
+        .get()
+        .is_some_and(|guard| guard.status() == FocusGateStatus::NotFocused)
+}
+
 /// The daemon's focus check. With no gate set up (tests), reads go on.
 pub(crate) async fn check(now: Instant) -> GateDecision {
     check_with(GUARD.get(), now).await
