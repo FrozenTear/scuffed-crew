@@ -161,9 +161,7 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
             }
         }
         Msg::ToggleMouseNumbers => {
-            if let Some(sid) = app.expanded.clone() {
-                crate::mouse_range::toggle_games_numbers_for(&sid);
-            }
+            app.games_tab.mouse_numbers_open = !app.games_tab.mouse_numbers_open;
         }
     }
     iced::Task::none()

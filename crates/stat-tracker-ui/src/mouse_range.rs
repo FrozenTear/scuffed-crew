@@ -4,39 +4,9 @@
 use iced::widget::{container, responsive, row, space, stack, text};
 use iced::{Background, Border, Color, Element, Fill, Length, Theme};
 use stat_tracker::mouse::Verdict;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
 
 use crate::app::Message;
 use crate::theme::{self, ACCENT, BORDER, FONT_MEDIUM, SIZE_META, TEXT, TEXT_2};
-
-static OVERVIEW_NUMBERS: AtomicBool = AtomicBool::new(false);
-static GAMES_NUMBERS: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
-
-pub fn overview_numbers_open() -> bool {
-    OVERVIEW_NUMBERS.load(Ordering::Relaxed)
-}
-
-pub fn toggle_overview_numbers() {
-    let open = OVERVIEW_NUMBERS.load(Ordering::Relaxed);
-    OVERVIEW_NUMBERS.store(!open, Ordering::Relaxed);
-}
-
-pub fn games_numbers_open(session_id: &str) -> bool {
-    GAMES_NUMBERS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .contains(session_id)
-}
-
-pub fn toggle_games_numbers_for(session_id: &str) {
-    let mut open = GAMES_NUMBERS.lock().unwrap_or_else(|p| p.into_inner());
-    if !open.remove(session_id) {
-        open.insert(session_id.to_string());
-    }
-}
 
 const TRACK_H: f32 = 6.0;
 const BAND_H: f32 = 12.0;

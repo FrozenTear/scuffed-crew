@@ -48,6 +48,8 @@ pub struct OverviewPage {
     pub filters_open: bool,
     /// The capture size notice ([`crate::vision_size_notice`]).
     pub vision: crate::vision_size_notice::VisionNotice,
+    /// Show numbers on the Mouse stability card.
+    pub mouse_numbers_open: bool,
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
@@ -62,7 +64,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             return task;
         }
         Msg::VisionSize(msg) => return crate::vision_size_notice::update(app, msg),
-        Msg::ToggleMouseNumbers => crate::mouse_range::toggle_overview_numbers(),
+        Msg::ToggleMouseNumbers => {
+            app.overview_page.mouse_numbers_open = !app.overview_page.mouse_numbers_open;
+        }
     }
     Task::none()
 }

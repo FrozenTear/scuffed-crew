@@ -6,9 +6,10 @@ use iced::widget::{button, column, container, row, rule, space, text};
 use iced::{Alignment, Element, Fill, Padding, Theme};
 use stat_tracker::mouse::{
     BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, MatchMouseSummary, TimedSummary, Verdict, bar_place,
-    baseline_count, baseline_from, compare, drift_settle_verdict, drift_settle_words,
-    drift_steadiness_words, drift_tremor_verdict, good_sample, provisional, session_drift,
-    session_good_count, session_sparc, session_tremor, smoothness_words, steadiness_words,
+    baseline_before, baseline_count, baseline_count_before, baseline_from, compare,
+    drift_settle_verdict, drift_settle_words, drift_steadiness_words, drift_tremor_verdict,
+    good_sample, provisional, session_drift, session_good_count, session_sparc, session_tremor,
+    smoothness_words, steadiness_words,
 };
 use stat_tracker::storage::{
     list_mouse_summary_ids, load_mouse_summary, mouse_summaries_dir_mtime,
@@ -37,7 +38,6 @@ struct SummaryCache {
     present: HashSet<String>,
     missing: HashSet<String>,
     by_id: HashMap<String, MatchMouseSummary>,
-    timed_newest_first: Vec<TimedSummary>,
     filled_at: Instant,
 }
 
@@ -47,7 +47,6 @@ const RECHECK: Duration = Duration::from_secs(1);
 
 /// Summaries loaded for one Overview or Games view.
 pub(crate) struct ViewSummaries {
-    pub timed_newest_first: Vec<TimedSummary>,
     by_id: HashMap<String, MatchMouseSummary>,
 }
 
@@ -92,7 +91,6 @@ fn fill_cache(data_dir: &Path, games: &[Game], dir_mtime: Option<SystemTime>) ->
     ordered.sort_by_key(|g| std::cmp::Reverse(g.played_at));
     let mut by_id = HashMap::new();
     let mut missing = HashSet::new();
-    let mut timed_newest_first = Vec::new();
     let mut good = 0usize;
     for game in ordered {
         if good >= LOAD_GOOD {
@@ -106,11 +104,6 @@ fn fill_cache(data_dir: &Path, games: &[Game], dir_mtime: Option<SystemTime>) ->
                 if good_sample(&summary) {
                     good += 1;
                 }
-                timed_newest_first.push(TimedSummary {
-                    session_id: game.session_id.clone(),
-                    played_at: game.played_at.timestamp(),
-                    summary: summary.clone(),
-                });
                 by_id.insert(game.session_id.clone(), summary);
             }
             None => {
@@ -125,7 +118,6 @@ fn fill_cache(data_dir: &Path, games: &[Game], dir_mtime: Option<SystemTime>) ->
         present,
         missing,
         by_id,
-        timed_newest_first,
         filled_at: Instant::now(),
     }
 }
@@ -165,7 +157,6 @@ pub(crate) fn view_summaries(data_dir: &Path, games: &[Game], extra_ids: &[&str]
         ensure_loaded(cache, data_dir, id);
     }
     ViewSummaries {
-        timed_newest_first: cache.timed_newest_first.clone(),
         by_id: cache.by_id.clone(),
     }
 }
@@ -203,6 +194,54 @@ pub(crate) fn view_summaries_before(
     loaded
 }
 
+/// Load the sitting and the last 20 good-sample games before `before`.
+pub(crate) fn view_summaries_before_time(
+    data_dir: &Path,
+    games: &[Game],
+    extra_ids: &[&str],
+    before: i64,
+) -> ViewSummaries {
+    let mut loaded = view_summaries(data_dir, games, extra_ids);
+    let mut older: Vec<&Game> = games
+        .iter()
+        .filter(|g| g.played_at.timestamp() < before)
+        .collect();
+    older.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+    let mut guard = lock_cache();
+    let cache = guard
+        .as_mut()
+        .expect("mouse summary cache is filled before use");
+    let mut good = 0usize;
+    for game in older {
+        if good >= BASELINE_WINDOW {
+            break;
+        }
+        ensure_loaded(cache, data_dir, &game.session_id);
+        if let Some(summary) = cache.by_id.get(&game.session_id)
+            && good_sample(summary)
+        {
+            good += 1;
+        }
+    }
+    loaded.by_id = cache.by_id.clone();
+    loaded
+}
+
+pub(crate) fn timed_from_loaded(loaded: &ViewSummaries, games: &[Game]) -> Vec<TimedSummary> {
+    let mut timed: Vec<TimedSummary> = games
+        .iter()
+        .filter_map(|g| {
+            loaded.get(&g.session_id).map(|summary| TimedSummary {
+                session_id: g.session_id.clone(),
+                played_at: g.played_at.timestamp(),
+                summary,
+            })
+        })
+        .collect();
+    timed.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+    timed
+}
+
 /// One Tonight metric after the baseline floor is met.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MetricCopy {
@@ -225,17 +264,35 @@ pub(crate) struct OverviewCopy {
     pub through_settle: String,
     pub through_settle_tone: Verdict,
     pub numbers: Vec<(String, String, String)>,
+    pub session_label: &'static str,
+    pub through_label: &'static str,
+    pub legend: &'static str,
 }
 
 pub(crate) fn overview_copy(
     sitting_oldest_first: &[MatchMouseSummary],
     all_newest_first: &[TimedSummary],
+    before: Option<i64>,
+    tonight: bool,
 ) -> OverviewCopy {
-    let baseline_games = baseline_count(all_newest_first, None);
+    let baseline_games = match before {
+        Some(at) => baseline_count_before(all_newest_first, at),
+        None => baseline_count(all_newest_first, None),
+    };
     let session_games = session_good_count(sitting_oldest_first);
     let tonight_ready = baseline_games >= BASELINE_MIN;
     let through_ready = session_games >= DRIFT_MIN;
-    let base = baseline_from(all_newest_first, None);
+    let base = match before {
+        Some(at) => baseline_before(all_newest_first, at),
+        None => baseline_from(all_newest_first, None),
+    };
+    let session_word = if tonight { "tonight" } else { "last session" };
+    let session_label = if tonight { "Tonight" } else { "Last session" };
+    let through_label = if tonight {
+        "Through tonight"
+    } else {
+        "Through last session"
+    };
     let sparc = session_sparc(sitting_oldest_first);
     let tremor = session_tremor(sitting_oldest_first);
     let smoothness = metric_copy(
@@ -272,7 +329,7 @@ pub(crate) fn overview_copy(
     let mut numbers = Vec::new();
     if tonight_ready {
         numbers.push((
-            "Smoothness tonight (SPARC)".into(),
+            format!("Smoothness {session_word} (SPARC)"),
             sparc
                 .map(|v| format!("{v:.2}"))
                 .unwrap_or_else(|| "missing".into()),
@@ -281,7 +338,7 @@ pub(crate) fn overview_copy(
                 .unwrap_or_else(|| "usual missing".into()),
         ));
         numbers.push((
-            "Steadiness tonight (6 to 12 Hz tremor)".into(),
+            format!("Steadiness {session_word} (6 to 12 Hz tremor)"),
             tremor
                 .map(|v| format!("{v:.2}"))
                 .unwrap_or_else(|| "missing".into()),
@@ -292,14 +349,14 @@ pub(crate) fn overview_copy(
     }
     if through_ready {
         numbers.push((
-            "Steadiness through tonight".into(),
+            format!("Steadiness through {session_word}"),
             drift_tremor_number(drift.and_then(|d| d.tremor_pct)),
-            "vs first 3 tonight".into(),
+            format!("vs first 3 {session_word}"),
         ));
         numbers.push((
-            "Settle time through tonight".into(),
+            format!("Settle time through {session_word}"),
             drift_settle_number(drift.and_then(|d| d.settle_ms)),
-            "vs first 3 tonight".into(),
+            format!("vs first 3 {session_word}"),
         ));
     }
     OverviewCopy {
@@ -314,6 +371,9 @@ pub(crate) fn overview_copy(
         through_settle,
         through_settle_tone,
         numbers,
+        session_label,
+        through_label,
+        legend: session_label,
     }
 }
 
@@ -399,15 +459,22 @@ pub(crate) fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Option<Element
         .iter()
         .map(|g| g.session_id.as_str())
         .collect();
-    let loaded = view_summaries(&app.data_dir, &app.games, &extra);
+    let before = sitting_games.iter().map(|g| g.played_at.timestamp()).min();
+    let loaded = match before {
+        Some(at) => view_summaries_before_time(&app.data_dir, &app.games, &extra, at),
+        None => view_summaries(&app.data_dir, &app.games, &extra),
+    };
+    let timed = timed_from_loaded(&loaded, &app.games);
     let copy = overview_copy(
         &sitting_summaries(&loaded, &sitting_games),
-        &loaded.timed_newest_first,
+        &timed,
+        before,
+        tonight,
     );
-    Some(card(copy, tonight, mouse_range::overview_numbers_open()))
+    Some(card(copy, app.overview_page.mouse_numbers_open))
 }
 
-fn card(copy: OverviewCopy, tonight: bool, numbers_open: bool) -> Element<'static, Message> {
+fn card(copy: OverviewCopy, numbers_open: bool) -> Element<'static, Message> {
     let mut body = column![
         row![widgets::label_text("Mouse stability"), local_only()]
             .spacing(8)
@@ -434,11 +501,12 @@ fn card(copy: OverviewCopy, tonight: bool, numbers_open: bool) -> Element<'stati
     }
 
     if copy.through_ready {
-        body = body.push(through_section(&copy, tonight));
+        body = body.push(through_section(&copy));
     } else {
         body = body.push(learn_block(
             format!(
-                "Through tonight: {} of {} games",
+                "{}: {} of {} games",
+                copy.through_label,
                 copy.session_games.min(DRIFT_MIN),
                 DRIFT_MIN
             ),
@@ -493,14 +561,17 @@ fn learn_block(title: String, done: usize, total: usize) -> Element<'static, Mes
 
 fn tonight_section(copy: &OverviewCopy) -> Element<'static, Message> {
     column![
-        text("Tonight").size(SIZE_BODY).font(FONT_BOLD).color(TEXT),
+        text(copy.session_label)
+            .size(SIZE_BODY)
+            .font(FONT_BOLD)
+            .color(TEXT),
         text("Compared with your last 20 games")
             .size(SIZE_LABEL)
             .font(FONT_MEDIUM)
             .color(TEXT_2),
         metric_block("Smoothness", &copy.smoothness, "Less smooth", "Smoother"),
         metric_block("Steadiness", &copy.steadiness, "Less steady", "Steadier"),
-        mouse_range::legend("Tonight"),
+        mouse_range::legend(copy.legend),
     ]
     .spacing(8)
     .into()
@@ -534,9 +605,9 @@ fn metric_block(
     col.into()
 }
 
-fn through_section(copy: &OverviewCopy, _tonight: bool) -> Element<'static, Message> {
+fn through_section(copy: &OverviewCopy) -> Element<'static, Message> {
     column![
-        text("Through tonight")
+        text(copy.through_label)
             .size(SIZE_BODY)
             .font(FONT_BOLD)
             .color(TEXT),
@@ -654,10 +725,10 @@ mod tests {
     fn too_few_games_shows_both_progress_floors() {
         let sitting = vec![summary("a", 80, -1.41, 0.04, 140.0, false)];
         let all = vec![timed("a", 1, sitting[0].clone())];
-        let copy = overview_copy(&sitting, &all);
+        let copy = overview_copy(&sitting, &all, Some(1), true);
         assert!(!copy.tonight_ready);
         assert!(!copy.through_ready);
-        assert_eq!(copy.baseline_games, 1);
+        assert_eq!(copy.baseline_games, 0);
         assert_eq!(copy.session_games, 1);
         assert!(copy.numbers.is_empty());
     }
@@ -673,7 +744,7 @@ mod tests {
             .enumerate()
             .map(|(i, s)| timed(&s.session_id, i as i64, s.clone()))
             .collect();
-        let through_only = overview_copy(&sitting, &few);
+        let through_only = overview_copy(&sitting, &few, Some(0), true);
         assert!(!through_only.tonight_ready);
         assert!(through_only.through_ready);
 
@@ -686,7 +757,7 @@ mod tests {
             ));
         }
         all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
-        let tonight_only = overview_copy(&sitting[..4], &all);
+        let tonight_only = overview_copy(&sitting[..4], &all, Some(10), true);
         assert!(tonight_only.tonight_ready);
         assert!(!tonight_only.through_ready);
     }
@@ -709,17 +780,23 @@ mod tests {
             ));
         }
         all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
-        let copy = overview_copy(&sitting, &all);
+        let copy = overview_copy(&sitting, &all, Some(10), true);
         assert!(copy.tonight_ready);
         assert!(copy.through_ready);
+        assert_eq!(copy.session_label, "Tonight");
+        assert_eq!(copy.through_label, "Through tonight");
+        assert_eq!(copy.legend, "Tonight");
         assert_eq!(copy.smoothness.verdict, "About usual");
         assert_eq!(copy.steadiness.verdict, "Less steady than usual");
         assert_eq!(copy.through_steadiness, "Less steady");
         assert_eq!(copy.through_settle, "Slower");
         assert_eq!(session_tremor(&sitting), Some(0.05995));
+        assert_eq!(copy.numbers[0].0, "Smoothness tonight (SPARC)");
         assert_eq!(copy.numbers[0].1, "-1.41");
         assert_eq!(copy.numbers[0].2, "usual -1.40");
+        assert_eq!(copy.numbers[2].0, "Steadiness through tonight");
         assert_eq!(copy.numbers[2].1, "18% more tremor");
+        assert_eq!(copy.numbers[2].2, "vs first 3 tonight");
         assert_eq!(copy.numbers[3].1, "32 ms slower");
         for line in [
             copy.smoothness.verdict.as_str(),
@@ -732,6 +809,60 @@ mod tests {
             assert!(!lower.contains("accuracy"));
             assert!(!lower.contains("overshoot"));
         }
+    }
+
+    #[test]
+    fn last_session_copy_uses_last_session_labels() {
+        let mut sitting = Vec::new();
+        for i in 0..6 {
+            sitting.push(summary(&format!("s{i}"), 80, -1.41, 0.05, 140.0, false));
+        }
+        let mut all = Vec::new();
+        for i in 0..10 {
+            all.push(timed(
+                &format!("b{i}"),
+                i,
+                summary(&format!("b{i}"), 80, -1.40, 0.05, 140.0, false),
+            ));
+        }
+        all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let copy = overview_copy(&sitting, &all, Some(10), false);
+        assert_eq!(copy.session_label, "Last session");
+        assert_eq!(copy.through_label, "Through last session");
+        assert_eq!(copy.legend, "Last session");
+        assert_eq!(copy.numbers[0].0, "Smoothness last session (SPARC)");
+        assert_eq!(
+            copy.numbers[1].0,
+            "Steadiness last session (6 to 12 Hz tremor)"
+        );
+        assert_eq!(copy.numbers[2].0, "Steadiness through last session");
+        assert_eq!(copy.numbers[2].2, "vs first 3 last session");
+        assert_eq!(copy.numbers[3].0, "Settle time through last session");
+        assert!(!copy.session_label.contains("Tonight"));
+        assert!(!copy.through_label.contains("tonight"));
+    }
+
+    #[test]
+    fn overview_baseline_leaves_the_latest_session_out() {
+        let mut sitting = Vec::new();
+        let mut all = Vec::new();
+        for i in 0..10 {
+            let s = summary(&format!("b{i}"), 80, -1.40, 0.05, 140.0, false);
+            all.push(timed(&format!("b{i}"), i, s));
+        }
+        for i in 0..12 {
+            let s = summary(&format!("t{i}"), 80, -9.0, 0.90, 900.0, false);
+            sitting.push(s.clone());
+            all.push(timed(&format!("t{i}"), 20 + i, s));
+        }
+        all.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let copy = overview_copy(&sitting, &all, Some(20), true);
+        assert!(copy.tonight_ready);
+        assert_eq!(copy.baseline_games, 10);
+        assert_eq!(copy.numbers[0].2, "usual -1.40");
+        assert_eq!(copy.smoothness.verdict, "Less smooth than usual");
+        let latest = overview_copy(&sitting, &all, None, true);
+        assert_ne!(latest.numbers[0].2, "usual -1.40");
     }
 
     #[test]
@@ -769,25 +900,51 @@ mod tests {
         // A history game with no summary file must not be opened.
         games.push(game_row("missing", 2_000));
         let loaded = view_summaries(dir.path(), &games, &[]);
-        assert_eq!(loaded.timed_newest_first.len(), LOAD_GOOD);
-        assert_eq!(loaded.timed_newest_first[0].session_id, "g24");
+        let timed = timed_from_loaded(&loaded, &games);
+        assert_eq!(timed.len(), LOAD_GOOD);
+        assert_eq!(timed[0].session_id, "g24");
         assert!(loaded.get("missing").is_none());
         let again = view_summaries(dir.path(), &games, &["missing"]);
-        assert_eq!(
-            again.timed_newest_first.len(),
-            loaded.timed_newest_first.len()
-        );
+        assert_eq!(timed_from_loaded(&again, &games).len(), timed.len());
         assert!(again.get("missing").is_none());
         let s = summary("g24", 80, -1.11, 0.05, 140.0, false);
         stat_tracker::storage::save_mouse_summary(dir.path(), "g24", &s).unwrap();
         std::thread::sleep(RECHECK + Duration::from_millis(20));
         let refreshed = view_summaries(dir.path(), &games, &[]);
         assert_eq!(
-            refreshed.timed_newest_first[0]
+            timed_from_loaded(&refreshed, &games)[0]
                 .summary
                 .flick
                 .median_primary_sparc,
             Some(-1.11)
         );
+    }
+
+    #[test]
+    fn overview_loads_usable_games_before_the_latest_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut games = Vec::new();
+        for i in 0..10 {
+            let id = format!("old{i}");
+            games.push(game_row(&id, 1_000 + i));
+            let s = summary(&id, 80, -1.40, 0.05, 140.0, false);
+            stat_tracker::storage::save_mouse_summary(dir.path(), &id, &s).unwrap();
+        }
+        let mut extra = Vec::new();
+        for i in 0..22 {
+            let id = format!("tonight{i}");
+            games.push(game_row(&id, 2_000 + i));
+            extra.push(id.clone());
+            let s = summary(&id, 80, -9.0, 0.90, 900.0, false);
+            stat_tracker::storage::save_mouse_summary(dir.path(), &id, &s).unwrap();
+        }
+        let extra_ids: Vec<&str> = extra.iter().map(String::as_str).collect();
+        let loaded = view_summaries_before_time(dir.path(), &games, &extra_ids, 2_000);
+        assert!(loaded.get("old0").is_some());
+        assert!(loaded.get("old9").is_some());
+        let timed = timed_from_loaded(&loaded, &games);
+        let base = baseline_before(&timed, 2_000).expect("baseline before tonight");
+        assert_eq!(base.sparc, Some(-1.40));
+        assert_eq!(baseline_count_before(&timed, 2_000), 10);
     }
 }

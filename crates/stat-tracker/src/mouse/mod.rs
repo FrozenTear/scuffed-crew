@@ -36,8 +36,9 @@ mod tests_synth_paths;
 
 pub use baseline::{
     BASELINE_MIN, BASELINE_WINDOW, DRIFT_MIN, LOW_BURSTS, MouseBaseline, SessionDrift,
-    TimedSummary, baseline_count, baseline_from, correction_share, good_sample, session_drift,
-    session_good_count, session_sparc, session_tremor,
+    TimedSummary, baseline_before, baseline_count, baseline_count_before, baseline_from,
+    correction_share, good_sample, session_drift, session_good_count, session_sparc,
+    session_tremor,
 };
 #[cfg(target_os = "linux")]
 pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};

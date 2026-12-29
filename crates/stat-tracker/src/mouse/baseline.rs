@@ -84,6 +84,48 @@ pub fn baseline_count(games_newest_first: &[TimedSummary], skip_session: Option<
     baseline_games(games_newest_first, skip_session).len()
 }
 
+/// Last [`BASELINE_WINDOW`] good-sample games played before `before`.
+/// Used by Overview so tonight is not compared with itself.
+pub fn baseline_before(games_newest_first: &[TimedSummary], before: i64) -> Option<MouseBaseline> {
+    let picked = games_before(games_newest_first, before);
+    if picked.len() < BASELINE_MIN {
+        return None;
+    }
+    Some(MouseBaseline {
+        games: picked.len(),
+        sparc: median_opt(picked.iter().filter_map(|s| s.flick.median_primary_sparc)),
+        tremor: median_opt(
+            picked
+                .iter()
+                .filter_map(|s| s.tracking.lateral_tremor_ratio),
+        ),
+        corrections: median_opt(picked.iter().filter_map(|s| correction_share(s))),
+    })
+}
+
+/// How many good-sample games sit before `before`, capped at
+/// [`BASELINE_WINDOW`].
+pub fn baseline_count_before(games_newest_first: &[TimedSummary], before: i64) -> usize {
+    games_before(games_newest_first, before).len()
+}
+
+fn games_before(games_newest_first: &[TimedSummary], before: i64) -> Vec<&MatchMouseSummary> {
+    let mut picked: Vec<&MatchMouseSummary> = Vec::new();
+    for game in games_newest_first {
+        if game.played_at >= before {
+            continue;
+        }
+        if !good_sample(&game.summary) {
+            continue;
+        }
+        picked.push(&game.summary);
+        if picked.len() == BASELINE_WINDOW {
+            break;
+        }
+    }
+    picked
+}
+
 fn baseline_games<'a>(
     games_newest_first: &'a [TimedSummary],
     skip_session: Option<&str>,
@@ -543,6 +585,46 @@ mod tests {
         assert_eq!(base.sparc, Some(-1.40));
         assert_eq!(base.tremor, Some(0.05));
         assert_eq!(base.corrections, Some(0.0));
+    }
+
+    #[test]
+    fn baseline_before_a_session_leaves_that_session_out() {
+        let mut games = Vec::new();
+        for i in 0..10 {
+            games.push(timed(
+                &format!("old{i}"),
+                i,
+                summary(
+                    &format!("old{i}"),
+                    80,
+                    Some(-1.40),
+                    Some(0.05),
+                    Some(140.0),
+                    false,
+                ),
+            ));
+        }
+        for i in 0..12 {
+            games.push(timed(
+                &format!("tonight{i}"),
+                20 + i,
+                summary(
+                    &format!("tonight{i}"),
+                    80,
+                    Some(-9.0),
+                    Some(0.90),
+                    Some(900.0),
+                    false,
+                ),
+            ));
+        }
+        games.sort_by_key(|g| std::cmp::Reverse(g.played_at));
+        let base = baseline_before(&games, 20).expect("games before tonight");
+        assert_eq!(base.games, 10);
+        assert_eq!(base.sparc, Some(-1.40));
+        assert_eq!(baseline_count_before(&games, 20), 10);
+        let latest = baseline_from(&games, None).expect("latest 20");
+        assert_ne!(latest.sparc, Some(-1.40));
     }
 
     #[test]

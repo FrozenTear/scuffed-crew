@@ -34,7 +34,7 @@ pub(crate) fn view(app: &TrackerApp, session_id: &str) -> Option<Element<'static
         storage::load_mouse_status(&app.data_dir).as_ref(),
         baseline.as_ref(),
         n,
-        mouse_range::games_numbers_open(session_id),
+        app.games_tab.mouse_numbers_open,
     ))
 }
 

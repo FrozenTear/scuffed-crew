@@ -106,7 +106,7 @@ pub fn corrections_words(verdict: Verdict) -> &'static str {
 pub fn drift_steadiness_words(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Better => "Steadier",
-        Verdict::Usual => "About usual",
+        Verdict::Usual => "About the same",
         Verdict::Worse => "Less steady",
     }
 }
@@ -115,7 +115,7 @@ pub fn drift_steadiness_words(verdict: Verdict) -> &'static str {
 pub fn drift_settle_words(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Better => "Faster",
-        Verdict::Usual => "About usual",
+        Verdict::Usual => "About the same",
         Verdict::Worse => "Slower",
     }
 }
@@ -171,6 +171,8 @@ mod tests {
         assert_eq!(corrections_words(Verdict::Usual), "About usual");
         assert_eq!(drift_steadiness_words(Verdict::Worse), "Less steady");
         assert_eq!(drift_settle_words(Verdict::Worse), "Slower");
+        assert_eq!(drift_steadiness_words(Verdict::Usual), "About the same");
+        assert_eq!(drift_settle_words(Verdict::Usual), "About the same");
     }
 
     #[test]
