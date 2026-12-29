@@ -17,8 +17,8 @@ pub(crate) const DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 pub(crate) struct IdleVacuum {
     retry_after: Option<Instant>,
-    last_due_check: Option<Instant>,
-    last_outcome_failed: Arc<AtomicBool>,
+    pub(crate) last_due_check: Option<Instant>,
+    pub(crate) last_outcome_failed: Arc<AtomicBool>,
 }
 
 impl IdleVacuum {
@@ -117,48 +117,5 @@ impl IdleVacuum {
             }
         });
         store.set_compact_task(handle);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn idle_compact_does_not_start_when_the_game_state_is_unknown() {
-        assert!(!storage::idle_vacuum::auto_compact_wanted(
-            storage::maintain::AUTO_VACUUM_THRESHOLD_BYTES + 1,
-            None,
-            storage::idle_vacuum::GameIdle::Unknown,
-        ));
-        let mut gate = detect::game_running::GameProcessGate::new(&[]);
-        assert!(!gate.confirmed_stopped());
-    }
-
-    #[tokio::test]
-    async fn a_recent_due_check_skips_the_store_walk() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = storage::LocalStore::open(dir.path()).await.unwrap();
-        let mut idle = IdleVacuum::new();
-        let mut gate =
-            detect::game_running::GameProcessGate::new(&["no-such-process-zzz.exe".into()]);
-        let now = Instant::now();
-        idle.tick_at(&store, dir.path(), &mut gate, now);
-        assert!(idle.last_due_check.is_some());
-        idle.tick_at(&store, dir.path(), &mut gate, now + Duration::from_secs(3));
-        assert_eq!(idle.last_due_check, Some(now));
-    }
-
-    #[test]
-    fn backoff_holds_after_an_unsuccessful_attempt() {
-        let mut idle = IdleVacuum::new();
-        let now = Instant::now();
-        idle.retry_after = Some(now + RETRY_BACKOFF);
-        assert!(idle.retry_after.is_some_and(|until| now < until));
-        assert!(
-            !idle
-                .retry_after
-                .is_some_and(|until| now + RETRY_BACKOFF < until)
-        );
     }
 }

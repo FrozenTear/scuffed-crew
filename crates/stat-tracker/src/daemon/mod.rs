@@ -53,6 +53,8 @@ mod tests_gui_presence;
 #[cfg(test)]
 mod tests_hud_own_hero;
 #[cfg(test)]
+mod tests_idle_vacuum;
+#[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
 pub(crate) mod vision_size;
