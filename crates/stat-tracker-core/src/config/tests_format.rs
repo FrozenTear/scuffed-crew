@@ -149,6 +149,8 @@ fn sample(full: bool) -> Config {
         share_stat_pictures: full,
         share_report_pictures: full,
         capture_only_on_screen: !full,
+        mouse_telemetry: full,
+        mouse_device: full.then(|| "/dev/input/event6".into()),
     }
 }
 

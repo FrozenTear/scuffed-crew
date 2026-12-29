@@ -58,6 +58,7 @@ impl LocalStore {
             return Err(e.into());
         }
         rewrite_match_log_session(&self.data_dir, session_id, None);
+        super::delete_mouse_summary(&self.data_dir, session_id);
         Ok(())
     }
 

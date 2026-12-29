@@ -2,43 +2,10 @@ use super::*;
 use crate::cli::FixtureKind;
 use crate::model::{Game, Outcome, Role};
 use crate::overlay_pages::{Page, PageState};
+use crate::tests_fake_tracker::LiveDaemon;
 use chrono::{TimeZone, Utc};
 use std::path::Path;
-use std::process::{Child, Command};
 use std::time::Duration;
-
-struct LiveDaemon {
-    child: Child,
-    pid: u32,
-}
-
-impl LiveDaemon {
-    fn start(dir: &Path) -> Self {
-        let bin = dir.join("scuffed-stat-tracker");
-        std::fs::copy("/usr/bin/sleep", &bin).unwrap();
-        let child = Command::new(&bin).arg("60").spawn().unwrap();
-        let pid = child.id();
-        let ticks = stat_tracker::proc_id::proc_start_ticks(pid);
-        std::fs::write(
-            dir.join("daemon.pid"),
-            stat_tracker::proc_id::format_pid_record(pid, ticks),
-        )
-        .unwrap();
-        Self { child, pid }
-    }
-
-    fn stop(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for LiveDaemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 fn bans_json(slots: &[(&str, &str)]) -> String {
     let list: Vec<String> = slots

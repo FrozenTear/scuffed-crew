@@ -376,6 +376,8 @@ impl LocalStore {
         // The marker stays: an empty store already has the new layout, so
         // the next start takes no backup and moves nothing.
         self.db.query("DELETE hero_timeline").await?;
+        super::clear_mouse_summaries(&self.data_dir);
+        super::clear_mouse_status(&self.data_dir);
         tracing::info!("cleared all match data from local store");
         Ok(())
     }

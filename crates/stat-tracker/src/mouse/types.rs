@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Schema version written into [`MatchMouseSummary`].
-pub const MATCH_MOUSE_SUMMARY_SCHEMA: u16 = 1;
+/// Schema 2 stores empty-match medians as missing, not `0.0`.
+pub const MATCH_MOUSE_SUMMARY_SCHEMA: u16 = 2;
 
 /// Fixed analysis bin width. 4 ms is 250 Hz.
 pub const BIN_MS: u16 = 4;
@@ -45,11 +46,11 @@ pub struct FlickStats {
     pub count: u32,
     pub with_correction: u32,
     pub linked_corrections: u32,
-    pub median_primary_sparc: f64,
-    pub median_settle_ms: f64,
-    pub median_straightness: f64,
-    pub median_corr_ratio: f64,
-    pub median_peak_counts_per_s: f64,
+    pub median_primary_sparc: Option<f64>,
+    pub median_settle_ms: Option<f64>,
+    pub median_straightness: Option<f64>,
+    pub median_corr_ratio: Option<f64>,
+    pub median_peak_counts_per_s: Option<f64>,
 }
 
 /// Tracking-segment stats.
@@ -57,8 +58,8 @@ pub struct FlickStats {
 pub struct TrackingStats {
     pub segments: u32,
     pub total_ms: u64,
-    pub median_sparc: f64,
-    pub lateral_tremor_ratio: f64,
+    pub median_sparc: Option<f64>,
+    pub lateral_tremor_ratio: Option<f64>,
 }
 
 /// Opt-in mouse telemetry. `enabled` defaults to false.

@@ -52,6 +52,7 @@ mod games_delete;
 mod games_detail;
 mod games_length;
 mod games_map_fit;
+mod games_mouse;
 mod games_panel;
 mod games_picker;
 mod games_queue;
@@ -116,6 +117,7 @@ mod settings_env;
 mod settings_fixed;
 mod settings_keys;
 pub mod settings_model;
+mod settings_mouse;
 mod settings_open;
 pub mod settings_page;
 mod settings_rows;
@@ -150,6 +152,8 @@ mod tests_companion_autojump;
 mod tests_companion_fast_page;
 #[cfg(test)]
 mod tests_dialog_scroll;
+#[cfg(test)]
+mod tests_fake_tracker;
 #[cfg(test)]
 mod tests_settings_to_config;
 #[cfg(test)]
