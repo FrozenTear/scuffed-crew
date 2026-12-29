@@ -556,8 +556,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         }
     };
 
-    // Recover an interrupted vacuum swap, rotate the log, prune backups.
-    // Auto-vacuum runs later, only while Overwatch is not running.
+    // Rotate the log and prune backups. Swap recovery runs when the store
+    // opens. Auto-vacuum runs later, only while Overwatch is not running.
     if let Err(e) = storage::maintain::startup_maintenance(&config.data_dir).await {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "startup maintenance failed: continuing with live store");
     }

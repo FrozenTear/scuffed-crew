@@ -3,8 +3,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::idle_vacuum::{
-    CompactOutcome, CompactStop, FAIL_NEXT_SWAP, GameIdle, SWAP_MARKER_FILE, VACUUM_TMP_DIR,
-    auto_compact_wanted, compact_open_store, compact_open_store_with, recover_interrupted_swap,
+    CompactOutcome, CompactStop, GameIdle, SWAP_MARKER_FILE, VACUUM_TMP_DIR, auto_compact_wanted,
+    compact_open_store, compact_open_store_with, recover_interrupted_swap,
 };
 use super::maintain::{
     AUTO_VACUUM_THRESHOLD_BYTES, auto_vacuum_due, list_pre_vacuum_backups, store_live_path,
@@ -302,7 +302,7 @@ async fn a_second_open_cannot_clean_the_owners_vacuum_tmp() {
 async fn a_failed_swap_reopens_a_usable_store() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_with_row(dir.path(), "survive").await;
-    FAIL_NEXT_SWAP.store(true, Ordering::Release);
+    store.fail_next_swap();
     let abort = AtomicBool::new(false);
     let err = compact_open_store(&store, &abort, || async {})
         .await
@@ -314,4 +314,33 @@ async fn a_failed_swap_reopens_a_usable_store() {
         .insert_match(snap("after", 4))
         .await
         .expect("store still writable");
+}
+
+#[tokio::test]
+async fn open_does_not_create_an_empty_store_while_the_swap_marker_is_present() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join(SWAP_MARKER_FILE), "missing-backup").unwrap();
+    match LocalStore::open(dir.path()).await {
+        Ok(_) => panic!("must not create an empty store while the marker is present"),
+        Err(err) => assert!(
+            err.to_string().contains("swap marker")
+                || err.to_string().contains("not creating an empty store"),
+            "{err}"
+        ),
+    }
+    assert!(!store_live_path(dir.path()).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stats_owner_is_created_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _store = LocalStore::open(dir.path()).await.unwrap();
+    let mode = std::fs::metadata(dir.path().join("stats.owner"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
 }

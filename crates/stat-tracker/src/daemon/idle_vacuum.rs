@@ -16,46 +16,17 @@ pub(crate) const RETRY_BACKOFF: Duration = Duration::from_secs(5 * 60);
 pub(crate) const DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 pub(crate) struct IdleVacuum {
-    abort: Arc<AtomicBool>,
-    task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     retry_after: Option<Instant>,
     last_due_check: Option<Instant>,
     last_outcome_failed: Arc<AtomicBool>,
 }
 
-static SHUTDOWN: std::sync::Mutex<Option<ShutdownHandle>> = std::sync::Mutex::new(None);
-
-struct ShutdownHandle {
-    abort: Arc<AtomicBool>,
-    task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
-}
-
 impl IdleVacuum {
     pub(crate) fn new() -> Self {
         Self {
-            abort: Arc::new(AtomicBool::new(false)),
-            task: Arc::new(std::sync::Mutex::new(None)),
             retry_after: None,
             last_due_check: None,
             last_outcome_failed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    fn task_running(&self) -> bool {
-        self.task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|t| !t.is_finished())
-    }
-
-    fn reap_finished(&mut self, now: Instant) {
-        let mut slot = self.task.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_some_and(|t| t.is_finished()) {
-            *slot = None;
-            if self.last_outcome_failed.swap(false, Ordering::AcqRel) {
-                self.retry_after = Some(now + RETRY_BACKOFF);
-            }
         }
     }
 
@@ -78,10 +49,12 @@ impl IdleVacuum {
         gate: &mut detect::game_running::GameProcessGate,
         now: Instant,
     ) {
-        self.reap_finished(now);
-        if self.task_running() {
+        if store.reap_compact_task() && self.last_outcome_failed.swap(false, Ordering::AcqRel) {
+            self.retry_after = Some(now + RETRY_BACKOFF);
+        }
+        if store.compact_task_running() {
             if !gate.confirmed_stopped() {
-                self.request_abort();
+                store.compact_abort().store(true, Ordering::Release);
             }
             return;
         }
@@ -104,16 +77,16 @@ impl IdleVacuum {
         ) {
             return;
         }
-        self.abort.store(false, Ordering::Release);
-        let store = store.clone();
-        let abort = self.abort.clone();
+        let abort = store.compact_abort();
+        abort.store(false, Ordering::Release);
+        let store_task = store.clone();
         let failed = self.last_outcome_failed.clone();
         tracing::info!(
             target: "scuffed_stat_tracker",
             "auto-vacuum: Overwatch is not running and the store is due: compacting"
         );
         let handle = tokio::spawn(async move {
-            match storage::idle_vacuum::compact_open_store(&store, &abort, || async {}).await {
+            match storage::idle_vacuum::compact_open_store(&store_task, &abort, || async {}).await {
                 Ok(storage::idle_vacuum::CompactOutcome::Swapped {
                     matches,
                     sessions,
@@ -143,28 +116,7 @@ impl IdleVacuum {
                 }
             }
         });
-        *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-        *SHUTDOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(ShutdownHandle {
-            abort: self.abort.clone(),
-            task: self.task.clone(),
-        });
-    }
-
-    pub(crate) fn request_abort(&self) {
-        self.abort.store(true, Ordering::Release);
-    }
-}
-
-/// Abort a compact started by the run loop and wait until it finishes.
-pub(crate) async fn stop_for_shutdown() {
-    let handle = SHUTDOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(handle) = handle else {
-        return;
-    };
-    handle.abort.store(true, Ordering::Release);
-    let task = handle.task.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(task) = task {
-        let _ = task.await;
+        store.set_compact_task(handle);
     }
 }
 

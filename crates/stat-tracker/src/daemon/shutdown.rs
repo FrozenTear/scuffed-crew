@@ -247,7 +247,9 @@ pub(crate) async fn shutdown_from_signal(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
 ) -> Option<ShutdownStage> {
-    daemon::idle_vacuum::stop_for_shutdown().await;
+    store
+        .stop_idle_compact(stat_tracker::replace::shutdown_time_left())
+        .await;
     let at = std::sync::atomic::AtomicUsize::new(0);
     tokio::select! {
         _ = async {

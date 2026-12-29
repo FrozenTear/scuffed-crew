@@ -205,10 +205,17 @@ pub struct LocalStore {
     /// Set by [`Self::hold_writer_lock_until_exit`]; a swap then leaks a dup
     /// of the new directory lock too.
     hold_lock_until_exit: Arc<std::sync::atomic::AtomicBool>,
+    /// Abort flag for an idle compact started by the daemon.
+    compact_abort: Arc<std::sync::atomic::AtomicBool>,
+    /// Join handle of that compact, owned by this store.
+    compact_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Test-only: the next swap on this store fails once.
+    #[cfg(test)]
+    fail_next_swap: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
-pub(super) const STORE_OWNER_LOCK: &str = "stats.owner";
+pub const STORE_OWNER_LOCK: &str = "stats.owner";
 
 /// Advisory exclusive lock on the store directory inode.
 ///
@@ -240,7 +247,7 @@ pub fn is_store_busy(err: &(dyn std::error::Error + Send + Sync + 'static)) -> b
     err.is::<StoreBusy>()
 }
 
-fn lock_owner_file(
+pub(super) fn lock_owner_file(
     data_dir: &Path,
 ) -> Result<StoreDirLock, Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(data_dir)?;
@@ -251,6 +258,7 @@ fn lock_owner_file(
         .read(true)
         .write(true)
         .open(&path)?;
+    crate::fs_mode::tighten_private_file(&path);
     match file.try_lock() {
         Ok(()) => Ok(StoreDirLock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(StoreBusy {
@@ -295,7 +303,24 @@ impl LocalStore {
         // Only the owner may recover or clean vacuum leftovers. The owner
         // lock is on a path the swap never renames.
         let owner_lock = Arc::new(lock_owner_file(data_dir)?);
+        Self::open_with_owner(data_dir, pack_keys, owner_lock).await
+    }
+
+    /// Open while the caller already holds the owner lock (manual vacuum).
+    pub(super) async fn open_with_owner(
+        data_dir: &Path,
+        pack_keys: bool,
+        owner_lock: Arc<StoreDirLock>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         idle_vacuum::recover_interrupted_swap(data_dir)?;
+        if data_dir.join(idle_vacuum::SWAP_MARKER_FILE).exists()
+            && !data_dir.join("stats.surrealkv").exists()
+        {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
         let engine = open_engine(data_dir).await?;
         let db_path = data_dir.join("stats.surrealkv");
         tracing::info!(path = %db_path.display(), "local store opened");
@@ -310,6 +335,10 @@ impl LocalStore {
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_abort: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_task: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -372,6 +401,55 @@ impl LocalStore {
         }
     }
 
+    /// Abort a running idle compact and wait up to `budget`.
+    pub async fn stop_idle_compact(&self, budget: std::time::Duration) {
+        self.compact_abort
+            .store(true, std::sync::atomic::Ordering::Release);
+        let task = self
+            .compact_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = task {
+            let abort = task.abort_handle();
+            if tokio::time::timeout(budget, task).await.is_err() {
+                abort.abort();
+            }
+        }
+    }
+
+    pub fn compact_abort(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.compact_abort.clone()
+    }
+
+    pub fn set_compact_task(&self, task: tokio::task::JoinHandle<()>) {
+        *self.compact_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+    }
+
+    pub fn compact_task_running(&self) -> bool {
+        self.compact_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
+    }
+
+    pub fn reap_compact_task(&self) -> bool {
+        let mut slot = self.compact_task.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|t| t.is_finished()) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_next_swap(&self) {
+        self.fail_next_swap
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
     /// takes the write lock only for the short close-and-swap.
     pub(super) async fn db(&self) -> DbGuard<'_> {
@@ -384,7 +462,15 @@ impl LocalStore {
 /// Open SurrealKV in `data_dir/stats.surrealkv` and take the directory flock.
 async fn open_engine(data_dir: &Path) -> Result<Engine, Box<dyn std::error::Error + Send + Sync>> {
     let db_path = data_dir.join("stats.surrealkv");
-    std::fs::create_dir_all(&db_path)?;
+    if !db_path.exists() {
+        if data_dir.join(idle_vacuum::SWAP_MARKER_FILE).exists() {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
+        std::fs::create_dir_all(&db_path)?;
+    }
     crate::fs_mode::tighten_private_dir(&db_path);
     // Take the single-writer lock before SurrealKV opens the directory.
     let writer_lock = Arc::new(lock_store_dir(&db_path)?);
@@ -397,7 +483,15 @@ pub(super) async fn open_engine_with_lock(
     writer_lock: Arc<StoreDirLock>,
 ) -> Result<Engine, Box<dyn std::error::Error + Send + Sync>> {
     let db_path = data_dir.join("stats.surrealkv");
-    std::fs::create_dir_all(&db_path)?;
+    if !db_path.exists() {
+        if data_dir.join(idle_vacuum::SWAP_MARKER_FILE).exists() {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
+        std::fs::create_dir_all(&db_path)?;
+    }
     crate::fs_mode::tighten_private_dir(&db_path);
     let db = Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
         .await?;

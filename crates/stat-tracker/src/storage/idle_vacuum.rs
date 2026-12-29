@@ -405,7 +405,7 @@ impl LocalStore {
         drop(old.writer_lock);
 
         #[cfg(test)]
-        if FAIL_NEXT_SWAP.swap(false, Ordering::AcqRel) {
+        if self.fail_next_swap.swap(false, Ordering::AcqRel) {
             self.reopen_into_slot(&mut slot, &data_dir).await?;
             return Err("injected swap failure".into());
         }
@@ -432,6 +432,15 @@ impl LocalStore {
         slot: &mut Option<Engine>,
         data_dir: &Path,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if data_dir.join(SWAP_MARKER_FILE).exists() && !store_live_path(data_dir).exists() {
+            recover_interrupted_swap(data_dir)?;
+        }
+        if data_dir.join(SWAP_MARKER_FILE).exists() && !store_live_path(data_dir).exists() {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
         let db_path = data_dir.join("stats.surrealkv");
         let writer_lock = match super::lock_store_dir(&db_path) {
             Ok(lock) => Arc::new(lock),
@@ -459,10 +468,6 @@ pub(super) enum SwapAttempt {
     Aborted,
     Stale,
 }
-
-/// Next swap fails once, then clears. Tests only.
-#[cfg(test)]
-pub static FAIL_NEXT_SWAP: AtomicBool = AtomicBool::new(false);
 
 /// Whether idle auto-vacuum should start for this data dir and game state.
 pub fn idle_compact_due(data_dir: &Path, game: GameIdle) -> bool {

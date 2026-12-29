@@ -9,6 +9,7 @@
 //! Overwatch is not running (see [`super::idle_vacuum`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::LocalStore;
 
@@ -256,6 +257,10 @@ impl LocalStore {
     pub async fn vacuum(
         data_dir: &Path,
     ) -> Result<(usize, usize, usize), Box<dyn std::error::Error + Send + Sync>> {
+        // Hold the owner lock for the whole manual vacuum, including the
+        // swap. Opening and dropping the store would release it too early.
+        let owner = Arc::new(super::lock_owner_file(data_dir)?);
+        super::idle_vacuum::recover_interrupted_swap(data_dir)?;
         let fresh_dir = data_dir.join("vacuum.tmp");
         if fresh_dir.exists() {
             std::fs::remove_dir_all(&fresh_dir)?;
@@ -265,7 +270,7 @@ impl LocalStore {
         // the one-per-game timeline records and the migration marker: an
         // older vacuum that copied only the rows lost them.
         let (matches, sessions, tombstones, timelines, migrated) = {
-            let old = LocalStore::open(data_dir).await?;
+            let old = LocalStore::open_with_owner(data_dir, true, owner.clone()).await?;
             (
                 old.get_all_matches_raw().await?,
                 old.get_all_sessions().await?,
@@ -319,6 +324,7 @@ impl LocalStore {
         }
 
         let backup = super::idle_vacuum::swap_compact_into_live(data_dir)?;
+        drop(owner);
         // What the next start's auto-vacuum compares against.
         record_vacuum_size(data_dir, store_size_bytes(data_dir));
         // Keep only the newest pre-vacuum backup (this one) so data_dir does
