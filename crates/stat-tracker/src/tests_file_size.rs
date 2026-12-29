@@ -50,7 +50,7 @@ const CAPS: &[(&str, usize)] = &[
     ("stat-tracker/src/shadow/heroes.rs", 2268),
     ("stat-tracker/src/shadow/reader.rs", 2576),
     ("stat-tracker/src/shadow/result.rs", 4141),
-    ("stat-tracker/src/tests_layering.rs", 1916),
+    ("stat-tracker/src/tests_layering.rs", 1864),
 ];
 
 /// Every `.rs` file the guard covers, by path under `crates/` with `/`
