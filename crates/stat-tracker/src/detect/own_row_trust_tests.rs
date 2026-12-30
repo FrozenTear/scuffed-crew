@@ -41,6 +41,12 @@ fn seed_only_is_sure_when_the_match_is_strong_with_a_clear_margin() {
     let (close, flag) = promote_own_row(own, None, None, 0.95, 0.80, None);
     assert!(!flag);
     assert_eq!(close.trust, Trust::Suspect);
+    // A strong match on a different row from this game's last sure row
+    // stays suspect.
+    let (other, flag) = promote_own_row(own, None, None, 0.99, 0.20, Some(1));
+    assert!(!flag);
+    assert_eq!(other.trust, Trust::Suspect);
+    assert_eq!(other.row, Some(4));
 }
 
 #[test]

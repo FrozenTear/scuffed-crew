@@ -393,9 +393,9 @@ pub(crate) async fn handle_capture(
         map_panel_raw,
         map_from_banner,
         scoreboard: scoreboard_img,
-        player_row_idx,
+        mut player_row_idx,
         name_match,
-        own_row,
+        mut own_row,
         name_recognizer,
         own_name_candidate,
         own_seed_verdict,
@@ -562,7 +562,7 @@ pub(crate) async fn handle_capture(
     // stores none of its numbers and does not seed or raise the running
     // totals. The boundary plan still lets it anchor the reset baseline,
     // and it does not split a game by itself (`BoardFacts::suspect_row`).
-    let own_row_suspect = own_row.is_some_and(|own| own.suspect());
+    let mut own_row_suspect = own_row.is_some_and(|own| own.suspect());
     let scoreboard_read = match &new_board {
         Some(board) => reader_apply::read_own_row_stats(board, board_row, &outcome_label)
             .map(|read| (read.matched, true, read.held)),
@@ -920,6 +920,17 @@ pub(crate) async fn handle_capture(
             // for training.
             let map_label_crop = prepare_map_label_crop(data_dir, &target_session, &frame_img);
             if split {
+                if ctx.use_new_reader
+                    && let Some(own) = reread_own_row_after_split(
+                        &frame_img,
+                        team_size,
+                        &own_name_seeds(ctx.own_name.as_ref()),
+                    )
+                {
+                    player_row_idx = own.row;
+                    own_row = Some(own);
+                    own_row_suspect = own.suspect();
+                }
                 remember_confident_own_row(ctx.own_name.as_ref(), own_row, &target_session, true);
                 tracing::info!(
                     target: "scuffed_stat_tracker",

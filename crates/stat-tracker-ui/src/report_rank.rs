@@ -1,39 +1,52 @@
-//! The "Include rank screen" box of a game report, and the preview lines
+//! The "Include rank screen" switch of a game report, and the preview lines
 //! for files a report left out to stay within the site's limits
 //! (`report-bundle.md` sections 3 and 8).
 
 use iced::Element;
-use iced::widget::{checkbox, column, text};
+use iced::widget::{column, container, row, text};
+use iced::{Alignment, Fill};
 use stat_tracker::report::ReportZip;
 
 use super::{ReportDialog, ReportMessage, msg};
 use crate::app::Message;
-use crate::theme::{FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT_2, TEXT_3};
+use crate::theme::{FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT, TEXT_2, TEXT_3};
 
-/// Label of the "Include rank screen" box.
+/// Label of the "Include rank screen" switch.
 pub const RANK_BOX_LABEL: &str = "Include rank screen";
-/// The line under it.
-pub const RANK_BOX_HINT: &str = "Sends only two cut-outs of the rank screen: the rank panel and the queue banner. They help improve the rank reader.";
+/// The line under it. Matches what a report actually sends after #954:
+/// the rank panel only. The queue banner stays on this PC because voice
+/// overlays can show other people's names.
+pub const RANK_BOX_HINT: &str = "Sends only the rank panel cut-out of the rank screen. The queue banner stays on this PC because voice overlays can show other people's names.";
 
-/// The "Include rank screen" box of a game report, and its hint.
+/// The "Include rank screen" switch of a game report, and its hint.
 pub(super) fn rank_box(d: &ReportDialog) -> Element<'_, Message> {
-    let mut rank = checkbox(d.rank_included)
-        .label(RANK_BOX_LABEL)
-        .size(18)
-        .text_size(SIZE_META)
-        .font(FONT_SEMIBOLD)
-        .style(crate::uninstall::checkbox_style);
-    if !d.busy() && !d.sent() {
-        rank = rank.on_toggle(|on| msg(ReportMessage::RankIncluded(on)));
-    }
-    column![
-        rank,
-        text(RANK_BOX_HINT)
-            .size(SIZE_LABEL)
-            .font(FONT_MEDIUM)
-            .color(TEXT_3),
-    ]
-    .spacing(2)
+    let toggle = if d.busy() || d.sent() {
+        None
+    } else {
+        Some(Box::new(|on| msg(ReportMessage::RankIncluded(on))) as Box<dyn Fn(bool) -> Message>)
+    };
+    container(
+        row![
+            column![
+                text(RANK_BOX_LABEL)
+                    .size(SIZE_META)
+                    .font(FONT_SEMIBOLD)
+                    .color(TEXT),
+                text(RANK_BOX_HINT)
+                    .size(SIZE_LABEL)
+                    .font(FONT_MEDIUM)
+                    .color(TEXT_3)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(2)
+            .width(Fill),
+            crate::settings_rows::switch(d.rank_included, toggle),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding(12)
+    .style(crate::theme::stat_box)
     .into()
 }
 
@@ -68,14 +81,15 @@ mod tests {
         }
     }
 
-    /// The hint says exactly what leaves the PC: two cut-outs, never the
-    /// whole rank screen.
+    /// The hint says exactly what leaves the PC: the rank panel, never
+    /// the queue banner.
     #[test]
-    fn the_rank_box_hint_names_the_two_cut_outs() {
+    fn the_rank_box_hint_names_the_rank_panel_only() {
         assert_eq!(
             RANK_BOX_HINT,
-            "Sends only two cut-outs of the rank screen: the rank panel and the queue banner. They help improve the rank reader."
+            "Sends only the rank panel cut-out of the rank screen. The queue banner stays on this PC because voice overlays can show other people's names."
         );
+        assert!(!RANK_BOX_HINT.contains("two cut-outs"));
     }
 
     #[test]

@@ -27,6 +27,48 @@ pub(crate) fn last_sure_row_for_capture(
     })?
 }
 
+/// Re-read the own row of a split capture without the previous game's last
+/// sure row. `None` when the board cannot be measured, so an injected test
+/// capture keeps the row it was given.
+pub(crate) fn reread_own_row_after_split(
+    frame: &image::DynamicImage,
+    team_size: usize,
+    seeds: &[detect::own_row::Seed],
+) -> Option<detect::own_row::OwnRow> {
+    let scoreboard = ocr::preprocess::crop_scoreboard(frame);
+    detect::hero_portrait::preflight_scoreboard(&scoreboard)
+        .0
+        .eq(&detect::hero_portrait::ScoreboardPreflight::Ready(
+            team_size,
+        ))
+        .then_some(())?;
+    let highlight =
+        detect::hero_portrait::resolve_player_row(None, &scoreboard, team_size).map(|row| {
+            detect::own_row::Highlight {
+                row,
+                lead: detect::hero_portrait::player_row_highlight(&scoreboard, team_size)
+                    .filter(|(lit, _)| *lit == row)
+                    .map_or(0.0, |(_, lead)| lead),
+            }
+        });
+    let portrait_board = if team_size == 5 {
+        ocr::preprocess::crop_scoreboard_for(frame, team_size)
+    } else {
+        scoreboard.clone()
+    };
+    let heroes = shadow::read_heroes(frame, &portrait_board, team_size);
+    let read = detect::own_row::read_own_row_for(
+        Some(frame),
+        &scoreboard,
+        team_size,
+        highlight,
+        Some(&heroes),
+        seeds,
+        None,
+    );
+    Some(read.own)
+}
+
 /// Record a [`detect::own_row::Trust::Sure`] row, or clear on a split.
 pub(crate) fn remember_confident_own_row(
     store: Option<&Arc<std::sync::Mutex<detect::own_row::SeedStore>>>,

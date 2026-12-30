@@ -67,12 +67,8 @@ fn draw_name(img: &mut RgbImage, team: usize, pitch: u32, row: usize, glyphs: &[
 }
 
 /// A fixture board with one made-up name per row.
-pub(super) fn named_board(
-    team: usize,
-    pitch: u32,
-    colours: [[u8; 3]; 2],
-    names: &[Vec<usize>],
-) -> RgbImage {
+#[rustfmt::skip]
+pub(super) fn named_board(team: usize, pitch: u32, colours: [[u8; 3]; 2], names: &[Vec<usize>]) -> RgbImage {
     let mut img = board(&vec![1; 2 * team], team, pitch, colours);
     for (row, name) in names.iter().enumerate() {
         draw_name(&mut img, team, pitch, row, name, HOME);
@@ -253,6 +249,8 @@ fn the_waiting_list_and_the_trusted_set_stay_small() {
     assert_eq!(store.offer(crop_of(19), &game("x4")), Offer::Promoted);
 
     // Trusted seeds: a later name does not evict an earlier one.
+    // Each learned name keeps its own samples.
+    // A seed of another scale is kept beside them.
     let mut store = seeded(5, 88);
     let first: Vec<Seed> = store.trusted().to_vec();
     let mut groups: Vec<Vec<Seed>> = Vec::new();

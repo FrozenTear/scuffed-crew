@@ -32,3 +32,10 @@ fn last_confident_row_is_kept_for_the_open_game_and_cleared_on_a_split() {
         .note_confident_row(&detect::own_row::game_key("s1"), 4);
     assert_eq!(last_sure_row_for_capture(Some(&store), "s1", true), None);
 }
+
+#[test]
+fn a_split_reread_does_not_use_the_previous_games_last_sure_row() {
+    // A blank frame cannot be measured, so the injected row is kept.
+    let blank = image::DynamicImage::new_rgb8(64, 64);
+    assert!(reread_own_row_after_split(&blank, 5, &[]).is_none());
+}

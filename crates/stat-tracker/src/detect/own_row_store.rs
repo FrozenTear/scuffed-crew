@@ -24,23 +24,13 @@ pub const NAME_CEILING: usize = 32;
 /// taken in once the ceiling is reached. Existing scales are never evicted
 /// to make room.
 pub const SCALE_CEILING: usize = 8;
-/// Widest and tallest crop [`super::NameBoard::candidate`] can cut, at the
-/// largest row pitch this module accepts (220 px). Used only to size
-/// [`MAX_SEED_FILE`].
-const MAX_SEED_W: u64 = 689;
-const MAX_SEED_H: u64 = 112;
-/// JSON overhead of one seed beside its hex pixels.
-const SEED_JSON_OVERHEAD: u64 = 96;
-/// File header: version, name hash, brackets.
-const SEED_FILE_OVERHEAD: u64 = 160;
-/// Largest file this module can write at [`SCALE_CEILING`],
-/// [`NAME_CEILING`] and [`SEEDS_PER_NAME`], with every seed at the
-/// candidate maximum. A file larger than this is not one this module
+/// Largest seed file this module reads or writes. Sized for 32 names on
+/// the two or three scales a player really uses, with room above a
+/// typical 12-glyph name. Older trackers wrote at most 1 MiB, and those
+/// files still load. A file larger than this is not one this module
 /// wrote. Such a file is left on disk: it is not deleted, and it is not
 /// overwritten.
-pub const MAX_SEED_FILE: u64 = SEED_FILE_OVERHEAD
-    + (SCALE_CEILING * NAME_CEILING * SEEDS_PER_NAME) as u64
-        * (SEED_JSON_OVERHEAD + 2 * MAX_SEED_W * MAX_SEED_H);
+pub const MAX_SEED_FILE: u64 = 8 << 20;
 /// 2: the file holds trusted seeds only. A version 1 file could hold
 /// waiting crops as well; it is deleted on open like any other version.
 pub const SEED_FILE_VERSION: u32 = 2;
@@ -360,6 +350,25 @@ impl SeedStore {
         &self.trusted
     }
 
+    /// Bytes a save of the current trusted seeds would write.
+    #[cfg(test)]
+    pub(crate) fn trusted_bytes(&self) -> u64 {
+        serde_json::to_vec(&SeedFile {
+            version: SEED_FILE_VERSION,
+            name_hash: self.name_hash.clone(),
+            trusted: self.trusted.clone(),
+        })
+        .map(|body| body.len() as u64)
+        .unwrap_or(0)
+    }
+
+    /// Test-only: keep a seed without the promotion gate, to fill the
+    /// byte budget.
+    #[cfg(test)]
+    pub(crate) fn push_trusted_for_test(&mut self, seed: Seed) {
+        self.trusted.push(seed);
+    }
+
     /// Crops waiting (in memory) for more boards or another game.
     pub fn pending_len(&self) -> usize {
         self.pending.len()
@@ -410,6 +419,19 @@ impl SeedStore {
             return true;
         }
         !self.has_scale(first.row_h) && self.scale_count() >= SCALE_CEILING
+    }
+
+    fn would_exceed_byte_budget(&self, seeds: &[Seed]) -> bool {
+        let mut trusted = self.trusted.clone();
+        trusted.extend(seeds.iter().cloned());
+        trusted = trim_name_groups(&trusted);
+        serde_json::to_vec(&SeedFile {
+            version: SEED_FILE_VERSION,
+            name_hash: self.name_hash.clone(),
+            trusted,
+        })
+        .map(|body| body.len() as u64 > MAX_SEED_FILE)
+        .unwrap_or(true)
     }
 
     fn has_scale(&self, row_h: u32) -> bool {
@@ -475,9 +497,9 @@ impl SeedStore {
                 .iter()
                 .map(|&i| self.pending[i].seed.clone())
                 .collect();
-            if self.would_exceed_name_ceiling(&seeds) {
-                // Keep the waiting crops: the ceiling is a safety stop,
-                // not a reason to forget a name already learned.
+            if self.would_exceed_name_ceiling(&seeds) || self.would_exceed_byte_budget(&seeds) {
+                // Keep the waiting crops: a ceiling or a full byte budget
+                // refuses a new name or scale, and never evicts a learned one.
                 return Offer::Pending;
             }
             let mut index = 0;

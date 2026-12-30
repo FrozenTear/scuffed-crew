@@ -394,7 +394,9 @@ fn uninstall_wraps_an_unbreakable_path_clear_of_the_bar() {
 }
 
 /// Report a problem: the Saved to path and a send failure that names an
-/// address, each with a no-space token.
+/// address, each with a no-space token. Those lines sit in the pinned
+/// footer, so this looks at every text block, not only the scrolling
+/// middle.
 #[test]
 fn report_wraps_an_unbreakable_path_and_reason_clear_of_the_bar() {
     use crate::report::{ReportDialog, ReportUi, SendOutcome, SendState};
@@ -406,11 +408,55 @@ fn report_wraps_an_unbreakable_path_and_reason_clear_of_the_bar() {
         ReportUi::Dialog(Box::new(dialog))
     };
     let (long, short) = (ui(&unbreakable()), ui(SHORT));
-    assert_token_wraps(
-        "report",
-        || crate::report::view(&long),
-        || crate::report::view(&short),
+    let token = unbreakable();
+    for window in WINDOWS {
+        let tall = all_texts(crate::report::view(&long), window)
+            .into_iter()
+            .filter(|(_, text, _)| text.contains(&token))
+            .collect::<Vec<_>>();
+        let one = all_texts(crate::report::view(&short), window)
+            .into_iter()
+            .filter(|(_, text, _)| text.contains(SHORT))
+            .collect::<Vec<_>>();
+        assert!(
+            !tall.is_empty() && tall.len() == one.len(),
+            "report {window:?}: token in {} blocks, short name in {}",
+            tall.len(),
+            one.len()
+        );
+        for ((_, _, tall_h), (_, _, one_h)) in tall.iter().zip(&one) {
+            assert!(
+                *tall_h > *one_h + 0.5,
+                "report {window:?}: footer token did not wrap ({tall_h} vs {one_h})"
+            );
+        }
+    }
+}
+
+/// Every text block in `element`, as `(right, text, height)`.
+fn all_texts(mut element: Element<'_, Message>, window: (f32, f32)) -> Vec<(f32, String, f32)> {
+    struct All(Vec<(f32, String, f32)>);
+    impl Operation<()> for All {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0
+                .push((bounds.x + bounds.width, text.to_string(), bounds.height));
+        }
+    }
+    let renderer = headless();
+    let mut tree = Tree::new(&element);
+    let node = element.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &Limits::new(Size::ZERO, Size::new(window.0, window.1)),
     );
+    let mut all = All(Vec::new());
+    element
+        .as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut all);
+    all.0
 }
 
 /// The setup guide's Sync step shows the site's answer to Check token.

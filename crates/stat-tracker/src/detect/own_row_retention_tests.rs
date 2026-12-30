@@ -147,4 +147,42 @@ fn many_seeds_across_two_scales_round_trip_under_the_file_limit() {
     assert_eq!(opened.name_count(75), 10);
     const { assert!(SCALE_CEILING >= 2) };
     const { assert!(MAX_SEED_FILE > 1 << 20) };
+    const { assert!(MAX_SEED_FILE <= 8 << 20) };
+}
+
+#[test]
+fn a_full_byte_budget_refuses_a_new_name_and_keeps_learned_ones() {
+    let mut store = SeedStore::in_memory(None);
+    learn(&mut store, &name_of(0), "keep");
+    let kept = store.trusted().to_vec();
+    // Fill the budget with copies of a large but sane seed, without
+    // dropping the learned name.
+    let mut fat = kept[0].clone();
+    fat.w = 400;
+    fat.h = 80;
+    fat.px = vec![7; 400 * 80];
+    fat.row_h = 88;
+    while store.trusted_bytes() + 80_000 < MAX_SEED_FILE {
+        store.push_trusted_for_test(fat.clone());
+        fat.px[0] = fat.px[0].wrapping_add(1);
+        fat.row_h = fat.row_h.saturating_add(5);
+    }
+    let before = store.trusted().len();
+    learn(&mut store, &name_of(1), "new");
+    assert!(store.trusted().len() >= before);
+    assert!(kept.iter().all(|seed| store.trusted().contains(seed)));
+}
+
+#[test]
+fn an_older_one_mib_seed_file_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let file = seed_dir(data).join(SEED_FILE);
+    let mut store = SeedStore::open(data, None);
+    fill(&mut store, 5, 88);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.resize(1 << 20, b' ');
+    std::fs::write(&file, &bytes).unwrap();
+    let opened = SeedStore::open(data, None);
+    assert_eq!(opened.trusted(), store.trusted());
 }

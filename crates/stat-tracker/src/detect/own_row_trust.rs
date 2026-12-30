@@ -76,10 +76,14 @@ pub fn promote_own_row(
         return (own, false);
     };
     // Seed alone: no highlight, no career hero. Continuity with the last
-    // sure row of this game, or a strong match with a clear margin.
+    // sure row of this game, or, only when this game has no last sure row
+    // yet, a strong match with a clear margin. A strong match on a
+    // different row from the last sure row stays suspect.
     if own.source == Source::SeedOnly && highlight.is_none() && hero.is_none() {
         let continuity = last_sure_row == Some(row);
-        let strong = best >= SEED_ONLY_SURE_BEST && (best - next) >= SEED_ONLY_SURE_MARGIN;
+        let strong = last_sure_row.is_none()
+            && best >= SEED_ONLY_SURE_BEST
+            && (best - next) >= SEED_ONLY_SURE_MARGIN;
         if continuity || strong {
             return (
                 OwnRow {
