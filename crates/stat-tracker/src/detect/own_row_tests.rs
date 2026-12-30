@@ -993,9 +993,9 @@ fn a_file_that_is_not_this_versions_seed_file_is_deleted_on_open() {
     assert!(empty(SeedStore::open(data, None)));
     assert!(!file.exists());
     // larger than any file this module writes (F262-15): not read
-    let mut big = good.clone().into_bytes();
-    big.resize(MAX_SEED_FILE as usize + 1, b' ');
-    std::fs::write(&file, &big).unwrap();
+    std::fs::write(&file, []).unwrap();
+    let oversized = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    oversized.set_len(MAX_SEED_FILE + 1).unwrap();
     assert!(empty(SeedStore::open(data, None)));
     assert!(file.exists(), "an oversized seed file is left in place");
     // a seed whose sizes do not fit its pixels or a board is not loaded

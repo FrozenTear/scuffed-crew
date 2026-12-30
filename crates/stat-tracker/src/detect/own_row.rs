@@ -1468,8 +1468,8 @@ mod store;
 pub use store::{GameTag, Noted, Offer, SeedStore, game_key, name_hash, seed_dir};
 #[cfg(test)]
 pub(super) use store::{
-    MAX_SEED_FILE, NAME_CEILING, SEED_FILE, SEED_FILE_VERSION, SEED_TMP, SEEDS_PER_NAME,
-    spans_games,
+    MAX_SEED_FILE, NAME_CEILING, SCALE_CEILING, SEED_FILE, SEED_FILE_VERSION, SEED_TMP,
+    SEEDS_PER_NAME, spans_games,
 };
 #[path = "own_row_trust.rs"]
 mod trust;

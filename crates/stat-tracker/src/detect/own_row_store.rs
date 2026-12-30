@@ -19,9 +19,28 @@ pub const SEEDS_PER_NAME: usize = PROMOTE;
 /// once the ceiling is reached. Existing names are never evicted to make
 /// room.
 pub const NAME_CEILING: usize = 32;
-/// A seed file larger than this is not one this module wrote. Such a file
-/// is left on disk: it is not deleted, and it is not overwritten.
-pub const MAX_SEED_FILE: u64 = 1 << 20;
+/// Safety ceiling on distinct board scales kept. 1080p, 1440p and 4K of
+/// both tables fit, with room for a custom UI scale. A new scale is not
+/// taken in once the ceiling is reached. Existing scales are never evicted
+/// to make room.
+pub const SCALE_CEILING: usize = 8;
+/// Widest and tallest crop [`super::NameBoard::candidate`] can cut, at the
+/// largest row pitch this module accepts (220 px). Used only to size
+/// [`MAX_SEED_FILE`].
+const MAX_SEED_W: u64 = 689;
+const MAX_SEED_H: u64 = 112;
+/// JSON overhead of one seed beside its hex pixels.
+const SEED_JSON_OVERHEAD: u64 = 96;
+/// File header: version, name hash, brackets.
+const SEED_FILE_OVERHEAD: u64 = 160;
+/// Largest file this module can write at [`SCALE_CEILING`],
+/// [`NAME_CEILING`] and [`SEEDS_PER_NAME`], with every seed at the
+/// candidate maximum. A file larger than this is not one this module
+/// wrote. Such a file is left on disk: it is not deleted, and it is not
+/// overwritten.
+pub const MAX_SEED_FILE: u64 = SEED_FILE_OVERHEAD
+    + (SCALE_CEILING * NAME_CEILING * SEEDS_PER_NAME) as u64
+        * (SEED_JSON_OVERHEAD + 2 * MAX_SEED_W * MAX_SEED_H);
 /// 2: the file holds trusted seeds only. A version 1 file could hold
 /// waiting crops as well; it is deleted on open like any other version.
 pub const SEED_FILE_VERSION: u32 = 2;
@@ -387,7 +406,24 @@ impl SeedStore {
         if self.trusted.iter().any(|held| seeds_agree(held, first)) {
             return false;
         }
-        self.name_count(first.row_h) >= NAME_CEILING
+        if self.name_count(first.row_h) >= NAME_CEILING {
+            return true;
+        }
+        !self.has_scale(first.row_h) && self.scale_count() >= SCALE_CEILING
+    }
+
+    fn has_scale(&self, row_h: u32) -> bool {
+        self.trusted.iter().any(|seed| seed.same_scale(row_h))
+    }
+
+    fn scale_count(&self) -> usize {
+        let mut scales: Vec<u32> = Vec::new();
+        for seed in &self.trusted {
+            if !scales.iter().any(|&h| seed.same_scale(h)) {
+                scales.push(seed.row_h);
+            }
+        }
+        scales.len()
     }
 
     fn sole_group_at(&self, row_h: u32) -> Option<usize> {
@@ -571,6 +607,9 @@ impl SeedStore {
                 trusted: self.trusted.clone(),
             })
             .map_err(std::io::Error::other)?;
+            if body.len() as u64 > MAX_SEED_FILE {
+                return Err(std::io::Error::other("seed file over the read limit"));
+            }
             let tmp = dir.join(SEED_TMP);
             let _ = std::fs::remove_file(&tmp);
             let mut options = std::fs::OpenOptions::new();

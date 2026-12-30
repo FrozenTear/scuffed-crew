@@ -15,15 +15,22 @@ fn name_of(i: usize) -> Vec<usize> {
     ]
 }
 
-fn crop_named(name: &[usize], own: usize) -> Candidate {
-    let mut names = other_names(10);
+fn crop_named(name: &[usize], own: usize, team: usize, pitch: u32) -> Candidate {
+    let mut names = other_names(2 * team);
     names[own] = name.to_vec();
-    candidate(&named_board(5, 88, [TEAL, PURPLE], &names), 5, own)
+    candidate(&named_board(team, pitch, [TEAL, PURPLE], &names), team, own)
 }
 
 fn learn(store: &mut SeedStore, name: &[usize], tag: &str) {
+    learn_at(store, name, tag, 5, 88);
+}
+
+fn learn_at(store: &mut SeedStore, name: &[usize], tag: &str, team: usize, pitch: u32) {
     for (i, session) in ["a", "a", "b"].into_iter().enumerate() {
-        store.offer(crop_named(name, i), &game(&format!("{tag}{session}")));
+        store.offer(
+            crop_named(name, i, team, pitch),
+            &game(&format!("{tag}{session}")),
+        );
     }
 }
 
@@ -83,17 +90,20 @@ fn an_oversized_seed_file_is_not_wiped_or_overwritten() {
     let file = seed_dir(data).join(SEED_FILE);
     let mut store = SeedStore::open(data, None);
     fill(&mut store, 5, 88);
-    let good = std::fs::read(&file).unwrap();
-    let mut big = good.clone();
-    big.resize(MAX_SEED_FILE as usize + 1, b' ');
-    std::fs::write(&file, &big).unwrap();
+    let oversized = MAX_SEED_FILE + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
     let opened = SeedStore::open(data, None);
     assert!(opened.trusted().is_empty());
-    assert_eq!(std::fs::read(&file).unwrap(), big);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), oversized);
     // A later save must not replace the oversized file with an empty store.
     let mut again = SeedStore::open(data, None);
     fill(&mut again, 5, 88);
-    assert_eq!(std::fs::read(&file).unwrap(), big);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), oversized);
 }
 
 #[test]
@@ -107,4 +117,34 @@ fn existing_seeds_survive_open_without_a_flat_fifo_trim() {
     let opened = SeedStore::open(data, None);
     assert_eq!(opened.trusted(), kept.as_slice());
     assert_eq!(opened.name_count(88), 2);
+}
+
+#[test]
+fn many_seeds_across_two_scales_round_trip_under_the_file_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let file = seed_dir(data).join(SEED_FILE);
+    let mut store = SeedStore::open(data, None);
+    let names: Vec<Vec<usize>> = (0..10).map(name_of).collect();
+    for (i, name) in names.iter().enumerate() {
+        learn_at(&mut store, name, &format!("a{i}"), 5, 88);
+        learn_at(&mut store, name, &format!("b{i}"), 6, 75);
+    }
+    assert_eq!(store.name_count(88), 10);
+    assert_eq!(store.name_count(75), 10);
+    let written = store.trusted().to_vec();
+    let bytes = std::fs::metadata(&file).unwrap().len();
+    assert!(bytes > 0 && bytes <= MAX_SEED_FILE, "wrote {bytes} bytes");
+    // Typical cost of one learned name: three samples at one scale.
+    let per_name = bytes / 20;
+    assert!(
+        per_name > 1_000 && per_name < 80_000,
+        "typical bytes per name {per_name} from file {bytes}"
+    );
+    let opened = SeedStore::open(data, None);
+    assert_eq!(opened.trusted(), written.as_slice());
+    assert_eq!(opened.name_count(88), 10);
+    assert_eq!(opened.name_count(75), 10);
+    const { assert!(SCALE_CEILING >= 2) };
+    const { assert!(MAX_SEED_FILE > 1 << 20) };
 }
