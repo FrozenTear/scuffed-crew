@@ -208,6 +208,12 @@ pub struct GateState {
     /// never raise this floor. Missing on an older save means 0.
     #[serde(default)]
     pub high_shown: [u32; GATE_COLS],
+    /// Newer stats a suspect own-row fallback stored on the last row, when
+    /// that row showed more than [`Self::accepted`]. Not a baseline: the
+    /// gate never reads it, and a later sure read replaces it even when
+    /// lower. Missing on an older save means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_shown: Option<Counters>,
     /// Raw counters from a read the gate discarded (every cell suspect).
     ///
     /// Not a monotonic value: `accepted` stays where it was. The boundary

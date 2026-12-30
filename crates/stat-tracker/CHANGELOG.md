@@ -17,6 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
+- When the tracker is unsure which scoreboard row is yours, it can still keep newer stats from that row if they continue the last sure row of the open game. Those numbers stay flagged, and a later sure read replaces them.
 - The tracker keeps every learned in-game name when you switch accounts, and a clear own-row read is no longer marked unsure just because the highlight or career hero is missing.
 - Saving a Tab no longer stalls the tracker while `live_snapshot.json` is rewritten. The file is written in the background, repeated rewrites of the same data are skipped, and a burst of changes becomes one follow-up write.
 - Report a problem is easier to fill in: game reports ask what the right value should have been, a missed game asks roughly when and which map, the newest game is picked for you, and Send stays off until a game is chosen. The preview uses plain names, and Include rank screen sends the rank panel only, with the queue banner kept on this PC. On the default layout, Report a problem is on the Settings page without opening Troubleshooting (#1386, #1074, #954).

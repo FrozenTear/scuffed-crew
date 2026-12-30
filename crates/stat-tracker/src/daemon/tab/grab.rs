@@ -560,8 +560,9 @@ pub(crate) async fn handle_capture(
     // nothing else; a cell it does not vouch for is held, and a row with
     // under four sure cells is refused (never a text fallback, never an OCR
     // number). A suspect own row (alpha.7 O9: it may be another player's)
-    // stores none of its numbers and does not seed or raise the running
-    // totals. The boundary plan still lets it anchor the reset baseline,
+    // does not seed or raise the running totals. A guarded fallback may
+    // still store newer flagged stats from the last sure row of this game.
+    // The boundary plan still lets it anchor the reset baseline,
     // and it does not split a game by itself (`BoardFacts::suspect_row`).
     let own_row_suspect = own_row.is_some_and(|own| own.suspect());
     let scoreboard_read = match &new_board {
@@ -1160,7 +1161,7 @@ pub(crate) async fn handle_capture(
                 } else {
                     suspect
                 };
-                staged.gate = hold_new_reader_stats_with_guesses(
+                staged.gate = hold_stats_with_own_row_fallback(
                     &mut parsed,
                     prior,
                     gate_suspect,
@@ -1169,6 +1170,11 @@ pub(crate) async fn handle_capture(
                     trusted_cells && !stats_suspect,
                     carried_board(staged.carried, staged.carried_at, captured_at),
                     guesses,
+                    stats_suspect,
+                    own_row,
+                    ctx.own_name.as_ref(),
+                    &target_session,
+                    counters_from_cols(held),
                 );
                 mark_gate(&mut tab, &staged.gate, &parsed.suspect_fields);
                 let carried = staged.carried.is_some();
@@ -1265,6 +1271,7 @@ pub(crate) async fn handle_capture(
                     split,
                     "board read but not stored: a stat column of this game has no sure read yet"
                 );
+                log_unread_suspect_stats(&target_session, raw_guess, stats_suspect);
                 // The best guess waits on the active game. A later Tab with
                 // a sure read stores the real row; if none comes, the game
                 // stores this guess when it closes (alpha.8).

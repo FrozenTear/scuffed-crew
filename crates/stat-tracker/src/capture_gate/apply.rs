@@ -573,6 +573,7 @@ pub fn apply_gate_seeded(
             has_unsure_base: [false; GATE_COLS],
             unsure_base_secs: [0; GATE_COLS],
             high_shown: [0; GATE_COLS],
+            fallback_shown: None,
             boundary_anchor,
         },
         holds,
