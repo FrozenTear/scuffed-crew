@@ -343,6 +343,7 @@ pub(crate) async fn commit_retired_game(
     } else {
         note_unrecorded_game(data_dir, &g, reason);
     }
+    daemon::mouse::after_retire(&g.session_id, g.session_created);
 }
 
 /// Close a quiet session the way a boundary does, then schedule an upload.

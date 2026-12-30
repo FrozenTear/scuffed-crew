@@ -31,6 +31,10 @@ enum Cmd {
         session_id: String,
         reply: Sender<Option<MatchMouseSummary>>,
     },
+    MatchSnapshot {
+        session_id: String,
+        reply: Sender<Option<MatchMouseSummary>>,
+    },
     MatchDiscarded {
         session_id: String,
     },
@@ -132,6 +136,30 @@ impl MouseCaptureHandle {
         self.request_match_end(session_id)?.recv().ok().flatten()
     }
 
+    /// Ask the capture thread for a summary of the live match without
+    /// ending the buffer. The caller must not block the daemon loop.
+    pub fn request_match_snapshot(
+        &self,
+        session_id: &str,
+    ) -> Option<Receiver<Option<MatchMouseSummary>>> {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Cmd::MatchSnapshot {
+                session_id: session_id.to_string(),
+                reply,
+            })
+            .is_err()
+        {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "mouse telemetry: match snapshot was not delivered to the capture thread"
+            );
+            return None;
+        }
+        Some(rx)
+    }
+
     pub fn match_discarded(&self, session_id: &str) -> bool {
         match self.tx.send(Cmd::MatchDiscarded {
             session_id: session_id.to_string(),
@@ -217,6 +245,12 @@ fn capture_loop(
                     None => None,
                 };
                 match_start_mono = None;
+                let _ = reply.send(summary);
+            }
+            Ok(Cmd::MatchSnapshot { session_id, reply }) => {
+                let summary = match_buf
+                    .as_ref()
+                    .and_then(|buf| (buf.session_id() == session_id).then(|| buf.snapshot()));
                 let _ = reply.send(summary);
             }
             Ok(Cmd::MatchDiscarded { session_id }) => {

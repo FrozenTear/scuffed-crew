@@ -18,7 +18,9 @@ summary, then the highlights, and tucks the remaining text under Details.
 ## Unreleased
 
 - Report a problem is easier to fill in: game reports ask what the right value should have been, a missed game asks roughly when and which map, the newest game is picked for you, and Send stays off until a game is chosen. The preview uses plain names, and Include rank screen sends the rank panel only, with the queue banner kept on this PC. On the default layout, Report a problem is on the Settings page without opening Troubleshooting (#1386, #1074, #954).
+- Settings help under Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440 (#968).
 - Startup no longer waits for auto-vacuum, so the tracker can read pre-game screens right away. Compaction runs later, only while Overwatch is confirmed not running. If the game starts, or the game state cannot be read, the live store is kept. A crash between the two vacuum renames is recovered at the next open. The growth needed before the next auto-vacuum is at least 8 MB and a quarter of the size the last vacuum left, so a large store is compacted less often (#1410).
+- With Local mouse telemetry on, the per-match mouse summary is saved as soon as the match outcome is confirmed. Games and Overview can show it without waiting for the next map vote or the quiet-period close. If no outcome is confirmed, the summary is still saved when the session retires. A later retirement does not replace that early summary. If a confirmed outcome is withdrawn and the game continues, the early summary is dropped and the same match recording continues. Mouse summaries stay on this PC.
 
 ## 0.8.0-alpha.1
 

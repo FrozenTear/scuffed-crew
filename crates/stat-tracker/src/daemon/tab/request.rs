@@ -354,6 +354,7 @@ pub(crate) async fn unlatch_false_outcome(
     }
     store_match_times(store, g).await;
     persist_active_game(data_dir, Some(g));
+    daemon::mouse::on_outcome_withdrawn(&g.session_id);
     refresh_snapshot(store, data_dir).await;
 }
 
