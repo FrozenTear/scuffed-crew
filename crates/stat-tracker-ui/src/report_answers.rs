@@ -5,31 +5,29 @@
 //! and scrubbing.
 
 use stat_tracker::report::GameCategory;
+use stat_tracker::report::bundle::REASON_TEXT_MAX_CHARS;
 
-use super::{GameReportCategory, PickedKind, ReportDialog, clamp_note};
+use super::{GameReportCategory, PickedKind, ReportDialog};
 
-/// Longest extra answer, in characters, before the combined note is cut.
-pub const ANSWER_MAX_CHARS: usize = 200;
-
-/// Keep an extra answer: drop NULs, then cut to [`ANSWER_MAX_CHARS`].
-pub fn clamp_answer(value: &str) -> String {
-    value
+/// `reason.text` the zip carries: extra answers first, then the note.
+/// Scrubbing runs in the report builder. The dialog keeps the raw text
+/// inside [`REASON_TEXT_MAX_CHARS`] so the note is not cut later.
+pub fn composed_reason(d: &ReportDialog) -> String {
+    composed_reason_raw(d)
         .chars()
-        .filter(|c| *c != '\0')
-        .take(ANSWER_MAX_CHARS)
+        .take(REASON_TEXT_MAX_CHARS)
         .collect()
 }
 
-/// `reason.text` the zip carries: extra answers first, then the note.
-/// Scrubbing and the 500-character cap run in the report builder.
-pub fn composed_reason(d: &ReportDialog) -> String {
+/// The same composition, before the 500-character safety cut.
+pub fn composed_reason_raw(d: &ReportDialog) -> String {
     let mut parts = Vec::new();
     match d.picked() {
         Some(PickedKind::Game(GameCategory::MissedGame)) => {
             push_labelled(&mut parts, "When", &d.missed_when);
             push_labelled(&mut parts, "Map", &d.missed_map);
         }
-        Some(PickedKind::Game(_)) => {
+        Some(PickedKind::Game(category)) if asks_right_value(category) => {
             push_labelled(&mut parts, "Right value", &d.right_value);
         }
         _ => {}
@@ -38,7 +36,55 @@ pub fn composed_reason(d: &ReportDialog) -> String {
     if !note.is_empty() {
         parts.push(note.to_string());
     }
-    clamp_note(&parts.join("\n"))
+    parts.join("\n")
+}
+
+/// Wrong stats, hero, map, mode, and result have a right value. Other
+/// and Missed game do not.
+pub fn asks_right_value(category: GameCategory) -> bool {
+    !matches!(category, GameCategory::MissedGame | GameCategory::Other)
+}
+
+/// Characters still free in the shared `reason.text` budget.
+pub fn remaining_reason_chars(d: &ReportDialog) -> usize {
+    REASON_TEXT_MAX_CHARS.saturating_sub(composed_reason_raw(d).chars().count())
+}
+
+/// Keep a typed value only while the composed report text still fits.
+pub fn clamp_right_value(d: &ReportDialog, value: &str) -> String {
+    fit_field(d, value, |dialog, text| dialog.right_value = text)
+}
+
+pub fn clamp_missed_when(d: &ReportDialog, value: &str) -> String {
+    fit_field(d, value, |dialog, text| dialog.missed_when = text)
+}
+
+pub fn clamp_missed_map(d: &ReportDialog, value: &str) -> String {
+    fit_field(d, value, |dialog, text| dialog.missed_map = text)
+}
+
+pub fn clamp_note_budget(d: &ReportDialog, value: &str) -> String {
+    fit_field(d, value, |dialog, text| dialog.text = text)
+}
+
+fn fit_field(d: &ReportDialog, value: &str, set: impl Fn(&mut ReportDialog, String)) -> String {
+    let cleaned: String = value.chars().filter(|c| *c != '\0').collect();
+    let mut trial = d.clone();
+    set(&mut trial, cleaned.clone());
+    if composed_reason_raw(&trial).chars().count() <= REASON_TEXT_MAX_CHARS {
+        return cleaned;
+    }
+    let mut kept = String::new();
+    for ch in cleaned.chars() {
+        let mut next = kept.clone();
+        next.push(ch);
+        set(&mut trial, next.clone());
+        if composed_reason_raw(&trial).chars().count() > REASON_TEXT_MAX_CHARS {
+            break;
+        }
+        kept = next;
+    }
+    kept
 }
 
 fn push_labelled(parts: &mut Vec<String>, label: &str, value: &str) {
@@ -90,7 +136,6 @@ mod tests {
     use super::*;
     use crate::report::{GameChoice, ReportDialog};
     use stat_tracker::report::GameCategory;
-    use stat_tracker::report::bundle::REASON_TEXT_MAX_CHARS;
 
     fn game_dialog() -> ReportDialog {
         let mut d = ReportDialog::for_game(Some(GameCategory::WrongStats), true);
@@ -136,9 +181,38 @@ mod tests {
             composed_reason(&d),
             "When: Today, around 21:30\nMap: Nepal\nNever showed up."
         );
-        let long = "x".repeat(REASON_TEXT_MAX_CHARS + 20);
-        d.text = long;
-        assert_eq!(composed_reason(&d).chars().count(), REASON_TEXT_MAX_CHARS);
+    }
+
+    #[test]
+    fn other_game_reports_do_not_ask_for_a_right_value() {
+        let mut d = game_dialog();
+        d.pick_game(GameCategory::Other, Vec::new());
+        d.right_value = "Eliminations 21, not 12".into();
+        d.text = "Something else.".into();
+        assert!(!asks_right_value(GameCategory::Other));
+        assert_eq!(composed_reason(&d), "Something else.");
+    }
+
+    #[test]
+    fn the_note_is_not_silently_cut_when_answers_use_the_budget() {
+        let mut d = game_dialog();
+        d.right_value = "x".repeat(80);
+        let room = remaining_reason_chars(&d);
+        assert!(room < REASON_TEXT_MAX_CHARS);
+        let typed = "n".repeat(REASON_TEXT_MAX_CHARS);
+        let kept = clamp_note_budget(&d, &typed);
+        d.text = kept.clone();
+        // The answers and the note are joined with a newline, so the note
+        // gets one character less than the room left before it is typed.
+        assert_eq!(kept.chars().count(), room - 1);
+        assert_eq!(
+            composed_reason_raw(&d).chars().count(),
+            REASON_TEXT_MAX_CHARS
+        );
+        assert!(composed_reason(&d).ends_with(&kept));
+        assert_eq!(remaining_reason_chars(&d), 0);
+        // A further keystroke is refused, so the note already typed stays.
+        assert_eq!(clamp_note_budget(&d, &format!("{kept}z")), kept);
     }
 
     #[test]

@@ -26,9 +26,19 @@ pub fn picture_caption(path: &str) -> &'static str {
     }
 }
 
-/// True when a long Send label should sit on its own row.
-pub fn send_needs_own_row(label: &str) -> bool {
-    label.chars().count() > 36
+/// Rough width of a footer button, from its label. Used only to decide
+/// whether Send still fits on the same row as Cancel and Save report.
+pub fn button_width_estimate(label: &str) -> f32 {
+    label.chars().count() as f32 * 7.4 + 34.0
+}
+
+/// True when Cancel, Save report, and Send do not fit on one row.
+pub fn send_needs_own_row(label: &str, available: f32) -> bool {
+    let row = button_width_estimate("Cancel")
+        + button_width_estimate("Save report")
+        + button_width_estimate(label)
+        + 16.0;
+    row > available
 }
 
 /// Footer line: the report goes to the officers on the linked site.
@@ -55,11 +65,11 @@ mod tests {
     }
 
     #[test]
-    fn a_long_send_label_takes_its_own_row() {
-        assert!(send_needs_own_row(
-            "Send game report: Wrong stats (with pictures)"
-        ));
-        assert!(!send_needs_own_row("Send"));
-        assert!(!send_needs_own_row("Sending..."));
+    fn send_stacks_only_when_the_row_is_too_narrow() {
+        let label = "Send game report: Wrong stats (with pictures)";
+        assert!(!send_needs_own_row(label, 680.0));
+        assert!(send_needs_own_row(label, 320.0));
+        assert!(!send_needs_own_row("Send", 400.0));
+        assert!(send_needs_own_row("Send", 120.0));
     }
 }

@@ -265,13 +265,16 @@ fn answer_fields(d: &ReportDialog) -> Element<'_, Message> {
         ]
         .spacing(10)
         .into(),
-        Some(PickedKind::Game(_)) => labelled_input(
-            "What should the right value have been?",
-            "Eliminations 21, not 12",
-            &d.right_value,
-            d,
-            ReportMessage::RightValue,
-        ),
+        Some(PickedKind::Game(category)) if super::report_answers::asks_right_value(category) => {
+            labelled_input(
+                "What should the right value have been?",
+                "Eliminations 21, not 12",
+                &d.right_value,
+                d,
+                ReportMessage::RightValue,
+            )
+        }
+        Some(PickedKind::Game(_)) => space().height(0).into(),
         _ => space().height(0).into(),
     }
 }
@@ -319,7 +322,8 @@ fn note_box(d: &ReportDialog) -> Element<'_, Message> {
             .color(TEXT_2),
         input,
         text(format!(
-            "{NAME_HINT} Names are scrubbed anyway. Up to {REASON_TEXT_MAX_CHARS} characters."
+            "{NAME_HINT} Names are scrubbed anyway. {} of {REASON_TEXT_MAX_CHARS} characters left.",
+            super::report_answers::remaining_reason_chars(d)
         ))
         .size(SIZE_LABEL)
         .font(FONT_MEDIUM)
@@ -580,7 +584,7 @@ fn footer(d: &ReportDialog) -> Element<'_, Message> {
 }
 
 fn officers_line(d: &ReportDialog) -> Element<'_, Message> {
-    if d.sent() {
+    if d.sent() || !d.linked {
         return space().height(0).into();
     }
     text(OFFICERS_LINE)
@@ -710,41 +714,64 @@ fn actions(d: &ReportDialog) -> Element<'_, Message> {
     }
     let save_primary = !d.linked;
     let send_label = d.send_label();
-    let send = send_control(d, send_label.clone());
-    let save = action_btn(
-        "Save report",
-        save_primary,
-        d.can_save(),
-        ReportMessage::Save,
-    );
-    if send_needs_own_row(&send_label) {
-        column![
-            send,
-            row![close, space().width(Fill), save]
-                .spacing(8)
-                .align_y(Alignment::Center),
-        ]
-        .spacing(8)
-        .width(Fill)
-        .into()
-    } else {
-        row![close, space().width(Fill), save, send]
+    let busy = d.busy();
+    let sent = d.sent();
+    iced::widget::responsive(move |size| {
+        let mut close = btn("Cancel", TEXT).style(theme::ghost_btn());
+        if !busy && !sent {
+            close = close.on_press(msg(ReportMessage::Close));
+        }
+        let save = action_btn(
+            "Save report",
+            save_primary,
+            d.can_save(),
+            ReportMessage::Save,
+        );
+        if send_needs_own_row(&send_label, size.width) {
+            let send = send_control(d, send_label.clone(), true);
+            column![
+                send,
+                row![close, space().width(Fill), save]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            ]
             .spacing(8)
-            .align_y(Alignment::Center)
-            .into()
-    }
-}
-
-fn send_control<'a>(d: &ReportDialog, label: String) -> Element<'a, Message> {
-    if d.can_send() {
-        return action_btn(label, d.linked, true, ReportMessage::Send)
             .width(Fill)
-            .into();
-    }
-    dashed_disabled(label)
+            .into()
+        } else {
+            let send = send_control(d, send_label.clone(), false);
+            row![close, space().width(Fill), save, send]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+        }
+    })
+    .height(Length::Shrink)
+    .into()
 }
 
-fn dashed_disabled<'a>(label: String) -> Element<'a, Message> {
+fn send_control<'a>(d: &ReportDialog, label: String, fill: bool) -> Element<'a, Message> {
+    if d.can_send() {
+        let mut send = action_btn(label, true, true, ReportMessage::Send);
+        if fill {
+            send = send.width(Fill);
+        }
+        return send.into();
+    }
+    // The dashed outline is the not-linked treatment from the approved
+    // mockup. Other disabled states (nothing picked, preview still
+    // building) keep the ordinary dim button.
+    if !d.linked {
+        return dashed_disabled(label, fill);
+    }
+    let mut send = action_btn(label, false, false, ReportMessage::Send);
+    if fill {
+        send = send.width(Fill);
+    }
+    send.into()
+}
+
+fn dashed_disabled<'a>(label: String, fill: bool) -> Element<'a, Message> {
     let dash_h = || {
         container(space())
             .width(Fill)
@@ -787,6 +814,7 @@ fn dashed_disabled<'a>(label: String) -> Element<'a, Message> {
         }
         c
     };
+    let width = if fill { Fill } else { Length::Shrink };
     container(
         column![
             dashes(),
@@ -800,20 +828,20 @@ fn dashed_disabled<'a>(label: String) -> Element<'a, Message> {
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 )
                 .padding(Padding::from([8, 16]))
-                .width(Fill)
-                .center_x(Fill),
+                .width(width)
+                .center_x(width),
                 side(),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
-            .width(Fill),
+            .width(width),
             dashes(),
         ]
         .spacing(3)
-        .width(Fill),
+        .width(width),
     )
     .padding(2)
-    .width(Fill)
+    .width(width)
     .into()
 }
 

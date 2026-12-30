@@ -52,8 +52,32 @@ fn a_ticked_rank_report_drops_the_banner_and_blanks_its_overlap() {
         .expect("the rank panel still goes when the switch is on");
     assert_ne!(sent, &marked, "the overlap is rewritten before it leaves");
     assert_overlap_filled(sent);
+    let before = image::load_from_memory(&marked).unwrap();
+    let after = image::load_from_memory(sent).unwrap();
+    assert_eq!(before.dimensions(), after.dimensions());
+    assert!(after.width() <= 1280 && after.height() <= 1280);
     assert_eq!(REPORT_RANK_CROPS, ["crops/rank.png"]);
     assert!(RANK_CROPS.contains(&"crops/rank_banner.png"));
+}
+
+#[test]
+fn an_older_kit_rank_panel_gets_the_same_banner_blanking() {
+    let tmp = seeded_rank_kit();
+    // Older kits still store rank.png and rank_banner.png on disk. load
+    // reads those files with no kit version, and the report path blanks
+    // the overlap before packing.
+    let loaded = kit::load(tmp.path(), "sess-1");
+    let stored = loaded.rank_png.clone().expect("rank panel");
+    assert!(loaded.rank_banner_png.is_some());
+    let dir = tmp.path().join("report-kit").join("sess-1");
+    std::fs::write(dir.join("rank.png"), paint_overlap(&stored, MARK)).unwrap();
+    let mut inp = input(tmp.path(), GameCategory::WrongStats);
+    inp.rank_included = true;
+    assert!(inp.kit.rank_banner_png.is_some());
+    let zip = build_game_report(&inp).unwrap();
+    let files = unzip(&zip.bytes);
+    assert!(!files.contains_key("crops/rank_banner.png"));
+    assert_overlap_filled(files.get("crops/rank.png").expect("rank panel"));
 }
 
 #[test]
