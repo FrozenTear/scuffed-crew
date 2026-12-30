@@ -5,12 +5,15 @@ mod cells;
 mod commit;
 mod finished_board;
 mod grab;
+mod own_row_session;
 mod plan;
 mod request;
 mod retry_rank;
 mod stat_reads;
 #[cfg(test)]
 mod tests_map_vote_gate;
+#[cfg(test)]
+mod tests_own_row_trust;
 mod vision;
 
 pub(crate) use account::*;
@@ -18,6 +21,7 @@ pub(crate) use cells::*;
 pub(crate) use commit::*;
 pub(crate) use finished_board::*;
 pub(crate) use grab::*;
+pub(crate) use own_row_session::*;
 pub(crate) use plan::*;
 pub(crate) use request::*;
 pub(crate) use retry_rank::*;

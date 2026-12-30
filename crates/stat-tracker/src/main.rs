@@ -518,6 +518,9 @@ struct FrameAnalysis {
     /// `reader = "new"`: how `player_row_idx` was found (seed, highlight,
     /// career hero, name fallback). `None` under ocr-v1.
     own_row: Option<detect::own_row::OwnRow>,
+    /// `reader = "new"`: the row is sure only because it matches the last
+    /// sure row, and it would be suspect without that continuity.
+    continuity_only_sure: bool,
     /// `reader = "new"`: the own row's name line (the highlighted row's,
     /// or the career hero's), already through the seeding gate, for the
     /// own-name seed store. Pixels only; never logged, reported or uploaded.

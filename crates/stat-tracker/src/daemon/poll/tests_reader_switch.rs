@@ -1036,7 +1036,7 @@ fn the_vision_pass_chooses_the_top_bar_map_with_the_reader_switch() {
     assert!(hc_body.contains("panel_from_banner: map_from_banner,"));
     assert!(
         hc_body
-            .contains("apply_new_reader( &mut parsed, &req.result_evidence, board_row, own_row_suspect, board, pack_hero.as_deref(), );")
+            .contains("apply_new_reader( &mut parsed, &req.result_evidence, board_row, stats_suspect, board, pack_hero.as_deref(), );")
     );
     // the stored report carries the text-fallback replacement
     assert!(hc_body.contains("map_replaces_text_fallback: staged.replaced_text_fallback,"));
