@@ -51,13 +51,6 @@ impl MatchBuffer {
         self.quality.device_lost
     }
 
-    pub fn set_match_quality(&mut self, recovered: bool, focus_unconfirmed_ms: u64) {
-        self.quality.focus_unconfirmed_ms = focus_unconfirmed_ms;
-        if recovered {
-            self.quality.partial = true;
-        }
-    }
-
     pub fn note_syn_dropped(&mut self) {
         self.quality.syn_dropped = self.quality.syn_dropped.saturating_add(1);
     }
@@ -133,15 +126,15 @@ impl MatchBuffer {
         self.bx.len()
     }
 
-    /// Build the summary, then zero the bins.
-    pub fn finish(mut self) -> MatchMouseSummary {
+    /// Build the summary from the live bins. Does not zero or consume them.
+    pub fn summarize(&self) -> MatchMouseSummary {
         let captured_ms = (self.captured_bins as u64) * u64::from(BIN_MS);
         let (flick, tracking) = if self.bx.is_empty() {
             (FlickStats::default(), TrackingStats::default())
         } else {
             summarize_motion(&self.bx, &self.by)
         };
-        let summary = MatchMouseSummary {
+        MatchMouseSummary {
             schema_version: MATCH_MOUSE_SUMMARY_SCHEMA,
             session_id: self.session_id.clone(),
             bin_ms: BIN_MS,
@@ -149,7 +142,12 @@ impl MatchBuffer {
             quality: self.quality,
             flick,
             tracking,
-        };
+        }
+    }
+
+    /// Build the summary, then zero the bins.
+    pub fn finish(mut self) -> MatchMouseSummary {
+        let summary = self.summarize();
         self.zero_buffers();
         summary
     }

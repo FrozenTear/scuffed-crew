@@ -142,26 +142,25 @@ impl MatchCapture {
         best.map(|(path, _)| path)
     }
 
-    /// Build the summary from the busiest device, then zero every buffer.
-    pub fn finish(mut self) -> MatchMouseSummary {
+    /// Build the summary from the busiest device. Leaves the live buffers
+    /// in place so capture can keep accumulating.
+    pub fn snapshot(&self) -> MatchMouseSummary {
         let chosen = self.chosen_path().map(str::to_string);
-        if let Some(path) = chosen.as_deref() {
-            tracing::info!(
-                target: "scuffed_stat_tracker",
-                device = path,
-                "mouse telemetry: match used this device"
-            );
-        }
-        let summary = if let Some(path) = chosen {
-            let mut buf = self
+        if let Some(path) = chosen {
+            let buf = self
                 .devices
-                .remove(&path)
-                .unwrap_or_else(|| MatchBuffer::new(self.session_id.clone(), false));
-            if self.match_device_lost {
-                buf.note_device_lost();
+                .get(&path)
+                .expect("chosen path is a live device buffer");
+            let mut summary = buf.summarize();
+            summary.quality.focus_unconfirmed_ms = self.focus_unconfirmed_ms;
+            if self.recovered {
+                summary.quality.partial = true;
             }
-            buf.set_match_quality(self.recovered, self.focus_unconfirmed_ms);
-            buf.finish()
+            if self.match_device_lost {
+                summary.quality.device_lost = true;
+                summary.quality.partial = true;
+            }
+            summary
         } else {
             let syn_dropped = self.pending_syn_total().saturating_add(
                 self.devices
@@ -186,6 +185,35 @@ impl MatchCapture {
                 flick: FlickStats::default(),
                 tracking: TrackingStats::default(),
             }
+        }
+    }
+
+    /// Build the summary from the busiest device, then zero every buffer.
+    pub fn finish(mut self) -> MatchMouseSummary {
+        let chosen = self.chosen_path().map(str::to_string);
+        if let Some(path) = chosen.as_deref() {
+            tracing::info!(
+                target: "scuffed_stat_tracker",
+                device = path,
+                "mouse telemetry: match used this device"
+            );
+        }
+        let summary = if let Some(path) = chosen {
+            let mut buf = self
+                .devices
+                .remove(&path)
+                .unwrap_or_else(|| MatchBuffer::new(self.session_id.clone(), false));
+            if self.match_device_lost {
+                buf.note_device_lost();
+            }
+            let mut summary = buf.finish();
+            summary.quality.focus_unconfirmed_ms = self.focus_unconfirmed_ms;
+            if self.recovered {
+                summary.quality.partial = true;
+            }
+            summary
+        } else {
+            self.snapshot()
         };
         self.zero_all();
         summary

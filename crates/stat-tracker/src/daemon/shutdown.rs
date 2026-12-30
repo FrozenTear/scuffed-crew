@@ -263,7 +263,7 @@ pub(crate) async fn shutdown_from_signal(
     // wait here: the stages below need the shutdown deadline.
     store.abort_idle_compact();
     let at = std::sync::atomic::AtomicUsize::new(0);
-    tokio::select! {
+    let stopped = tokio::select! {
         _ = async {
             for (i, stage) in SHUTDOWN_STAGES.iter().enumerate() {
                 at.store(i, std::sync::atomic::Ordering::Relaxed);
@@ -350,7 +350,9 @@ pub(crate) async fn shutdown_from_signal(
             tracing::error!(target: "scuffed_stat_tracker", "{}", shutdown_overrun_at(stopped));
             Some(SHUTDOWN_STAGES[stopped])
         }
-    }
+    };
+    daemon::mouse::stop_open(Some(st));
+    stopped
 }
 
 /// Longest the final upload stage runs, an in-flight sync included. A stop
