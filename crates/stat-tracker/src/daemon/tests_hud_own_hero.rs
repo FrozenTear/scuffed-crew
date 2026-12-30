@@ -7,7 +7,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use image::{DynamicImage, Rgb, RgbImage};
-use stat_tracker::detect::hud_own_hero::{HudOwnHeroSetting, HudReader, STABLE_FRAMES, cache_path};
+use stat_tracker::detect::hud_own_hero::{
+    GateConfig, HudOwnHeroSetting, HudReader, MatchSource, Portrait, STABLE_FRAMES, TPL_H, TPL_W,
+    cache_path, gate_reason, parity_masked, parity_masked_glow,
+};
 use stat_tracker::detect::{GamePhase, MatchOutcome};
 
 use super::companion_stage::publish;
@@ -79,7 +82,9 @@ fn on(dir: &Path) -> Mutex<HudOwnHeroFeed> {
 }
 
 fn flush(feed: &Mutex<HudOwnHeroFeed>) {
-    feed.lock().unwrap().wait_io();
+    let mut feed = feed.lock().unwrap();
+    feed.wait_io();
+    feed.wait_edge();
 }
 
 /// Start the background cache load on an open game and wait for it so the
@@ -382,6 +387,7 @@ fn a_failed_save_warns_once_and_the_reader_goes_on() {
     }
     for _ in 0..STABLE_FRAMES {
         tick(Some(&feed), Some(&g), false, &hero_frame(5));
+        flush(&feed);
     }
     assert_eq!(feed.lock().unwrap().confirmed(), Some("ana"));
     let status = stat_tracker::ocr_status::read_status(dir.path()).expect("status");
@@ -422,4 +428,91 @@ fn the_loop_calls_the_reader_where_these_tests_assume() {
             .count(),
         1
     );
+}
+
+fn portrait_from_masked(masked: Vec<f32>) -> Portrait {
+    let n = (masked.len() / 3).max(1) as f32;
+    let mut chroma = 0f32;
+    let mut luma_sum = 0f32;
+    let mut luma_sq = 0f32;
+    for px in masked.as_chunks::<3>().0 {
+        let (r, g, b) = (px[0], px[1], px[2]);
+        chroma += r.max(g).max(b) - r.min(g).min(b);
+        let l = 0.299 * r + 0.587 * g + 0.114 * b;
+        luma_sum += l;
+        luma_sq += l * l;
+    }
+    let mean_luma = luma_sum / n;
+    let var = (luma_sq / n - mean_luma * mean_luma).max(0.0);
+    Portrait {
+        template: vec![0.0; TPL_W * TPL_H * 3],
+        masked,
+        mean_chroma: chroma / n,
+        mean_luma,
+        luma_std: var.sqrt(),
+    }
+}
+
+fn masked_u8(masked: &[f32]) -> Vec<u8> {
+    masked
+        .iter()
+        .map(|&x| x.round().clamp(0.0, 255.0) as u8)
+        .collect()
+}
+
+/// An edge-accepted glow crop can confirm the hero, and that confirmation
+/// does not learn a template. A later trusted Tab still learns only from
+/// a baseline-quality pair, never from the fallback crop.
+#[test]
+fn a_fallback_accept_confirms_without_learning() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = on(dir.path());
+    let g = game("s1");
+    {
+        let mut f = feed.lock().unwrap();
+        f.follow_game(Some("s1"));
+        let clean = parity_masked(0, 0, 0, false);
+        f.seed_template("ana", masked_u8(&clean));
+    }
+    let glow = portrait_from_masked(parity_masked_glow(0, 0, 0, true, 22, 74));
+    assert!(
+        gate_reason(&glow, &GateConfig::default()).is_none(),
+        "glow crop must pass the gate"
+    );
+    let before = feed.lock().unwrap().template_count();
+    for _ in 0..STABLE_FRAMES {
+        let mut f = feed.lock().unwrap();
+        f.observe(Ok(glow.clone()), Instant::now());
+        f.wait_edge();
+    }
+    {
+        let f = feed.lock().unwrap();
+        assert_eq!(f.confirmed(), Some("ana"));
+        assert_eq!(f.confirmed_source(), Some(MatchSource::Edge));
+        assert_eq!(f.template_count(), before, "fallback must not learn");
+    }
+    // A hero confirmed only by the fallback does not authorise learning:
+    // another glow crop with no Tab still leaves the cache unchanged.
+    {
+        let mut f = feed.lock().unwrap();
+        f.observe(Ok(glow.clone()), Instant::now());
+        f.wait_edge();
+    }
+    assert_eq!(feed.lock().unwrap().template_count(), before);
+
+    // Trusted Tab plus the same glow crop still learns nothing.
+    {
+        let mut f = feed.lock().unwrap();
+        f.observe(Ok(glow.clone()), Instant::now());
+        f.wait_edge();
+        f.trusted_hero("s1", "Ana", Instant::now());
+        f.observe(Ok(glow), Instant::now());
+        f.wait_edge();
+    }
+    assert_eq!(
+        feed.lock().unwrap().template_count(),
+        before,
+        "fallback-accepted crop must not create or replace a template"
+    );
+    let _ = g;
 }

@@ -541,6 +541,17 @@ impl HudPortraitCache {
         self.heroes.keys().cloned().collect()
     }
 
+    /// Each stored template: hero key, variant index, masked u8 RGB.
+    /// Used by the edge fallback to score without changing the cache file.
+    pub(super) fn each_template(&self) -> impl Iterator<Item = (&str, usize, &Arc<[u8]>)> {
+        self.heroes.iter().flat_map(|(hero, variants)| {
+            variants
+                .iter()
+                .enumerate()
+                .map(move |(i, v)| (hero.as_str(), i, &v.masked))
+        })
+    }
+
     /// The portrait of `img` and the gate's reject reason, if any.
     pub fn gate(&self, img: &RgbImage) -> (Portrait, Option<RejectReason>) {
         let p = self.portrait(img);
@@ -617,8 +628,10 @@ impl HudPortraitCache {
 
     /// Store a template with no same-variant check and no cap (tests and
     /// the latency bench only).
-    #[cfg(test)]
-    pub(super) fn insert_template_unchecked(&mut self, hero_id: &str, masked: Vec<f32>) {
+    /// Visible to this package's tests, including the daemon binary tests.
+    /// Production matching never calls it.
+    #[allow(dead_code)]
+    pub fn insert_template_unchecked(&mut self, hero_id: &str, masked: Vec<f32>) {
         self.heroes
             .entry(hero_id.to_string())
             .or_default()

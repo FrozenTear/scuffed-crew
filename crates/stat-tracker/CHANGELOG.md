@@ -17,6 +17,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 
 ## Unreleased
 
+- With Read my hero from the HUD on, a portrait that the colour matcher rejects can still be named by an edge fallback. That fallback uses the same confirmation as a normal match, so Companion Matchup can show the hero. It does not learn new pictures from those frames. Nothing new is stored with a game or uploaded.
 - The opt-in HUD hero reader can keep up to 40 portrait variants per hero, up from 6. Learned pictures are stored as compact bytes in `private/hud-own-hero/cache.bin`. An existing `cache.json` still loads and is left in place. An older build that only reads `cache.json` keeps the portraits from before the upgrade.
 - The tracker keeps every learned in-game name when you switch accounts, and a clear own-row read is no longer marked unsure just because the highlight or career hero is missing.
 - Saving a Tab no longer stalls the tracker while `live_snapshot.json` is rewritten. The file is written in the background, repeated rewrites of the same data are skipped, and a burst of changes becomes one follow-up write.
