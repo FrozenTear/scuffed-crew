@@ -64,6 +64,7 @@ const TABLES: &[&str] = &[
     "forum_reply",
     "personal_match",
     "member_ow_account",
+    "member_ow_account_lock",
     "dm_message",
     "dm_read_marker",
     "daemon_token",

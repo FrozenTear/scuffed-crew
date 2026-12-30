@@ -657,6 +657,79 @@ impl Database {
         Ok(upserted)
     }
 
+    async fn upload_session_id(
+        &self,
+        member_id: &str,
+        m: &crate::types::PersonalMatch,
+        reuse: LegacyIdReuse,
+    ) -> DbResult<String> {
+        if m.session_id.is_empty() {
+            let exact = legacy_session_id(member_id, &m.hero, &m.map_name, &m.played_at);
+            match reuse {
+                LegacyIdReuse::ByPlayedAt => Ok(self
+                    .existing_legacy_session_id(member_id, &m.played_at, &exact)
+                    .await?
+                    .unwrap_or(exact)),
+                LegacyIdReuse::Off => Ok(exact),
+            }
+        } else {
+            Ok(m.session_id.clone())
+        }
+    }
+
+    async fn get_personal_match_by_session(
+        &self,
+        member_id: &str,
+        session_id: &str,
+    ) -> DbResult<Option<PersonalMatch>> {
+        with_timeout(async {
+            let mut result = self
+                .client
+                .query(
+                    "SELECT * FROM personal_match
+                     WHERE member_id = $mid AND session_id = $sid LIMIT 1",
+                )
+                .bind(("mid", member_id.to_string()))
+                .bind(("sid", session_id.to_string()))
+                .await?;
+            let rows: Vec<DbPersonalMatch> = result.take(0)?;
+            Ok(rows.into_iter().next().map(db_to_personal_match))
+        })
+        .await
+    }
+
+    /// True when this upload retags an already stored, crew-visible game onto
+    /// an account crew cannot see. New games and ordinary retags that stay
+    /// visible do not count. Call after account ingest and before the upsert.
+    pub async fn upload_left_crew_view(
+        &self,
+        member_id: &str,
+        matches: &[crate::types::PersonalMatch],
+        reuse: LegacyIdReuse,
+    ) -> DbResult<bool> {
+        for m in matches {
+            let session_id = self.upload_session_id(member_id, m, reuse).await?;
+            let Some(existing) = self
+                .get_personal_match_by_session(member_id, &session_id)
+                .await?
+            else {
+                continue;
+            };
+            let old_visible = self
+                .crew_may_see_match(member_id, existing.account_id.as_deref())
+                .await?;
+            if !old_visible {
+                continue;
+            }
+            let new_account = m.account_id.as_deref().or(existing.account_id.as_deref());
+            let new_visible = self.crew_may_see_match(member_id, new_account).await?;
+            if !new_visible {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Session id of the member's stored `legacy-*` row at `played_at`.
     ///
     /// Clients without session ids identify a game only by `played_at`, which

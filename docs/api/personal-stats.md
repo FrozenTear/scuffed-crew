@@ -296,8 +296,17 @@ then by `last_played_at` descending. Each owner object has `id`, `name`,
 `is_main: false` is 400
 `{"error":"is_main can only be set to true; make another account main instead"}`.
 An empty body or an unknown key is 400. Unknown, unowned, or merged-away ids
-are 404 `{"error":"Account not found"}`. Changing main, hide, or merge drops
-the leaderboard cache.
+are 404 `{"error":"Account not found"}`. Changing main, hide, unhide, or
+merge drops the leaderboard cache. An ordinary upload does not. A re-upload
+that moves an already counted game out of crew view, for example retagging
+an untagged game onto a hidden account, drops the cache. Other upload
+freshness waits for the cache TTL.
+
+Account creates from upload take a per-member lock. Concurrent first
+uploads leave one main, and every later account created by an upload starts
+hidden. The lock also keeps the 20-account cap and the single main when an
+upload races a PATCH or merge. An upload never re-hides an account the
+owner unhid.
 
 `POST /api/stats/me/accounts/{id}/merge` with `{"into":"<id>"}` moves the
 source games onto the target, copies the source name and aliases onto the

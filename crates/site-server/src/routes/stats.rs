@@ -293,9 +293,6 @@ pub(crate) async fn upload_stats(
             )
         })?;
     account_ignored += cap_ignored;
-    if valid_in_batch {
-        state.leaderboard_cache.invalidate();
-    }
 
     // Entries whose outcome the schema would reject ('unknown', garbage) are
     // skipped, not 500'd: a single bad entry used to fail the whole batch,
@@ -365,16 +362,13 @@ pub(crate) async fn upload_stats(
         );
     }
 
-    let inserted = if stub_matches.is_empty() {
-        0
+    let reuse = legacy_id_reuse(&headers);
+    let left_crew_view = if stub_matches.is_empty() {
+        false
     } else {
         state
             .db
-            .upsert_personal_matches_with(
-                &daemon.member.id,
-                &stub_matches,
-                legacy_id_reuse(&headers),
-            )
+            .upload_left_crew_view(&daemon.member.id, &stub_matches, reuse)
             .await
             .map_err(|_e| {
                 (
@@ -385,6 +379,26 @@ pub(crate) async fn upload_stats(
                 )
             })?
     };
+
+    let inserted = if stub_matches.is_empty() {
+        0
+    } else {
+        state
+            .db
+            .upsert_personal_matches_with(&daemon.member.id, &stub_matches, reuse)
+            .await
+            .map_err(|_e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: "Internal error".into(),
+                    }),
+                )
+            })?
+    };
+    if left_crew_view {
+        state.leaderboard_cache.invalidate();
+    }
 
     // Tombstones: sessions the user deleted locally. Scoped to this member's
     // rows by the query itself.

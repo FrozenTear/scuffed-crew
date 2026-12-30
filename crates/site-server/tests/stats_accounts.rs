@@ -238,6 +238,18 @@ async fn get(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, Value) 
     send(app, request(Method::GET, uri, token, None)).await
 }
 
+async fn board_games(app: &axum::Router) -> u64 {
+    let (status, board) = get(app, "/api/public/leaderboards?metric=games&limit=10", "").await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    board["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["member_id"] == OWNER)
+        .and_then(|r| r["games"].as_u64())
+        .unwrap_or(0)
+}
+
 #[tokio::test]
 async fn older_upload_without_account_keeps_previous_totals() {
     let (_state, app) = harness().await;
@@ -458,16 +470,7 @@ async fn hiding_main_empties_crew_default_and_invalidates_leaderboard() {
         json!({ "matches": [game("main-1", Some(json!("RiverMain")))] }),
     )
     .await;
-    let (_status, board) = get(&app, "/api/public/leaderboards?metric=games&limit=10", "").await;
-    let before = board["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["member_id"] == OWNER)
-        .unwrap()["games"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(before, 1);
+    assert_eq!(board_games(&app).await, 1);
 
     let (_status, accounts) = get(&app, "/api/stats/me/accounts", OWNER_SESSION).await;
     let id = accounts["accounts"][0]["id"].as_str().unwrap();
@@ -487,15 +490,7 @@ async fn hiding_main_empties_crew_default_and_invalidates_leaderboard() {
     let (_status, crew) = get(&app, &format!("/api/stats/member/{OWNER}"), OTHER_SESSION).await;
     assert_eq!(crew["total_matches"], 0);
 
-    let (_status, board) = get(&app, "/api/public/leaderboards?metric=games&limit=10", "").await;
-    let after = board["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["member_id"] == OWNER)
-        .map(|r| r["games"].as_u64().unwrap())
-        .unwrap_or(0);
-    assert_eq!(after, 0);
+    assert_eq!(board_games(&app).await, 0);
 }
 
 #[tokio::test]
@@ -618,6 +613,200 @@ async fn concurrent_first_uploads_keep_one_main() {
     let (a, b) = tokio::join!(left, right);
     assert_eq!(a["inserted"], 1);
     assert_eq!(b["inserted"], 1);
+
+    let rows: Vec<(String, bool, bool)> = state
+        .db
+        .client
+        .query(
+            "SELECT VALUE [name, is_main, hidden] FROM member_ow_account WHERE merged_into IS NONE",
+        )
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows.iter().filter(|r| r.1).count(), 1, "{rows:?}");
+    let hidden_non_main: Vec<_> = rows.iter().filter(|r| !r.1).collect();
+    assert_eq!(hidden_non_main.len(), 1, "{rows:?}");
+    assert!(hidden_non_main[0].2, "{rows:?}");
+
+    let (status, crew) = get(
+        &app,
+        &format!("/api/stats/member/{OWNER}/accounts"),
+        OTHER_SESSION,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{crew}");
+    assert_eq!(crew["accounts"].as_array().unwrap().len(), 1, "{crew}");
+}
+
+#[tokio::test]
+async fn ordinary_upload_does_not_refresh_cached_leaderboard() {
+    let (_state, app) = harness().await;
+    upload(
+        &app,
+        json!({ "matches": [game("main-1", Some(json!("RiverMain")))] }),
+    )
+    .await;
+    assert_eq!(board_games(&app).await, 1);
+
+    upload(
+        &app,
+        json!({ "matches": [game("main-2", Some(json!("RiverMain")))] }),
+    )
+    .await;
+    assert_eq!(
+        board_games(&app).await,
+        1,
+        "ordinary uploads must leave the cached board until the TTL"
+    );
+}
+
+#[tokio::test]
+async fn retagging_untagged_game_onto_hidden_account_invalidates_leaderboard() {
+    let (_state, app) = harness().await;
+    upload(
+        &app,
+        json!({
+            "matches": [
+                game("main-1", Some(json!("RiverMain"))),
+                game("alt-1", Some(json!("RiverAlt"))),
+                game("loose-1", None)
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(board_games(&app).await, 2);
+
+    upload(
+        &app,
+        json!({ "matches": [game("loose-1", Some(json!("RiverAlt")))] }),
+    )
+    .await;
+    assert_eq!(board_games(&app).await, 1);
+
+    let (status, crew) = get(&app, &format!("/api/stats/member/{OWNER}"), OTHER_SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{crew}");
+    assert_eq!(crew["total_matches"], 1);
+}
+
+#[tokio::test]
+async fn concurrent_creates_respect_the_account_cap() {
+    let (state, app) = harness().await;
+    for i in 1..=19 {
+        let name = format!("River{i:02}");
+        let key = name.to_lowercase();
+        let main = i == 1;
+        state
+            .db
+            .client
+            .query(format!(
+                "CREATE member_ow_account:cap{i:02} SET
+                    member_id = $mid, name = $name, name_key = $key,
+                    aliases = [], alias_keys = [],
+                    is_main = $main, hidden = $hidden,
+                    merged_into = NONE, created_at = time::now()"
+            ))
+            .bind(("mid", OWNER.to_string()))
+            .bind(("name", name))
+            .bind(("key", key))
+            .bind(("main", main))
+            .bind(("hidden", !main))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+
+    let left = upload(
+        &app,
+        json!({ "matches": [game("cap-20", Some(json!("River20")))] }),
+    );
+    let right = upload(
+        &app,
+        json!({ "matches": [game("cap-21", Some(json!("River21")))] }),
+    );
+    let (a, b) = tokio::join!(left, right);
+    assert_eq!(a["inserted"], 1);
+    assert_eq!(b["inserted"], 1);
+
+    let names: Vec<String> = state
+        .db
+        .client
+        .query("SELECT VALUE name FROM member_ow_account")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    assert_eq!(names.len(), 20, "{names:?}");
+    let ignored = a
+        .get("account_ignored")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        + b.get("account_ignored")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+    assert_eq!(ignored, 1, "{a} {b}");
+}
+
+#[tokio::test]
+async fn upload_racing_main_change_keeps_one_main_and_does_not_rehide() {
+    let (state, app) = harness().await;
+    upload(
+        &app,
+        json!({
+            "matches": [
+                game("main-1", Some(json!("RiverMain"))),
+                game("alt-1", Some(json!("RiverAlt")))
+            ]
+        }),
+    )
+    .await;
+    let (_status, accounts) = get(&app, "/api/stats/me/accounts", OWNER_SESSION).await;
+    let alt = accounts["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "RiverAlt")
+        .unwrap();
+    let alt_id = alt["id"].as_str().unwrap().to_string();
+    let (status, patched) = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/stats/me/accounts/{alt_id}"),
+            OWNER_SESSION,
+            Some(json!({ "hidden": false })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+
+    let upload_fut = upload(
+        &app,
+        json!({ "matches": [game("third-1", Some(json!("RiverThird")))] }),
+    );
+    let patch_fut = send(
+        &app,
+        request(
+            Method::PATCH,
+            &format!("/api/stats/me/accounts/{alt_id}"),
+            OWNER_SESSION,
+            Some(json!({ "is_main": true })),
+        ),
+    );
+    let (uploaded, (patch_status, patch_body)) = tokio::join!(upload_fut, patch_fut);
+    assert_eq!(uploaded["inserted"], 1);
+    assert_eq!(patch_status, StatusCode::OK, "{patch_body}");
+
+    let (_status, owner) = get(&app, "/api/stats/me/accounts", OWNER_SESSION).await;
+    let rows = owner["accounts"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|r| r["is_main"] == true).count(), 1);
+    let alt = rows.iter().find(|r| r["name"] == "RiverAlt").unwrap();
+    assert_eq!(alt["hidden"], false, "{owner}");
+    let third = rows.iter().find(|r| r["name"] == "RiverThird").unwrap();
+    assert_eq!(third["hidden"], true, "{owner}");
+    assert_eq!(third["is_main"], false, "{owner}");
 
     let mains: Vec<bool> = state
         .db

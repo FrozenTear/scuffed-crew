@@ -803,6 +803,12 @@ pub async fn run_migrations(client: &Surreal<Any>) -> DbResult<()> {
         DEFINE FIELD OVERWRITE merged_into ON member_ow_account TYPE option<string> DEFAULT NONE;
         DEFINE FIELD OVERWRITE created_at ON member_ow_account TYPE datetime DEFAULT time::now();
         DEFINE INDEX IF NOT EXISTS mow_member_key_idx ON member_ow_account COLUMNS member_id, name_key UNIQUE;
+        -- One row per member. Account creates, main changes, hide, and merge
+        -- UPSERT this row inside their transaction so concurrent writers
+        -- conflict and retry instead of both seeing an empty account list.
+        DEFINE TABLE IF NOT EXISTS member_ow_account_lock SCHEMAFULL;
+        DEFINE FIELD OVERWRITE member_id ON member_ow_account_lock TYPE string;
+        DEFINE FIELD OVERWRITE bumped_at ON member_ow_account_lock TYPE datetime DEFAULT time::now();
         -- Dropped: content-based dedup is obsolete under per-session upserts,
         -- and it wedged the sync queue — the "unique" error-string check that
         -- guarded it never matched SurrealDB v3's IndexExists message, so any

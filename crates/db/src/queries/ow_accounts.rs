@@ -140,6 +140,23 @@ fn account_rid(id: &str) -> RecordId {
     RecordId::new("member_ow_account", id)
 }
 
+fn account_lock_rid(member_id: &str) -> RecordId {
+    RecordId::new("member_ow_account_lock", member_id)
+}
+
+const ACCOUNT_TXN_ATTEMPTS: u32 = 8;
+
+fn is_txn_conflict_text(text: &str) -> bool {
+    let msg = text.to_ascii_lowercase();
+    msg.contains("transaction conflict") && msg.contains("can be retried")
+}
+
+fn txn_conflict(errors: &std::collections::HashMap<usize, surrealdb::Error>) -> bool {
+    errors
+        .values()
+        .any(|e| is_txn_conflict_text(&e.to_string()))
+}
+
 /// Outcome of resolving one uploaded account name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveAccount {
@@ -199,10 +216,6 @@ impl Database {
         Ok(Some(account))
     }
 
-    async fn count_ow_accounts(&self, member_id: &str) -> DbResult<usize> {
-        Ok(self.list_ow_accounts(member_id).await?.len())
-    }
-
     async fn find_live_by_key(
         &self,
         member_id: &str,
@@ -221,66 +234,116 @@ impl Database {
         member_id: &str,
         name: &str,
     ) -> DbResult<Option<OwAccount>> {
-        if self.count_ow_accounts(member_id).await? > 0 {
-            return Ok(None);
-        }
-        self.create_ow_account(member_id, name, true, false).await
+        self.create_ow_account_locked(member_id, name, true).await
     }
 
-    async fn create_ow_account(
+    /// Create or reuse an account under the per-member lock.
+    ///
+    /// `first_only` is the `main_account` hint: create only when the member
+    /// has no account rows yet. Otherwise the first live account is main and
+    /// visible, and every later create starts hidden. Existing rows, including
+    /// ones the owner unhid, are never updated here.
+    async fn create_ow_account_locked(
         &self,
         member_id: &str,
         name: &str,
-        is_main: bool,
-        hidden: bool,
+        first_only: bool,
     ) -> DbResult<Option<OwAccount>> {
-        if self.count_ow_accounts(member_id).await? >= OW_ACCOUNT_CAP {
-            return Ok(None);
-        }
         let name_key = account_name_key(name);
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let created = with_timeout(async {
-            let result = self
-                .client
-                .query(
-                    "CREATE $rid SET
-                        member_id = $mid, name = $name, name_key = $key,
-                        aliases = [], alias_keys = [],
-                        is_main = $main, hidden = $hidden,
-                        merged_into = NONE, created_at = time::now()
-                     RETURN AFTER",
-                )
-                .bind(("rid", account_rid(&id)))
-                .bind(("mid", member_id.to_string()))
-                .bind(("name", name.to_string()))
-                .bind(("key", name_key.clone()))
-                .bind(("main", is_main))
-                .bind(("hidden", hidden))
-                .await;
-            match result {
-                Ok(mut res) => {
-                    if res.take_errors().is_empty() {
-                        let rows: Vec<DbOwAccount> = res.take(0)?;
-                        Ok(rows.into_iter().next().map(db_to_account))
-                    } else {
-                        Ok(None)
-                    }
+        let mut last_conflict: Option<DbError> = None;
+        for _attempt in 0..ACCOUNT_TXN_ATTEMPTS {
+            if let Some(found) = self.find_live_by_key(member_id, &name_key).await? {
+                return Ok(Some(found));
+            }
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let sql = if first_only {
+                "BEGIN TRANSACTION;
+                 UPSERT $lock SET member_id = $mid, bumped_at = time::now();
+                 LET $all = (SELECT VALUE id FROM member_ow_account WHERE member_id = $mid);
+                 LET $hit = (SELECT * FROM member_ow_account
+                   WHERE member_id = $mid AND merged_into IS NONE
+                     AND (name_key = $key OR alias_keys CONTAINS $key) LIMIT 1);
+                 IF array::len($hit) > 0 {
+                   RETURN $hit;
+                 } ELSE IF array::len($all) > 0 {
+                   RETURN [];
+                 } ELSE {
+                   CREATE $rid SET
+                     member_id = $mid, name = $name, name_key = $key,
+                     aliases = [], alias_keys = [],
+                     is_main = true, hidden = false,
+                     merged_into = NONE, created_at = time::now()
+                   RETURN AFTER;
+                 };
+                 COMMIT TRANSACTION;"
+            } else {
+                "BEGIN TRANSACTION;
+                 UPSERT $lock SET member_id = $mid, bumped_at = time::now();
+                 LET $all = (SELECT VALUE id FROM member_ow_account WHERE member_id = $mid);
+                 LET $live = (SELECT VALUE id FROM member_ow_account
+                   WHERE member_id = $mid AND merged_into IS NONE);
+                 LET $hit = (SELECT * FROM member_ow_account
+                   WHERE member_id = $mid AND merged_into IS NONE
+                     AND (name_key = $key OR alias_keys CONTAINS $key) LIMIT 1);
+                 IF array::len($hit) > 0 {
+                   RETURN $hit;
+                 } ELSE IF array::len($all) >= $cap {
+                   RETURN [];
+                 } ELSE {
+                   CREATE $rid SET
+                     member_id = $mid, name = $name, name_key = $key,
+                     aliases = [], alias_keys = [],
+                     is_main = array::len($live) = 0,
+                     hidden = array::len($live) > 0,
+                     merged_into = NONE, created_at = time::now()
+                   RETURN AFTER;
+                 };
+                 COMMIT TRANSACTION;"
+            };
+            let outcome = with_timeout(async {
+                let mut response = self
+                    .client
+                    .query(sql)
+                    .bind(("lock", account_lock_rid(member_id)))
+                    .bind(("rid", account_rid(&id)))
+                    .bind(("mid", member_id.to_string()))
+                    .bind(("name", name.to_string()))
+                    .bind(("key", name_key.clone()))
+                    .bind(("cap", OW_ACCOUNT_CAP as i64))
+                    .await?;
+                let errors = response.take_errors();
+                if txn_conflict(&errors) {
+                    return Ok(Err(()));
                 }
-                Err(_) => Ok(None),
+                if let Some((_, err)) = errors.into_iter().next() {
+                    // Unique (member_id, name_key): the other writer won.
+                    let text = err.to_string().to_ascii_lowercase();
+                    if text.contains("already exists") || text.contains("unique") {
+                        return Ok(Ok(()));
+                    }
+                    return Err(DbError::Surreal(err));
+                }
+                Ok(Ok(()))
+            })
+            .await?;
+            match outcome {
+                Ok(()) => {
+                    if let Some(found) = self.find_live_by_key(member_id, &name_key).await? {
+                        return Ok(Some(found));
+                    }
+                    return Ok(None);
+                }
+                Err(()) => {
+                    last_conflict = Some(DbError::Conflict("account create conflicted".into()));
+                    tokio::time::sleep(std::time::Duration::from_millis(5 * (_attempt as u64 + 1)))
+                        .await;
+                }
             }
-        })
-        .await?;
-        if created.is_some() {
-            if is_main {
-                self.repair_single_main(member_id).await?;
-            }
-            return Ok(created);
         }
-        // Unique (member_id, name_key) race: the other writer won.
-        self.find_live_by_key(member_id, &name_key).await
+        Err(last_conflict.unwrap_or_else(|| DbError::Conflict("account create conflicted".into())))
     }
 
-    /// Keep the oldest live main and clear any extras created by a race.
+    /// Keep the oldest live main and clear any extras. Does not change `hidden`.
     async fn repair_single_main(&self, member_id: &str) -> DbResult<()> {
         let mut mains: Vec<OwAccount> = self
             .live_ow_accounts(member_id)
@@ -309,23 +372,14 @@ impl Database {
     /// Resolve a normalized account name, creating a row when needed.
     ///
     /// The first account is main and visible. Later accounts start hidden.
-    /// Past the cap the name is ignored.
+    /// Past the cap the name is ignored. Creation is serialized per member.
     pub async fn resolve_upload_account(
         &self,
         member_id: &str,
         name: &str,
     ) -> DbResult<ResolveAccount> {
-        let key = account_name_key(name);
-        if let Some(found) = self.find_live_by_key(member_id, &key).await? {
-            return Ok(ResolveAccount::Tagged(found.id));
-        }
-        let existing = self.count_ow_accounts(member_id).await?;
-        if existing >= OW_ACCOUNT_CAP {
-            return Ok(ResolveAccount::Ignored);
-        }
-        let first = existing == 0;
         match self
-            .create_ow_account(member_id, name, first, !first)
+            .create_ow_account_locked(member_id, name, false)
             .await?
         {
             Some(account) => Ok(ResolveAccount::Tagged(account.id)),
@@ -504,18 +558,56 @@ impl Database {
         if account.merged_into.is_some() {
             return Ok(None);
         }
-        with_timeout(async {
-            self.client
-                .query("UPDATE $rid SET hidden = $hidden WHERE member_id = $mid AND merged_into IS NONE")
-                .bind(("rid", account_rid(id)))
-                .bind(("mid", member_id.to_string()))
-                .bind(("hidden", hidden))
-                .await?
-                .check()?;
-            Ok(())
-        })
+        self.run_locked_account_txn(
+            member_id,
+            "BEGIN TRANSACTION;
+             UPSERT $lock SET member_id = $mid, bumped_at = time::now();
+             UPDATE $rid SET hidden = $hidden
+               WHERE member_id = $mid AND merged_into IS NONE;
+             COMMIT TRANSACTION;",
+            |q| q.bind(("rid", account_rid(id))).bind(("hidden", hidden)),
+        )
         .await?;
         self.get_ow_account(member_id, id).await
+    }
+
+    async fn run_locked_account_txn<F>(
+        &self,
+        member_id: &str,
+        sql: &'static str,
+        bind_extra: F,
+    ) -> DbResult<()>
+    where
+        F: Fn(
+            surrealdb::method::Query<'_, surrealdb::engine::any::Any>,
+        ) -> surrealdb::method::Query<'_, surrealdb::engine::any::Any>,
+    {
+        let mut last_conflict: Option<DbError> = None;
+        for attempt in 0..ACCOUNT_TXN_ATTEMPTS {
+            let outcome = with_timeout(async {
+                let query = self
+                    .client
+                    .query(sql)
+                    .bind(("lock", account_lock_rid(member_id)))
+                    .bind(("mid", member_id.to_string()));
+                let mut response = bind_extra(query).await?;
+                let errors = response.take_errors();
+                if txn_conflict(&errors) {
+                    return Ok(false);
+                }
+                if let Some((_, err)) = errors.into_iter().next() {
+                    return Err(DbError::Surreal(err));
+                }
+                Ok(true)
+            })
+            .await?;
+            if outcome {
+                return Ok(());
+            }
+            last_conflict = Some(DbError::Conflict("account update conflicted".into()));
+            tokio::time::sleep(std::time::Duration::from_millis(5 * (attempt as u64 + 1))).await;
+        }
+        Err(last_conflict.unwrap_or_else(|| DbError::Conflict("account update conflicted".into())))
     }
 
     pub async fn set_ow_account_main(
@@ -529,25 +621,17 @@ impl Database {
         if account.merged_into.is_some() {
             return Ok(None);
         }
-        with_timeout(async {
-            let mut response = self
-                .client
-                .query(
-                    "BEGIN TRANSACTION;
-                     UPDATE member_ow_account SET is_main = false
-                       WHERE member_id = $mid AND is_main = true;
-                     UPDATE $rid SET is_main = true
-                       WHERE member_id = $mid AND merged_into IS NONE;
-                     COMMIT TRANSACTION;",
-                )
-                .bind(("mid", member_id.to_string()))
-                .bind(("rid", account_rid(id)))
-                .await?;
-            if let Some((_, err)) = response.take_errors().into_iter().next() {
-                return Err(DbError::Surreal(err));
-            }
-            Ok(())
-        })
+        self.run_locked_account_txn(
+            member_id,
+            "BEGIN TRANSACTION;
+             UPSERT $lock SET member_id = $mid, bumped_at = time::now();
+             UPDATE member_ow_account SET is_main = false
+               WHERE member_id = $mid AND is_main = true;
+             UPDATE $rid SET is_main = true
+               WHERE member_id = $mid AND merged_into IS NONE;
+             COMMIT TRANSACTION;",
+            |q| q.bind(("rid", account_rid(id))),
+        )
         .await?;
         self.repair_single_main(member_id).await?;
         self.get_ow_account(member_id, id).await
@@ -589,33 +673,29 @@ impl Database {
         }
         let target_becomes_main = source.is_main || target.is_main;
 
-        with_timeout(async {
-            let mut response = self
-                .client
-                .query(
-                    "BEGIN TRANSACTION;
-                     UPDATE personal_match SET account_id = $tid
-                       WHERE member_id = $mid AND account_id = $sid;
-                     UPDATE member_ow_account SET merged_into = $tid
-                       WHERE member_id = $mid AND merged_into = $sid;
-                     UPDATE $target SET aliases = $aliases, alias_keys = $keys, is_main = $main;
-                     UPDATE $source SET merged_into = $tid, is_main = false;
-                     COMMIT TRANSACTION;",
-                )
-                .bind(("mid", member_id.to_string()))
-                .bind(("sid", source_id.to_string()))
-                .bind(("tid", target_id.to_string()))
-                .bind(("target", account_rid(target_id)))
-                .bind(("source", account_rid(source_id)))
-                .bind(("aliases", aliases.clone()))
-                .bind(("keys", alias_keys.clone()))
-                .bind(("main", target_becomes_main))
-                .await?;
-            if let Some((_, err)) = response.take_errors().into_iter().next() {
-                return Err(DbError::Surreal(err));
-            }
-            Ok(())
-        })
+        self.run_locked_account_txn(
+            member_id,
+            "BEGIN TRANSACTION;
+             UPSERT $lock SET member_id = $mid, bumped_at = time::now();
+             UPDATE personal_match SET account_id = $tid
+               WHERE member_id = $mid AND account_id = $sid;
+             UPDATE member_ow_account SET merged_into = $tid
+               WHERE member_id = $mid AND merged_into = $sid;
+             UPDATE $target SET aliases = $aliases, alias_keys = $keys, is_main = $main
+               WHERE merged_into IS NONE;
+             UPDATE $source SET merged_into = $tid, is_main = false
+               WHERE merged_into IS NONE;
+             COMMIT TRANSACTION;",
+            |q| {
+                q.bind(("sid", source_id.to_string()))
+                    .bind(("tid", target_id.to_string()))
+                    .bind(("target", account_rid(target_id)))
+                    .bind(("source", account_rid(source_id)))
+                    .bind(("aliases", aliases.clone()))
+                    .bind(("keys", alias_keys.clone()))
+                    .bind(("main", target_becomes_main))
+            },
+        )
         .await?;
         if target_becomes_main {
             self.repair_single_main(member_id).await?;
