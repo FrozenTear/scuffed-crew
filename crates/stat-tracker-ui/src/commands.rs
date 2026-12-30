@@ -12,11 +12,7 @@ use crate::model::{Game, Outcome};
 use crate::report::GameCategory;
 
 pub fn queue(data_dir: &Path, cmd: &StoreCommand) -> Result<(), String> {
-    storage::queue_command(data_dir, cmd).map_err(|e| e.to_string())?;
-    // The tracker removes the file as soon as it applies the command. Keep
-    // the overlay until a snapshot written after that apply arrives.
-    crate::snapshot::hold_overlay(data_dir, cmd.clone());
-    Ok(())
+    storage::queue_command(data_dir, cmd).map_err(|e| e.to_string())
 }
 
 /// Why a change to an imported game is refused. Its commands are keyed by

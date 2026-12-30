@@ -17,7 +17,6 @@ use iced::widget::image::Handle;
 use iced::{Element, Subscription, Task, window};
 use stat_tracker::capture::CaptureBackend;
 use stat_tracker::config::Config;
-use stat_tracker::report::LogOnlyCategory;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -1672,7 +1671,7 @@ impl TrackerApp {
         }
     }
 
-    fn report_dialog_mut(&mut self) -> Option<&mut crate::report::ReportDialog> {
+    pub(crate) fn report_dialog_mut(&mut self) -> Option<&mut crate::report::ReportDialog> {
         match &mut self.report {
             Some(crate::report::ReportUi::Dialog(dialog)) => Some(dialog.as_mut()),
             _ => None,
@@ -1778,7 +1777,7 @@ impl TrackerApp {
     /// Start a build for the dialog's current inputs. A result for an older
     /// generation is dropped when it lands. A game report loads its kit
     /// inside `build_game`; this function does not read crop bytes.
-    fn rebuild_report(&mut self) -> Task<Message> {
+    pub(crate) fn rebuild_report(&mut self) -> Task<Message> {
         let mut config = self.saved_config.clone();
         config.data_dir = self.data_dir.clone();
         let capture_backend = self.backend.unwrap_or(CaptureBackend::None);
@@ -1839,241 +1838,10 @@ impl TrackerApp {
     }
 
     fn on_report(&mut self, message: crate::report::ReportMessage) -> Task<Message> {
-        use crate::report::{ReportDialog, ReportMessage, ReportUi, SendOutcome, SendState};
-        match message {
-            ReportMessage::Open(category) => {
-                if self.report_dialog_mut().is_some_and(|d| d.busy()) {
-                    return Task::none();
-                }
-                let linked = self.saved_config.sync.is_some();
-                // A fresh dialog every time: nothing is picked unless the
-                // caller asked for a kind.
-                self.report = Some(ReportUi::Dialog(Box::new(ReportDialog::new(
-                    category, linked,
-                ))));
-                self.rebuild_report()
-            }
-            ReportMessage::OpenGame {
-                session_id,
-                category,
-                training,
-                choices,
-            } => {
-                if self.report_dialog_mut().is_some_and(|d| d.busy()) {
-                    return Task::none();
-                }
-                if self
-                    .report_dialog_mut()
-                    .is_some_and(|d| !d.is_game() && !d.sent() && !d.text.trim().is_empty())
-                {
-                    self.replace_toast("Finish or close the open report first.");
-                    return Task::none();
-                }
-                self.refresh_kit_sessions();
-                let linked = self.saved_config.sync.is_some();
-                let mut dialog = ReportDialog::for_game(category, linked);
-                dialog.game_session = session_id;
-                dialog.training = training;
-                dialog.game_choices = if choices.is_empty() {
-                    self.game_choices(dialog.game_session.as_deref())
-                } else {
-                    choices
-                };
-                self.report = Some(ReportUi::Dialog(Box::new(dialog)));
-                self.toast = None;
-                self.toast_action = None;
-                self.rebuild_report()
-            }
-            ReportMessage::CrashYes => {
-                let linked = self.saved_config.sync.is_some();
-                self.report = Some(ReportUi::Dialog(Box::new(ReportDialog::new(
-                    Some(LogOnlyCategory::Crash),
-                    linked,
-                ))));
-                self.rebuild_report()
-            }
-            ReportMessage::CrashNo => {
-                self.dismiss_crash_marker();
-                self.report = None;
-                Task::none()
-            }
-            ReportMessage::Close => {
-                match &self.report {
-                    Some(ReportUi::Dialog(d)) if d.busy() => return Task::none(),
-                    // Escape on the prompt is not an answer; it asks again next start.
-                    _ => self.report = None,
-                }
-                Task::none()
-            }
-            ReportMessage::Category(category) => {
-                let Some(d) = self.report_dialog_mut() else {
-                    return Task::none();
-                };
-                // Clears the game row, the game, and its pictures.
-                if !d.pick_log(category) {
-                    return Task::none();
-                }
-                self.rebuild_report()
-            }
-            ReportMessage::GameCategory(category) => {
-                let selected = self
-                    .report_dialog_mut()
-                    .and_then(|d| d.game_session.clone());
-                let choices = self.game_choices(selected.as_deref());
-                let Some(dialog) = self.report_dialog_mut() else {
-                    return Task::none();
-                };
-                // Clears the top row.
-                if !dialog.pick_game(category, choices) {
-                    return Task::none();
-                }
-                self.rebuild_report()
-            }
-            ReportMessage::PickGame(session_id) => {
-                let Some(d) = self.report_dialog_mut() else {
-                    return Task::none();
-                };
-                if !d.pick_session(session_id) {
-                    return Task::none();
-                }
-                self.rebuild_report()
-            }
-            ReportMessage::ToggleImageScale => {
-                if let Some(d) = self.report_dialog_mut() {
-                    d.image_actual = !d.image_actual;
-                }
-                Task::none()
-            }
-            ReportMessage::Training(on) | ReportMessage::RankIncluded(on) => {
-                let Some(d) = self.report_dialog_mut() else {
-                    return Task::none();
-                };
-                match message {
-                    ReportMessage::Training(_) => d.training = on,
-                    _ => d.rank_included = on,
-                }
-                self.rebuild_report()
-            }
-            ReportMessage::Text(value) => {
-                if let Some(d) = self.report_dialog_mut() {
-                    d.text = crate::report::clamp_note(&value);
-                    d.text_edited_at = Some(std::time::Instant::now());
-                    d.bump();
-                }
-                Task::none()
-            }
-            ReportMessage::ToggleLog => {
-                if let Some(d) = self.report_dialog_mut() {
-                    d.show_log = !d.show_log;
-                }
-                Task::none()
-            }
-            ReportMessage::Built(generation, result) => {
-                if let Some(d) = self.report_dialog_mut()
-                    && d.building == Some(generation)
-                {
-                    d.building = None;
-                    if d.generation == generation {
-                        d.kit_images = match (&result, d.is_game()) {
-                            (Ok(zip), true) => crate::report::kit_images_from_zip(zip),
-                            _ => Vec::new(),
-                        };
-                        d.built = Some(result);
-                    }
-                }
-                Task::none()
-            }
-            ReportMessage::KitLoaded(generation, images) => {
-                if let Some(d) = self.report_dialog_mut()
-                    && d.kit_loading == Some(generation)
-                {
-                    d.kit_loading = None;
-                    if d.generation == generation && d.building.is_none() {
-                        d.kit_images = crate::report::kit_images_from_report_images(images);
-                    }
-                }
-                Task::none()
-            }
-            ReportMessage::Send => {
-                let sync = self.saved_config.sync.clone();
-                let Some(d) = self.report_dialog_mut() else {
-                    return Task::none();
-                };
-                let (Some(sync), Some(zip)) = (sync, d.zip()) else {
-                    return Task::none();
-                };
-                if !d.can_send() {
-                    return Task::none();
-                }
-                d.send = SendState::Sending;
-                d.confirm_save = false;
-                Task::perform(
-                    crate::report::send(sync.server_url, sync.token, zip),
-                    |outcome| Message::Report(ReportMessage::Sent(outcome)),
-                )
-            }
-            ReportMessage::Sent(outcome) => {
-                let sent = matches!(outcome, SendOutcome::Sent { .. });
-                let data_dir = self.data_dir.clone();
-                if let Some(d) = self.report_dialog_mut() {
-                    if sent {
-                        // The app keeps no copy after a successful send,
-                        // and the game's saved pictures go too: the server
-                        // accepted them.
-                        d.built = None;
-                        d.show_log = false;
-                        if let Some(sid) = d.game_session.clone().filter(|_| d.is_game()) {
-                            stat_tracker::report::kit::remove_sent(&data_dir, &sid);
-                        }
-                    }
-                    d.send = SendState::Done(outcome);
-                }
-                if sent {
-                    self.dismiss_crash_marker();
-                }
-                Task::none()
-            }
-            ReportMessage::Save => {
-                let Some(d) = self.report_dialog_mut() else {
-                    return Task::none();
-                };
-                if !d.can_save() {
-                    return Task::none();
-                }
-                if !d.confirm_save {
-                    d.confirm_save = true;
-                    return Task::none();
-                }
-                let Some(zip) = d.zip() else {
-                    return Task::none();
-                };
-                d.saving = true;
-                Task::perform(crate::report::save(zip), |result| {
-                    Message::Report(ReportMessage::Saved(result))
-                })
-            }
-            ReportMessage::CancelSave => {
-                if let Some(d) = self.report_dialog_mut() {
-                    d.confirm_save = false;
-                }
-                Task::none()
-            }
-            ReportMessage::Saved(result) => {
-                if let Some(d) = self.report_dialog_mut() {
-                    d.saving = false;
-                    d.confirm_save = false;
-                    d.saved = Some(result);
-                }
-                Task::none()
-            }
-            ReportMessage::OpenMyReports(url) => {
-                update::open_release_page(&url);
-                Task::none()
-            }
-        }
+        crate::report_update::on_report(self, message)
     }
 
-    fn dismiss_crash_marker(&mut self) {
+    pub(crate) fn dismiss_crash_marker(&mut self) {
         if let Err(error) = stat_tracker::report::marker::dismiss_last_crash(&self.data_dir) {
             tracing::warn!(%error, "could not remove last_crash.marker");
         }

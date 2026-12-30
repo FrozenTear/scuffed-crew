@@ -34,6 +34,29 @@
 # link = "https://github.com/example/example/releases/tag/v0.6.0-alpha.3.1"
 
 [[entry]]
+version = "v0.7.1"
+date = "2026-12-29"
+added = [
+    "With Read my rank after Comp games on, the rank screen is read at 1920x1080 as well as 2560x1440.",
+    "The tracker records Quick Play, Unranked, Stadium and other non-arcade queues when the title is read. Stadium maps still upload as Stadium. Live Quick Play, Unranked and Stadium title reads wait on the 0.8 queue-title-v1 templates.",
+    "Companion Bans and picks fills in per-map ban and hero pick hints when hero bans start, including when OCR is off and when Random wins the map vote.",
+    "Heroes cards can show teammate hero pills. Pairings name heroes only, never player names.",
+    "Read teammate heroes from the Tab board and Read my hero from the HUD are available. Both start off.",
+]
+changed = [
+    "After a Competitive result, Games Rank keeps \"-\" until the rank screen settles.",
+    "Settings help for Read my rank after Comp games says the rank screen is read at 1920x1080 or 2560x1440.",
+]
+fixed = [
+    "Heroes > Played > Cards shows the hero cards again.",
+    "A Tab on a rank or end screen no longer opens an empty game.",
+    "When Random wins the map vote, a sure map read is kept.",
+    "A stale Preferred Hero screen no longer blocks the jump to Bans and picks.",
+    "Stats no longer drop below a higher value already stored in the same game.",
+]
+link = "https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.7.1"
+
+[[entry]]
 version = "v0.7.0"
 date = "2026-12-16"
 added = [

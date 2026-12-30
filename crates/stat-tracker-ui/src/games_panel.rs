@@ -1,7 +1,7 @@
 //! The open Games row (UX Spec v2, variant A): Map, Heroes (timeline and
 //! split), Result and Time on the left; the six stat tiles with their
 //! Read/set and "vs avg" lines in the middle; the upload status box and
-//! the Edit, Report misread and Scoreboard picture buttons on the right.
+//! the Edit, Report this game and Scoreboard picture buttons on the right.
 //! Under 1100px wide the tiles go 3x2 and the status and buttons drop to
 //! one row under both columns. The words and numbers come from
 //! [`crate::games_detail`]; the tiles are [`crate::stat_tiles`]'s.
@@ -814,7 +814,7 @@ fn outline_btn(
 }
 
 /// Edit ("Editing" while the form is open; pressing it closes the form),
-/// Report misread, and Scoreboard picture only when one is saved. Report
+/// Report this game, and Scoreboard picture only when one is saved. Report
 /// waits for a saved picture while the game is on, as the classic card did.
 fn actions(
     g: &Game,
@@ -836,7 +836,7 @@ fn actions(
     let edit = if editing { "Editing" } else { "Edit" };
     let mut items = vec![
         outline_btn(Icon::Pencil, edit, full, Some(Message::ToggleEdit)),
-        outline_btn(Icon::Flag, "Report misread", full, report),
+        outline_btn(Icon::Flag, "Report this game", full, report),
     ];
     if has_kit {
         items.push(outline_btn(

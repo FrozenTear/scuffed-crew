@@ -107,6 +107,7 @@ mod overview_side;
 mod per_map;
 pub mod report;
 mod report_choices;
+mod report_update;
 pub mod restart_prompt;
 mod scroll_gutter;
 pub mod seasons;
