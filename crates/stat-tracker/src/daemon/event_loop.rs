@@ -1322,7 +1322,7 @@ pub(crate) async fn apply_queued_commands(
             }
         }
     }
-    refresh_snapshot(store, data_dir).await;
+    daemon::snapshot_writer::after_gui_commands(store, data_dir).await;
 }
 
 /// How a poll's grab or read ended when raced against shutdown and the

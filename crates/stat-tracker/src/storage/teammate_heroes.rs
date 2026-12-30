@@ -17,7 +17,6 @@ impl LocalStore {
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let heroes = keep_valid_teammate_heroes(heroes);
-        let _rev = self.rev_guard();
         let snaps = self.get_session_snapshots(session_id).await?;
         if snaps.is_empty() {
             return Ok(false);
@@ -27,6 +26,10 @@ impl LocalStore {
             .rev()
             .find_map(|row| row.teammate_heroes.clone());
         let heroes = fresher_teammate_heroes(heroes, stored);
+        if snaps.iter().all(|row| row.teammate_heroes == heroes) {
+            return Ok(false);
+        }
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query("UPDATE personal_match SET teammate_heroes = $th WHERE session_id = $sid")
