@@ -25,7 +25,8 @@ impl LocalStore {
         }
         let stored = snaps.iter().rev().find_map(|row| row.enemy_heroes.clone());
         let heroes = fresher_enemy_heroes(heroes, stored);
-        self.db
+        self.db()
+            .await
             .query("UPDATE personal_match SET enemy_heroes = $eh WHERE session_id = $sid")
             .bind(("eh", heroes.clone()))
             .bind(("sid", session_id.to_string()))

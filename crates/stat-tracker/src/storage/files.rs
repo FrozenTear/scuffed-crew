@@ -164,6 +164,7 @@ pub fn force_clear_data_dir(data_dir: &Path) -> Result<(), Box<dyn std::error::E
     super::clear_mouse_status(data_dir);
     super::remove_pre_timeline_backups(data_dir);
     super::maintain::forget_last_vacuum_size(data_dir);
+    super::idle_vacuum::clear_vacuum_leftovers(data_dir);
     tracing::info!("force-cleared data directory");
     Ok(())
 }

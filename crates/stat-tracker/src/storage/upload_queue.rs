@@ -97,7 +97,7 @@ impl LocalStore {
         } else {
             "SELECT * FROM personal_match WHERE synced = false AND outcome != 'unknown' ORDER BY played_at ASC"
         };
-        let mut result = self.db.query(sql).await?;
+        let mut result = self.db().await.query(sql).await?;
         let mut matches: Vec<PersonalMatch> = result.take(0)?;
         // The upload sends display_hero/display_role, which come from the
         // game's stored timeline.
@@ -130,7 +130,8 @@ impl LocalStore {
         let mut touched = std::collections::HashSet::new();
         for claim in claims {
             let mut response = self
-                .db
+                .db()
+                .await
                 .query(
                     "UPDATE $id SET upload_reject = $msg \
                      WHERE (sync_rev ?? 0) = $rev AND synced = false RETURN AFTER",
@@ -164,7 +165,8 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard();
-        self.db
+        self.db()
+            .await
             .query("UPDATE personal_match SET upload_reject = '' WHERE session_id = $sid")
             .bind(("sid", session_id.to_string()))
             .await?;
@@ -245,7 +247,8 @@ impl LocalStore {
             "UPDATE $id SET synced = false WHERE (sync_rev ?? 0) = $rev RETURN AFTER"
         };
         let mut response = self
-            .db
+            .db()
+            .await
             .query(sql)
             .bind(("id", id.clone()))
             .bind(("rev", rev))
@@ -276,7 +279,8 @@ impl LocalStore {
                 sessions.push(target.session_id.clone());
             }
         }
-        self.db
+        self.db()
+            .await
             .query("UPDATE personal_match SET upload_reject = '' WHERE id IN $ids")
             .bind(("ids", ids))
             .await?;
@@ -322,7 +326,8 @@ impl LocalStore {
         &self,
     ) -> Result<Vec<SetAsideRow>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
-            .db
+            .db()
+            .await
             .query(
                 "SELECT * FROM personal_match \
                  WHERE upload_reject != NONE AND upload_reject != ''",
@@ -341,7 +346,8 @@ impl LocalStore {
             std::collections::HashMap::new();
         if !sessions.is_empty() {
             let mut result = self
-                .db
+                .db()
+                .await
                 .query(
                     "SELECT * FROM personal_match \
                      WHERE synced = true AND session_id IN $sids",
@@ -400,7 +406,8 @@ impl LocalStore {
         version: &str,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let marker: Option<UploadRetryMarker> = self
-            .db
+            .db()
+            .await
             .query("SELECT version FROM $rid")
             .bind(("rid", upload_retry_marker()))
             .await?
@@ -417,7 +424,8 @@ impl LocalStore {
             if !targets.is_empty() {
                 let ids: Vec<surrealdb_types::RecordId> =
                     targets.iter().map(|t| t.id.clone()).collect();
-                self.db
+                self.db()
+                    .await
                     .query(
                         "UPDATE personal_match \
                          SET upload_reject = string::concat($mark, upload_reject) \
@@ -430,7 +438,9 @@ impl LocalStore {
                     .check()?;
             }
         }
-        self.db
+        let _rev = self.rev_guard();
+        self.db()
+            .await
             .query("UPSERT $rid SET version = $v RETURN NONE")
             .bind(("rid", upload_retry_marker()))
             .bind(("v", version.to_string()))

@@ -46,7 +46,8 @@ impl LocalStore {
         } else {
             "UPDATE personal_match SET queue_title = $qt WHERE session_id = $sid"
         };
-        self.db
+        self.db()
+            .await
             .query(sql)
             .bind(("qt", title.clone()))
             .bind(("sid", session_id.to_string()))

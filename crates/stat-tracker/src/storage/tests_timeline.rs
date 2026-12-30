@@ -409,13 +409,15 @@ async fn t2_the_stored_list_wins_over_a_fresh_derivation() {
         resolution: None,
     };
     store
-        .db
+        .db()
+        .await
         .query("UPDATE personal_match SET heroes_played = $hp WHERE session_id = 'drift'")
         .bind(("hp", vec![seg("Zen")]))
         .await
         .unwrap();
     store
-        .db
+        .db()
+        .await
         .query(
             "UPDATE personal_match SET heroes_played = $hp \
              WHERE session_id = 'drift' AND played_at = $at",
@@ -505,7 +507,8 @@ async fn t10_vacuum_keeps_the_records_and_an_old_vacuum_is_repaired() {
     // An alpha.1 vacuum dropped both tables: the next move rebuilds the
     // records from the rows that still have their lists.
     store
-        .db
+        .db()
+        .await
         .query("DELETE hero_timeline; DELETE store_meta;")
         .await
         .unwrap();
@@ -576,7 +579,8 @@ async fn pack_key_heroes_are_renamed_in_rows_and_in_the_record() {
             .await
             .unwrap();
         store
-            .db
+            .db()
+            .await
             .query("UPDATE personal_match SET synced = true")
             .await
             .unwrap();
@@ -679,7 +683,8 @@ async fn a_finished_copy_is_not_reused_and_older_copies_are_pruned() {
         assert!(store.migrate_timeline_if_needed(&first).await.unwrap() > 0);
         // An older tracker's vacuum drops both tables.
         store
-            .db
+            .db()
+            .await
             .query("DELETE hero_timeline; DELETE store_meta;")
             .await
             .unwrap();

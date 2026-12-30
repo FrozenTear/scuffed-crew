@@ -64,6 +64,32 @@ impl GameProcessGate {
         self.cached
     }
 
+    /// True only when `/proc` was read and no configured game process is
+    /// running. An empty name list, or a failed `/proc` read, is not idle:
+    /// auto-vacuum must not compact when the game state cannot be confirmed.
+    /// Always rescans: a cached "not running" must not hide a game that just
+    /// started.
+    pub fn confirmed_stopped(&mut self) -> bool {
+        if self.targets.is_empty() {
+            return false;
+        }
+        match scan_proc_state(
+            std::path::Path::new("/proc"),
+            &self.targets,
+            &mut self.proc_warned,
+        ) {
+            Some(false) => {
+                self.cached = Some((Instant::now(), false));
+                true
+            }
+            Some(true) => {
+                self.cached = Some((Instant::now(), true));
+                false
+            }
+            None => false,
+        }
+    }
+
     /// Whether the game process is currently running. Always true when the gate
     /// is disabled. Result is cached for a few seconds.
     pub fn is_running(&mut self) -> bool {
@@ -114,12 +140,17 @@ fn scan_proc(targets: &[String], warned: &mut bool) -> bool {
 /// only if `warned` is false, and `warned` is set; a read that works
 /// clears `warned`.
 fn scan_proc_in(proc: &std::path::Path, targets: &[String], warned: &mut bool) -> bool {
+    scan_proc_state(proc, targets, warned).unwrap_or(true)
+}
+
+/// `Some(true/false)` when `/proc` was read; `None` when it could not be.
+fn scan_proc_state(proc: &std::path::Path, targets: &[String], warned: &mut bool) -> Option<bool> {
     let Ok(entries) = std::fs::read_dir(proc) else {
         if !*warned {
             tracing::warn!("cannot read /proc: game-process gate disabled for this check");
             *warned = true;
         }
-        return true;
+        return None;
     };
     *warned = false;
     for entry in entries.flatten() {
@@ -131,10 +162,10 @@ fn scan_proc_in(proc: &std::path::Path, targets: &[String], warned: &mut bool) -
         if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
             && comm_matches(comm.trim(), targets)
         {
-            return true;
+            return Some(true);
         }
     }
-    false
+    Some(false)
 }
 
 fn comm_matches(comm: &str, targets: &[String]) -> bool {
@@ -193,6 +224,27 @@ mod tests {
         let mut gate = GameProcessGate::new(&[]);
         assert!(!gate.is_enabled());
         assert!(gate.is_running());
+        assert!(
+            !gate.confirmed_stopped(),
+            "an empty name list cannot confirm the game is stopped"
+        );
+    }
+
+    #[test]
+    fn confirmed_stopped_is_false_when_proc_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-proc");
+        let targets = vec!["overwatch.exe".to_string()];
+        let mut warned = false;
+        assert_eq!(scan_proc_state(&missing, &targets, &mut warned), None);
+        assert!(scan_proc_in(&missing, &targets, &mut warned), "fails open");
+    }
+
+    #[test]
+    fn confirmed_stopped_when_no_matching_process() {
+        let mut gate = GameProcessGate::new(&["no-such-process-zzz.exe".to_string()]);
+        assert!(gate.confirmed_stopped());
+        assert!(!gate.is_running());
     }
 
     #[test]

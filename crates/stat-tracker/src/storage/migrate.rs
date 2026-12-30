@@ -169,7 +169,8 @@ impl LocalStore {
             if session.hero == hero && session.role == role {
                 continue;
             }
-            self.db
+            self.db()
+                .await
                 .query(
                     "UPDATE match_session SET hero = $hero, role = $role WHERE session_id = $sid",
                 )
@@ -210,8 +211,8 @@ impl LocalStore {
         if row.corrected_hero.is_some() {
             sql.push_str(", corrected_hero = $ch, corrected_role = $cr");
         }
-        let mut query = self
-            .db
+        let db = self.db().await;
+        let mut query = db
             .query(sql)
             .bind(("id", id))
             .bind(("hero", row.hero.clone()))

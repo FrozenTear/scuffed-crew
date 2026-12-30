@@ -13,6 +13,7 @@ mod event_loop;
 pub(crate) mod focus;
 pub(crate) mod gui_presence;
 pub(crate) mod hud_own_hero;
+mod idle_vacuum;
 mod lifecycle;
 mod live_upload;
 pub(crate) mod memtune;
@@ -51,6 +52,8 @@ mod tests_frame_copies;
 mod tests_gui_presence;
 #[cfg(test)]
 mod tests_hud_own_hero;
+#[cfg(test)]
+mod tests_idle_vacuum;
 #[cfg(test)]
 mod tests_live_upload;
 mod training_sched;

@@ -14,6 +14,8 @@ pub(crate) fn is_tracker_data_name(name: &str) -> bool {
         "stats.surrealkv"
             | "vacuum.tmp"
             | "vacuum.last-size"
+            | "vacuum.swap"
+            | "stats.owner"
             | "live_snapshot.json"
             | "live_snapshot.json.tmp"
             | "matches.jsonl"

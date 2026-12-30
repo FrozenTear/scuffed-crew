@@ -111,14 +111,16 @@ impl RowPages {
         // engine push the LIMIT into the index scan.
         let mut rows: Vec<PersonalMatch> = match self.below {
             None => store
-                .db
+                .db()
+                .await
                 .query(format!(
                     "SELECT * FROM personal_match ORDER BY played_at DESC LIMIT {page}"
                 ))
                 .await?
                 .take(0)?,
             Some(at) => store
-                .db
+                .db()
+                .await
                 .query(format!(
                     "SELECT * FROM personal_match WHERE played_at < $at \
                      ORDER BY played_at DESC LIMIT {page}"
@@ -137,7 +139,8 @@ impl RowPages {
                     .filter_map(|m| m.id.clone())
                     .collect();
                 let tied: Vec<PersonalMatch> = store
-                    .db
+                    .db()
+                    .await
                     .query("SELECT * FROM personal_match WHERE played_at = $at")
                     .bind(("at", last))
                     .await?

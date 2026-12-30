@@ -7,6 +7,7 @@ mod edits;
 mod enemy_heroes;
 mod export;
 mod files;
+pub mod idle_vacuum;
 pub mod maintain;
 mod match_times;
 #[cfg(target_os = "linux")]
@@ -151,16 +152,37 @@ pub struct MatchSession {
     pub outcome_source: Option<String>,
 }
 
+/// Open SurrealKV handle plus the directory flock taken before it.
+pub(super) struct Engine {
+    db: Surreal<surrealdb::engine::local::Db>,
+    writer_lock: Arc<StoreDirLock>,
+}
+
+/// Read guard that lets store methods keep writing `self.db().await.query`.
+pub(super) struct DbGuard<'a> {
+    guard: tokio::sync::RwLockReadGuard<'a, Option<Engine>>,
+}
+
+impl std::ops::Deref for DbGuard<'_> {
+    type Target = Surreal<surrealdb::engine::local::Db>;
+    fn deref(&self) -> &Self::Target {
+        &self
+            .guard
+            .as_ref()
+            .expect("local store engine is closed")
+            .db
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalStore {
-    db: Surreal<surrealdb::engine::local::Db>,
+    /// Shared so idle vacuum can close, swap, and reopen while clones live.
+    engine: Arc<tokio::sync::RwLock<Option<Engine>>>,
+    /// Copy of the current directory lock for [`Self::hold_writer_lock_until_exit`].
+    writer_lock: Arc<std::sync::Mutex<Arc<StoreDirLock>>>,
     /// Home of the side-channel files (`matches.jsonl`, snapshots) that some
     /// mutations must keep in step with the database.
     data_dir: PathBuf,
-    /// Exclusive `flock` on the `stats.surrealkv` directory. Declared after
-    /// `db` so the handle drops first; the lock releases on the last clone
-    /// unless [`LocalStore::hold_writer_lock_until_exit`] leaked a dup.
-    writer_lock: Arc<StoreDirLock>,
     /// Sessions [`LocalStore::delete_session`] removed in this process. A
     /// Tab capture still in flight for one of them must not bring it back.
     /// Not the `deleted_session` table: a pending tombstone there can also
@@ -173,14 +195,38 @@ pub struct LocalStore {
     timeline_migrated: Arc<std::sync::atomic::AtomicBool>,
     /// Stored-data revision ([`LocalStore::rev`]): moves on every write.
     rev: Arc<std::sync::atomic::AtomicU64>,
+    /// Writes that have started and not yet finished. A swap waits until
+    /// this is zero while holding the engine write lock.
+    writes_in_progress: Arc<std::sync::atomic::AtomicU32>,
+    /// Exclusive lock on `stats.owner`, taken before recovery so only the
+    /// store owner may repair an interrupted swap. Held for the store's life.
+    #[allow(dead_code)]
+    owner_lock: Arc<StoreDirLock>,
+    /// Set by [`Self::hold_writer_lock_until_exit`]; a swap then leaks a dup
+    /// of the new directory lock too.
+    hold_lock_until_exit: Arc<std::sync::atomic::AtomicBool>,
+    /// Abort flag for an idle compact started by the daemon.
+    compact_abort: Arc<std::sync::atomic::AtomicBool>,
+    /// Join handle of that compact, owned by this store.
+    compact_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Test-only: the next swap on this store fails once.
+    #[cfg(test)]
+    fail_next_swap: Arc<std::sync::atomic::AtomicBool>,
+    /// Set while a swap has closed the live engine and not yet reopened.
+    swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
+    /// Test hold: a swap waits here after the live engine is closed.
+    swap_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
+
+/// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
+pub const STORE_OWNER_LOCK: &str = "stats.owner";
 
 /// Advisory exclusive lock on the store directory inode.
 ///
 /// SurrealKV is single-writer. The pid file is not a lock. `flock` does not
 /// block creating files inside the directory; it only conflicts with another
 /// `flock` on this inode, which is what a second `LocalStore::open` takes.
-struct StoreDirLock(std::fs::File);
+pub(super) struct StoreDirLock(std::fs::File);
 
 /// `LocalStore::open` refused because another process (or an earlier open in
 /// this one) still holds the store-directory flock.
@@ -205,7 +251,29 @@ pub fn is_store_busy(err: &(dyn std::error::Error + Send + Sync + 'static)) -> b
     err.is::<StoreBusy>()
 }
 
-fn lock_store_dir(
+pub(super) fn lock_owner_file(
+    data_dir: &Path,
+) -> Result<StoreDirLock, Box<dyn std::error::Error + Send + Sync>> {
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(STORE_OWNER_LOCK);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    crate::fs_mode::tighten_private_file(&path);
+    match file.try_lock() {
+        Ok(()) => Ok(StoreDirLock(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StoreBusy {
+            path: data_dir.join("stats.surrealkv"),
+        }
+        .into()),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+pub(super) fn lock_store_dir(
     db_path: &Path,
 ) -> Result<StoreDirLock, Box<dyn std::error::Error + Send + Sync>> {
     let file = std::fs::File::open(db_path)?;
@@ -236,53 +304,47 @@ impl LocalStore {
         data_dir: &Path,
         pack_keys: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        // Only the owner may recover or clean vacuum leftovers. The owner
+        // lock is on a path the swap never renames.
+        let owner_lock = Arc::new(lock_owner_file(data_dir)?);
+        Self::open_with_owner(data_dir, pack_keys, owner_lock).await
+    }
+
+    /// Open while the caller already holds the owner lock (manual vacuum).
+    pub(super) async fn open_with_owner(
+        data_dir: &Path,
+        pack_keys: bool,
+        owner_lock: Arc<StoreDirLock>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        idle_vacuum::recover_interrupted_swap(data_dir)?;
+        if data_dir.join(idle_vacuum::SWAP_MARKER_FILE).exists()
+            && !data_dir.join("stats.surrealkv").exists()
+        {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
+        let engine = open_engine(data_dir).await?;
         let db_path = data_dir.join("stats.surrealkv");
-        std::fs::create_dir_all(&db_path)?;
-        crate::fs_mode::tighten_private_dir(&db_path);
-        // Take the single-writer lock before SurrealKV opens the directory.
-        let writer_lock = Arc::new(lock_store_dir(&db_path)?);
-
-        let db =
-            Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
-                .await?;
-        db.use_ns("stat_tracker").use_db("local").await?;
-        // SurrealKV can create `wal` after the pre-open tighten, with a
-        // group-readable mode. Match the owner-only store.
-        crate::fs_mode::tighten_private_tree(&db_path);
-
-        db.query(
-            "
-            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
-            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
-            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
-            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
-            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
-            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
-            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
-            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
-            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
-            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
-        ",
-        )
-        .await?;
-
         tracing::info!(path = %db_path.display(), "local store opened");
+        let writer_lock = engine.writer_lock.clone();
         let store = Self {
-            db,
+            engine: Arc::new(tokio::sync::RwLock::new(Some(engine))),
+            writer_lock: Arc::new(std::sync::Mutex::new(writer_lock)),
             data_dir: data_dir.to_path_buf(),
-            writer_lock,
             deleted_here: Arc::default(),
             timeline_migrated: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
+            writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            owner_lock,
+            hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_abort: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_task: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            swap_hold: Arc::new(std::sync::Mutex::new(None)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -306,8 +368,18 @@ impl LocalStore {
     }
 
     pub(super) fn rev_guard(&self) -> RevGuard {
+        self.writes_in_progress
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.rev.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        RevGuard(self.rev.clone())
+        RevGuard {
+            rev: self.rev.clone(),
+            writes: self.writes_in_progress.clone(),
+        }
+    }
+
+    pub(super) fn writes_in_progress(&self) -> u32 {
+        self.writes_in_progress
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Keep the store-directory flock until this process exits.
@@ -319,7 +391,14 @@ impl LocalStore {
     /// Same-process reopen (vacuum, tests) does not, so it can lock again
     /// after the handle drops.
     pub fn hold_writer_lock_until_exit(&self) {
-        match self.writer_lock.0.try_clone() {
+        self.hold_lock_until_exit
+            .store(true, std::sync::atomic::Ordering::Release);
+        let lock = self
+            .writer_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match lock.0.try_clone() {
             Ok(dup) => std::mem::forget(dup),
             Err(e) => tracing::warn!(
                 error = %e,
@@ -327,14 +406,174 @@ impl LocalStore {
             ),
         }
     }
+
+    /// Ask a running idle compact to stop. Does not wait.
+    pub fn abort_idle_compact(&self) {
+        self.compact_abort
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Wait up to `budget` for the compact task. Never hard-aborts: a task
+    /// that may be mid-swap is detached, and process exit plus `vacuum.swap`
+    /// recovery finish it.
+    pub async fn wait_idle_compact(&self, budget: std::time::Duration) {
+        let task = self
+            .compact_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = task {
+            // Dropping the JoinHandle on timeout detaches the task.
+            let _ = tokio::time::timeout(budget, task).await;
+        }
+    }
+
+    pub fn compact_abort(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.compact_abort.clone()
+    }
+
+    pub fn set_compact_task(&self, task: tokio::task::JoinHandle<()>) {
+        *self.compact_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+    }
+
+    pub fn compact_task_running(&self) -> bool {
+        self.compact_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
+    }
+
+    pub fn reap_compact_task(&self) -> bool {
+        let mut slot = self.compact_task.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|t| t.is_finished()) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_next_swap(&self) {
+        self.fail_next_swap
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// True while a swap has closed the live engine and not yet reopened it.
+    pub fn swap_in_progress(&self) -> bool {
+        self.swap_in_progress
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Hold the next swap after the live engine closes, until the returned
+    /// notify is signalled. Production never arms this.
+    #[doc(hidden)]
+    pub fn hold_swap_for_test(&self) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        *self.swap_hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(notify.clone());
+        notify
+    }
+
+    pub(super) async fn wait_if_swap_held(&self) {
+        let hold = self
+            .swap_hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(notify) = hold {
+            let notified = notify.notified();
+            notified.await;
+        }
+    }
+
+    /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
+    /// takes the write lock only for the short close-and-swap.
+    pub(super) async fn db(&self) -> DbGuard<'_> {
+        DbGuard {
+            guard: self.engine.read().await,
+        }
+    }
+}
+
+/// Open SurrealKV in `data_dir/stats.surrealkv` and take the directory flock.
+async fn open_engine(data_dir: &Path) -> Result<Engine, Box<dyn std::error::Error + Send + Sync>> {
+    let db_path = data_dir.join("stats.surrealkv");
+    if !db_path.exists() {
+        if data_dir.join(idle_vacuum::SWAP_MARKER_FILE).exists() {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
+        std::fs::create_dir_all(&db_path)?;
+    }
+    crate::fs_mode::tighten_private_dir(&db_path);
+    // Take the single-writer lock before SurrealKV opens the directory.
+    let writer_lock = Arc::new(lock_store_dir(&db_path)?);
+    open_engine_with_lock(data_dir, writer_lock).await
+}
+
+/// Reopen SurrealKV, reusing `writer_lock` when this process already holds it.
+pub(super) async fn open_engine_with_lock(
+    data_dir: &Path,
+    writer_lock: Arc<StoreDirLock>,
+) -> Result<Engine, Box<dyn std::error::Error + Send + Sync>> {
+    let db_path = data_dir.join("stats.surrealkv");
+    if !db_path.exists() {
+        if data_dir.join(idle_vacuum::SWAP_MARKER_FILE).exists() {
+            return Err(
+                "vacuum swap marker is present but the live store is missing; not creating an empty store"
+                    .into(),
+            );
+        }
+        std::fs::create_dir_all(&db_path)?;
+    }
+    crate::fs_mode::tighten_private_dir(&db_path);
+    let db = Surreal::new::<SurrealKv>(db_path.to_str().ok_or("data_dir path is not valid UTF-8")?)
+        .await?;
+    db.use_ns("stat_tracker").use_db("local").await?;
+    // SurrealKV can create `wal` after the pre-open tighten, with a
+    // group-readable mode. Match the owner-only store.
+    crate::fs_mode::tighten_private_tree(&db_path);
+    db.query(
+        "
+            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
+            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
+            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
+            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
+            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
+            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
+            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
+            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
+            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
+        ",
+    )
+    .await?;
+    Ok(Engine { db, writer_lock })
 }
 
 /// Bumps the store revision again when dropped (see [`LocalStore::rev`]).
-pub(super) struct RevGuard(Arc<std::sync::atomic::AtomicU64>);
+pub(super) struct RevGuard {
+    rev: Arc<std::sync::atomic::AtomicU64>,
+    writes: Arc<std::sync::atomic::AtomicU32>,
+}
 
 impl Drop for RevGuard {
     fn drop(&mut self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.rev.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.writes
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -378,23 +617,38 @@ async fn lock_released_within(
     data_dir: &Path,
     within: std::time::Duration,
 ) -> std::io::Result<bool> {
+    Ok(lock_released_within_flag(data_dir, within, None)
+        .await?
+        .unwrap_or(false))
+}
+
+/// Same as [`lock_released_within`], but returns `Ok(None)` when `abort` is
+/// set so a pre-swap compact wait can give up without waiting out `within`.
+pub(super) async fn lock_released_within_flag(
+    data_dir: &Path,
+    within: std::time::Duration,
+    abort: Option<&std::sync::atomic::AtomicBool>,
+) -> std::io::Result<Option<bool>> {
     let lock = data_dir.join("stats.surrealkv").join("LOCK");
     let until = tokio::time::Instant::now() + within;
     loop {
+        if abort.is_some_and(|a| a.load(std::sync::atomic::Ordering::Acquire)) {
+            return Ok(None);
+        }
         // flock needs no write access.
         match std::fs::File::open(&lock) {
             // Locked and dropped at once: nothing opens the store after this.
             Ok(file) => match file.try_lock() {
-                Ok(()) => return Ok(true),
+                Ok(()) => return Ok(Some(true)),
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(err)) => return Err(err),
             },
             // No LOCK file: no engine to wait for.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Some(true)),
             Err(err) => return Err(err),
         }
         if tokio::time::Instant::now() >= until {
-            return Ok(false);
+            return Ok(Some(false));
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -464,3 +718,6 @@ mod tests_mouse;
 
 #[cfg(test)]
 mod tests_timeline;
+
+#[cfg(test)]
+mod tests_idle_vacuum;

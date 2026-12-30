@@ -41,7 +41,8 @@ async fn delete_session_is_atomic_when_the_tombstone_write_fails() {
     store.insert_match(snap("s1", 2)).await.unwrap();
     // Make the tombstone CREATE fail for this one session.
     store
-        .db
+        .db()
+        .await
         .query("DEFINE FIELD OVERWRITE session_id ON deleted_session ASSERT $value != 's1'")
         .await
         .unwrap()
@@ -69,7 +70,8 @@ async fn a_failed_checked_delete_does_not_block_later_rows() {
     let store = LocalStore::open(dir.path()).await.expect("open store");
     store.insert_match(snap("s1", 1)).await.unwrap();
     store
-        .db
+        .db()
+        .await
         .query("DEFINE FIELD OVERWRITE session_id ON deleted_session ASSERT $value != 's1'")
         .await
         .unwrap()
@@ -108,7 +110,8 @@ async fn a_row_written_while_its_game_was_deleted_is_removed() {
     let store = LocalStore::open(dir.path()).await.expect("open store");
     store.insert_match(snap("keep", 1)).await.unwrap();
     let created: Option<PersonalMatch> = store
-        .db
+        .db()
+        .await
         .create("personal_match")
         .content(snap("raced", 1))
         .await

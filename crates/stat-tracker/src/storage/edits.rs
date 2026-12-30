@@ -29,7 +29,8 @@ impl LocalStore {
         // a session-only update is invisible to both (the 07-18 "Tracer" game).
         // The `hero != $hero` guard keeps re-sync churn out of the every-capture
         // refresh path.
-        self.db
+        self.db()
+            .await
             .query(
                 "UPDATE match_session SET hero = $hero, role = $role WHERE session_id = $sid; \
                  UPDATE personal_match SET hero = $hero, role = $role, synced = false, \
@@ -111,7 +112,8 @@ impl LocalStore {
                 || old_role.as_str() != probe.display_role();
 
             if requeue {
-                self.db
+                self.db()
+                    .await
                     .query(
                         "UPDATE $id SET heroes_played = $hp, synced = false, \
                          upload_reject = '', sync_rev = (sync_rev ?? 0) + 1",
@@ -120,7 +122,8 @@ impl LocalStore {
                     .bind(("hp", segments.clone()))
                     .await?;
             } else {
-                self.db
+                self.db()
+                    .await
                     .query("UPDATE $id SET heroes_played = $hp")
                     .bind(("id", id))
                     .bind(("hp", segments.clone()))
@@ -164,7 +167,8 @@ impl LocalStore {
             {
                 continue;
             }
-            self.db
+            self.db()
+                .await
                 .query(
                     "UPDATE $id SET synced = false, upload_reject = '', \
                      sync_rev = (sync_rev ?? 0) + 1 RETURN NONE",
@@ -226,7 +230,8 @@ impl LocalStore {
             if m.segment_resolutions == resolutions {
                 continue;
             }
-            self.db
+            self.db()
+                .await
                 .query("UPDATE $id SET segment_resolutions = $sr")
                 .bind(("id", id))
                 .bind(("sr", resolutions.clone()))
@@ -248,7 +253,8 @@ impl LocalStore {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard();
         let mode = crate::parse::stored_game_mode(map);
-        self.db
+        self.db()
+            .await
             .query(
                 "UPDATE match_session SET map_name = $map WHERE session_id = $sid; \
                  UPDATE personal_match SET map_name = $map, game_mode = $mode, synced = false, \
@@ -300,7 +306,8 @@ impl LocalStore {
             return Ok(0);
         }
         let mode = crate::parse::stored_game_mode(map);
-        self.db
+        self.db()
+            .await
             .query("UPDATE match_session SET map_name = $map WHERE session_id = $sid")
             .bind(("map", map.to_string()))
             .bind(("sid", session_id.to_string()))
@@ -312,7 +319,8 @@ impl LocalStore {
             }
             // the two writes of `set_session_map`, for this row only
             if m.map_name != map || m.game_mode != mode {
-                self.db
+                self.db()
+                    .await
                     .query(
                         "UPDATE $id SET map_name = $map, game_mode = $mode, synced = false, \
                          upload_reject = '', sync_rev = (sync_rev ?? 0) + 1",
@@ -325,7 +333,8 @@ impl LocalStore {
             let mut suspects = m.suspect_fields.clone();
             crate::suspect::clear_edited_suspects(&mut suspects, "map_name");
             if suspects != m.suspect_fields {
-                self.db
+                self.db()
+                    .await
                     .query("UPDATE $id SET suspect_fields = $sf")
                     .bind(("id", id))
                     .bind(("sf", suspects))
@@ -365,7 +374,8 @@ impl LocalStore {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard();
         let stored = crate::model::stored_outcome(outcome, source);
-        self.db
+        self.db()
+            .await
             .query(
                 "UPDATE match_session SET final_outcome = $outcome, outcome_source = $source \
                  WHERE session_id = $sid; \
@@ -407,7 +417,8 @@ impl LocalStore {
             if fields == m.suspect_fields {
                 continue;
             }
-            self.db
+            self.db()
+                .await
                 .query("UPDATE $id SET suspect_fields = $sf")
                 .bind(("id", id))
                 .bind(("sf", fields))
@@ -438,7 +449,8 @@ impl LocalStore {
             if !apply_match_edit(&mut m, edit, now) {
                 continue; // empty edit — nothing to persist
             }
-            self.db
+            self.db()
+                .await
                 .query(
                     "UPDATE $id SET corrected_hero = $ch, corrected_role = $cr, \
                      corrected_map_name = $cmap, corrected_outcome = $co, \

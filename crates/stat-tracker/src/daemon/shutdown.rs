@@ -9,6 +9,17 @@ pub(crate) fn shutdown_flush_wait(left: std::time::Duration) -> std::time::Durat
     left.min(std::time::Duration::from_millis(500))
 }
 
+/// Longest shutdown waits for an idle compact after the stages have run.
+/// A compact that is still going is detached; `vacuum.swap` recovery covers
+/// a swap that was in progress.
+pub(crate) const IDLE_COMPACT_SHUTDOWN_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(300);
+
+/// Compact wait out of `left` of the shutdown deadline.
+pub(crate) fn idle_compact_shutdown_wait(left: std::time::Duration) -> std::time::Duration {
+    left.min(IDLE_COMPACT_SHUTDOWN_WAIT)
+}
+
 /// Let an in-flight capture task finish before shutdown's final sync, so its
 /// snapshot is uploaded and no store write is torn by the runtime dropping it.
 pub(crate) async fn drain_capture(task: Option<tokio::task::JoinHandle<()>>) {
@@ -247,6 +258,10 @@ pub(crate) async fn shutdown_from_signal(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
 ) -> Option<ShutdownStage> {
+    // Ask the compact to stop now. Pre-swap work only reads the live store;
+    // an in-progress swap is serialized by the engine write lock. Do not
+    // wait here: the stages below need the shutdown deadline.
+    store.abort_idle_compact();
     let at = std::sync::atomic::AtomicUsize::new(0);
     let stopped = tokio::select! {
         _ = async {
@@ -266,17 +281,38 @@ pub(crate) async fn shutdown_from_signal(
                     }
                     ShutdownStage::ScreencastClose => close_screencast_on_shutdown().await,
                     ShutdownStage::FinalUpload => {
-                        finish_sync_on_shutdown(
-                            sync_client,
-                            sync_backoff,
-                            sync_task,
-                            store,
-                            data_dir,
-                        )
-                        .await;
+                        // A swap already under way holds the engine until the
+                        // live close finishes. Waiting here can pass the
+                        // shutdown deadline. Unsynced rows stay queued for
+                        // the next start.
+                        if store.swap_in_progress() {
+                            tracing::info!(
+                                target: "scuffed_stat_tracker",
+                                "skipping the final upload: a vacuum swap is in progress"
+                            );
+                        } else {
+                            finish_sync_on_shutdown(
+                                sync_client,
+                                sync_backoff,
+                                sync_task,
+                                store,
+                                data_dir,
+                            )
+                            .await;
+                        }
                     }
                     ShutdownStage::SnapshotExport => {
-                        flush_snapshot_if_dirty(store, data_dir).await;
+                        // Same close wait as the final upload. The store stays
+                        // authoritative; the next start or GUI refresh rewrites
+                        // a snapshot that was still dirty.
+                        if store.swap_in_progress() {
+                            tracing::info!(
+                                target: "scuffed_stat_tracker",
+                                "skipping the snapshot export: a vacuum swap is in progress"
+                            );
+                        } else {
+                            flush_snapshot_if_dirty(store, data_dir).await;
+                        }
                         // The query server holds a store handle; it ends here, before
                         // the store closes. The app then reads that file.
                         super::query_server::stop(data_dir);
@@ -300,6 +336,8 @@ pub(crate) async fn shutdown_from_signal(
                     }
                 }
             }
+            let wait = idle_compact_shutdown_wait(stat_tracker::replace::shutdown_time_left());
+            store.wait_idle_compact(wait).await;
         } => None,
         _ = tokio::time::sleep(stat_tracker::replace::shutdown_time_left()) => {
             // Returning here used to leave the runtime drop waiting on

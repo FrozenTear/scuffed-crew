@@ -226,7 +226,8 @@ async fn the_hero_migration_skips_session_rows_with_an_empty_id() {
     ana.role = "Support".into();
     for row in [pack_key, ana] {
         store
-            .db
+            .db()
+            .await
             .query("CREATE match_session CONTENT $s")
             .bind(("s", row))
             .await
