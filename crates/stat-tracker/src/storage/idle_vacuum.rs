@@ -95,7 +95,9 @@ pub fn recover_interrupted_swap(
     if let Some(backup) = marker_backup(data_dir) {
         std::fs::rename(&backup, &live)?;
         crate::fs_mode::tighten_private_tree(&live);
+        sync_dir(data_dir)?;
         clear_vacuum_leftovers(data_dir);
+        sync_dir(data_dir)?;
         tracing::warn!(
             path = %live.display(),
             from = %backup.display(),
@@ -128,9 +130,41 @@ fn plain_pre_vacuum_backup_name(name: &str) -> bool {
         && Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name)
 }
 
+/// fsync a directory, so the entries made in it survive a power loss.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Sync every file and directory under `path`, files first.
+pub fn sync_tree(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            sync_tree(&entry?.path())?;
+        }
+        sync_dir(path)
+    } else {
+        std::fs::File::open(path)?.sync_all()
+    }
+}
+
+/// Sync the compacted copy so a later rename cannot outrun its data.
+pub fn sync_compacted_store(
+    data_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let fresh = data_dir.join(VACUUM_TMP_DIR).join("stats.surrealkv");
+    if !fresh.is_dir() {
+        return Err("compacted store is missing; nothing was swapped".into());
+    }
+    sync_tree(&fresh)?;
+    sync_dir(&data_dir.join(VACUUM_TMP_DIR))?;
+    sync_dir(data_dir)?;
+    Ok(())
+}
+
 /// Rename the live store to a pre-vacuum backup and put `vacuum.tmp`'s
 /// store in its place. The marker makes a crash between the two renames
-/// recoverable.
+/// recoverable. Files and directories are synced so a power loss cannot
+/// keep the first rename without the marker.
 pub fn swap_compact_into_live(
     data_dir: &Path,
 ) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
@@ -139,17 +173,25 @@ pub fn swap_compact_into_live(
     if !fresh.is_dir() {
         return Err("compacted store is missing; nothing was swapped".into());
     }
+    sync_compacted_store(data_dir)?;
     let backup = next_pre_vacuum_backup_path(data_dir);
     let backup_name = backup
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("backup path is not valid UTF-8")?;
-    std::fs::write(data_dir.join(SWAP_MARKER_FILE), backup_name)?;
+    let marker = data_dir.join(SWAP_MARKER_FILE);
+    std::fs::write(&marker, backup_name)?;
+    std::fs::File::open(&marker)?.sync_all()?;
+    sync_dir(data_dir)?;
     std::fs::rename(&live, &backup)?;
+    sync_dir(data_dir)?;
     std::fs::rename(&fresh, &live)?;
+    sync_dir(data_dir)?;
     crate::fs_mode::tighten_private_tree(&live);
     let _ = std::fs::remove_dir_all(data_dir.join(VACUUM_TMP_DIR));
-    let _ = std::fs::remove_file(data_dir.join(SWAP_MARKER_FILE));
+    sync_dir(data_dir)?;
+    std::fs::remove_file(&marker)?;
+    sync_dir(data_dir)?;
     Ok(backup)
 }
 
@@ -392,6 +434,11 @@ where
                 return Err(e);
             }
         }
+        // Sync before the engine write lock so the swap itself stays short.
+        if let Err(e) = sync_compacted_store(&data_dir) {
+            clear_tmp(&data_dir);
+            return Err(e);
+        }
 
         match store.swap_with_compact(snap.rev, abort).await? {
             SwapAttempt::Swapped => {}
@@ -483,47 +530,70 @@ impl LocalStore {
 
     /// Close the live engine, swap in the verified compact copy, reopen.
     /// Rechecks `expected_rev` and `abort` while holding the engine write
-    /// lock. A write that has started cannot straddle the swap.
+    /// lock, and rechecks `abort` again immediately before the first rename.
+    /// The live close wait does not hold the write lock: store callers wait
+    /// for the engine to return instead of blocking shutdown on that lock.
+    /// SurrealKV keeps the open path, so the live engine is closed before
+    /// the directories move. A write that has started cannot straddle the
+    /// swap.
     pub(super) async fn swap_with_compact(
         &self,
         expected_rev: u64,
         abort: &AtomicBool,
     ) -> Result<SwapAttempt, Box<dyn std::error::Error + Send + Sync>> {
         let data_dir = self.data_dir.clone();
-        let mut slot = self.engine.write().await;
-        if abort.load(Ordering::Acquire) {
-            return Ok(SwapAttempt::Aborted);
-        }
-        if self.writes_in_progress() > 0 || self.rev() != expected_rev {
-            return Ok(SwapAttempt::Stale);
-        }
-        let old = slot.take().ok_or("local store engine is closed")?;
+        let old = {
+            let mut slot = self.engine.write().await;
+            if abort.load(Ordering::Acquire) {
+                return Ok(SwapAttempt::Aborted);
+            }
+            if self.writes_in_progress() > 0 || self.rev() != expected_rev {
+                return Ok(SwapAttempt::Stale);
+            }
+            slot.take().ok_or("local store engine is closed")?
+        };
         drop(old.db);
         // The directory flock may still be held until exit; SurrealKV's own
-        // LOCK is what says the close finished.
+        // LOCK is what says the close finished. Do not hold the engine write
+        // lock across this wait: shutdown's session save must not sit behind
+        // a close that can take seconds.
+        self.wait_if_live_close_held().await;
         if let Err(e) = wait_closed(&data_dir).await {
+            let mut slot = self.engine.write().await;
             self.reopen_into_slot(&mut slot, &data_dir).await?;
+            self.note_engine_ready();
             return Err(e);
         }
         drop(old.writer_lock);
 
+        let mut slot = self.engine.write().await;
+        if abort.load(Ordering::Acquire) {
+            self.reopen_into_slot(&mut slot, &data_dir).await?;
+            self.note_engine_ready();
+            return Ok(SwapAttempt::Aborted);
+        }
+
         #[cfg(test)]
         if self.fail_next_swap.swap(false, Ordering::AcqRel) {
             self.reopen_into_slot(&mut slot, &data_dir).await?;
+            self.note_engine_ready();
             return Err("injected swap failure".into());
         }
         if let Err(e) = swap_compact_into_live(&data_dir) {
             let _ = recover_interrupted_swap(&data_dir);
             self.reopen_into_slot(&mut slot, &data_dir).await?;
+            self.note_engine_ready();
             return Err(e);
         }
 
         if let Err(e) = self.reopen_into_slot(&mut slot, &data_dir).await {
             let _ = recover_interrupted_swap(&data_dir);
             self.reopen_into_slot(&mut slot, &data_dir).await?;
+            self.note_engine_ready();
             return Err(e);
         }
         drop(slot);
+        self.note_engine_ready();
         if self.timeline_marker().await.unwrap_or(false) {
             self.set_timeline_migrated(true);
         }

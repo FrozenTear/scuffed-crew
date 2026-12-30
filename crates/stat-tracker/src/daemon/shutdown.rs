@@ -258,10 +258,12 @@ pub(crate) async fn shutdown_from_signal(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
 ) -> Option<ShutdownStage> {
-    // Ask the compact to stop now. Pre-swap work only reads the live store;
-    // an in-progress swap is serialized by the engine write lock. Do not
-    // wait here: the stages below need the shutdown deadline.
+    // Ask the compact to stop now. Pre-swap work only reads the live store.
+    // Persist the open session before any stage waits on the store: a swap
+    // that has already closed the live engine cannot reopen it until that
+    // close finishes.
     store.abort_idle_compact();
+    persist_active_game(data_dir, st.active_game.as_ref());
     let at = std::sync::atomic::AtomicUsize::new(0);
     tokio::select! {
         _ = async {

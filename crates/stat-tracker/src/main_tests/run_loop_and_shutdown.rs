@@ -842,3 +842,85 @@ async fn a_slow_idle_compact_does_not_consume_the_shutdown_budget() {
     let rows = store.get_all_matches().await.unwrap();
     assert_eq!(rows[0].session_id, "slow-compact");
 }
+
+/// A shutdown that starts while the live engine close is held up still
+/// saves the session inside the deadline, and the stored rows stay intact.
+#[tokio::test]
+async fn shutdown_during_a_held_up_swap_close_still_saves_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    store
+        .insert_match(unfinished_row("swap-close"))
+        .await
+        .unwrap();
+    let release = store.hold_next_live_close();
+    let abort = store.compact_abort();
+    let compact_store = store.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        let _ = storage::idle_vacuum::compact_open_store(&compact_store, &abort, || async {}).await;
+    }));
+    let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !store.live_close_is_held() {
+        assert!(
+            std::time::Instant::now() < wait_until,
+            "swap never reached the live-store close wait"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let now = test_now();
+    let mut g = game(detect::MatchOutcome::Unknown, None, now);
+    g.session_id = "swap-close".into();
+    g.map = Some("Busan".into());
+    let mut st = session(Some(g), now);
+    let started = std::time::Instant::now();
+    let mut capture_task = None;
+    let mut capture_rx = tokio::sync::mpsc::unbounded_channel().1;
+    let mut sync_task = None;
+    let sync_backoff = std::sync::Mutex::new(sync::SyncBackoff::default());
+    let shutdown = shutdown_from_signal(
+        &mut st,
+        &mut capture_task,
+        &mut capture_rx,
+        &mut sync_task,
+        None,
+        &sync_backoff,
+        &store,
+        dir.path(),
+    );
+    tokio::pin!(shutdown);
+    let mut released = false;
+    let stopped = loop {
+        tokio::select! {
+            stopped = &mut shutdown => break stopped,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                if !released && active_game_path(dir.path()).exists() {
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(2),
+                        "session save must finish inside the shutdown deadline: {:?}",
+                        started.elapsed()
+                    );
+                    release.notify_one();
+                    released = true;
+                } else if !released && started.elapsed() >= std::time::Duration::from_secs(2) {
+                    panic!("session save did not finish while the live close was held up");
+                }
+            }
+        }
+    };
+    if !released {
+        release.notify_one();
+    }
+    assert!(
+        active_game_path(dir.path()).exists(),
+        "the unfinished session must be saved while the close is held up"
+    );
+    assert_eq!(stopped, None, "shutdown stages must finish after the close");
+    let rows = store.get_all_matches().await.unwrap();
+    assert_eq!(rows[0].session_id, "swap-close");
+    let restored = startup_session(dir.path());
+    assert_eq!(
+        restored.active_game.as_ref().map(|g| g.session_id.as_str()),
+        Some("swap-close")
+    );
+}

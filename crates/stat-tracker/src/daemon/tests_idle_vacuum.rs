@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::idle_vacuum::{IdleVacuum, RETRY_BACKOFF};
+use super::idle_vacuum::{DUE_CHECK_EVERY, IdleVacuum, RETRY_BACKOFF};
 use crate::*;
 
 #[test]
@@ -69,7 +69,8 @@ async fn backoff_holds_after_an_unsuccessful_attempt() {
         "an aborted compact is unsuccessful"
     );
 
-    let during_backoff = started + Duration::from_secs(1);
+    // Past the 60 s due-check gap, still inside the 5 min retry backoff.
+    let during_backoff = started + DUE_CHECK_EVERY + Duration::from_secs(1);
     idle.tick_at(&store, dir.path(), &mut gate, during_backoff);
     assert!(
         !store.compact_task_running(),
