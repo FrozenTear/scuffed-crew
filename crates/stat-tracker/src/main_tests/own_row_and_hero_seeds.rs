@@ -513,8 +513,40 @@ fn the_own_row_goes_through_the_reader_switch() {
         )
     );
     assert_eq!(hc_body.matches("find_player_row_by_name").count(), 0);
-    // a suspect own row is one low-trust bit for the plan and both gates
-    assert!(hc_body.contains("let own_row_suspect = own_row.is_some_and(|own| own.suspect());"));
+    // a suspect own row is one low-trust bit for the plan and both gates.
+    // The split re-read replaces the own row, then the same derivation
+    // runs again before the plan facts and both gates use the bit.
+    assert!(
+        hc_body.contains("let mut own_row_suspect = own_row.is_some_and(|own| own.suspect());")
+    );
+    assert!(hc_body.contains(
+        "apply_split_reread(player_row_idx, own_row, reread); own_row_suspect = own_row.is_some_and(|own| own.suspect()); facts.suspect_row = own_row_suspect;"
+    ));
+    assert_eq!(
+        hc_body
+            .matches("own_row.is_some_and(|own| own.suspect())")
+            .count(),
+        2,
+        "the suspect bit comes only from the own-row read, including the split re-read"
+    );
+    let reread_at = hc_body
+        .find("reread_own_row_after_split(")
+        .expect("split re-read");
+    let recompute_at = hc_body
+        .find("apply_split_reread(player_row_idx, own_row, reread); own_row_suspect = own_row.is_some_and(|own| own.suspect());")
+        .expect("split re-read recomputes the suspect bit");
+    let facts_at = hc_body
+        .find("facts.suspect_row = own_row_suspect;")
+        .expect("split re-read updates the plan bit");
+    let replan_at = hc_body.rfind("plan_from_board(").expect("plan_from_board");
+    let stage_at = hc_body.find("stage_capture(").expect("stage_capture");
+    assert!(
+        reread_at < recompute_at
+            && recompute_at < facts_at
+            && facts_at < replan_at
+            && replan_at < stage_at,
+        "the split re-read must set the suspect bit before the plan and the gates"
+    );
     assert!(hc_body.contains("suspect_row: own_row_suspect,"));
     assert!(hc_body.contains("trusted_cells && !own_row_suspect,"));
     assert!(hc_body.contains(

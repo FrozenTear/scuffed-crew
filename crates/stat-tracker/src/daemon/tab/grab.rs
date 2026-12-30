@@ -848,7 +848,18 @@ pub(crate) async fn handle_capture(
             {
                 return Ok(report);
             }
-            let plan = plan_from_board(&req, &facts);
+            let mut plan = plan_from_board(&req, &facts);
+            if plan.split && ctx.use_new_reader {
+                let reread = reread_own_row_after_split(
+                    &frame_img,
+                    team_size,
+                    &own_name_seeds(ctx.own_name.as_ref()),
+                );
+                (player_row_idx, own_row) = apply_split_reread(player_row_idx, own_row, reread);
+                own_row_suspect = own_row.is_some_and(|own| own.suspect());
+                facts.suspect_row = own_row_suspect;
+                plan = plan_from_board(&req, &facts);
+            }
             if plan.skip_store {
                 if plan.defer {
                     tracing::info!(
@@ -920,17 +931,6 @@ pub(crate) async fn handle_capture(
             // for training.
             let map_label_crop = prepare_map_label_crop(data_dir, &target_session, &frame_img);
             if split {
-                if ctx.use_new_reader
-                    && let Some(own) = reread_own_row_after_split(
-                        &frame_img,
-                        team_size,
-                        &own_name_seeds(ctx.own_name.as_ref()),
-                    )
-                {
-                    player_row_idx = own.row;
-                    own_row = Some(own);
-                    own_row_suspect = own.suspect();
-                }
                 remember_confident_own_row(ctx.own_name.as_ref(), own_row, &target_session, true);
                 tracing::info!(
                     target: "scuffed_stat_tracker",

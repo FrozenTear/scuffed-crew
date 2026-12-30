@@ -69,6 +69,33 @@ pub(crate) fn reread_own_row_after_split(
     Some(read.own)
 }
 
+/// Apply a split re-read to the row the stats were already read from.
+///
+/// The last sure row only changes trust, not which row the seeds named.
+/// When the re-read names that same row, its trust replaces the first
+/// read. When it names another row, or the board cannot be measured, the
+/// stats row stays. A sure row the re-read does not confirm is marked
+/// suspect, so the previous game's last sure row cannot keep it sure.
+pub(crate) fn apply_split_reread(
+    player_row_idx: Option<usize>,
+    own_row: Option<detect::own_row::OwnRow>,
+    reread: Option<detect::own_row::OwnRow>,
+) -> (Option<usize>, Option<detect::own_row::OwnRow>) {
+    let Some(reread) = reread else {
+        return (player_row_idx, own_row);
+    };
+    if reread.row == player_row_idx {
+        return (reread.row, Some(reread));
+    }
+    let kept = own_row.map(|mut current| {
+        if current.trust == detect::own_row::Trust::Sure {
+            current.trust = detect::own_row::Trust::Suspect;
+        }
+        current
+    });
+    (player_row_idx, kept)
+}
+
 /// Record a [`detect::own_row::Trust::Sure`] row, or clear on a split.
 pub(crate) fn remember_confident_own_row(
     store: Option<&Arc<std::sync::Mutex<detect::own_row::SeedStore>>>,
