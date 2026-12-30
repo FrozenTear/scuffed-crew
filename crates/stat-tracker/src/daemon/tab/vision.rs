@@ -286,6 +286,7 @@ pub(crate) fn analyze_frame(
         row_idx,
         name_match,
         own_row,
+        continuity_only_sure,
         candidate,
         verdict: own_seed_verdict,
     } = find_own_row(
@@ -491,6 +492,7 @@ pub(crate) fn analyze_frame(
         player_row_idx: row_idx,
         name_match,
         own_row,
+        continuity_only_sure,
         name_recognizer: name_recognizer_slot.get(),
         own_name_candidate: own_name_candidate.map(|c| c.candidate),
         own_seed_verdict,
@@ -572,6 +574,8 @@ pub(crate) struct OwnRowChoice {
     pub(crate) name_match: Option<parse::NameMatch>,
     /// New reader: how the row was found. `None` under ocr-v1.
     pub(crate) own_row: Option<detect::own_row::OwnRow>,
+    /// New reader: sure only by continuity with the last sure row.
+    pub(crate) continuity_only_sure: bool,
     /// New reader: the highlighted row's name line, before the seeding gate.
     pub(crate) candidate: Option<detect::own_row::RowCandidate>,
     /// New reader: what the board says about the trusted seeds.
@@ -681,6 +685,7 @@ pub(crate) fn find_own_row(
             row_idx: name_match.map(|m| m.row).or(highlight.map(|h| h.row)),
             name_match,
             own_row: None,
+            continuity_only_sure: false,
             candidate: None,
             verdict: detect::own_row::Verdict::Silent,
         };
@@ -694,11 +699,13 @@ pub(crate) fn find_own_row(
     };
     let mut own = read.own;
     let mut name_match = None;
+    let mut continuity_only_sure = read.continuity_only_sure;
     if own.source == detect::own_row::Source::Neither
         && let Some(found) = name_fallback()
     {
         own = detect::own_row::OwnRow::from_name(found.row, read.seeded);
         name_match = Some(found);
+        continuity_only_sure = false;
     }
     tracing::info!(
         target: "scuffed_stat_tracker",
@@ -714,6 +721,7 @@ pub(crate) fn find_own_row(
         row_idx: own.row,
         name_match,
         own_row: Some(own),
+        continuity_only_sure,
         candidate: read.candidate,
         verdict: read.verdict,
     }

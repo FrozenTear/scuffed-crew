@@ -393,9 +393,10 @@ pub(crate) async fn handle_capture(
         map_panel_raw,
         map_from_banner,
         scoreboard: scoreboard_img,
-        mut player_row_idx,
+        player_row_idx,
         name_match,
-        mut own_row,
+        own_row,
+        continuity_only_sure,
         name_recognizer,
         own_name_candidate,
         own_seed_verdict,
@@ -562,7 +563,7 @@ pub(crate) async fn handle_capture(
     // stores none of its numbers and does not seed or raise the running
     // totals. The boundary plan still lets it anchor the reset baseline,
     // and it does not split a game by itself (`BoardFacts::suspect_row`).
-    let mut own_row_suspect = own_row.is_some_and(|own| own.suspect());
+    let own_row_suspect = own_row.is_some_and(|own| own.suspect());
     let scoreboard_read = match &new_board {
         Some(board) => reader_apply::read_own_row_stats(board, board_row, &outcome_label)
             .map(|read| (read.matched, true, read.held)),
@@ -848,18 +849,7 @@ pub(crate) async fn handle_capture(
             {
                 return Ok(report);
             }
-            let mut plan = plan_from_board(&req, &facts);
-            if plan.split && ctx.use_new_reader {
-                let reread = reread_own_row_after_split(
-                    &frame_img,
-                    team_size,
-                    &own_name_seeds(ctx.own_name.as_ref()),
-                );
-                (player_row_idx, own_row) = apply_split_reread(player_row_idx, own_row, reread);
-                own_row_suspect = own_row.is_some_and(|own| own.suspect());
-                facts.suspect_row = own_row_suspect;
-                plan = plan_from_board(&req, &facts);
-            }
+            let plan = plan_from_board(&req, &facts);
             if plan.skip_store {
                 if plan.defer {
                     tracing::info!(
@@ -912,6 +902,9 @@ pub(crate) async fn handle_capture(
                 player_row_idx,
             );
             let split = staged.split;
+            // The plan used the original read. A split whose row was sure
+            // only by the previous game's last sure row stores as suspect.
+            let stats_suspect = own_row_suspect || (split && continuity_only_sure);
             outcome = staged.outcome;
             let mut outcome_source = outcome_source_for_report(
                 outcome,
@@ -1128,7 +1121,7 @@ pub(crate) async fn handle_capture(
                 .await;
                 kit_confidences = reader_apply::kit_confidences(&board, board_row);
                 let mut tab =
-                    board_reads(&board, board_row, held_cols, own_row_suspect, trusted_cells);
+                    board_reads(&board, board_row, held_cols, stats_suspect, trusted_cells);
                 kit_confidences.insert(
                     "result".to_string(),
                     stat_tracker::report::kit::ReaderRead::from_field(&shadow::result_field(
@@ -1139,7 +1132,7 @@ pub(crate) async fn handle_capture(
                     &mut parsed,
                     &req.result_evidence,
                     board_row,
-                    own_row_suspect,
+                    stats_suspect,
                     board,
                     pack_hero.as_deref(),
                 );
@@ -1162,7 +1155,7 @@ pub(crate) async fn handle_capture(
                 ];
                 raw_guess = Some(std::array::from_fn(|col| guesses[col].unwrap_or(held[col])));
                 let prior = gate_prev_for_store(req.prev_gate, req.awaiting_first_board);
-                let gate_suspect = if own_row_suspect {
+                let gate_suspect = if stats_suspect {
                     [true; capture_gate::GATE_COLS]
                 } else {
                     suspect
@@ -1173,7 +1166,7 @@ pub(crate) async fn handle_capture(
                     gate_suspect,
                     held_cols,
                     split,
-                    trusted_cells && !own_row_suspect,
+                    trusted_cells && !stats_suspect,
                     carried_board(staged.carried, staged.carried_at, captured_at),
                     guesses,
                 );
@@ -1277,7 +1270,7 @@ pub(crate) async fn handle_capture(
                 // stores this guess when it closes (alpha.8).
                 // An all-suspect read, including a suspect own row, must not
                 // be saved later as the game's best guess either.
-                let best_guess = if own_row_suspect || suspect.iter().all(|&cell| cell) {
+                let best_guess = if stats_suspect || suspect.iter().all(|&cell| cell) {
                     None
                 } else {
                     raw_guess.map(|guess| {

@@ -418,7 +418,6 @@ pub(crate) fn o8_rows() -> Vec<ocr::RowOcrResult> {
         })
         .collect()
 }
-
 /// One Tab: OCR text names Ana, career title and heroes-v2 hero as given.
 pub(crate) fn o8_analysis(career: Option<&str>, pack: Option<&str>) -> FrameAnalysis {
     let frame = image::DynamicImage::new_rgb8(64, 64);
@@ -443,6 +442,7 @@ pub(crate) fn o8_analysis(career: Option<&str>, pack: Option<&str>) -> FrameAnal
         name_match: None,
         name_recognizer: None,
         own_row: None,
+        continuity_only_sure: false,
         own_name_candidate: None,
         own_seed_verdict: detect::own_row::Verdict::Silent,
         team_size: 5,

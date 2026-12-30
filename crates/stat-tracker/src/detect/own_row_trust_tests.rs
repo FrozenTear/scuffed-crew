@@ -88,6 +88,56 @@ fn disagreements_stay_suspect() {
 }
 
 #[test]
+fn continuity_only_sure_means_the_row_would_be_suspect_without_the_last_row() {
+    let own = combine_with_hero(Some(2), None, None, true);
+    assert!(sure_only_by_continuity(
+        own,
+        None,
+        None,
+        0.88,
+        0.40,
+        Some(2)
+    ));
+    // A strong match is sure with no last sure row, so continuity is not
+    // the only reason, and a split must not lower it.
+    assert!(!sure_only_by_continuity(
+        own,
+        None,
+        None,
+        SEED_ONLY_SURE_BEST,
+        SEED_ONLY_SURE_BEST - SEED_ONLY_SURE_MARGIN - 0.01,
+        Some(2)
+    ));
+    assert!(!sure_only_by_continuity(
+        own,
+        None,
+        None,
+        SEED_ONLY_SURE_BEST,
+        SEED_ONLY_SURE_BEST - SEED_ONLY_SURE_MARGIN - 0.01,
+        None
+    ));
+    let weak = SEED_HIGHLIGHT_LEAD - 0.01;
+    let lit_row = combine_with_hero(None, lit(1, weak), Some(1), true);
+    assert!(sure_only_by_continuity(
+        lit_row,
+        lit(1, weak),
+        Some(1),
+        -1.0,
+        -1.0,
+        Some(1)
+    ));
+    let both = combine_with_hero(Some(0), lit(0, 1.5), None, true);
+    assert!(!sure_only_by_continuity(
+        both,
+        lit(0, 1.5),
+        None,
+        0.99,
+        0.20,
+        Some(0)
+    ));
+}
+
+#[test]
 fn last_confident_row_clears_on_a_new_session() {
     let mut last = LastConfidentRow::default();
     last.observe("g1", 3);

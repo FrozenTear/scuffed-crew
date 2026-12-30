@@ -1112,6 +1112,9 @@ pub struct OwnRowRead {
     pub seed_group: Option<usize>,
     /// Trusted only through the continuity or margin rules: do not seed.
     pub new_rule: bool,
+    /// Sure only because this row matches the last sure row, and suspect
+    /// without that continuity.
+    pub continuity_only_sure: bool,
 }
 
 impl OwnRowRead {
@@ -1130,6 +1133,7 @@ impl OwnRowRead {
             hero_row,
             seed_group: None,
             new_rule: false,
+            continuity_only_sure: false,
         }
     }
 }
@@ -1177,6 +1181,8 @@ pub fn read_own_row_for(
     let next = sorted.get(1).copied().unwrap_or(-1.0);
     let base = combine_scores(&scores, highlight, hero_row, seeded);
     let (own, new_rule) = promote_own_row(base, highlight, hero_row, best, next, last_sure_row);
+    let continuity_only_sure =
+        sure_only_by_continuity(base, highlight, hero_row, best, next, last_sure_row);
     // A row any trusted group matches is on this board: the board's own row
     // may then be someone else's, so the career hero alone does not seed.
     let any_match = scores.iter().any(|s| *s >= MATCH_FLOOR);
@@ -1244,6 +1250,7 @@ pub fn read_own_row_for(
         hero_row,
         seed_group,
         new_rule,
+        continuity_only_sure,
     }
 }
 
@@ -1473,7 +1480,10 @@ pub(super) use store::{
 };
 #[path = "own_row_trust.rs"]
 mod trust;
-pub use trust::{LastConfidentRow, SEED_ONLY_SURE_BEST, SEED_ONLY_SURE_MARGIN, promote_own_row};
+pub use trust::{
+    LastConfidentRow, SEED_ONLY_SURE_BEST, SEED_ONLY_SURE_MARGIN, promote_own_row,
+    sure_only_by_continuity,
+};
 
 #[cfg(test)]
 #[path = "own_row_retention_tests.rs"]

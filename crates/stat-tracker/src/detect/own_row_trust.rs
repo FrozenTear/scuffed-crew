@@ -115,3 +115,18 @@ pub fn promote_own_row(
     }
     (own, false)
 }
+
+/// The promoted row is sure only because it matches `last_sure_row`, and
+/// the same read without that row would be suspect.
+pub fn sure_only_by_continuity(
+    base: OwnRow,
+    highlight: Option<Highlight>,
+    hero: Option<usize>,
+    best: f32,
+    next: f32,
+    last_sure_row: Option<usize>,
+) -> bool {
+    let (own, _) = promote_own_row(base, highlight, hero, best, next, last_sure_row);
+    let (without, _) = promote_own_row(base, highlight, hero, best, next, None);
+    own.trust == Trust::Sure && without.suspect()
+}
