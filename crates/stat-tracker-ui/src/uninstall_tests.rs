@@ -394,6 +394,7 @@ fn the_hud_hero_pictures_are_removed_even_when_data_is_kept() {
     // listed, and removed with the data kept, beside the own-name crops
     layout(&home, &prefix);
     write(&hud.join("cache.json"), "pictures");
+    write(&hud.join("cache.bin"), "pictures");
     write(&seed.join("seeds.json"), "seed");
     let groups = preview(&home, &prefix, false, &data, None);
     assert!(
@@ -411,6 +412,7 @@ fn the_hud_hero_pictures_are_removed_even_when_data_is_kept() {
     // the HUD folder alone, with another file in private/: that file stays
     layout(&home, &prefix);
     write(&hud.join("cache.json"), "pictures");
+    write(&hud.join("cache.bin"), "pictures");
     write(&data.join("private/keep.txt"), "mine");
     let origin = decide(&exe, &home, None);
     apply(&request(&home, &prefix, false, origin)).unwrap();

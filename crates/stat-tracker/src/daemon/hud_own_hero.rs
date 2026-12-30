@@ -35,9 +35,9 @@
 //! Nothing here returns an error to the loop: a game records and closes
 //! exactly as it would with the reader off.
 //!
-//! Cache file load and save (JSON and fsync) run on a small, lazy-started
-//! background worker thread so disk I/O never stalls the async poll loop
-//! or delays Tab key handling.
+//! Cache file load and save (compact u8 and fsync) run on a small,
+//! lazy-started background worker thread so disk I/O never stalls the async
+//! poll loop or delays Tab key handling.
 //!
 //! Its learned pictures stay in `<data_dir>/private/hud-own-hero` on this
 //! computer. No report, upload or log line carries them.
@@ -521,8 +521,8 @@ fn open_session(game: Option<&crate::ActiveGame>) -> Option<&str> {
 ///
 /// Only the pixels under the portrait crop are read ([`HudReader::read_frame`])
 /// and matched in memory against learned variants on the poll loop (matching
-/// scales with the number of learned variants); cache load and save (JSON
-/// and fsync) run on the feed's background worker thread so disk I/O cannot
+/// scales with the number of learned variants); cache load and save (compact
+/// u8 and fsync) run on the feed's background worker thread so disk I/O cannot
 /// stall Tab key handling.
 ///
 /// Frames where the focus gate knows another window has focus are not
