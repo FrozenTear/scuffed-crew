@@ -95,3 +95,25 @@ async fn a_privacy_failure_does_not_stop_the_game_from_storing() {
     assert_eq!(snaps.len(), 1);
     assert!(snaps[0].enemy_heroes.is_none());
 }
+
+#[tokio::test]
+async fn attach_reports_no_change_when_the_stored_enemy_list_is_already_current() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open store");
+    store.insert_match(snap("g1", 1)).await.unwrap();
+    assert!(
+        store
+            .attach_enemy_heroes("g1", Some(heroes(2, "kiriko")))
+            .await
+            .unwrap()
+    );
+    let rev = store.rev();
+    assert!(
+        !store
+            .attach_enemy_heroes("g1", Some(heroes(2, "kiriko")))
+            .await
+            .unwrap(),
+        "the same list is not a change"
+    );
+    assert_eq!(store.rev(), rev, "an unchanged attach does not bump rev");
+}

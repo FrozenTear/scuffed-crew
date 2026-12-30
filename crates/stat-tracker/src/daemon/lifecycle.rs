@@ -1359,6 +1359,8 @@ pub(crate) async fn open_store(data_dir: &std::path::Path) -> anyhow::Result<sto
     if let Err(e) = store.export_snapshot(data_dir).await {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to write initial live snapshot");
     }
+    daemon::snapshot_writer::note_startup_write(&store);
+    daemon::snapshot_writer::start(store.clone(), data_dir.to_path_buf());
     Ok(store)
 }
 

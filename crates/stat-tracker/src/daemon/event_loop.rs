@@ -1241,7 +1241,7 @@ pub(crate) async fn apply_queued_commands(
     sync_backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
     sync_client: Option<&sync::SyncClient>,
 ) {
-    let cmds = storage::read_commands(data_dir);
+    let cmds = daemon::snapshot_writer::queued_commands(data_dir);
     if cmds.is_empty() {
         flush_snapshot_if_due(store, data_dir).await;
         return;
@@ -1295,7 +1295,7 @@ pub(crate) async fn apply_queued_commands(
         }
         match store.apply_command(cmd).await {
             Ok(()) => {
-                storage::remove_command_file(cmd_file);
+                daemon::snapshot_writer::ack_applied_command(cmd_file.clone());
                 if matches!(
                     cmd,
                     storage::StoreCommand::SetOutcome { .. }

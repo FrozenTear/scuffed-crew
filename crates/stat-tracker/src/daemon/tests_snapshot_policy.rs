@@ -10,10 +10,43 @@ fn a_change_during_a_write_stays_dirty() {
     let mut p = SnapshotPolicy::new();
     p.mark(t0, false);
     let seen = p.generation();
+    p.begin_write();
     p.mark(t0, false);
+    assert!(!p.due(t0, true), "one rewrite at a time");
     p.wrote(t0, seen);
     assert!(p.dirty());
     assert!(p.due(t0 + DEBOUNCE, true));
+}
+
+#[test]
+fn debounce_is_measured_from_the_end_of_the_write() {
+    let t0 = Instant::now();
+    let mut p = SnapshotPolicy::new();
+    p.mark(t0, false);
+    p.begin_write();
+    let ended = t0 + Duration::from_millis(1700);
+    p.wrote(ended, p.generation());
+    p.mark(ended, false);
+    assert!(
+        !p.due(ended + Duration::from_millis(500), true),
+        "debounce starts when the rewrite finished"
+    );
+    assert!(
+        !p.due(t0 + DEBOUNCE, true),
+        "a debounce from the start would already have passed"
+    );
+    assert!(p.due(ended + DEBOUNCE, true));
+}
+
+#[test]
+fn a_failed_write_keeps_the_dirty_mark() {
+    let t0 = Instant::now();
+    let mut p = SnapshotPolicy::new();
+    p.mark(t0, false);
+    p.begin_write();
+    p.write_failed();
+    assert!(p.dirty());
+    assert!(p.due(t0, true));
 }
 
 #[test]

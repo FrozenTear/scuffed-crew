@@ -18,13 +18,16 @@ impl LocalStore {
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let heroes = keep_valid_enemy_heroes(heroes);
-        let _rev = self.rev_guard();
         let snaps = self.get_session_snapshots(session_id).await?;
         if snaps.is_empty() {
             return Ok(false);
         }
         let stored = snaps.iter().rev().find_map(|row| row.enemy_heroes.clone());
         let heroes = fresher_enemy_heroes(heroes, stored);
+        if snaps.iter().all(|row| row.enemy_heroes == heroes) {
+            return Ok(false);
+        }
+        let _rev = self.rev_guard();
         self.db()
             .await
             .query("UPDATE personal_match SET enemy_heroes = $eh WHERE session_id = $sid")

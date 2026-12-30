@@ -33,6 +33,7 @@ mod rank_training;
 mod session;
 mod shutdown;
 pub(crate) mod snapshot_policy;
+pub(crate) mod snapshot_writer;
 mod sync_sched;
 mod tab;
 mod tab_keys;
@@ -106,6 +107,8 @@ mod tests_report_kit;
 mod tests_roster_cadence;
 #[cfg(test)]
 mod tests_snapshot_policy;
+#[cfg(test)]
+mod tests_snapshot_writer;
 #[cfg(test)]
 mod tests_training_crops;
 #[cfg(test)]
