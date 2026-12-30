@@ -169,6 +169,11 @@ pub(crate) async fn handle_capture(
                     shadow_on: ctx.shadow.is_some(),
                     use_new_reader: ctx.use_new_reader,
                     read_account,
+                    last_sure_row: last_sure_row_for_capture(
+                        ctx.own_name.as_ref(),
+                        session_id,
+                        req.create_session || req.awaiting_first_board || req.after_end_screen,
+                    ),
                 };
                 let own_seeds = own_seeds.clone();
                 let names = names.clone();
@@ -408,6 +413,7 @@ pub(crate) async fn handle_capture(
             .as_ref()
             .map_or(session_id, |old| old.session_id.as_str());
         note_own_seed_verdict(ctx.own_name.as_ref(), own_seed_verdict, seed_session).await;
+        remember_confident_own_row(ctx.own_name.as_ref(), own_row, seed_session, false);
     }
     let ocr_result = ocr
         .map_err(anyhow::Error::from_boxed)
@@ -914,6 +920,7 @@ pub(crate) async fn handle_capture(
             // for training.
             let map_label_crop = prepare_map_label_crop(data_dir, &target_session, &frame_img);
             if split {
+                remember_confident_own_row(ctx.own_name.as_ref(), own_row, &target_session, true);
                 tracing::info!(
                     target: "scuffed_stat_tracker",
                     old_session = %session_id,

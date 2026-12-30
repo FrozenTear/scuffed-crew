@@ -122,6 +122,8 @@ pub(crate) struct FrameFlags {
     /// Spend an own-row name read for the account tag. The crop used is
     /// the unpadded `scoreboard`, not the 5v5 portrait pad.
     pub(crate) read_account: bool,
+    /// Last [`detect::own_row::Trust::Sure`] row of the open game, if any.
+    pub(crate) last_sure_row: Option<usize>,
 }
 
 /// The blocking vision/OCR pass over one Tab frame, extracted from
@@ -145,6 +147,7 @@ pub(crate) fn analyze_frame(
         shadow_on,
         use_new_reader,
         read_account,
+        last_sure_row,
     } = flags;
     // Outcome: prefer the open game's result (read off the accolade
     // screen by the poller); else the accolade and rank-screen word reads
@@ -309,13 +312,14 @@ pub(crate) fn analyze_frame(
             Some(found)
         },
         || {
-            detect::own_row::read_own_row(
+            detect::own_row::read_own_row_for(
                 Some(&img),
                 &scoreboard,
                 team_size,
                 highlight,
                 tab_heroes.as_ref(),
                 &own_seeds,
+                last_sure_row,
             )
         },
         || {

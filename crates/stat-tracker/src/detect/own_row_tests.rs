@@ -67,7 +67,12 @@ fn draw_name(img: &mut RgbImage, team: usize, pitch: u32, row: usize, glyphs: &[
 }
 
 /// A fixture board with one made-up name per row.
-fn named_board(team: usize, pitch: u32, colours: [[u8; 3]; 2], names: &[Vec<usize>]) -> RgbImage {
+pub(super) fn named_board(
+    team: usize,
+    pitch: u32,
+    colours: [[u8; 3]; 2],
+    names: &[Vec<usize>],
+) -> RgbImage {
     let mut img = board(&vec![1; 2 * team], team, pitch, colours);
     for (row, name) in names.iter().enumerate() {
         draw_name(&mut img, team, pitch, row, name, HOME);
@@ -79,30 +84,30 @@ fn named_board(team: usize, pitch: u32, colours: [[u8; 3]; 2], names: &[Vec<usiz
 const OWN: [usize; 6] = [0, 3, 6, 1, 8, 5];
 
 /// `n` made-up names of four to seven glyphs, none of them [`OWN`].
-fn other_names(n: usize) -> Vec<Vec<usize>> {
+pub(super) fn other_names(n: usize) -> Vec<Vec<usize>> {
     (0..n)
         .map(|i| (0..4 + i % 4).map(|k| (i * 3 + k * 7 + 2) % 10).collect())
         .collect()
 }
 
 /// Names for a board of `2 * team` rows with the member's on `own`.
-fn roster(team: usize, own: usize) -> Vec<Vec<usize>> {
+pub(super) fn roster(team: usize, own: usize) -> Vec<Vec<usize>> {
     let mut names = other_names(2 * team);
     names[own] = OWN.to_vec();
     names
 }
 
-fn measure(img: &RgbImage, team: usize) -> NameBoard {
+pub(super) fn measure(img: &RgbImage, team: usize) -> NameBoard {
     NameBoard::measure(None, &DynamicImage::ImageRgb8(img.clone()), team).expect("board")
 }
 
-fn candidate(img: &RgbImage, team: usize, row: usize) -> Candidate {
+pub(super) fn candidate(img: &RgbImage, team: usize, row: usize) -> Candidate {
     measure(img, team).candidate(row).expect("candidate")
 }
 
 /// The game of session `session`: every session is its own game, on its
 /// own map.
-fn game(session: &str) -> GameTag {
+pub(super) fn game(session: &str) -> GameTag {
     GameTag {
         session: session.to_string(),
         map: format!("map of {session}"),
@@ -111,7 +116,7 @@ fn game(session: &str) -> GameTag {
 }
 
 /// Offer the member's name from three boards of two games.
-fn fill(store: &mut SeedStore, team: usize, pitch: u32) {
+pub(super) fn fill(store: &mut SeedStore, team: usize, pitch: u32) {
     for (i, session) in ["g1", "g1", "g2"].into_iter().enumerate() {
         let img = named_board(team, pitch, [TEAL, PURPLE], &roster(team, i));
         store.offer(candidate(&img, team, i), &game(session));
@@ -247,7 +252,7 @@ fn the_waiting_list_and_the_trusted_set_stay_small() {
     assert_eq!(store.offer(crop_of(19), &game("x3")), Offer::Pending);
     assert_eq!(store.offer(crop_of(19), &game("x4")), Offer::Promoted);
 
-    // Trusted seeds: at most TRUSTED_PER_SCALE per scale, the oldest go.
+    // Trusted seeds: a later name does not evict an earlier one.
     let mut store = seeded(5, 88);
     let first: Vec<Seed> = store.trusted().to_vec();
     let mut groups: Vec<Vec<Seed>> = Vec::new();
@@ -261,18 +266,12 @@ fn the_waiting_list_and_the_trusted_set_stay_small() {
             store.offer(crop, &game(&format!("{session}{n}")));
         }
         groups.push(group);
-        assert!(store.trusted().len() <= TRUSTED_PER_SCALE);
     }
-    assert_eq!(TRUSTED_PER_SCALE, 2 * PROMOTE, "two names fit whole");
-    assert_eq!(store.trusted().len(), TRUSTED_PER_SCALE);
-    // the first name's seeds are the ones that left; the two later groups
-    // are whole, oldest first
-    assert!(first.iter().all(|seed| !store.trusted().contains(seed)));
-    assert_eq!(store.trusted()[..PROMOTE], groups[0][..]);
-    assert_eq!(store.trusted()[PROMOTE..], groups[1][..]);
-    // a seed of another scale is not counted against this one
+    assert_eq!(store.trusted().len(), 3 * PROMOTE);
+    assert!(first.iter().all(|seed| store.trusted().contains(seed)));
+    assert_eq!(store.name_count(88), 3);
     fill(&mut store, 6, 75);
-    assert_eq!(store.trusted().len(), TRUSTED_PER_SCALE + PROMOTE);
+    assert_eq!(store.trusted().len(), 4 * PROMOTE);
 }
 
 #[test]
@@ -492,7 +491,7 @@ fn read_own_row_combines_the_seed_with_the_highlight() {
     let sure = read(&img, 5, Some((2, 1.5)), store.trusted());
     assert_eq!((sure.own.row, sure.own.trust), (Some(2), Trust::Sure));
     assert!(sure.best > 0.97 && sure.next < MATCH_FLOOR);
-    assert_eq!(sure.verdict, Verdict::Agree(88));
+    assert!(matches!(sure.verdict, Verdict::AgreeName { row_h: 88, .. }));
     // a strong highlight on another row than the member's name: held. With
     // no career hero on the highlighted row the board is no strike against
     // the seeds (F262-17; the proved case is its own test)
@@ -508,7 +507,7 @@ fn read_own_row_combines_the_seed_with_the_highlight() {
     assert_eq!(over.verdict, Verdict::Silent);
     // no highlight: the seed alone, marked
     let alone = read(&img, 5, None, store.trusted());
-    assert_eq!((alone.own.row, alone.own.trust), (Some(2), Trust::Suspect));
+    assert_eq!((alone.own.row, alone.own.trust), (Some(2), Trust::Sure));
     // the member's name is not on the board: the highlight alone, marked
     let img = named_board(5, 88, [TEAL, PURPLE], &other_names(10));
     let lit = read(&img, 5, Some((1, 1.5)), store.trusted());
@@ -998,7 +997,7 @@ fn a_file_that_is_not_this_versions_seed_file_is_deleted_on_open() {
     big.resize(MAX_SEED_FILE as usize + 1, b' ');
     std::fs::write(&file, &big).unwrap();
     assert!(empty(SeedStore::open(data, None)));
-    assert!(!file.exists());
+    assert!(file.exists(), "an oversized seed file is left in place");
     // a seed whose sizes do not fit its pixels or a board is not loaded
     let mut value: serde_json::Value = serde_json::from_str(&good).unwrap();
     value["trusted"][0]["w"] = serde_json::json!(1);
@@ -1008,13 +1007,10 @@ fn a_file_that_is_not_this_versions_seed_file_is_deleted_on_open() {
     // more seeds than the cap: the oldest are not loaded
     let mut value: serde_json::Value = serde_json::from_str(&good).unwrap();
     let one = value["trusted"][0].clone();
-    let many = vec![one; 3 * TRUSTED_PER_SCALE];
+    let many = vec![one; 3 * SEEDS_PER_NAME];
     value["trusted"] = serde_json::json!(many);
     std::fs::write(&file, value.to_string()).unwrap();
-    assert_eq!(
-        SeedStore::open(data, None).trusted().len(),
-        TRUSTED_PER_SCALE
-    );
+    assert_eq!(SeedStore::open(data, None).trusted().len(), SEEDS_PER_NAME);
     // a temp file left by a crash is removed
     std::fs::write(&file, &good).unwrap();
     std::fs::write(folder.join(SEED_TMP), b"half a file").unwrap();
@@ -1552,7 +1548,7 @@ fn a_board_without_a_highlight_takes_the_career_heros_row_and_may_seed_from_it()
         (sure.own.row, sure.own.trust, sure.own.source),
         (Some(2), Trust::Sure, Source::SeedAndHero)
     );
-    assert_eq!(sure.verdict, Verdict::Agree(88));
+    assert!(matches!(sure.verdict, Verdict::AgreeName { row_h: 88, .. }));
     assert!(sure.candidate.is_none() && sure.seeded);
     // the member's own icon is unread (dead, an ult ring): the career hero
     // names no row, and the seed still finds the member, marked
@@ -1562,7 +1558,7 @@ fn a_board_without_a_highlight_takes_the_career_heros_row_and_may_seed_from_it()
     let alone = read_with(&img, 5, None, Some(&dead), store.trusted());
     assert_eq!(
         (alone.own.row, alone.own.trust, alone.own.source),
-        (Some(2), Trust::Suspect, Source::SeedOnly)
+        (Some(2), Trust::Sure, Source::SeedOnly)
     );
     assert_eq!(alone.verdict, Verdict::Silent);
     // seeds exist but match no row (another account name): the career
@@ -1625,7 +1621,10 @@ fn a_strike_against_the_seeds_needs_the_career_hero_on_the_other_row() {
     // the career hero is on the highlighted row: a strike
     assert_eq!(
         split(Some(&icons(&TEAM, &ENEMY, Some("ana")))),
-        Verdict::Disagree(88)
+        Verdict::DisagreeName {
+            row_h: 88,
+            group: 0
+        }
     );
     // the career hero is on the seed's row (the seed is right), on no row,
     // or the highlighted row's icon is unread: no strike
@@ -1651,7 +1650,10 @@ fn a_strike_against_the_seeds_needs_the_career_hero_on_the_other_row() {
         (lone.own.row, lone.own.trust, lone.own.source),
         (Some(2), Trust::Suspect, Source::SeedOnly)
     );
-    assert_eq!(lone.verdict, Verdict::Disagree(88));
+    assert!(matches!(
+        lone.verdict,
+        Verdict::DisagreeName { row_h: 88, .. }
+    ));
     // a weak highlight is never a strike, career hero or not
     let over = read_with(&img, 5, Some((0, 1.1)), Some(&ana), store.trusted());
     assert_eq!(over.own.source, Source::SeedOverWeakHighlight);
@@ -1986,7 +1988,7 @@ fn a_member_who_is_never_highlighted_is_found_learned_and_then_sure() {
     let read = read_with(&img, 5, None, Some(&dead), store.trusted());
     assert_eq!(
         (read.own.row, read.own.trust, read.own.source),
-        (Some(3), Trust::Suspect, Source::SeedOnly)
+        (Some(3), Trust::Sure, Source::SeedOnly)
     );
     // and without seeds that same board is held: nothing names a row
     let read = read_with(&img, 5, None, Some(&dead), &[]);

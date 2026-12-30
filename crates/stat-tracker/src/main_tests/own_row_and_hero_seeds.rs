@@ -477,11 +477,14 @@ fn the_own_row_goes_through_the_reader_switch() {
         1
     );
     assert!(fn_source("own_row_name_fallback").contains("recognize_scoreboard_names_pre_cropped("));
-    assert_eq!(body.matches("detect::own_row::read_own_row(").count(), 1);
+    assert_eq!(
+        body.matches("detect::own_row::read_own_row_for(").count(),
+        1
+    );
     assert_eq!(body.matches("detect::own_row::seed_gate(").count(), 1);
     // the career hero's row comes from the one icon read, in the seed
     // read and in its panic fallback (O9b)
-    assert!(body.contains("highlight, tab_heroes.as_ref(), &own_seeds, ) },"));
+    assert!(body.contains("highlight, tab_heroes.as_ref(), &own_seeds, last_sure_row, ) },"));
     assert!(body.contains(
         "highlight, tab_heroes .as_ref() .and_then(detect::own_row::career_hero_row), !own_seeds.is_empty(), );"
     ));
