@@ -214,6 +214,8 @@ pub struct LocalStore {
     fail_next_swap: Arc<std::sync::atomic::AtomicBool>,
     /// Set while a swap has closed the live engine and not yet reopened.
     swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
+    /// Test hold: a swap waits here after the live engine is closed.
+    swap_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 /// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
@@ -342,6 +344,7 @@ impl LocalStore {
             #[cfg(test)]
             fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            swap_hold: Arc::new(std::sync::Mutex::new(None)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -461,6 +464,27 @@ impl LocalStore {
     pub fn swap_in_progress(&self) -> bool {
         self.swap_in_progress
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Hold the next swap after the live engine closes, until the returned
+    /// notify is signalled. Production never arms this.
+    #[doc(hidden)]
+    pub fn hold_swap_for_test(&self) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        *self.swap_hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(notify.clone());
+        notify
+    }
+
+    pub(super) async fn wait_if_swap_held(&self) {
+        let hold = self
+            .swap_hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(notify) = hold {
+            let notified = notify.notified();
+            notified.await;
+        }
     }
 
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum

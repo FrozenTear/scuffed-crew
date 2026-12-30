@@ -853,13 +853,14 @@ async fn shutdown_during_a_swap_finishes_within_the_deadline() {
         .insert_match(unfinished_row("swap-idle"))
         .await
         .unwrap();
+    let release = store.hold_swap_for_test();
     let abort = store.compact_abort();
     let compact_store = store.clone();
     store.set_compact_task(tokio::spawn(async move {
         let _ = storage::idle_vacuum::compact_open_store(&compact_store, &abort, || async {}).await;
     }));
     let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !store.swap_in_progress() && store.compact_task_running() {
+    while !store.swap_in_progress() {
         assert!(
             std::time::Instant::now() < wait_until,
             "compact never reached the swap"
@@ -881,12 +882,25 @@ async fn shutdown_during_a_swap_finishes_within_the_deadline() {
         dir.path(),
     )
     .await;
+    assert!(
+        store.swap_in_progress(),
+        "shutdown must run while the swap is still held open"
+    );
     assert_eq!(stopped, None, "shutdown stages must finish");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
         "shutdown during a swap must finish inside the deadline: {:?}",
         started.elapsed()
     );
+    release.notify_one();
+    let done = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while store.compact_task_running() {
+        assert!(
+            std::time::Instant::now() < done,
+            "held swap did not finish after release"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let rows = store.get_all_matches().await.unwrap();
     assert_eq!(rows[0].session_id, "swap-idle");
 }

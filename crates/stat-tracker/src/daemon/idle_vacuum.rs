@@ -16,20 +16,25 @@ pub(crate) const RETRY_BACKOFF: Duration = Duration::from_secs(5 * 60);
 pub(crate) const DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// Why an idle compact must not start, or must stop if it is already running.
-/// Shutdown writes the store for a session, a capture, a sync, or a dirty
-/// snapshot. A swap that has closed the live engine would make those writes
-/// wait past the shutdown deadline.
+/// Shutdown saves an open session and applies a capture in flight. A swap
+/// that has closed the live engine would make those writes wait past the
+/// shutdown deadline.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CompactBusy {
     pub session_open: bool,
     pub capture_in_flight: bool,
-    pub sync_in_flight: bool,
-    pub snapshot_dirty: bool,
 }
 
 impl CompactBusy {
-    fn blocks_compact(self) -> bool {
-        self.session_open || self.capture_in_flight || self.sync_in_flight || self.snapshot_dirty
+    pub(crate) fn blocks_compact(self) -> bool {
+        self.session_open || self.capture_in_flight
+    }
+}
+
+/// Abort a running compact as soon as a session is open or a capture starts.
+pub(crate) fn abort_compact_if_busy(store: &storage::LocalStore, busy: CompactBusy) {
+    if store.compact_task_running() && busy.blocks_compact() {
+        store.compact_abort().store(true, Ordering::Release);
     }
 }
 
@@ -49,9 +54,9 @@ impl IdleVacuum {
     }
 
     /// Called from the command tick. Starts a compact when the store is due,
-    /// Overwatch is confirmed stopped, and shutdown would have no session,
-    /// capture, sync, or dirty snapshot waiting on the store. Any of those
-    /// aborts a compact that is already running.
+    /// Overwatch is confirmed stopped, and there is no open session or
+    /// capture in flight. Either of those aborts a compact that is already
+    /// running.
     pub(crate) fn tick(
         &mut self,
         store: &storage::LocalStore,

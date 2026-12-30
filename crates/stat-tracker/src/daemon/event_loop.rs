@@ -199,6 +199,13 @@ pub(crate) async fn run_loop(
     let mut poll_failures = PollFailureStreak::default();
 
     loop {
+        daemon::idle_vacuum::abort_compact_if_busy(
+            store,
+            daemon::idle_vacuum::CompactBusy {
+                session_open: st.active_game.is_some(),
+                capture_in_flight: capture_task.as_ref().is_some_and(|t| !t.is_finished()),
+            },
+        );
         daemon::mouse::tick(&st);
         // `biased` polls in source order. Shutdown is first, so a signal
         // that is already waiting beats a poll tick that is also ready.
@@ -1179,25 +1186,30 @@ pub(crate) async fn run_loop(
                 }
                 st.suspend_probe = (Instant::now(), Utc::now());
 
-                apply_queued_commands(
-                    &mut st,
-                    store,
-                    data_dir,
-                    sync_task,
-                    &sync_backoff,
-                    sync_client,
-                )
-                .await;
-                maybe_spawn_idle_sync(
-                    sync_task,
-                    &sync_backoff,
-                    store,
-                    sync_client,
-                    data_dir,
-                    &mut idle_sync_checked,
-                    Instant::now(),
-                )
-                .await;
+                // A swap holds the engine until the live close finishes.
+                // Awaiting the store here would keep the loop from seeing a
+                // shutdown signal. Queued commands stay for the next tick.
+                if !store.swap_in_progress() {
+                    apply_queued_commands(
+                        &mut st,
+                        store,
+                        data_dir,
+                        sync_task,
+                        &sync_backoff,
+                        sync_client,
+                    )
+                    .await;
+                    maybe_spawn_idle_sync(
+                        sync_task,
+                        &sync_backoff,
+                        store,
+                        sync_client,
+                        data_dir,
+                        &mut idle_sync_checked,
+                        Instant::now(),
+                    )
+                    .await;
+                }
                 // Opt-in training crops: own task and clock, never awaited.
                 let paused = stats_sync_paused(&sync_backoff);
                 training.tick(sync_client, paused, data_dir, Instant::now());
@@ -1210,11 +1222,6 @@ pub(crate) async fn run_loop(
                         capture_in_flight: capture_task
                             .as_ref()
                             .is_some_and(|t| !t.is_finished()),
-                        sync_in_flight: sync_task.as_ref().is_some_and(|t| !t.is_finished()),
-                        snapshot_dirty: SNAPSHOT_STATE
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .dirty(),
                     },
                 );
             }

@@ -165,15 +165,14 @@ pub fn sync_compacted_store(
 /// store in its place. The marker makes a crash between the two renames
 /// recoverable. Files and directories are synced so a power loss cannot
 /// keep the first rename without the marker.
-///
-/// `sync_compact` is true for manual `--vacuum`. The idle path syncs the
-/// compacted store once before it takes the engine write lock.
 pub fn swap_compact_into_live(
     data_dir: &Path,
 ) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     swap_compact_into_live_with(data_dir, true)
 }
 
+/// `sync_compact` is true for manual `--vacuum`. The idle path syncs the
+/// compacted store once before it takes the engine write lock.
 pub(super) fn swap_compact_into_live_with(
     data_dir: &Path,
     sync_compact: bool,
@@ -563,6 +562,7 @@ impl LocalStore {
         };
         self.swap_in_progress.store(true, Ordering::Release);
         drop(old.db);
+        self.wait_if_swap_held().await;
         // The directory flock may still be held until exit; SurrealKV's own
         // LOCK is what says the close finished.
         if let Err(e) = wait_closed(&data_dir).await {

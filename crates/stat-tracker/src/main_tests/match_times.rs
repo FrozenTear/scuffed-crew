@@ -690,11 +690,13 @@ fn the_shutdown_hold_times_write_refreshes_the_snapshot() {
         stage(ShutdownStage::SessionSave) < stage(ShutdownStage::SnapshotExport),
         "the export stage runs after the save"
     );
-    let shutdown: String = fn_source("shutdown_from_signal")
-        .split_whitespace()
-        .collect();
+    let shutdown = fn_source("shutdown_from_signal");
+    let export = shutdown
+        .split("ShutdownStage::SnapshotExport")
+        .nth(1)
+        .expect("the export stage");
     assert!(
-        shutdown.contains("flush_snapshot_if_dirty(store,data_dir).await;"),
+        export.contains("flush_snapshot_if_dirty(store, data_dir).await;"),
         "the export stage writes a marked snapshot"
     );
 }
