@@ -70,6 +70,11 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         page = page.push(widgets::empty_surface(DEMO_NOTE));
     }
     page = page.push(setup_and_legend(demo));
+    // Default layout used to hide Report a problem inside Troubleshooting.
+    page = page.push(link(
+        "Report a problem",
+        (!demo).then_some(Message::Report(crate::report::ReportMessage::Open(None))),
+    ));
 
     if two_columns {
         page = page.push(

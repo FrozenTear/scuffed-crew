@@ -17,6 +17,7 @@ mod hash;
 mod input;
 pub mod kit;
 pub mod marker;
+pub mod rank_privacy;
 pub mod scrub;
 pub mod training_labels;
 
@@ -28,6 +29,8 @@ mod tests_alt_names;
 mod tests_drop_order;
 #[cfg(test)]
 mod tests_enemy_heroes;
+#[cfg(test)]
+mod tests_rank_banner_privacy;
 #[cfg(test)]
 mod tests_rank_crops;
 #[cfg(test)]

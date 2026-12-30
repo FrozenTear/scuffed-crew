@@ -39,7 +39,7 @@ pub enum Icon {
     Clock,
     /// The open Games row: Edit.
     Pencil,
-    /// The open Games row: Report misread.
+    /// The open Games row: Report this game.
     Flag,
     /// The open Games row: Scoreboard picture.
     Picture,
