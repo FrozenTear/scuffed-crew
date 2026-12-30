@@ -39,7 +39,15 @@
 //!    variant. A hero is named only when its score is at least
 //!    [`MIN_SCORE`] and it leads the runner-up hero by [`MIN_MARGIN`]; with
 //!    one hero learned there is no runner-up and the score alone decides.
-//!    Otherwise the frame is rejected, never a guess.
+//!    Otherwise the frame is rejected, never a guess. When that matcher
+//!    rejects a crop that passed the gate (low confidence or low margin),
+//!    the edge fallback scores the same crop by gradient direction (`R`:
+//!    blur sigma 1.0, hex eroded 4 px, eps 6, max over 15 query offsets).
+//!    A hero is named on that scale at [`edge::EDGE_MIN_SCORE`] with
+//!    margin [`edge::EDGE_MIN_MARGIN`]. The source (baseline or edge) is
+//!    carried with the verdict so the 0.566 edge score is never treated
+//!    as an NCC score. An edge accept feeds the same smoother as a
+//!    baseline match. It never learns a template.
 //! 6. [`StableHeroTracker`] confirms a new hero only after
 //!    [`STABLE_FRAMES`] matched frames in a row name it. Short gate
 //!    rejects and close calls neither advance nor reset that count.
@@ -134,6 +142,7 @@
 
 mod cache;
 mod cache_bin;
+mod edge;
 mod smoother;
 
 pub use cache::{
@@ -141,6 +150,11 @@ pub use cache::{
     MAX_TEMPLATE_VALUE, cache_dir, cache_path, hero_label, legacy_cache_path,
 };
 pub use cache_bin::CACHE_BIN_VERSION;
+pub use edge::{
+    EDGE_FEATURE_LEN, EDGE_MIN_MARGIN, EDGE_MIN_SCORE, EdgeLibrary, EdgeScore, HudRead,
+    MatchSource, PairR, pair_r, read_portrait,
+};
+pub use edge::{parity_masked, parity_masked_glow};
 pub use smoother::{GATED_UNKNOWN_FRAMES, STABLE_FRAMES, StableHeroTracker, UNKNOWN_FRAMES};
 
 use std::sync::Arc;
@@ -645,6 +659,8 @@ impl HudMatch {
 mod tests;
 #[cfg(test)]
 mod tests_cache;
+#[cfg(test)]
+mod tests_edge;
 #[cfg(test)]
 mod tests_shots;
 #[cfg(test)]
