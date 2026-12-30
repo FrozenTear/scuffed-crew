@@ -306,15 +306,15 @@ fn test4_multi_skin_learning_and_json() {
         let o = cache.match_frame(f(i));
         assert_eq!(o.hero(), Some("dmon"), "f{i:02}: {o:?}");
     }
-    // Cap at 6 variants.
-    for i in [5, 7, 9, 10] {
+    // These 11 frames cannot fill the 40-variant cap. A 41st distinct look
+    // is covered by the synthetic tests.
+    for i in [5, 7, 9, 10, 11] {
         cache.learn(f(i), "D.Mon");
     }
-    assert_eq!(cache.variant_count("D.Mon"), 6);
-    assert_eq!(cache.learn(f(11), "D.Mon"), LearnResult::VariantCapReached);
-    assert_eq!(cache.variant_count("D.Mon"), 6);
+    assert!(cache.variant_count("D.Mon") <= MAX_VARIANTS_PER_HERO);
+    assert!(cache.variant_count("D.Mon") >= 2);
 
-    // JSON round trip of a normal cache, in a temp folder.
+    // Compact round trip of a normal cache, in a temp folder.
     let c2 = learn_all(&all);
     let dir = tempfile::tempdir().unwrap();
     let path = cache_path(dir.path());
@@ -327,7 +327,7 @@ fn test4_multi_skin_learning_and_json() {
     }
     let bytes = std::fs::metadata(&path).unwrap().len();
     eprintln!(
-        "json round trip ok: {} templates, {} bytes",
+        "compact round trip ok: {} templates, {} bytes",
         c3.template_count(),
         bytes
     );

@@ -77,7 +77,7 @@ fn a_hero_in_a_pillarboxed_or_letterboxed_frame_reads_the_same() {
 fn load_refuses_a_linked_folder_and_sweeps_nothing_behind_it() {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     let stale_in = |dir: &std::path::Path| {
-        let stale = dir.join(".cache.json.1.0.tmp");
+        let stale = dir.join(".cache.bin.1.0.tmp");
         std::fs::write(&stale, b"{}").unwrap();
         std::fs::File::options()
             .write(true)
@@ -158,9 +158,9 @@ fn the_stale_sweep_skips_links_and_folders_under_a_temp_name() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    let link = folder.join(".cache.json.9.9.tmp");
+    let link = folder.join(".cache.bin.9.9.tmp");
     std::os::unix::fs::symlink(&victim, &link).unwrap();
-    let temp_dir = folder.join(".cache.json.8.8.tmp");
+    let temp_dir = folder.join(".cache.bin.8.8.tmp");
     std::fs::create_dir(&temp_dir).unwrap();
     let inside = temp_dir.join("keep.txt");
     std::fs::write(&inside, b"folder-contents").unwrap();
@@ -174,7 +174,7 @@ fn the_stale_sweep_skips_links_and_folders_under_a_temp_name() {
     assert_eq!(std::fs::read(&inside).unwrap(), b"folder-contents");
 }
 
-/// #1279-21: saving when `cache.json` is a symlink replaces the link itself
+/// #1279-21: saving when `cache.bin` is a symlink replaces the link itself
 /// with a plain 0600 file and never writes through to the link target.
 #[cfg(unix)]
 #[test]

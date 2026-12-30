@@ -1,5 +1,10 @@
 //! The learned templates: per hero up to [`MAX_VARIANTS_PER_HERO`] masked
-//! portrait vectors, matched by NCC, and their JSON file.
+//! portrait vectors, matched by NCC, and their files.
+//!
+//! New saves write [`cache_path`] (`cache.bin`): raw u8 per channel at the
+//! current 96 x 112 geometry. Version 1 [`legacy_cache_path`] (`cache.json`)
+//! still loads. A save never deletes or overwrites that JSON, so an older
+//! build can still read the portraits it last wrote.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -8,14 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use image::RgbImage;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
 
+use super::cache_bin;
 use super::{
-    HudMatch, MAX_VARIANTS_PER_HERO, MatchConfig, Portrait, RejectReason, TPL_H, TPL_W, dot,
-    extract, gate_reason, hex_mask, normalize,
+    HudMatch, MAX_VARIANTS_PER_HERO, MatchConfig, Portrait, RejectReason, TPL_H, TPL_W, extract,
+    gate_reason, hex_mask, normalize,
 };
 
-/// File format version. Any other version is refused on load.
+/// Version 1 JSON file format. Any other JSON version is refused on load.
 ///
 /// The geometry check on load compares `tpl_w`, `tpl_h` and `mask_pixels`
 /// only, not `REF_HEIGHT`, `REF_CROP` or `REF_HEX`. Bump this version
@@ -31,25 +39,21 @@ pub const MAX_HEROES: usize = 64;
 /// Longest hero label in bytes.
 pub const MAX_LABEL_BYTES: usize = 64;
 
-/// Highest template value accepted. Templates are area averages of 0..=255
-/// bytes; float rounding may put one a hair over 255, never near 256.
+/// Highest template value accepted in a version 1 JSON cache. Templates
+/// are area averages of 0..=255 bytes; float rounding may put one a hair
+/// over 255, never near 256. Compact files store u8, so every byte is in
+/// range.
 pub const MAX_TEMPLATE_VALUE: f32 = 256.0;
 
 /// A cache file larger than this is not one this module wrote.
 ///
-/// A variant holds 5,054 masked pixels x 3 = 15,162 values, each in
-/// 0.0..=256.0. serde_json writes an f32 with ryu in its shortest form. For
-/// such values the longest form is a small fraction such as
-/// `0.00000123456789` with 9 significant digits: 16 characters, 17 with its
-/// comma (an integer part is at most 3 digits, and an exponent form such as
-/// `1.2345678e-7` is shorter). So a variant takes at most
-/// 15,162 x 17 = 257,754 bytes plus 16 for its brackets and key. A full
-/// cache is [`MAX_HEROES`] x [`MAX_VARIANTS_PER_HERO`]
-/// = 384 variants: at most 98,983,680 bytes. Labels add at most
-/// 64 x (64 x 6 escaped bytes + 6) = 24,960 bytes and the header under 100.
-/// That is under 99.1 MB, about 94.5 MiB. The cap is 128 MiB, so a full
-/// cache always fits with room to spare. A real file is far smaller: real
-/// values print in about 10 characters, about 145 KB per variant.
+/// A compact variant holds 5,054 masked pixels x 3 = 15,162 bytes. A full
+/// cache is [`MAX_HEROES`] x [`MAX_VARIANTS_PER_HERO`] = 2,560 variants:
+/// 38,814,720 bytes of payload. Headers, labels and the SHA-256 digest add
+/// under 5 KB, so a full compact cache is under 39 MB. Version 1 JSON of
+/// the old 6-variant cap stays under the previous 99.1 MB worst case. The
+/// cap is 128 MiB, so a full compact cache and every existing version 1
+/// file fit with room to spare.
 pub const MAX_CACHE_FILE: u64 = 128 << 20;
 
 /// A leftover temp file older than this is removed by
@@ -58,12 +62,19 @@ const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(600);
 
 const PRIVATE_DIR: &str = "private";
 const CACHE_DIR: &str = "hud-own-hero";
-const CACHE_FILE: &str = "cache.json";
+const CACHE_FILE: &str = "cache.bin";
+const LEGACY_CACHE_FILE: &str = "cache.json";
 
-/// `<data_dir>/private/hud-own-hero/cache.json`, where the daemon keeps
+/// `<data_dir>/private/hud-own-hero/cache.bin`, where the daemon keeps
 /// the cache (`daemon::hud_own_hero`). The uninstallers remove its folder.
 pub fn cache_path(data_dir: &Path) -> PathBuf {
     cache_dir(data_dir).join(CACHE_FILE)
+}
+
+/// `<data_dir>/private/hud-own-hero/cache.json`, the version 1 file.
+/// Load reads it only when [`cache_path`] is missing. Save never writes it.
+pub fn legacy_cache_path(data_dir: &Path) -> PathBuf {
+    cache_dir(data_dir).join(LEGACY_CACHE_FILE)
 }
 
 /// `<data_dir>/private/hud-own-hero`, the folder of [`cache_path`] (the
@@ -103,20 +114,73 @@ pub fn hero_label(label: &str) -> Option<&'static str> {
     scuffed_types::hero_key(label)
 }
 
+/// Round a template value to the nearest u8, clamping a hair over 255.
+pub(super) fn quantize_value(x: f32) -> u8 {
+    x.round().clamp(0.0, 255.0) as u8
+}
+
+fn quantize(masked: &[f32]) -> Vec<u8> {
+    masked.iter().copied().map(quantize_value).collect()
+}
+
 #[derive(Clone)]
 struct Variant {
-    masked: Arc<[f32]>,
-    /// [`normalize`] of `masked`, recomputed on load.
-    norm: Arc<[f32]>,
+    masked: Arc<[u8]>,
+    /// Mean of `masked` as f32, for NCC against a zero-mean query.
+    mean: f32,
+    /// Reciprocal of the L2 norm of the mean-centered template, or 0 when
+    /// the template is constant.
+    inv_norm: f32,
 }
 
 impl Variant {
-    fn new(masked: Vec<f32>) -> Self {
-        let norm = normalize(&masked).into();
+    fn from_u8(masked: Vec<u8>) -> Self {
+        let (mean, inv_norm) = template_scale(&masked);
         Self {
             masked: masked.into(),
-            norm,
+            mean,
+            inv_norm,
         }
+    }
+
+    fn from_f32(masked: &[f32]) -> Self {
+        Self::from_u8(quantize(masked))
+    }
+
+    /// NCC of a zero-mean, unit-norm query against this template.
+    fn score(&self, z: &[f32]) -> f32 {
+        if self.inv_norm == 0.0 || z.len() != self.masked.len() {
+            return 0.0;
+        }
+        let mut dot = 0f64;
+        let mut z_sum = 0f64;
+        for (&q, &t) in z.iter().zip(self.masked.iter()) {
+            let q = f64::from(q);
+            dot += q * f64::from(t);
+            z_sum += q;
+        }
+        ((dot - f64::from(self.mean) * z_sum) * f64::from(self.inv_norm)) as f32
+    }
+}
+
+fn template_scale(masked: &[u8]) -> (f32, f32) {
+    if masked.is_empty() {
+        return (0.0, 0.0);
+    }
+    let n = masked.len() as f64;
+    let mean = masked.iter().map(|&x| f64::from(x)).sum::<f64>() / n;
+    let norm = masked
+        .iter()
+        .map(|&x| {
+            let d = f64::from(x) - mean;
+            d * d
+        })
+        .sum::<f64>()
+        .sqrt();
+    if norm > 1e-6 {
+        (mean as f32, (1.0 / norm) as f32)
+    } else {
+        (mean as f32, 0.0)
     }
 }
 
@@ -134,11 +198,13 @@ struct CacheFile {
     heroes: BTreeMap<String, Vec<FileVariant>>,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct FileVariantRef<'a> {
     masked: &'a [f32],
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct CacheFileRef<'a> {
     version: u32,
@@ -156,16 +222,34 @@ fn bad_input(why: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, why)
 }
 
-/// The checks a cache file must pass, shared by save and load so the
-/// writer never writes what the reader refuses. `mp` is the mask pixel
-/// count.
-///
-/// With `strict_known_heroes` true (save), every label must be a canonical
-/// hero key this build knows. With it false (load), a non-canonical
-/// spelling of a known hero (such as `D.Va` instead of `dva`) is still
-/// refused so one hero cannot split in two, while a hero key this build
-/// does not know at all is allowed here and dropped by the loader (so a
-/// rollback does not stop the reader).
+/// Label and count checks shared by compact save and load.
+fn check_hero_counts<'a>(
+    mut heroes: impl ExactSizeIterator<Item = (&'a str, usize)>,
+    strict_known_heroes: bool,
+) -> Result<(), &'static str> {
+    if heroes.len() > MAX_HEROES {
+        return Err("too many heroes");
+    }
+    heroes.try_for_each(|(hero, variants)| {
+        if hero.len() > MAX_LABEL_BYTES {
+            return Err("hero label too long");
+        }
+        match hero_label(hero) {
+            Some(key) if key == hero => {}
+            Some(_) => return Err("hero label is not a hero key"),
+            None if strict_known_heroes => return Err("hero label is not a hero key"),
+            None => {}
+        }
+        if variants == 0 || variants > MAX_VARIANTS_PER_HERO {
+            return Err("variant count out of range");
+        }
+        Ok(())
+    })
+}
+
+/// The checks a version 1 JSON cache must pass. `mp` is the mask pixel
+/// count. Compact files check labels and counts here and lengths in the
+/// decoder; every u8 value is in range.
 fn check_heroes<'a>(
     mut heroes: impl ExactSizeIterator<Item = (&'a str, Vec<&'a [f32]>)>,
     mp: usize,
@@ -287,6 +371,103 @@ fn remove_stale_temps(path: &Path) {
     }
 }
 
+/// Read a plain cache file, refusing a link, a non-file, or a file over
+/// [`MAX_CACHE_FILE`].
+fn read_plain_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(invalid("not a plain file"));
+    }
+    if meta.len() > MAX_CACHE_FILE {
+        return Err(invalid("file too large"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // No link, and no wait on a FIFO swapped in after the check.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| {
+        // ELOOP: the path became a link after the check.
+        #[cfg(unix)]
+        {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                return invalid("not a plain file");
+            }
+        }
+        e
+    })?;
+    // fstat of the opened handle: what is read is what was checked.
+    let opened = file.metadata()?;
+    if !opened.is_file() {
+        return Err(invalid("not a plain file"));
+    }
+    if opened.len() > MAX_CACHE_FILE {
+        return Err(invalid("file too large"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CACHE_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CACHE_FILE {
+        return Err(invalid("file too large"));
+    }
+    Ok(bytes)
+}
+
+fn heroes_from_u8(file_heroes: BTreeMap<String, Vec<Vec<u8>>>) -> BTreeMap<String, Vec<Variant>> {
+    let mut dropped = 0usize;
+    let heroes = file_heroes
+        .into_iter()
+        .filter_map(|(hero, vs)| {
+            if hero_label(&hero).is_none() {
+                dropped += 1;
+                return None;
+            }
+            Some((hero, vs.into_iter().map(Variant::from_u8).collect()))
+        })
+        .collect();
+    if dropped > 0 {
+        tracing::warn!(
+            target: "scuffed_stat_tracker",
+            dropped,
+            "HUD hero cache: dropped heroes this build does not know"
+        );
+    }
+    heroes
+}
+
+fn load_v1_json(bytes: &[u8], mask: Vec<bool>) -> std::io::Result<HudPortraitCache> {
+    let file: CacheFile = serde_json::from_slice(bytes).map_err(|_| invalid("not a cache file"))?;
+    if file.version != CACHE_FILE_VERSION {
+        return Err(invalid("another file version"));
+    }
+    let mp = mask.iter().filter(|&&b| b).count();
+    // `REF_HEIGHT`, `REF_CROP` and `REF_HEX` changes must bump
+    // `CACHE_FILE_VERSION` rather than relying on these counts alone.
+    if file.tpl_w != TPL_W || file.tpl_h != TPL_H || file.mask_pixels != mp {
+        return Err(invalid("another template geometry"));
+    }
+    check_heroes(
+        file.heroes
+            .iter()
+            .map(|(h, vs)| (h.as_str(), vs.iter().map(|v| v.masked.as_slice()).collect())),
+        mp,
+        false,
+    )
+    .map_err(invalid)?;
+    let file_heroes = file
+        .heroes
+        .into_iter()
+        .map(|(hero, vs)| (hero, vs.into_iter().map(|v| quantize(&v.masked)).collect()))
+        .collect();
+    Ok(HudPortraitCache {
+        config: MatchConfig::default(),
+        mask,
+        heroes: heroes_from_u8(file_heroes),
+    })
+}
+
 /// Self-labelling portrait cache: learn frames under a hero label, match
 /// frames against what was learned.
 #[derive(Clone)]
@@ -404,6 +585,7 @@ impl HudPortraitCache {
         let cap = self.config.max_variants_per_hero.min(MAX_VARIANTS_PER_HERO);
         let hero_count = self.heroes.len();
         let z = normalize(&p.masked);
+        let stored = Variant::from_f32(&p.masked);
         let variants = match self.heroes.entry(hero_id.to_string()) {
             Entry::Vacant(_) if cap == 0 => {
                 return LearnResult::VariantCapReached;
@@ -412,17 +594,14 @@ impl HudPortraitCache {
                 return LearnResult::HeroCapReached;
             }
             Entry::Vacant(v) => {
-                v.insert(vec![Variant {
-                    masked: p.masked.as_slice().into(),
-                    norm: z.into(),
-                }]);
+                v.insert(vec![stored]);
                 return LearnResult::AddedFirstVariant;
             }
             Entry::Occupied(o) => o.into_mut(),
         };
         let best = variants
             .iter()
-            .map(|v| dot(&v.norm, &z))
+            .map(|v| v.score(&z))
             .fold(f32::MIN, f32::max);
         if best >= self.config.same_variant_score {
             return LearnResult::KeptExistingVariant;
@@ -430,10 +609,7 @@ impl HudPortraitCache {
         if variants.len() >= cap {
             return LearnResult::VariantCapReached;
         }
-        variants.push(Variant {
-            masked: p.masked.as_slice().into(),
-            norm: z.into(),
-        });
+        variants.push(stored);
         LearnResult::AddedNewVariant {
             variants: variants.len(),
         }
@@ -446,7 +622,46 @@ impl HudPortraitCache {
         self.heroes
             .entry(hero_id.to_string())
             .or_default()
-            .push(Variant::new(masked));
+            .push(Variant::from_f32(&masked));
+    }
+
+    /// Version 1 JSON of this cache, for tests that still exercise the
+    /// fallback loader. Values are the stored u8 templates as f32.
+    #[cfg(test)]
+    pub(super) fn to_v1_json(&self) -> Vec<u8> {
+        let mp = self.mask.iter().filter(|&&b| b).count();
+        let owned: BTreeMap<String, Vec<Vec<f32>>> = self
+            .heroes
+            .iter()
+            .map(|(h, vs)| {
+                (
+                    h.clone(),
+                    vs.iter()
+                        .map(|v| v.masked.iter().map(|&b| f32::from(b)).collect())
+                        .collect(),
+                )
+            })
+            .collect();
+        let file = CacheFileRef {
+            version: CACHE_FILE_VERSION,
+            tpl_w: TPL_W,
+            tpl_h: TPL_H,
+            mask_pixels: mp,
+            heroes: owned
+                .iter()
+                .map(|(h, vs)| {
+                    (
+                        h.as_str(),
+                        vs.iter()
+                            .map(|m| FileVariantRef {
+                                masked: m.as_slice(),
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        };
+        serde_json::to_vec(&file).expect("v1 json")
     }
 
     /// Best score per hero, highest first.
@@ -455,7 +670,7 @@ impl HudPortraitCache {
             .heroes
             .iter()
             .map(|(h, vs)| {
-                let best = vs.iter().map(|v| dot(&v.norm, z)).fold(f32::MIN, f32::max);
+                let best = vs.iter().map(|v| v.score(z)).fold(f32::MIN, f32::max);
                 (h.clone(), best)
             })
             .collect();
@@ -518,10 +733,10 @@ impl HudPortraitCache {
         }
     }
 
-    /// Write the templates to [`cache_path`] inside `data_dir` as JSON: a
-    /// 0600 temp file next to it with a name of its own
-    /// (`.<name>.<pid>.<n>.tmp`), synced, then renamed over `cache.json`.
-    /// The config is not written.
+    /// Write the templates to [`cache_path`] inside `data_dir` as a compact
+    /// u8 file: a 0600 temp file next to it with a name of its own
+    /// (`.<name>.<pid>.<n>.tmp`), synced, then renamed over `cache.bin`.
+    /// The config is not written. [`legacy_cache_path`] is left as it is.
     ///
     /// `data_dir` must already exist as a folder (a symlinked saved-games
     /// folder is allowed) and its mode is never changed.
@@ -533,8 +748,8 @@ impl HudPortraitCache {
     /// Also refused with `InvalidInput`, before anything is written: a
     /// cache that [`Self::load_from_data_dir`] would refuse (too many
     /// heroes, a label too long or not a canonical hero key, a hero with
-    /// too many variants, a bad template) or whose JSON is over
-    /// [`MAX_CACHE_FILE`] bytes. The old file then stays.
+    /// too many variants, a bad template) or whose bytes are over
+    /// [`MAX_CACHE_FILE`]. The old file then stays.
     ///
     /// Concurrent saves do not corrupt the file (each writes its own temp
     /// file), and the daemon's feed (`daemon::hud_own_hero`) serializes
@@ -549,34 +764,29 @@ impl HudPortraitCache {
         let path = cache_path(data_dir);
         let name = path.file_name().ok_or_else(|| bad_input("no file name"))?;
         let mp = self.mask.iter().filter(|&&b| b).count();
-        check_heroes(
-            self.heroes
-                .iter()
-                .map(|(h, vs)| (h.as_str(), vs.iter().map(|v| v.masked.as_ref()).collect())),
-            mp,
+        check_hero_counts(
+            self.heroes.iter().map(|(h, vs)| (h.as_str(), vs.len())),
             true,
         )
         .map_err(bad_input)?;
-        let file = CacheFileRef {
-            version: CACHE_FILE_VERSION,
-            tpl_w: TPL_W,
-            tpl_h: TPL_H,
-            mask_pixels: mp,
-            heroes: self
-                .heroes
-                .iter()
-                .map(|(h, vs)| {
-                    let vs = vs
-                        .iter()
-                        .map(|v| FileVariantRef {
-                            masked: v.masked.as_ref(),
-                        })
-                        .collect();
-                    (h.as_str(), vs)
-                })
-                .collect(),
-        };
-        let body = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
+        for vs in self.heroes.values() {
+            for v in vs {
+                if v.masked.len() != mp * 3 {
+                    return Err(bad_input("template length mismatch"));
+                }
+            }
+        }
+        let encoded: BTreeMap<String, Vec<Vec<u8>>> = self
+            .heroes
+            .iter()
+            .map(|(h, vs)| {
+                (
+                    h.clone(),
+                    vs.iter().map(|v| v.masked.as_ref().to_vec()).collect(),
+                )
+            })
+            .collect();
+        let body = cache_bin::encode(&encoded, mp)?;
         if body.len() as u64 > MAX_CACHE_FILE {
             return Err(bad_input("cache too large to save"));
         }
@@ -631,8 +841,11 @@ impl HudPortraitCache {
         Ok(())
     }
 
-    /// Read a cache written by [`Self::save_to_data_dir`] inside `data_dir`,
-    /// with [`MatchConfig::default`]. Leftover temp files older than ten
+    /// Read a cache inside `data_dir`, with [`MatchConfig::default`].
+    /// Prefers [`cache_path`] when that file exists. Falls back to
+    /// [`legacy_cache_path`] only when the compact file is missing. A
+    /// compact file that is present and corrupt is refused; the JSON is
+    /// not used as a silent fallback. Leftover temp files older than ten
     /// minutes are removed first (best effort).
     ///
     /// Refused with `InvalidInput` before anything is read or swept:
@@ -644,103 +857,44 @@ impl HudPortraitCache {
     /// Refused with `InvalidData`: a link or anything but a plain file
     /// (also when swapped in after the check: on unix the open does not
     /// follow a link and the opened handle is checked again), a file over
-    /// [`MAX_CACHE_FILE`] bytes, text that does not parse, another
-    /// [`CACHE_FILE_VERSION`], another template geometry, more than
-    /// [`MAX_HEROES`] heroes, a label over [`MAX_LABEL_BYTES`] bytes, a
-    /// non-canonical spelling of a known hero, a hero with no variant or
-    /// more than [`MAX_VARIANTS_PER_HERO`] variants, and a template that is
-    /// not mask pixels x 3 values in 0.0..=[`MAX_TEMPLATE_VALUE`]. Heroes
-    /// this build does not know are dropped with one log line (so rolling
-    /// back after a newer hero does not stop the reader). A missing file is
-    /// `NotFound`.
+    /// [`MAX_CACHE_FILE`] bytes, bytes that do not parse, another
+    /// [`CACHE_FILE_VERSION`] or [`CACHE_BIN_VERSION`], another template
+    /// geometry, more than [`MAX_HEROES`] heroes, a label over
+    /// [`MAX_LABEL_BYTES`] bytes, a non-canonical spelling of a known hero,
+    /// a hero with no variant or more than [`MAX_VARIANTS_PER_HERO`]
+    /// variants, a compact checksum mismatch, and a version 1 template
+    /// that is not mask pixels x 3 values in 0.0..=[`MAX_TEMPLATE_VALUE`].
+    /// Heroes this build does not know are dropped with one log line (so
+    /// rolling back after a newer hero does not stop the reader). A missing
+    /// compact file and a missing JSON file is `NotFound`.
     pub fn load_from_data_dir(data_dir: &Path) -> std::io::Result<Self> {
         cache_folders_are_plain_in(data_dir)?;
-        let path = cache_path(data_dir);
-        remove_stale_temps(&path);
-        let meta = std::fs::symlink_metadata(&path)?;
-        if !meta.is_file() {
-            return Err(invalid("not a plain file"));
-        }
-        if meta.len() > MAX_CACHE_FILE {
-            return Err(invalid("file too large"));
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // No link, and no wait on a FIFO swapped in after the check.
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let file = options.open(&path).map_err(|e| {
-            // ELOOP: the path became a link after the check.
-            #[cfg(unix)]
-            {
-                if e.raw_os_error() == Some(libc::ELOOP) {
-                    return invalid("not a plain file");
-                }
-            }
-            e
-        })?;
-        // fstat of the opened handle: what is read is what was checked.
-        let opened = file.metadata()?;
-        if !opened.is_file() {
-            return Err(invalid("not a plain file"));
-        }
-        if opened.len() > MAX_CACHE_FILE {
-            return Err(invalid("file too large"));
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_CACHE_FILE + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_CACHE_FILE {
-            return Err(invalid("file too large"));
-        }
-        let file: CacheFile =
-            serde_json::from_slice(&bytes).map_err(|_| invalid("not a cache file"))?;
-        if file.version != CACHE_FILE_VERSION {
-            return Err(invalid("another file version"));
-        }
+        let compact = cache_path(data_dir);
+        let legacy = legacy_cache_path(data_dir);
+        remove_stale_temps(&compact);
+        remove_stale_temps(&legacy);
         let mask = hex_mask();
         let mp = mask.iter().filter(|&&b| b).count();
-        // `REF_HEIGHT`, `REF_CROP` and `REF_HEX` changes must bump
-        // `CACHE_FILE_VERSION` rather than relying on these counts alone.
-        if file.tpl_w != TPL_W || file.tpl_h != TPL_H || file.mask_pixels != mp {
-            return Err(invalid("another template geometry"));
+        match std::fs::symlink_metadata(&compact) {
+            Ok(_) => {
+                let bytes = read_plain_file(&compact)?;
+                let file_heroes = cache_bin::decode(&bytes, mp, false)?;
+                check_hero_counts(
+                    file_heroes.iter().map(|(h, vs)| (h.as_str(), vs.len())),
+                    false,
+                )
+                .map_err(invalid)?;
+                Ok(Self {
+                    config: MatchConfig::default(),
+                    mask,
+                    heroes: heroes_from_u8(file_heroes),
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let bytes = read_plain_file(&legacy)?;
+                load_v1_json(&bytes, mask)
+            }
+            Err(e) => Err(e),
         }
-        check_heroes(
-            file.heroes
-                .iter()
-                .map(|(h, vs)| (h.as_str(), vs.iter().map(|v| v.masked.as_slice()).collect())),
-            mp,
-            false,
-        )
-        .map_err(invalid)?;
-        let mut dropped = 0usize;
-        let heroes = file
-            .heroes
-            .into_iter()
-            .filter_map(|(hero, vs)| {
-                if hero_label(&hero).is_none() {
-                    dropped += 1;
-                    return None;
-                }
-                Some((
-                    hero,
-                    vs.into_iter().map(|v| Variant::new(v.masked)).collect(),
-                ))
-            })
-            .collect();
-        if dropped > 0 {
-            tracing::warn!(
-                target: "scuffed_stat_tracker",
-                dropped,
-                "HUD hero cache: dropped heroes this build does not know"
-            );
-        }
-        Ok(Self {
-            config: MatchConfig::default(),
-            mask,
-            heroes,
-        })
     }
 }
