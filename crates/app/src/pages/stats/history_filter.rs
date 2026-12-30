@@ -378,6 +378,7 @@ mod tests {
             suspect_fields: None,
             bans_picks: None,
             rank: None,
+            account: None,
         }
     }
 
