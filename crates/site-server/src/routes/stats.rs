@@ -15,7 +15,7 @@ use scuffed_types::api::{
     BreakdownGroupBy, BreakdownStats, CreateDaemonTokenRequest, CreateDaemonTokenResponse,
     CursorResponse, DaemonConfigResponse, MemberSettingsResponse, NAME_RECOGNIZER_ID_ERROR,
     PaginationParams, QUEUE_QUERY_ERROR, RECOGNIZER_ID_ERROR, SUSPECT_FIELDS_ERROR, SeasonQuery,
-    StatsHiddenError, StatsQueueQuery, StatsUploadBody, StatsUploadResponse, StatsVisibility,
+    StatsHiddenError, StatsQueueQuery, StatsUploadBody, StatsVisibility,
     TokenCheckResponse, UPLOAD_HERO_UNKNOWN, UploadAccountParse, is_upload_hero_unknown,
     parse_filled_role_query, parse_upload_account_json, resolve_bans_picks,
     resolve_name_recognizer, resolve_rank, resolve_recognizer, resolve_suspect_fields,
@@ -132,19 +132,35 @@ fn legacy_id_reuse(headers: &HeaderMap) -> scuffed_db::LegacyIdReuse {
     }
 }
 
+/// Upload response. Same keys as [`StatsUploadResponse`], plus
+/// `account_ignored` when a present `account` was invalid. The shared
+/// tracker type stays unchanged so older clients keep compiling.
+#[derive(serde::Serialize)]
+pub(crate) struct StatsUploadHttpResponse {
+    inserted: u32,
+    skipped: u32,
+    deleted: u32,
+    #[serde(skip_serializing_if = "account_ignored_is_zero")]
+    account_ignored: u32,
+}
+
+fn account_ignored_is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// POST /api/stats/upload — bulk upload personal matches (daemon token auth)
 pub(crate) async fn upload_stats(
     State(state): State<AppState>,
     daemon: LimitedUploadDaemon,
     headers: HeaderMap,
     Json(body): Json<StatsUploadBody>,
-) -> Result<Json<StatsUploadResponse>, UploadReject> {
+) -> Result<Json<StatsUploadHttpResponse>, UploadReject> {
     if crate::stats_upload_limits::stats_upload_batch_cap_enabled() && batch_over_cap(&body) {
         return Err(batch_too_large());
     }
 
     if body.matches.is_empty() && body.deleted_sessions.is_empty() {
-        return Ok(Json(StatsUploadResponse {
+        return Ok(Json(StatsUploadHttpResponse {
             inserted: 0,
             skipped: 0,
             deleted: 0,
@@ -396,7 +412,7 @@ pub(crate) async fn upload_stats(
     )
     .await;
 
-    Ok(Json(StatsUploadResponse {
+    Ok(Json(StatsUploadHttpResponse {
         inserted,
         skipped: total - inserted,
         deleted,

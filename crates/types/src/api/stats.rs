@@ -1105,14 +1105,6 @@ pub struct StatsUploadResponse {
     /// tolerate older servers that don't report it.
     #[serde(default)]
     pub deleted: u32,
-    /// Entries whose `account` was present but invalid. Omitted when 0 so
-    /// older trackers keep the previous response shape.
-    #[serde(default, skip_serializing_if = "account_ignored_is_zero")]
-    pub account_ignored: u32,
-}
-
-fn account_ignored_is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 /// Account tag on a stored match row. Omitted when the game is untagged.
