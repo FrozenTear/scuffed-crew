@@ -672,6 +672,18 @@ pub fn create_router_with_public_read_limit(
                 ),
         )
         .route("/api/stats/me", get(routes::stats::my_stats))
+        .route(
+            "/api/stats/me/accounts",
+            get(routes::stats_accounts::my_accounts),
+        )
+        .route(
+            "/api/stats/me/accounts/{id}",
+            patch(routes::stats_accounts::patch_my_account),
+        )
+        .route(
+            "/api/stats/me/accounts/{id}/merge",
+            post(routes::stats_accounts::merge_my_account),
+        )
         .route("/api/stats/me/matches", get(routes::stats::my_matches))
         .route("/api/stats/me/matches/{id}", get(routes::stats::my_match))
         .route("/api/stats/me/heroes", get(routes::stats::my_hero_stats))
@@ -679,6 +691,10 @@ pub fn create_router_with_public_read_limit(
         .route("/api/stats/me/breakdown", get(routes::stats::my_breakdown))
         .route("/api/stats/me/maps", get(routes::stats::my_map_stats))
         .route("/api/stats/member/{id}", get(routes::stats::member_stats))
+        .route(
+            "/api/stats/member/{id}/accounts",
+            get(routes::stats_accounts::member_accounts),
+        )
         .route(
             "/api/stats/member/{id}/heroes",
             get(routes::stats::member_hero_stats),

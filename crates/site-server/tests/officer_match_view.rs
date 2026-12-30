@@ -185,6 +185,8 @@ fn game(member_id: &str, session_id: &str) -> PersonalMatch {
             rank_recognizer: Some("rank-v1".into()),
             ..Default::default()
         }),
+        account_id: None,
+        account: None,
     }
 }
 

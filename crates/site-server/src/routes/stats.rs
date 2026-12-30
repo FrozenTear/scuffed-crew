@@ -15,10 +15,10 @@ use scuffed_types::api::{
     BreakdownGroupBy, BreakdownStats, CreateDaemonTokenRequest, CreateDaemonTokenResponse,
     CursorResponse, DaemonConfigResponse, MemberSettingsResponse, NAME_RECOGNIZER_ID_ERROR,
     PaginationParams, QUEUE_QUERY_ERROR, RECOGNIZER_ID_ERROR, SUSPECT_FIELDS_ERROR, SeasonQuery,
-    StatsHiddenError, StatsQueueQuery, StatsUploadBody, StatsUploadResponse, StatsVisibility,
-    TokenCheckResponse, UPLOAD_HERO_UNKNOWN, is_upload_hero_unknown, parse_filled_role_query,
-    resolve_bans_picks, resolve_name_recognizer, resolve_rank, resolve_recognizer,
-    resolve_suspect_fields, validate_deleted_session, validate_upload_entry,
+    StatsHiddenError, StatsQueueQuery, StatsUploadBody, StatsVisibility, TokenCheckResponse,
+    UPLOAD_HERO_UNKNOWN, UploadAccountParse, is_upload_hero_unknown, parse_filled_role_query,
+    parse_upload_account_json, resolve_bans_picks, resolve_name_recognizer, resolve_rank,
+    resolve_recognizer, resolve_suspect_fields, validate_deleted_session, validate_upload_entry,
 };
 use scuffed_types::{
     STATS_UPLOAD_MAX_DELETED_SESSIONS, STATS_UPLOAD_MAX_MATCHES, hero_key_to_name,
@@ -30,6 +30,7 @@ use crate::extractors::{
 };
 use crate::routes::audit_log::audit;
 use crate::routes::leaderboards::resolve_season_window;
+use crate::routes::stats_accounts::{AccountQuery, crew_scope, owner_scope};
 use crate::state::AppState;
 
 /// Store a known hero under its display name, with the role from the hero
@@ -130,22 +131,39 @@ fn legacy_id_reuse(headers: &HeaderMap) -> scuffed_db::LegacyIdReuse {
     }
 }
 
+/// Upload response. Same keys as [`StatsUploadResponse`], plus
+/// `account_ignored` when a present `account` was invalid. The shared
+/// tracker type stays unchanged so older clients keep compiling.
+#[derive(serde::Serialize)]
+pub(crate) struct StatsUploadHttpResponse {
+    inserted: u32,
+    skipped: u32,
+    deleted: u32,
+    #[serde(skip_serializing_if = "account_ignored_is_zero")]
+    account_ignored: u32,
+}
+
+fn account_ignored_is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// POST /api/stats/upload — bulk upload personal matches (daemon token auth)
 pub(crate) async fn upload_stats(
     State(state): State<AppState>,
     daemon: LimitedUploadDaemon,
     headers: HeaderMap,
     Json(body): Json<StatsUploadBody>,
-) -> Result<Json<StatsUploadResponse>, UploadReject> {
+) -> Result<Json<StatsUploadHttpResponse>, UploadReject> {
     if crate::stats_upload_limits::stats_upload_batch_cap_enabled() && batch_over_cap(&body) {
         return Err(batch_too_large());
     }
 
     if body.matches.is_empty() && body.deleted_sessions.is_empty() {
-        return Ok(Json(StatsUploadResponse {
+        return Ok(Json(StatsUploadHttpResponse {
             inserted: 0,
             skipped: 0,
             deleted: 0,
+            account_ignored: 0,
         }));
     }
 
@@ -228,6 +246,54 @@ pub(crate) async fn upload_stats(
 
     let total = body.matches.len() as u32;
 
+    let parsed_accounts: Vec<UploadAccountParse> = body
+        .matches
+        .iter()
+        .map(|m| parse_upload_account_json(m.account.as_ref()))
+        .collect();
+    let mut account_ignored = parsed_accounts
+        .iter()
+        .filter(|p| matches!(p, UploadAccountParse::Invalid))
+        .count() as u32;
+    let main_account = match parse_upload_account_json(body.main_account.as_ref()) {
+        UploadAccountParse::Valid(name) => Some(name),
+        UploadAccountParse::Absent | UploadAccountParse::Invalid => None,
+    };
+    let stored_account_inputs: Vec<Option<Result<String, ()>>> = body
+        .matches
+        .iter()
+        .zip(parsed_accounts.iter())
+        .filter(|(e, _)| matches!(e.entry.outcome.as_str(), "victory" | "defeat" | "draw"))
+        .map(|(_, parsed)| match parsed {
+            UploadAccountParse::Valid(name) => Some(Ok(name.clone())),
+            UploadAccountParse::Absent | UploadAccountParse::Invalid => None,
+        })
+        .collect();
+    let valid_in_batch = parsed_accounts
+        .iter()
+        .any(|p| matches!(p, UploadAccountParse::Valid(_)));
+    let (account_ids, cap_ignored) = state
+        .db
+        .ingest_upload_accounts(
+            &daemon.member.id,
+            if valid_in_batch {
+                main_account.as_deref()
+            } else {
+                None
+            },
+            &stored_account_inputs,
+        )
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "Internal error".into(),
+                }),
+            )
+        })?;
+    account_ignored += cap_ignored;
+
     // Entries whose outcome the schema would reject ('unknown', garbage) are
     // skipped, not 500'd: a single bad entry used to fail the whole batch,
     // and the client retried it forever — wedging sync for everything behind
@@ -251,8 +317,9 @@ pub(crate) async fn upload_stats(
             },
         )
         .filter(|(e, _, _, _, _)| matches!(e.entry.outcome.as_str(), "victory" | "defeat" | "draw"))
+        .zip(account_ids)
         .map(
-            |(e, recognizer, name_recognizer, suspect_fields, bans_picks)| {
+            |((e, recognizer, name_recognizer, suspect_fields, bans_picks), account_id)| {
                 // Rank data is best effort: bad parts become null, never a reject.
                 let rank = resolve_rank(e.rank.as_ref());
                 let e = e.entry;
@@ -280,6 +347,8 @@ pub(crate) async fn upload_stats(
                     suspect_fields,
                     bans_picks,
                     rank,
+                    account_id,
+                    account: None,
                 }
             },
         )
@@ -293,16 +362,13 @@ pub(crate) async fn upload_stats(
         );
     }
 
-    let inserted = if stub_matches.is_empty() {
-        0
+    let reuse = legacy_id_reuse(&headers);
+    let left_crew_view = if stub_matches.is_empty() {
+        false
     } else {
         state
             .db
-            .upsert_personal_matches_with(
-                &daemon.member.id,
-                &stub_matches,
-                legacy_id_reuse(&headers),
-            )
+            .upload_left_crew_view(&daemon.member.id, &stub_matches, reuse)
             .await
             .map_err(|_e| {
                 (
@@ -313,6 +379,26 @@ pub(crate) async fn upload_stats(
                 )
             })?
     };
+
+    let inserted = if stub_matches.is_empty() {
+        0
+    } else {
+        state
+            .db
+            .upsert_personal_matches_with(&daemon.member.id, &stub_matches, reuse)
+            .await
+            .map_err(|_e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: "Internal error".into(),
+                    }),
+                )
+            })?
+    };
+    if left_crew_view {
+        state.leaderboard_cache.invalidate();
+    }
 
     // Tombstones: sessions the user deleted locally. Scoped to this member's
     // rows by the query itself.
@@ -339,10 +425,11 @@ pub(crate) async fn upload_stats(
     )
     .await;
 
-    Ok(Json(StatsUploadResponse {
+    Ok(Json(StatsUploadHttpResponse {
         inserted,
         skipped: total - inserted,
         deleted,
+        account_ignored,
     }))
 }
 
@@ -399,12 +486,14 @@ pub async fn my_stats(
     member: OrgMember,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<PersonalStats>, (StatusCode, Json<ErrorResponse>)> {
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = owner_scope(&state, &member.member.id, aq.account.as_deref()).await?;
     state
         .db
-        .get_personal_stats_in(&member.member.id, season, aggregate_scope(queue))
+        .get_personal_stats_scoped(&member.member.id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -458,10 +547,12 @@ pub async fn my_matches(
     Query(pagination): Query<PaginationParams>,
     Query(sq): Query<SeasonQuery>,
     Query(filters): Query<MatchListQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<CursorResponse<PersonalMatch>>, (StatusCode, Json<ErrorResponse>)> {
     let (limit, offset) = pagination.resolve();
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
     let queue = parse_queue_filter(filters.queue.as_deref())?;
+    let accounts = owner_scope(&state, &member.member.id, aq.account.as_deref()).await?;
     let role = match filters.role.as_deref() {
         None => None,
         Some(raw) => Some(
@@ -471,13 +562,14 @@ pub async fn my_matches(
     };
     let mut items = state
         .db
-        .list_personal_matches_scoped(
+        .list_personal_matches_account_scoped(
             &member.member.id,
             limit,
             offset,
             season,
             list_scope(queue),
             role,
+            &accounts,
         )
         .await
         .map_err(|_e| {
@@ -492,6 +584,18 @@ pub async fn my_matches(
     for m in &mut items {
         m.role = scuffed_types::filled_role_label(&m.role, &m.hero);
     }
+    state
+        .db
+        .attach_match_accounts(&member.member.id, &mut items)
+        .await
+        .map_err(|_e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "Internal error".into(),
+                }),
+            )
+        })?;
     Ok(Json(CursorResponse::from_oversized(items, limit, offset)))
 }
 
@@ -530,6 +634,20 @@ pub async fn my_match(
     })?;
     // Read-time role fill only, as on the list: the stored row keeps its role.
     m.role = scuffed_types::filled_role_label(&m.role, &m.hero);
+    let mut rows = [m];
+    state
+        .db
+        .attach_match_accounts(&member.member.id, &mut rows)
+        .await
+        .map_err(|_e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "Internal error".into(),
+                }),
+            )
+        })?;
+    let [m] = rows;
     Ok(Json(m))
 }
 
@@ -539,12 +657,14 @@ pub async fn my_hero_stats(
     member: OrgMember,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<HeroStats>>, (StatusCode, Json<ErrorResponse>)> {
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = owner_scope(&state, &member.member.id, aq.account.as_deref()).await?;
     state
         .db
-        .get_hero_stats_in(&member.member.id, season, aggregate_scope(queue))
+        .get_hero_stats_in_scoped(&member.member.id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -578,12 +698,14 @@ pub async fn my_role_stats(
     member: OrgMember,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<RoleStats>>, (StatusCode, Json<ErrorResponse>)> {
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = owner_scope(&state, &member.member.id, aq.account.as_deref()).await?;
     state
         .db
-        .get_filled_role_stats_in(&member.member.id, season, aggregate_scope(queue))
+        .get_filled_role_stats_scoped(&member.member.id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -617,14 +739,22 @@ pub async fn my_breakdown(
     Query(sq): Query<SeasonQuery>,
     Query(gq): Query<BreakdownQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<BreakdownStats>>, (StatusCode, Json<ErrorResponse>)> {
     let group_by = BreakdownGroupBy::from_query(gq.group_by.as_deref())
         .map_err(|_| invalid_query("group_by must be queue,role, queue, or role"))?;
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = owner_scope(&state, &member.member.id, aq.account.as_deref()).await?;
     state
         .db
-        .get_stats_breakdown_in(&member.member.id, season, group_by, list_scope(queue))
+        .get_stats_breakdown_scoped(
+            &member.member.id,
+            season,
+            group_by,
+            list_scope(queue),
+            &accounts,
+        )
         .await
         .map(Json)
         .map_err(|_e| {
@@ -643,12 +773,14 @@ pub async fn my_map_stats(
     member: OrgMember,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<MapStats>>, (StatusCode, Json<ErrorResponse>)> {
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = owner_scope(&state, &member.member.id, aq.account.as_deref()).await?;
     state
         .db
-        .get_map_stats_in(&member.member.id, season, aggregate_scope(queue))
+        .get_map_stats_scoped(&member.member.id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -679,7 +811,7 @@ fn internal_error() -> (StatusCode, Json<ErrorResponse>) {
     )
 }
 
-async fn ensure_member_stats_visible(
+pub(crate) async fn ensure_member_stats_visible(
     state: &AppState,
     viewer: &OrgMember,
     target_id: &str,
@@ -709,13 +841,15 @@ pub async fn member_stats(
     Path(member_id): Path<String>,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<PersonalStats>, (StatusCode, Json<ErrorResponse>)> {
     ensure_member_stats_visible(&state, &member, &member_id).await?;
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = crew_scope(&state, &member_id, aq.account.as_deref()).await?;
     state
         .db
-        .get_personal_stats_in(&member_id, season, aggregate_scope(queue))
+        .get_personal_stats_scoped(&member_id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -735,13 +869,15 @@ pub async fn member_hero_stats(
     Path(member_id): Path<String>,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<HeroStats>>, (StatusCode, Json<ErrorResponse>)> {
     ensure_member_stats_visible(&state, &member, &member_id).await?;
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = crew_scope(&state, &member_id, aq.account.as_deref()).await?;
     state
         .db
-        .get_hero_stats_in(&member_id, season, aggregate_scope(queue))
+        .get_hero_stats_in_scoped(&member_id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -767,13 +903,15 @@ pub async fn member_role_stats(
     Path(member_id): Path<String>,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<RoleStats>>, (StatusCode, Json<ErrorResponse>)> {
     ensure_member_stats_visible(&state, &member, &member_id).await?;
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = crew_scope(&state, &member_id, aq.account.as_deref()).await?;
     state
         .db
-        .get_filled_role_stats_in(&member_id, season, aggregate_scope(queue))
+        .get_filled_role_stats_scoped(&member_id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -793,13 +931,15 @@ pub async fn member_map_stats(
     Path(member_id): Path<String>,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<Vec<MapStats>>, (StatusCode, Json<ErrorResponse>)> {
     ensure_member_stats_visible(&state, &member, &member_id).await?;
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = crew_scope(&state, &member_id, aq.account.as_deref()).await?;
     state
         .db
-        .get_map_stats_in(&member_id, season, aggregate_scope(queue))
+        .get_map_stats_scoped(&member_id, season, aggregate_scope(queue), &accounts)
         .await
         .map(Json)
         .map_err(|_e| {
@@ -904,14 +1044,26 @@ pub(crate) async fn member_matches(
     Query(pagination): Query<PaginationParams>,
     Query(sq): Query<SeasonQuery>,
     Query(qq): Query<QueueQuery>,
+    Query(aq): Query<AccountQuery>,
 ) -> Result<Json<CursorResponse<PersonalMatch>>, OfficerMatchReject> {
     ensure_officer_match_access(&state, &officer, &member_id).await?;
     let queue = parse_queue_filter(qq.queue.as_deref())?;
     let (limit, offset) = pagination.resolve();
     let season = resolve_season_window(&state, sq.season.as_deref()).await?;
+    let accounts = crew_scope(&state, &member_id, aq.account.as_deref())
+        .await
+        .map_err(OfficerMatchReject::from)?;
     let mut items = state
         .db
-        .list_personal_matches_scoped(&member_id, limit, offset, season, list_scope(queue), None)
+        .list_personal_matches_account_scoped(
+            &member_id,
+            limit,
+            offset,
+            season,
+            list_scope(queue),
+            None,
+            &accounts,
+        )
         .await
         .map_err(|e| {
             tracing::error!(
@@ -925,6 +1077,18 @@ pub(crate) async fn member_matches(
     for m in &mut items {
         m.role = scuffed_types::filled_role_label(&m.role, &m.hero);
     }
+    state
+        .db
+        .attach_match_accounts(&member_id, &mut items)
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                member_id = ?member_id,
+                "officer match view: account attach failed"
+            );
+            internal_error()
+        })?;
     if officer.member.id != member_id {
         // Built only from parsed values: the season id is one that resolved.
         let season_label = if season.is_some() {
@@ -983,8 +1147,43 @@ pub(crate) async fn member_match(
             }),
         )
     })?;
+    let visible = state
+        .db
+        .crew_may_see_match(&member_id, m.account_id.as_deref())
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                member_id = ?member_id,
+                "officer match view: account visibility lookup failed"
+            );
+            internal_error()
+        })?;
+    if !visible {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "Match not found".into(),
+            }),
+        )
+            .into());
+    }
     // Read-time role fill only, as on the list: the stored row keeps its role.
     m.role = scuffed_types::filled_role_label(&m.role, &m.hero);
+    let mut rows = [m];
+    state
+        .db
+        .attach_match_accounts(&member_id, &mut rows)
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                member_id = ?member_id,
+                "officer match view: account attach failed"
+            );
+            internal_error()
+        })?;
+    let [m] = rows;
     if officer.member.id != member_id {
         audit(
             &state.db,
@@ -2480,6 +2679,8 @@ mod tests {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         };
         let seeded = [
             ("kept", "Ana", "Damage", "Damage"),
@@ -2554,6 +2755,8 @@ mod tests {
             suspect_fields: vec!["dmg".into(), "map".into()],
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         }
     }
 
@@ -4331,6 +4534,8 @@ mod tests {
                 },
                 ..scuffed_types::MatchRank::default()
             }),
+            account_id: None,
+            account: None,
         }
     }
 

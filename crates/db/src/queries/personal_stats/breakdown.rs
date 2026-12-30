@@ -18,6 +18,7 @@ use super::{
     bind_queue_scope, bind_season, bind_stat_caps, queue_scope_sql, season_filter, SeasonWindow,
     StatsQueueScope, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
 };
+use crate::queries::ow_accounts::{account_scope_sql, bind_account_scope, StatsAccountScope};
 use crate::{with_timeout, Database, DbResult};
 use scuffed_types::{
     filled_role_hero_keys, BreakdownGroupBy, BreakdownQueue, BreakdownStats, HeroRole,
@@ -132,7 +133,11 @@ impl Totals {
 /// Inner row carries `queue_raw` as its own field so the outer `GROUP BY`
 /// key is that field. SurrealDB 3.2 collects a bare `rank.queue.value`
 /// projection into an array when it is not itself the group key.
-fn breakdown_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String {
+fn breakdown_sql(
+    season: Option<SeasonWindow>,
+    scope: StatsQueueScope,
+    accounts: &StatsAccountScope,
+) -> String {
     let sums = [
         sum_and_count("elims", ELIMS_PLAUSIBLE_SQL),
         sum_and_count("deaths", DEATHS_PLAUSIBLE_SQL),
@@ -163,12 +168,13 @@ fn breakdown_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String
                 suspect_fields,
                 rank.queue.value AS queue_raw
             FROM personal_match
-            WHERE member_id = $mid{season}{queue}
+            WHERE member_id = $mid{season}{queue}{account}
         )
         GROUP BY role, hero, queue_raw
         "#,
         season = season_filter(season),
         queue = queue_scope_sql(scope),
+        account = account_scope_sql(accounts),
     )
 }
 
@@ -221,12 +227,14 @@ fn list_sql(
     season: Option<SeasonWindow>,
     scope: StatsQueueScope,
     role: Option<HeroRole>,
+    accounts: &StatsAccountScope,
 ) -> String {
     format!(
-        "SELECT * FROM personal_match WHERE member_id = $mid{season}{queue}{role} ORDER BY played_at DESC LIMIT $lim START $off",
+        "SELECT * FROM personal_match WHERE member_id = $mid{season}{queue}{role}{account} ORDER BY played_at DESC LIMIT $lim START $off",
         season = season_filter(season),
         queue = queue_scope_sql(scope),
         role = if role.is_some() { ROLE_FILTER_SQL } else { "" },
+        account = account_scope_sql(accounts),
     )
 }
 
@@ -243,14 +251,27 @@ impl Database {
         group_by: BreakdownGroupBy,
         scope: StatsQueueScope,
     ) -> DbResult<Vec<BreakdownStats>> {
+        self.get_stats_breakdown_scoped(member_id, season, group_by, scope, &StatsAccountScope::All)
+            .await
+    }
+
+    pub async fn get_stats_breakdown_scoped(
+        &self,
+        member_id: &str,
+        season: Option<SeasonWindow>,
+        group_by: BreakdownGroupBy,
+        scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<Vec<BreakdownStats>> {
         with_timeout(async {
             let mut q = self
                 .client
-                .query(breakdown_sql(season, scope))
+                .query(breakdown_sql(season, scope, accounts))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
             q = bind_season(q, season);
             q = bind_queue_scope(q, scope);
+            q = bind_account_scope(q, accounts);
             let mut result = q.await?;
             let rows: Vec<BreakdownSourceRow> = result.take(0)?;
             Ok(fold_breakdown(rows, group_by))
@@ -272,16 +293,39 @@ impl Database {
         scope: StatsQueueScope,
         role: Option<HeroRole>,
     ) -> DbResult<Vec<crate::types::PersonalMatch>> {
+        self.list_personal_matches_account_scoped(
+            member_id,
+            limit,
+            offset,
+            season,
+            scope,
+            role,
+            &StatsAccountScope::All,
+        )
+        .await
+    }
+
+    pub async fn list_personal_matches_account_scoped(
+        &self,
+        member_id: &str,
+        limit: u32,
+        offset: u32,
+        season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
+        role: Option<HeroRole>,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<Vec<crate::types::PersonalMatch>> {
         with_timeout(async {
             let fetch = limit + 1;
             let mut q = self
                 .client
-                .query(list_sql(season, scope, role))
+                .query(list_sql(season, scope, role, accounts))
                 .bind(("mid", member_id.to_string()))
                 .bind(("lim", fetch))
                 .bind(("off", offset));
             q = bind_season(q, season);
             q = bind_queue_scope(q, scope);
+            q = bind_account_scope(q, accounts);
             if let Some(role) = role {
                 q = q
                     .bind(("role_label", role_label(role).to_string()))
@@ -370,6 +414,8 @@ mod tests {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank,
+            account_id: None,
+            account: None,
         }
     }
 
