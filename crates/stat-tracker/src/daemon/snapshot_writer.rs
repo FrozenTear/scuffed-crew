@@ -277,6 +277,19 @@ impl SnapshotWriter {
         }
     }
 
+    /// After a GUI command batch: wait out any rewrite that started before
+    /// the batch, then write now, skipping the debounce. A failed write
+    /// stays dirty for retry.
+    pub(crate) async fn write_after_commands(&self) {
+        self.mark(false);
+        self.wait_idle().await;
+        let _ = self.write_if_due(true).await;
+        if self.dirty() {
+            // The forced write did not land. Leave the mark for a retry.
+            self.notify.notify_waiters();
+        }
+    }
+
     /// Shutdown: write a dirty snapshot whatever the GUI or the debounce.
     /// Skip only while a vacuum swap has the live engine closed. An aborted
     /// compact that is still copying is waited out within `budget`.
@@ -424,6 +437,20 @@ pub(crate) fn wake() {
 pub(crate) async fn flush_if_dirty() {
     let budget = stat_tracker::replace::shutdown_time_left();
     LIVE.flush_dirty(budget).await;
+}
+
+/// GUI commands only: write the snapshot now, after the batch, skipping
+/// the debounce. An export that started before the batch does not count.
+/// When the writer is not running, mark dirty the way a capture does.
+pub(crate) async fn after_gui_commands(
+    store: &stat_tracker::storage::LocalStore,
+    data_dir: &std::path::Path,
+) {
+    if started() {
+        LIVE.write_after_commands().await;
+    } else {
+        crate::refresh_snapshot(store, data_dir).await;
+    }
 }
 
 pub(crate) fn started() -> bool {

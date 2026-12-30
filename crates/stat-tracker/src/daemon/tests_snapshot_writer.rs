@@ -362,8 +362,225 @@ async fn a_gui_command_is_removed_when_applied_and_is_not_applied_again() {
         ["gone"],
         "a restart does not insert a second deleted_session row"
     );
-    writer.mark(false);
-    writer.flush_dirty(Duration::from_secs(2)).await;
+    writer.write_after_commands().await;
     let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
     assert!(snap.matches.iter().all(|m| m.session_id != "gone"));
+}
+
+async fn apply_cmds(store: &stat_tracker::storage::LocalStore, dir: &tempfile::TempDir) {
+    let mut st = crate::main_tests::session(None, crate::main_tests::test_now());
+    let backoff = Arc::new(std::sync::Mutex::new(
+        stat_tracker::sync::SyncBackoff::default(),
+    ));
+    let mut sync_task = None;
+    crate::apply_queued_commands(&mut st, store, dir.path(), &mut sync_task, &backoff, None).await;
+}
+
+fn map_of(dir: &tempfile::TempDir, sid: &str) -> String {
+    let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
+    snap.matches
+        .iter()
+        .find(|m| m.session_id == sid)
+        .map(|m| m.display_map_name().to_string())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn two_map_picks_end_on_the_newer_one() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    writer.note_startup_write(&store);
+    for map in ["Busan", "Ilios"] {
+        stat_tracker::storage::queue_command(
+            dir.path(),
+            &stat_tracker::storage::StoreCommand::EditMatch {
+                session_id: "g1".into(),
+                edit: stat_tracker::storage::MatchEdit {
+                    map_name: Some(map.into()),
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        apply_cmds(&store, &dir).await;
+        writer.write_after_commands().await;
+    }
+    assert_eq!(map_of(&dir, "g1"), "Ilios");
+}
+
+#[tokio::test]
+async fn a_retry_that_is_rejected_again_shows_the_new_rejection() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    let claims = stat_tracker::storage::SyncClaim::capture(&store.get_unsynced().await.unwrap());
+    store
+        .quarantine_upload(&claims, Some("bad"), "first reject")
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    writer.note_startup_write(&store);
+    stat_tracker::storage::queue_command(
+        dir.path(),
+        &stat_tracker::storage::StoreCommand::RetryUpload {
+            session_id: "g1".into(),
+        },
+    )
+    .unwrap();
+    apply_cmds(&store, &dir).await;
+    let again = stat_tracker::storage::SyncClaim::capture(&store.get_unsynced().await.unwrap());
+    store
+        .quarantine_upload(&again, Some("bad"), "second reject")
+        .await
+        .unwrap();
+    writer.write_after_commands().await;
+    let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
+    let reject = snap.matches[0].upload_reject.as_deref().unwrap_or("");
+    assert!(reject.contains("second reject"), "{reject}");
+}
+
+#[tokio::test]
+async fn a_later_capture_after_a_map_pick_does_not_keep_stale_state() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    writer.note_startup_write(&store);
+    stat_tracker::storage::queue_command(
+        dir.path(),
+        &stat_tracker::storage::StoreCommand::EditMatch {
+            session_id: "g1".into(),
+            edit: stat_tracker::storage::MatchEdit {
+                map_name: Some("Ilios".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    apply_cmds(&store, &dir).await;
+    writer.write_after_commands().await;
+    let mut later = crate::main_tests::test_match("g1", "victory");
+    later.map_name = "King's Row".into();
+    store.insert_match(later).await.unwrap();
+    writer.mark(false);
+    writer.flush_dirty(Duration::from_secs(2)).await;
+    assert_eq!(map_of(&dir, "g1"), "King's Row");
+}
+
+#[tokio::test]
+async fn a_fresh_snapshot_reader_sees_the_command() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("gone", "victory"))
+        .await
+        .unwrap();
+    store
+        .insert_match(crate::main_tests::test_match("kept", "defeat"))
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    writer.note_startup_write(&store);
+    stat_tracker::storage::queue_command(
+        dir.path(),
+        &stat_tracker::storage::StoreCommand::DeleteSession {
+            session_id: "gone".into(),
+        },
+    )
+    .unwrap();
+    apply_cmds(&store, &dir).await;
+    writer.write_after_commands().await;
+    let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
+    assert!(snap.matches.iter().all(|m| m.session_id != "gone"));
+    assert!(snap.matches.iter().any(|m| m.session_id == "kept"));
+}
+
+#[tokio::test]
+async fn a_command_during_an_in_flight_export_gets_a_later_write() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = Arc::new(writer_with_gui(&store, &dir, gui));
+    writer.note_startup_write(&store);
+    store
+        .insert_match(crate::main_tests::test_match("g2", "defeat"))
+        .await
+        .unwrap();
+    writer.mark(false);
+    let hold = writer.hold_writes();
+    let first = {
+        let writer = Arc::clone(&writer);
+        tokio::spawn(async move { writer.write_if_due(true).await })
+    };
+    wait_until_writing(&writer).await;
+    stat_tracker::storage::queue_command(
+        dir.path(),
+        &stat_tracker::storage::StoreCommand::EditMatch {
+            session_id: "g1".into(),
+            edit: stat_tracker::storage::MatchEdit {
+                map_name: Some("Ilios".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    apply_cmds(&store, &dir).await;
+    let after = {
+        let writer = Arc::clone(&writer);
+        tokio::spawn(async move { writer.write_after_commands().await })
+    };
+    hold.notify_one();
+    writer.release_writes();
+    first.await.unwrap();
+    after.await.unwrap();
+    assert_eq!(map_of(&dir, "g1"), "Ilios");
+}
+
+#[tokio::test]
+async fn a_command_during_debounce_still_writes_promptly() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    let t0 = Instant::now();
+    writer.set_clock(t0);
+    writer.mark(false);
+    assert!(writer.write_if_due(false).await);
+    stat_tracker::storage::queue_command(
+        dir.path(),
+        &stat_tracker::storage::StoreCommand::EditMatch {
+            session_id: "g1".into(),
+            edit: stat_tracker::storage::MatchEdit {
+                map_name: Some("Ilios".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    apply_cmds(&store, &dir).await;
+    writer.set_clock(t0 + Duration::from_millis(200));
+    writer.write_after_commands().await;
+    assert_eq!(map_of(&dir, "g1"), "Ilios");
 }
