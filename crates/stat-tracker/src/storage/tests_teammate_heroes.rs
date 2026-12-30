@@ -101,3 +101,30 @@ async fn attach_does_not_replace_a_newer_list_with_an_older_one() {
     assert_eq!(stored.board_frames(), 2);
     assert_eq!(stored.slots[0].hero.as_deref(), Some("kiriko"));
 }
+
+#[tokio::test]
+async fn attach_reports_no_change_when_the_stored_list_is_already_current() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open store");
+    store.insert_match(snap("g1", 1)).await.unwrap();
+    assert!(
+        store
+            .attach_teammate_heroes("g1", Some(heroes(2, "kiriko")))
+            .await
+            .unwrap()
+    );
+    let rev = store.rev();
+    assert!(
+        !store
+            .attach_teammate_heroes("g1", Some(heroes(2, "kiriko")))
+            .await
+            .unwrap(),
+        "the same list is not a change"
+    );
+    assert_eq!(store.rev(), rev, "an unchanged attach does not bump rev");
+    assert!(
+        !store.attach_teammate_heroes("g1", None).await.unwrap(),
+        "keeping the stored list is not a change"
+    );
+    assert_eq!(store.rev(), rev);
+}

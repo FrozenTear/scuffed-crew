@@ -518,6 +518,9 @@ struct FrameAnalysis {
     /// `reader = "new"`: how `player_row_idx` was found (seed, highlight,
     /// career hero, name fallback). `None` under ocr-v1.
     own_row: Option<detect::own_row::OwnRow>,
+    /// `reader = "new"`: the row is sure only because it matches the last
+    /// sure row, and it would be suspect without that continuity.
+    continuity_only_sure: bool,
     /// `reader = "new"`: the own row's name line (the highlighted row's,
     /// or the career hero's), already through the seeding gate, for the
     /// own-name seed store. Pixels only; never logged, reported or uploaded.
@@ -921,81 +924,83 @@ fn rand_id() -> u64 {
     seed ^ (std::process::id() as u64).wrapping_mul(0x517cc1b727220a95)
 }
 
-/// When `live_snapshot.json` is written (daemon/snapshot_policy.rs).
-/// Module-level so capture + sync tasks share it.
+/// When `live_snapshot.json` is written (daemon/snapshot_policy.rs and
+/// daemon/snapshot_writer.rs). Module-level so capture + sync tasks share it.
 static SNAPSHOT_STATE: SnapshotState =
     std::sync::Mutex::new(daemon::snapshot_policy::SnapshotPolicy::new());
 
 type SnapshotState = std::sync::Mutex<daemon::snapshot_policy::SnapshotPolicy>;
 /// "Is a GUI running?" ([`daemon::gui_presence::gui_present`] in the daemon).
+#[cfg(test)]
 type GuiProbe<'a> = &'a (dyn Fn() -> bool + Sync);
 
-/// Mark the live snapshot dirty; write it if a GUI is running and the
-/// debounce has passed.
-async fn refresh_snapshot(store: &storage::LocalStore, data_dir: &std::path::Path) {
-    let gui = || daemon::gui_presence::gui_present(data_dir);
-    refresh_snapshot_in(&SNAPSHOT_STATE, &gui, store, data_dir).await;
+/// Mark the live snapshot dirty. The background writer rewrites the file.
+async fn refresh_snapshot(_store: &storage::LocalStore, _data_dir: &std::path::Path) {
+    mark_snapshot(&SNAPSHOT_STATE, false);
 }
 
 /// Sync progress (rows flipped to synced). The same as [`refresh_snapshot`]:
 /// a running GUI sees the new state, a closed one costs nothing.
-async fn refresh_snapshot_force(store: &storage::LocalStore, data_dir: &std::path::Path) {
-    let gui = || daemon::gui_presence::gui_present(data_dir);
-    refresh_snapshot_force_in(&SNAPSHOT_STATE, &gui, store, data_dir).await;
+async fn refresh_snapshot_force(_store: &storage::LocalStore, _data_dir: &std::path::Path) {
+    mark_snapshot(&SNAPSHOT_STATE, false);
 }
 
 /// A game finished (its result was recorded, sealed or stored at close).
 /// The fallback file must stay fresh for the next GUI start even with no GUI
 /// running, so this write is owed; it waits a moment for the rest of the
 /// burst.
-async fn refresh_snapshot_game_finished(store: &storage::LocalStore, data_dir: &std::path::Path) {
-    let gui = || daemon::gui_presence::gui_present(data_dir);
-    refresh_snapshot_game_finished_in(&SNAPSHOT_STATE, &gui, store, data_dir).await;
+async fn refresh_snapshot_game_finished(_store: &storage::LocalStore, _data_dir: &std::path::Path) {
+    mark_snapshot(&SNAPSHOT_STATE, true);
 }
 
-/// Cmd-timer tick: write a dirty snapshot once it is due (a GUI that opened
-/// since, an owed write that has settled, a debounce that has passed).
-async fn flush_snapshot_if_due(store: &storage::LocalStore, data_dir: &std::path::Path) {
-    let gui = || daemon::gui_presence::gui_present(data_dir);
-    flush_snapshot_if_due_in(&SNAPSHOT_STATE, &gui, store, data_dir).await;
+/// Cmd-timer tick: wake the writer so a dirty snapshot is written once it
+/// is due (a GUI that opened since, an owed write that has settled, a
+/// debounce that has passed).
+async fn flush_snapshot_if_due(_store: &storage::LocalStore, _data_dir: &std::path::Path) {
+    daemon::snapshot_writer::wake();
 }
 
 /// Shutdown: write a dirty snapshot whatever the GUI or the debounce, so the
 /// next GUI start shows the final state.
 async fn flush_snapshot_if_dirty(store: &storage::LocalStore, data_dir: &std::path::Path) {
+    if daemon::snapshot_writer::started() {
+        daemon::snapshot_writer::flush_if_dirty().await;
+        return;
+    }
     flush_snapshot_if_dirty_in(&SNAPSHOT_STATE, store, data_dir).await;
 }
 
+#[cfg(test)]
 async fn refresh_snapshot_in(
     state: &SnapshotState,
-    gui: GuiProbe<'_>,
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
+    _gui: GuiProbe<'_>,
+    _store: &storage::LocalStore,
+    _data_dir: &std::path::Path,
 ) {
     mark_snapshot(state, false);
-    flush_snapshot_if_due_in(state, gui, store, data_dir).await;
 }
 
+#[cfg(test)]
 async fn refresh_snapshot_force_in(
     state: &SnapshotState,
-    gui: GuiProbe<'_>,
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
+    _gui: GuiProbe<'_>,
+    _store: &storage::LocalStore,
+    _data_dir: &std::path::Path,
 ) {
     mark_snapshot(state, false);
-    flush_snapshot_if_due_in(state, gui, store, data_dir).await;
 }
 
+#[cfg(test)]
 async fn refresh_snapshot_game_finished_in(
     state: &SnapshotState,
-    gui: GuiProbe<'_>,
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
+    _gui: GuiProbe<'_>,
+    _store: &storage::LocalStore,
+    _data_dir: &std::path::Path,
 ) {
     mark_snapshot(state, true);
-    flush_snapshot_if_due_in(state, gui, store, data_dir).await;
 }
 
+#[cfg(test)]
 async fn flush_snapshot_if_due_in(
     state: &SnapshotState,
     gui: GuiProbe<'_>,
@@ -1018,6 +1023,11 @@ fn mark_snapshot(state: &SnapshotState, owed: bool) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .mark(std::time::Instant::now(), owed);
+    if std::ptr::eq(state, &SNAPSHOT_STATE) {
+        daemon::snapshot_writer::mark(owed);
+    } else {
+        daemon::snapshot_writer::wake();
+    }
 }
 
 async fn write_snapshot_if(
@@ -1027,10 +1037,11 @@ async fn write_snapshot_if(
     due: impl FnOnce(&daemon::snapshot_policy::SnapshotPolicy, std::time::Instant) -> bool,
 ) {
     let generation = {
-        let state = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
         if !due(&state, std::time::Instant::now()) {
             return;
         }
+        state.begin_write();
         state.generation()
     };
     let started = std::time::Instant::now();
@@ -1039,7 +1050,7 @@ async fn write_snapshot_if(
             state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .wrote(started, generation);
+                .wrote(std::time::Instant::now(), generation);
             let ms = started.elapsed().as_millis() as u64;
             // A running GUI (also in the tray) gets a write per change: debug,
             // unless a write is slow enough to matter.
@@ -1053,6 +1064,10 @@ async fn write_snapshot_if(
             }
         }
         Err(e) => {
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .write_failed();
             // Once per failure run (a full disk fails every tick), not per try.
             if !SNAPSHOT_WRITE_FAILING.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!(target: "scuffed_stat_tracker", error = %e, "live snapshot write failed");

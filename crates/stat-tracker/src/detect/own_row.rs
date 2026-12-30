@@ -58,15 +58,14 @@
 //! dropped when another name is configured (a name that is merely not known
 //! in one run keeps it). No report bundle, upload or log line reads it.
 
-use std::path::{Path, PathBuf};
-
-use image::{DynamicImage, RgbImage};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::path::Path;
 
 use crate::report::blank::Chat;
 use crate::shadow::TabHeroes;
 use crate::shadow::heroes::{self, View};
+use image::{DynamicImage, RgbImage};
+use serde::{Deserialize, Serialize};
 
 /// Left end of the area a seed is searched in: right of the portrait.
 const SEARCH_X0: f64 = 1.45;
@@ -146,8 +145,6 @@ pub const SEED_HIGHLIGHT_LEAD: f64 = 1.30;
 pub const HERO_SEED_BOARDS: usize = 4;
 pub const HERO_SEED_GAMES: usize = 3;
 pub const HERO_SEED_HEROES: usize = 2;
-/// Trusted seeds kept per board scale, and crops kept while waiting.
-const TRUSTED_PER_SCALE: usize = 6;
 /// Two crops this far apart are from two games even on one map, or with no
 /// map known: longer than one match runs.
 pub const GAME_GAP_SECS: u64 = 40 * 60;
@@ -156,19 +153,10 @@ pub const GAME_GAP_SECS: u64 = 40 * 60;
 pub const DISAGREE_DROPS: usize = 3;
 /// Games without a trusted seed after which the log says so, once per run.
 pub const UNSEEDED_NOTICE_GAMES: usize = 5;
-/// A seed file larger than this is not one this module wrote.
-const MAX_SEED_FILE: u64 = 1 << 20;
-const PENDING_MAX: usize = 12;
+pub(crate) const PENDING_MAX: usize = 12;
 /// Crops of a newly trusted group that become seeds.
-const PROMOTE: usize = 3;
-
-/// 2: the file holds trusted seeds only. A version 1 file could hold
-/// waiting crops as well; it is deleted on open like any other version.
-const SEED_FILE_VERSION: u32 = 2;
-const PRIVATE_DIR: &str = "private";
-const OWN_NAME_DIR: &str = "own-name";
-const SEED_FILE: &str = "seeds.json";
-const SEED_TMP: &str = "seeds.json.tmp";
+pub(crate) const PROMOTE: usize = 3;
+pub(crate) const PRIVATE_DIR: &str = "private";
 
 fn px(v: f64) -> usize {
     v.round().max(0.0) as usize
@@ -782,6 +770,8 @@ impl NameBoard {
     /// with no name area, or no window a seed may be compared with, scores
     /// `-1`.
     pub fn scores(&self, seeds: &[Seed]) -> Vec<f32> {
+        let picked = store::match_seeds(seeds, self.row_h);
+        let seeds = if picked.is_empty() { seeds } else { &picked };
         let tpls: Vec<Tpl<'_>> = seeds
             .iter()
             .filter(|s| s.same_scale(self.row_h))
@@ -1084,6 +1074,11 @@ pub enum Verdict {
     /// this row pitch: a strongly highlighted row with the career hero on
     /// it, or with no highlight the career hero's row.
     Disagree(u32),
+    /// [`Self::Agree`] with the name group the seeds matched.
+    AgreeName { row_h: u32, group: u8 },
+    /// [`Self::Disagree`] with the name group the seeds matched, so only
+    /// that name is dropped.
+    DisagreeName { row_h: u32, group: u8 },
 }
 
 /// A row's name line, cut for seeding, and where it was.
@@ -1113,6 +1108,13 @@ pub struct OwnRowRead {
     pub seeded: bool,
     /// The row the career hero names ([`career_hero_row`]).
     pub hero_row: Option<usize>,
+    /// Name group the seeds matched, for a per-name disagreement drop.
+    pub seed_group: Option<usize>,
+    /// Trusted only through the continuity or margin rules: do not seed.
+    pub new_rule: bool,
+    /// Sure only because this row matches the last sure row, and suspect
+    /// without that continuity.
+    pub continuity_only_sure: bool,
 }
 
 impl OwnRowRead {
@@ -1129,6 +1131,9 @@ impl OwnRowRead {
             verdict: Verdict::Silent,
             seeded,
             hero_row,
+            seed_group: None,
+            new_rule: false,
+            continuity_only_sure: false,
         }
     }
 }
@@ -1151,6 +1156,19 @@ pub fn read_own_row(
     heroes: Option<&TabHeroes>,
     seeds: &[Seed],
 ) -> OwnRowRead {
+    read_own_row_for(frame, scoreboard, team_size, highlight, heroes, seeds, None)
+}
+
+/// [`read_own_row`] with the last confident row of the open game.
+pub fn read_own_row_for(
+    frame: Option<&DynamicImage>,
+    scoreboard: &DynamicImage,
+    team_size: usize,
+    highlight: Option<Highlight>,
+    heroes: Option<&TabHeroes>,
+    seeds: &[Seed],
+    last_sure_row: Option<usize>,
+) -> OwnRowRead {
     let hero_row = heroes.and_then(career_hero_row);
     let Some(board) = NameBoard::measure(frame, scoreboard, team_size) else {
         return OwnRowRead::unread(highlight, hero_row, !seeds.is_empty());
@@ -1159,7 +1177,12 @@ pub fn read_own_row(
     let mut sorted = scores.clone();
     sorted.sort_by(|a, b| b.total_cmp(a));
     let seeded = board.seeded(seeds);
-    let own = combine_scores(&scores, highlight, hero_row, seeded);
+    let best = sorted.first().copied().unwrap_or(-1.0);
+    let next = sorted.get(1).copied().unwrap_or(-1.0);
+    let base = combine_scores(&scores, highlight, hero_row, seeded);
+    let (own, new_rule) = promote_own_row(base, highlight, hero_row, best, next, last_sure_row);
+    let continuity_only_sure =
+        sure_only_by_continuity(base, highlight, hero_row, best, next, last_sure_row);
     // A row any trusted group matches is on this board: the board's own row
     // may then be someone else's, so the career hero alone does not seed.
     let any_match = scores.iter().any(|s| *s >= MATCH_FLOOR);
@@ -1167,14 +1190,19 @@ pub fn read_own_row(
     // the career hero read on it ([`Proof::Highlight`]). The career hero's
     // row with no highlight, or a weak one on that same row, is cut with the
     // stricter [`Proof::CareerHero`] only when no row matches a trusted
-    // group. A highlight alone is never cut.
-    let cut = match (own.source, highlight) {
-        (Source::HighlightAndHero, _) => own.row.map(|row| (row, Proof::Highlight)),
-        (Source::HighlightOnly, Some(h)) if !any_match && hero_row == Some(h.row) => {
-            Some((h.row, Proof::CareerHero))
+    // group. A highlight alone is never cut. A row trusted only through the
+    // continuity or margin rules is not cut.
+    let cut = if new_rule {
+        None
+    } else {
+        match (own.source, highlight) {
+            (Source::HighlightAndHero, _) => own.row.map(|row| (row, Proof::Highlight)),
+            (Source::HighlightOnly, Some(h)) if !any_match && hero_row == Some(h.row) => {
+                Some((h.row, Proof::CareerHero))
+            }
+            (Source::CareerHero, _) if !any_match => own.row.map(|row| (row, Proof::CareerHero)),
+            _ => None,
         }
-        (Source::CareerHero, _) if !any_match => own.row.map(|row| (row, Proof::CareerHero)),
-        _ => None,
     };
     let panel = heroes.and_then(|heroes| heroes.panel_hero());
     let candidate = cut.and_then(|(row, proof)| {
@@ -1184,25 +1212,59 @@ pub fn read_own_row(
             row_bottom: board.row_bottom(row)?,
         })
     });
+    let seed_group = seed_group_of(&board, seeds);
+    let group_u8 = seed_group.and_then(|g| u8::try_from(g).ok());
     let verdict = match (own.source, highlight) {
-        (Source::Both | Source::SeedAndHero, _) => Verdict::Agree(board.row_h()),
-        (Source::Disagree, Some(h)) if career_hero_on(heroes, h.row) => {
-            Verdict::Disagree(board.row_h())
-        }
+        (Source::Both | Source::SeedAndHero, _) => match group_u8 {
+            Some(group) => Verdict::AgreeName {
+                row_h: board.row_h(),
+                group,
+            },
+            None => Verdict::Agree(board.row_h()),
+        },
+        (Source::Disagree, Some(h)) if career_hero_on(heroes, h.row) => match group_u8 {
+            Some(group) => Verdict::DisagreeName {
+                row_h: board.row_h(),
+                group,
+            },
+            None => Verdict::Disagree(board.row_h()),
+        },
         // No highlight, and the seed names another row than the career
         // hero's: the seed's row is used, and the board counts against it.
-        (Source::SeedOnly, None) if hero_row.is_some() => Verdict::Disagree(board.row_h()),
+        (Source::SeedOnly, None) if hero_row.is_some() => match group_u8 {
+            Some(group) => Verdict::DisagreeName {
+                row_h: board.row_h(),
+                group,
+            },
+            None => Verdict::Disagree(board.row_h()),
+        },
         _ => Verdict::Silent,
     };
     OwnRowRead {
         own,
-        best: sorted.first().copied().unwrap_or(-1.0),
-        next: sorted.get(1).copied().unwrap_or(-1.0),
+        best,
+        next,
         candidate,
         verdict,
         seeded,
         hero_row,
+        seed_group,
+        new_rule,
+        continuity_only_sure,
     }
+}
+
+/// The name group of the seed that best matches this board, if any.
+fn seed_group_of(board: &NameBoard, seeds: &[Seed]) -> Option<usize> {
+    let row = seed_row(&board.scores(seeds))?;
+    let mut best = (-1.0f32, None);
+    for seed in seeds {
+        let scored = board.scores(std::slice::from_ref(seed));
+        if scored.get(row).copied().unwrap_or(-1.0) > best.0 {
+            best = (scored[row], Some(seed));
+        }
+    }
+    store::match_group(seeds, board.row_h(), best.1)
 }
 
 /// Whether a board may offer the crop of `row` (the highlighted row, or the
@@ -1408,473 +1470,27 @@ pub(crate) fn own_row_review_cut(
     })
 }
 
-// ------------------------------------------------------------------- store
+#[path = "own_row_store.rs"]
+mod store;
+pub use store::{GameTag, Noted, Offer, SeedStore, game_key, name_hash, seed_dir};
+#[cfg(test)]
+pub(super) use store::{
+    MAX_SEED_FILE, NAME_CEILING, SCALE_CEILING, SEED_FILE, SEED_FILE_VERSION, SEED_TMP,
+    SEEDS_PER_NAME, spans_games,
+};
+#[path = "own_row_trust.rs"]
+mod trust;
+pub use trust::{
+    LastConfidentRow, SEED_ONLY_SURE_BEST, SEED_ONLY_SURE_MARGIN, promote_own_row,
+    sure_only_by_continuity,
+};
 
-/// What [`SeedStore::offer`] did with a candidate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Offer {
-    /// A trusted seed already matches it.
-    Known,
-    /// Kept in memory, waiting for more boards or another game.
-    Pending,
-    /// It completed a group of matching crops that may be trusted
-    /// ([`SeedStore::offer`]): the group is trusted now.
-    Promoted,
-}
-
-/// The game a crop was seen in.
-///
-/// A session id alone is not a game: a stat split inside one match opens a
-/// new session. Two crops are from two games only when their sessions
-/// differ and either both maps are known and differ, or they were captured
-/// at least [`GAME_GAP_SECS`] apart (longer than one match).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameTag {
-    /// Opaque session key ([`game_key`]).
-    pub session: String,
-    /// The game's map as capture policy knows it, empty when unknown.
-    pub map: String,
-    /// Capture time, unix seconds.
-    pub at: u64,
-}
-
-impl GameTag {
-    fn other_game(&self, other: &Self) -> bool {
-        if self.session == other.session {
-            return false;
-        }
-        let maps_differ = !self.map.trim().is_empty()
-            && !other.map.trim().is_empty()
-            && self.map.trim() != other.map.trim();
-        maps_differ || self.at.abs_diff(other.at) >= GAME_GAP_SECS
-    }
-}
-
-/// Whether `want` of `tags` are from `want` different games: each of them
-/// another game than each other one ([`GameTag::other_game`]).
-fn spans_games(tags: &[&GameTag], want: usize) -> bool {
-    fn grow(tags: &[&GameTag], chosen: &mut Vec<usize>, from: usize, want: usize) -> bool {
-        if chosen.len() >= want {
-            return true;
-        }
-        for i in from..tags.len() {
-            if chosen.iter().all(|&c| tags[c].other_game(tags[i])) {
-                chosen.push(i);
-                if grow(tags, chosen, i + 1, want) {
-                    return true;
-                }
-                chosen.pop();
-            }
-        }
-        false
-    }
-    grow(tags, &mut Vec::new(), 0, want)
-}
-
-/// Whether a group of crops that match each other may be trusted.
-///
-/// * Crops of strongly highlighted rows ([`Proof::Highlight`]): [`SEED_BOARDS`]
-///   of them from [`SEED_GAMES`] games.
-/// * Else the whole group, whatever showed each row: [`HERO_SEED_BOARDS`]
-///   crops from [`HERO_SEED_GAMES`] games with [`HERO_SEED_HEROES`] different
-///   career heroes among them. A crop that stays on the career hero's row
-///   through a hero swap is the member's own name line.
-fn group_trusted(group: &[&Candidate]) -> bool {
-    let lit: Vec<&GameTag> = group
-        .iter()
-        .filter(|c| c.proof == Proof::Highlight)
-        .filter_map(|c| c.game.as_ref())
-        .collect();
-    if lit.len() >= SEED_BOARDS && spans_games(&lit, SEED_GAMES) {
-        return true;
-    }
-    let all: Vec<&GameTag> = group.iter().filter_map(|c| c.game.as_ref()).collect();
-    let mut heroes: Vec<&str> = group.iter().filter_map(|c| c.hero.as_deref()).collect();
-    heroes.sort_unstable();
-    heroes.dedup();
-    all.len() >= HERO_SEED_BOARDS
-        && heroes.len() >= HERO_SEED_HEROES
-        && spans_games(&all, HERO_SEED_GAMES)
-}
-
-/// What is on disk: the trusted seeds, and nothing else. A file with any
-/// other key (the waiting crops an earlier draft of this file held) does not
-/// parse, and a file that does not parse is deleted on open.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SeedFile {
-    version: u32,
-    /// SHA-256 of the configured in-game name the seeds were learned
-    /// under, never the name. Empty when no name was known.
-    name_hash: String,
-    trusted: Vec<Seed>,
-}
-
-/// The member's own-name seeds.
-///
-/// * `trusted`: crops confirmed as the member's own name line (three
-///   matching crops of highlighted rows from two games, or four matching
-///   crops from three games on two career heroes). In memory and in
-///   `<data_dir>/private/own-name/seeds.json`.
-/// * `pending`: crops still waiting for that confirmation. In memory only,
-///   never written: an unconfirmed crop may be another player's name. A
-///   restart of the tracker drops them, so the three crops from two games
-///   have to come within one run.
-pub struct SeedStore {
-    /// `None` keeps the trusted seeds in memory only too.
-    dir: Option<PathBuf>,
-    name_hash: String,
-    trusted: Vec<Seed>,
-    pending: Vec<Candidate>,
-    /// Strong disagreements in a row, per row pitch ([`SeedStore::note`]).
-    strikes: Vec<(u32, usize)>,
-    /// Sessions seen while no seed is trusted, and whether the notice for
-    /// [`UNSEEDED_NOTICE_GAMES`] was given.
-    unseeded_games: Vec<String>,
-    noticed: bool,
-}
-
-/// What [`SeedStore::note`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Noted {
-    /// Trusted seeds dropped for contradicting the career hero's row
-    /// [`DISAGREE_DROPS`] times in a row.
-    pub dropped: usize,
-    /// [`UNSEEDED_NOTICE_GAMES`] games have gone by without a trusted seed
-    /// (reported once per run).
-    pub unseeded_notice: bool,
-}
-
-/// Hash of a configured in-game name, as stored next to the seeds. Empty for
-/// a name that is not known (not set, not fetched, blank).
-pub fn name_hash(configured_name: Option<&str>) -> String {
-    let name = configured_name.unwrap_or("").trim().to_lowercase();
-    if name.is_empty() {
-        return String::new();
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(b"scuffed-own-name-v1\0");
-    hasher.update(name.as_bytes());
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// Opaque key for one session, from its id.
-pub fn game_key(session_id: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"scuffed-own-name-game\0");
-    hasher.update(session_id.as_bytes());
-    hasher.finalize()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// `<data_dir>/private/own-name`.
-pub fn seed_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join(PRIVATE_DIR).join(OWN_NAME_DIR)
-}
-
-fn is_real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-}
-
-fn is_real_dir_or_absent(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err() || is_real_dir(path)
-}
-
-/// Create `path` as a real directory with mode 0700. `false` when it is, or
-/// sits behind, something else (a symlink, a file).
-fn private_dir(path: &Path) -> bool {
-    if std::fs::symlink_metadata(path).is_err() {
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        if builder.create(path).is_err() {
-            return false;
-        }
-    }
-    if !is_real_dir(path) {
-        return false;
-    }
-    crate::fs_mode::tighten_private_dir(path);
-    true
-}
-
-/// A seed a file may hold: sizes that fit its pixels and a board.
-fn seed_is_sane(seed: &Seed) -> bool {
-    let (w, h) = (seed.w as usize, seed.h as usize);
-    (ROW_H.0..=ROW_H.1).contains(&(seed.row_h as usize))
-        && (1..=4 * ROW_H.1).contains(&w)
-        && (1..=ROW_H.1).contains(&h)
-        && seed.px.len() == w * h
-}
-
-impl SeedStore {
-    /// Seeds kept in memory only (tests, and a data dir that cannot hold
-    /// the private folder).
-    pub fn in_memory(configured_name: Option<&str>) -> Self {
-        Self {
-            dir: None,
-            name_hash: name_hash(configured_name),
-            trusted: Vec::new(),
-            pending: Vec::new(),
-            strikes: Vec::new(),
-            unseeded_games: Vec::new(),
-            noticed: false,
-        }
-    }
-
-    /// Open the trusted seeds under `data_dir`. Nothing is created until a
-    /// group of crops is trusted, and the waiting list always starts empty.
-    ///
-    /// The configured name decides whether a stored file is the member's:
-    /// * no name known (not set, the fetch failed, blank): the file is kept
-    ///   and used. An unknown name is not a changed name;
-    /// * the name the file was learned under: kept;
-    /// * a name, and the file was learned with no name known: kept, and
-    ///   bound to that name from now on;
-    /// * another name: the file is deleted, once.
-    ///
-    /// A file that is not a plain file of a sane size, another file version,
-    /// or content that does not parse (which includes a file with waiting
-    /// crops in it) is deleted and the store starts empty. A link is never
-    /// followed.
-    pub fn open(data_dir: &Path, configured_name: Option<&str>) -> Self {
-        let dir = seed_dir(data_dir);
-        let mut store = Self::in_memory(configured_name);
-        let private = data_dir.join(PRIVATE_DIR);
-        let exists = std::fs::symlink_metadata(&private).is_ok();
-        if exists && (!is_real_dir(&private) || !is_real_dir_or_absent(&dir)) {
-            tracing::warn!("own-row seed folder is not a plain folder; seeds stay in memory");
-            return store;
-        }
-        store.dir = Some(dir.clone());
-        let file = dir.join(SEED_FILE);
-        let _ = std::fs::remove_file(dir.join(SEED_TMP));
-        let Ok(meta) = std::fs::symlink_metadata(&file) else {
-            return store;
-        };
-        let drop_file = |why: &'static str| {
-            tracing::warn!(why, "own-row seed file cleared");
-            let _ = std::fs::remove_file(&file);
-        };
-        if !meta.is_file() || meta.len() > MAX_SEED_FILE {
-            drop_file("not a plain file of a sane size");
-            return store;
-        }
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            drop_file("unreadable");
-            return store;
-        };
-        let Ok(saved) = serde_json::from_str::<SeedFile>(&text) else {
-            drop_file("not a seed file");
-            return store;
-        };
-        if saved.version != SEED_FILE_VERSION {
-            drop_file("another file version");
-            return store;
-        }
-        let known = store.name_hash.clone();
-        if !known.is_empty() && !saved.name_hash.is_empty() && known != saved.name_hash {
-            tracing::info!("configured in-game name changed: own-row seeds cleared");
-            let _ = std::fs::remove_file(&file);
-            return store;
-        }
-        store.trusted = saved.trusted.into_iter().filter(seed_is_sane).collect();
-        store.trim_trusted();
-        if known.is_empty() {
-            // The name is not known in this run: the file's binding stays.
-            store.name_hash = saved.name_hash;
-        } else if saved.name_hash.is_empty() {
-            // Learned with no name known, and now there is one: bind it.
-            store.save();
-        }
-        store
-    }
-
-    /// The trusted seeds.
-    pub fn trusted(&self) -> &[Seed] {
-        &self.trusted
-    }
-
-    /// Crops waiting (in memory) for more boards or another game.
-    pub fn pending_len(&self) -> usize {
-        self.pending.len()
-    }
-
-    /// At most [`TRUSTED_PER_SCALE`] seeds per row pitch: the oldest go.
-    fn trim_trusted(&mut self) {
-        let scales: Vec<u32> = self.trusted.iter().map(|s| s.row_h).collect();
-        for row_h in scales {
-            while self.trusted.iter().filter(|s| s.same_scale(row_h)).count() > TRUSTED_PER_SCALE {
-                let Some(oldest) = self.trusted.iter().position(|s| s.same_scale(row_h)) else {
-                    break;
-                };
-                self.trusted.remove(oldest);
-            }
-        }
-    }
-
-    /// Take a crop from a board that passed [`seed_gate`], seen in `game`.
-    ///
-    /// A crop a trusted seed already matches changes nothing. Any other is
-    /// kept in memory, and once the kept crops that match it are enough
-    /// ([`SEED_BOARDS`] crops of highlighted rows from [`SEED_GAMES`] games,
-    /// or [`HERO_SEED_BOARDS`] crops from [`HERO_SEED_GAMES`] games on
-    /// [`HERO_SEED_HEROES`] career heroes; games as [`GameTag`] counts them),
-    /// that group is trusted and the trusted seeds are written. A waiting
-    /// crop is never written.
-    pub fn offer(&mut self, mut candidate: Candidate, game: &GameTag) -> Offer {
-        if self
-            .trusted
-            .iter()
-            .any(|seed| seed_on(seed, &candidate) >= AGREE)
-        {
-            return Offer::Known;
-        }
-        candidate.game = Some(game.clone());
-        let mut group: Vec<usize> = (0..self.pending.len())
-            .filter(|&i| agree(&self.pending[i], &candidate))
-            .collect();
-        self.pending.push(candidate);
-        group.push(self.pending.len() - 1);
-        let members: Vec<&Candidate> = group.iter().map(|&i| &self.pending[i]).collect();
-        if group_trusted(&members) {
-            // The newest crops of the group become seeds; the whole group
-            // leaves the waiting list.
-            let first = group.len().saturating_sub(PROMOTE);
-            let seeds: Vec<Seed> = group[first..]
-                .iter()
-                .map(|&i| self.pending[i].seed.clone())
-                .collect();
-            let mut index = 0;
-            self.pending.retain(|_| {
-                index += 1;
-                !group.contains(&(index - 1))
-            });
-            self.trusted.extend(seeds);
-            self.trim_trusted();
-            self.unseeded_games.clear();
-            self.save();
-            return Offer::Promoted;
-        }
-        if self.pending.len() > PENDING_MAX {
-            let extra = self.pending.len() - PENDING_MAX;
-            self.pending.drain(..extra);
-        }
-        Offer::Pending
-    }
-
-    /// Take one accepted board's [`Verdict`], seen in the session `session`.
-    ///
-    /// * A trusted seed must not be able to hide the member's real row for
-    ///   good. When the seeds of one row pitch name another row than the
-    ///   one the career hero is read on ([`Verdict::Disagree`])
-    ///   [`DISAGREE_DROPS`] boards in a row, with no board in between on
-    ///   which a seed was confirmed ([`Verdict::Agree`]), those seeds are
-    ///   dropped. The member's name is then learned again.
-    /// * While no seed is trusted, the sessions are counted, and the
-    ///   [`UNSEEDED_NOTICE_GAMES`]th is reported once.
-    pub fn note(&mut self, verdict: Verdict, session: &str) -> Noted {
-        let mut noted = Noted::default();
-        match verdict {
-            Verdict::Silent => {}
-            Verdict::Agree(row_h) => self.strikes.retain(|(h, _)| h.abs_diff(row_h) > SCALE_TOL),
-            Verdict::Disagree(row_h) => {
-                let at = match self
-                    .strikes
-                    .iter()
-                    .position(|(h, _)| h.abs_diff(row_h) <= SCALE_TOL)
-                {
-                    Some(at) => at,
-                    None => {
-                        self.strikes.push((row_h, 0));
-                        self.strikes.len() - 1
-                    }
-                };
-                self.strikes[at].1 += 1;
-                if self.strikes[at].1 >= DISAGREE_DROPS {
-                    self.strikes.remove(at);
-                    let before = self.trusted.len();
-                    self.trusted.retain(|s| !s.same_scale(row_h));
-                    noted.dropped = before - self.trusted.len();
-                    if noted.dropped > 0 {
-                        self.save();
-                    }
-                }
-            }
-        }
-        if self.trusted.is_empty() {
-            if !self.unseeded_games.iter().any(|s| s == session)
-                && self.unseeded_games.len() < UNSEEDED_NOTICE_GAMES
-            {
-                self.unseeded_games.push(session.to_string());
-            }
-            if self.unseeded_games.len() >= UNSEEDED_NOTICE_GAMES && !self.noticed {
-                self.noticed = true;
-                noted.unseeded_notice = true;
-            }
-        }
-        noted
-    }
-
-    /// Write the trusted seeds, and only those: a 0600 temp file in the 0700
-    /// folder, then a rename. With no trusted seed the file is removed
-    /// instead. A failure keeps the seeds in memory and logs no path and no
-    /// content.
-    fn save(&self) {
-        let Some(dir) = &self.dir else {
-            return;
-        };
-        if self.trusted.is_empty() {
-            let _ = std::fs::remove_file(dir.join(SEED_TMP));
-            let _ = std::fs::remove_file(dir.join(SEED_FILE));
-            return;
-        }
-        let written = (|| -> std::io::Result<()> {
-            let private = dir
-                .parent()
-                .ok_or_else(|| std::io::Error::other("no parent"))?;
-            if !private_dir(private) || !private_dir(dir) {
-                return Err(std::io::Error::other("not a plain folder"));
-            }
-            let body = serde_json::to_vec(&SeedFile {
-                version: SEED_FILE_VERSION,
-                name_hash: self.name_hash.clone(),
-                trusted: self.trusted.clone(),
-            })
-            .map_err(std::io::Error::other)?;
-            let tmp = dir.join(SEED_TMP);
-            let _ = std::fs::remove_file(&tmp);
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            {
-                use std::io::Write as _;
-                let mut file = options.open(&tmp)?;
-                file.write_all(&body)?;
-                file.sync_all()?;
-            }
-            crate::fs_mode::tighten_private_file(&tmp);
-            std::fs::rename(&tmp, dir.join(SEED_FILE))
-        })();
-        if let Err(error) = written {
-            tracing::warn!(kind = ?error.kind(), "own-row seeds not saved");
-        }
-    }
-}
-
+#[cfg(test)]
+#[path = "own_row_retention_tests.rs"]
+mod retention_tests;
 #[cfg(test)]
 #[path = "own_row_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "own_row_trust_tests.rs"]
+mod trust_tests;

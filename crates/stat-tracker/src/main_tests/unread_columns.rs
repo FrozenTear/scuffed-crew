@@ -625,6 +625,7 @@ fn analyze_frame_under_the_new_reader_reads_no_cell_and_no_board_text() {
             shadow_on: false,
             use_new_reader: true,
             read_account: false,
+            last_sure_row: None,
         };
         let out = analyze_frame(
             o10_tab_frame(),

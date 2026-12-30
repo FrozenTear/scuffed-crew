@@ -145,31 +145,41 @@ mod tests {
         }
 
         let site = load(Tab::Site);
-        assert_eq!(site.len(), 1);
-        assert_eq!(site[0].date_iso(), "2026-11-17");
+        assert_eq!(site.len(), 2);
+        assert_eq!(site[0].date_iso(), "2026-12-30");
         assert_eq!(site[0].version, None);
-        let kinds: Vec<GroupKind> = site[0].groups.iter().map(|g| g.kind).collect();
+        let newest: Vec<GroupKind> = site[0].groups.iter().map(|g| g.kind).collect();
+        assert_eq!(newest, [GroupKind::Added, GroupKind::Changed]);
+        assert_eq!(site[1].date_iso(), "2026-11-17");
+        assert_eq!(site[1].version, None);
+        let kinds: Vec<GroupKind> = site[1].groups.iter().map(|g| g.kind).collect();
         assert_eq!(
             kinds,
             [GroupKind::Added, GroupKind::Changed, GroupKind::Fixed]
         );
 
         let tracker = load(Tab::Tracker);
-        assert_eq!(tracker.len(), 4);
-        assert_eq!(tracker[0].version.as_deref(), Some("v0.7.0"));
-        assert_eq!(tracker[0].date_iso(), "2026-12-16");
+        assert_eq!(tracker.len(), 5);
+        assert_eq!(tracker[0].version.as_deref(), Some("v0.7.1"));
+        assert_eq!(tracker[0].date_iso(), "2026-12-29");
         assert_eq!(
             tracker[0].link.as_deref(),
+            Some("https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.7.1")
+        );
+        assert_eq!(tracker[1].version.as_deref(), Some("v0.7.0"));
+        assert_eq!(tracker[1].date_iso(), "2026-12-16");
+        assert_eq!(
+            tracker[1].link.as_deref(),
             Some("https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.7.0")
         );
-        assert_eq!(tracker[1].version.as_deref(), Some("v0.6.1"));
-        assert_eq!(tracker[1].date_iso(), "2026-11-27");
-        assert_eq!(tracker[2].version.as_deref(), Some("v0.6.0"));
-        assert_eq!(tracker[2].date_iso(), "2026-11-23");
-        assert_eq!(tracker[3].version.as_deref(), Some("v0.6.0-alpha.3.1"));
-        assert_eq!(tracker[3].date_iso(), "2026-11-15");
+        assert_eq!(tracker[2].version.as_deref(), Some("v0.6.1"));
+        assert_eq!(tracker[2].date_iso(), "2026-11-27");
+        assert_eq!(tracker[3].version.as_deref(), Some("v0.6.0"));
+        assert_eq!(tracker[3].date_iso(), "2026-11-23");
+        assert_eq!(tracker[4].version.as_deref(), Some("v0.6.0-alpha.3.1"));
+        assert_eq!(tracker[4].date_iso(), "2026-11-15");
         assert_eq!(
-            tracker[3].link.as_deref(),
+            tracker[4].link.as_deref(),
             Some(
                 "https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.6.0-alpha.3.1"
             )
@@ -183,7 +193,7 @@ mod tests {
         TEST_SOURCE.with(|slot| *slot.borrow_mut() = None);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].changes, ["Fake change 1."]);
-        assert_eq!(load(Tab::Site).len(), 1, "back to the shipped file");
+        assert_eq!(load(Tab::Site).len(), 2, "back to the shipped file");
     }
 
     #[test]

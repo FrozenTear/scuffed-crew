@@ -477,11 +477,15 @@ fn the_own_row_goes_through_the_reader_switch() {
         1
     );
     assert!(fn_source("own_row_name_fallback").contains("recognize_scoreboard_names_pre_cropped("));
-    assert_eq!(body.matches("detect::own_row::read_own_row(").count(), 1);
+    assert_eq!(
+        body.matches("detect::own_row::read_own_row_for(").count(),
+        1
+    );
+    assert!(body.contains("continuity_only_sure,"));
     assert_eq!(body.matches("detect::own_row::seed_gate(").count(), 1);
     // the career hero's row comes from the one icon read, in the seed
     // read and in its panic fallback (O9b)
-    assert!(body.contains("highlight, tab_heroes.as_ref(), &own_seeds, ) },"));
+    assert!(body.contains("highlight, tab_heroes.as_ref(), &own_seeds, last_sure_row, ) },"));
     assert!(body.contains(
         "highlight, tab_heroes .as_ref() .and_then(detect::own_row::career_hero_row), !own_seeds.is_empty(), );"
     ));
@@ -510,12 +514,38 @@ fn the_own_row_goes_through_the_reader_switch() {
         )
     );
     assert_eq!(hc_body.matches("find_player_row_by_name").count(), 0);
-    // a suspect own row is one low-trust bit for the plan and both gates
+    // a suspect own row is one low-trust bit for the plan. The binding is
+    // immutable and comes only from the original own-row read. A split may
+    // lower that trust for storage, and never raise it.
     assert!(hc_body.contains("let own_row_suspect = own_row.is_some_and(|own| own.suspect());"));
+    assert!(!hc_body.contains("let mut own_row_suspect"));
+    assert_eq!(
+        hc_body
+            .matches("own_row.is_some_and(|own| own.suspect())")
+            .count(),
+        1,
+        "the suspect bit comes only from the original own-row read"
+    );
+    assert!(!hc_body.contains("reread_own_row_after_split"));
+    assert_eq!(hc_body.matches("plan_from_board(").count(), 1);
     assert!(hc_body.contains("suspect_row: own_row_suspect,"));
-    assert!(hc_body.contains("trusted_cells && !own_row_suspect,"));
+    assert!(
+        hc_body.contains("let stats_suspect = own_row_suspect || (split && continuity_only_sure);")
+    );
+    let plan_at = hc_body.find("plan_from_board(").expect("plan_from_board");
+    let lower_at = hc_body
+        .find("let stats_suspect = own_row_suspect || (split && continuity_only_sure);")
+        .expect("split may lower trust");
+    let gate_at = hc_body
+        .find("let gate_suspect = if stats_suspect { [true; capture_gate::GATE_COLS] } else { suspect };")
+        .expect("storage gate");
+    assert!(
+        plan_at < lower_at && lower_at < gate_at,
+        "the plan uses the original bit, and a split may only lower trust for storage"
+    );
+    assert!(hc_body.contains("trusted_cells && !stats_suspect,"));
     assert!(hc_body.contains(
-        "let gate_suspect = if own_row_suspect { [true; capture_gate::GATE_COLS] } else { suspect };"
+        "let gate_suspect = if stats_suspect { [true; capture_gate::GATE_COLS] } else { suspect };"
     ));
     assert!(hc_body.contains("let own_seeds = own_name_seeds(ctx.own_name.as_ref());"));
 }
@@ -1059,4 +1089,56 @@ fn read_own_hero_reads_only_the_switched_source() {
     assert_eq!(icons, None);
     let panicked = read_own_hero(true, career, icons, Some(0));
     assert_eq!((panicked.pack_hero, panicked.tab_heroes), (None, None));
+}
+
+/// A split still follows the original read. A row that was sure only
+/// because it matched the previous game's last sure row does not store
+/// that board's stats as sure on the new game.
+#[tokio::test]
+async fn a_split_drops_trust_that_came_only_from_the_previous_games_row() {
+    use detect::own_row::{OwnRow, Source, Trust, combine};
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let sure_row = Some(combine(Some(0), o9_lit(0, 1.5), true));
+    let carried = Some(OwnRow {
+        row: Some(0),
+        trust: Trust::Sure,
+        source: Source::SeedOnly,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = o8_ctx(dir.path(), true).await;
+    let mut now = test_now();
+    let mut st = o10_session(now);
+    let tabs = [
+        (0, all_sure([30, 12, 9, 14000, 5000, 900]), sure_row, false),
+        (60, all_sure([1, 0, 0, 300, 100, 0]), sure_row, false),
+        (30, all_sure([3, 1, 0, 900, 400, 0]), carried, true),
+    ];
+    let mut seen = Vec::new();
+    for (gap, cells, own_row, continuity_only_sure) in tabs {
+        now += Duration::from_secs(gap);
+        let mut analysis = o8_analysis(None, Some("ana"));
+        analysis.own_row = own_row;
+        analysis.continuity_only_sure = continuity_only_sure;
+        *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture {
+            analysis,
+            board: Some(o10_board(cells)),
+        });
+        let req = build_capture_request(st.active_game.as_ref().unwrap(), false, now);
+        let sid = req.session_id.clone();
+        let report = handle_capture(&ctx, req).await.unwrap();
+        seen.push((report.split, report.recorded, report.session_id.clone()));
+        apply_capture_report(&mut st, &ctx.store, &ctx.data_dir, &sid, Ok(report), now).await;
+    }
+    assert!(!seen[1].0, "the first fresh board is held: {seen:?}");
+    assert!(seen[2].0, "the split still happens: {seen:?}");
+    assert!(
+        !seen[2].1,
+        "carried-over trust must not store the split board as sure: {seen:?}"
+    );
+    assert_ne!(seen[2].2, "o10");
+    let new_rows = ctx.store.get_session_snapshots(&seen[2].2).await.unwrap();
+    assert!(
+        new_rows.is_empty(),
+        "the split board's stats are not stored as sure: {new_rows:?}"
+    );
 }

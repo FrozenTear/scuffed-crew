@@ -32,6 +32,16 @@
 # link = "https://github.com/example/example/pull/1"
 
 [[entry]]
+date = "2026-12-30"
+added = [
+    "My Stats and member stats can filter by Overwatch account. The default is the main account. All accounts is a separate choice.",
+    "You can make an account main, hide or show it, and merge one account into another. Hiding changes what other members see. A merge cannot be undone.",
+]
+changed = [
+    "History names the account on each game only when All accounts is selected and you have more than one account.",
+]
+
+[[entry]]
 date = "2026-11-17"
 added = [
     "A new site menu. Pages are grouped under Community, Compete and Strategy, and your own links sit together in one account menu.",

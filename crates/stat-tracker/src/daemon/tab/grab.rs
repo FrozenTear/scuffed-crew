@@ -169,6 +169,11 @@ pub(crate) async fn handle_capture(
                     shadow_on: ctx.shadow.is_some(),
                     use_new_reader: ctx.use_new_reader,
                     read_account,
+                    last_sure_row: last_sure_row_for_capture(
+                        ctx.own_name.as_ref(),
+                        session_id,
+                        req.create_session || req.awaiting_first_board || req.after_end_screen,
+                    ),
                 };
                 let own_seeds = own_seeds.clone();
                 let names = names.clone();
@@ -391,6 +396,7 @@ pub(crate) async fn handle_capture(
         player_row_idx,
         name_match,
         own_row,
+        continuity_only_sure,
         name_recognizer,
         own_name_candidate,
         own_seed_verdict,
@@ -408,6 +414,7 @@ pub(crate) async fn handle_capture(
             .as_ref()
             .map_or(session_id, |old| old.session_id.as_str());
         note_own_seed_verdict(ctx.own_name.as_ref(), own_seed_verdict, seed_session).await;
+        remember_confident_own_row(ctx.own_name.as_ref(), own_row, seed_session, false);
     }
     let ocr_result = ocr
         .map_err(anyhow::Error::from_boxed)
@@ -895,6 +902,9 @@ pub(crate) async fn handle_capture(
                 player_row_idx,
             );
             let split = staged.split;
+            // The plan used the original read. A split whose row was sure
+            // only by the previous game's last sure row stores as suspect.
+            let stats_suspect = own_row_suspect || (split && continuity_only_sure);
             outcome = staged.outcome;
             let mut outcome_source = outcome_source_for_report(
                 outcome,
@@ -914,6 +924,7 @@ pub(crate) async fn handle_capture(
             // for training.
             let map_label_crop = prepare_map_label_crop(data_dir, &target_session, &frame_img);
             if split {
+                remember_confident_own_row(ctx.own_name.as_ref(), own_row, &target_session, true);
                 tracing::info!(
                     target: "scuffed_stat_tracker",
                     old_session = %session_id,
@@ -1110,7 +1121,7 @@ pub(crate) async fn handle_capture(
                 .await;
                 kit_confidences = reader_apply::kit_confidences(&board, board_row);
                 let mut tab =
-                    board_reads(&board, board_row, held_cols, own_row_suspect, trusted_cells);
+                    board_reads(&board, board_row, held_cols, stats_suspect, trusted_cells);
                 kit_confidences.insert(
                     "result".to_string(),
                     stat_tracker::report::kit::ReaderRead::from_field(&shadow::result_field(
@@ -1121,7 +1132,7 @@ pub(crate) async fn handle_capture(
                     &mut parsed,
                     &req.result_evidence,
                     board_row,
-                    own_row_suspect,
+                    stats_suspect,
                     board,
                     pack_hero.as_deref(),
                 );
@@ -1144,7 +1155,7 @@ pub(crate) async fn handle_capture(
                 ];
                 raw_guess = Some(std::array::from_fn(|col| guesses[col].unwrap_or(held[col])));
                 let prior = gate_prev_for_store(req.prev_gate, req.awaiting_first_board);
-                let gate_suspect = if own_row_suspect {
+                let gate_suspect = if stats_suspect {
                     [true; capture_gate::GATE_COLS]
                 } else {
                     suspect
@@ -1155,7 +1166,7 @@ pub(crate) async fn handle_capture(
                     gate_suspect,
                     held_cols,
                     split,
-                    trusted_cells && !own_row_suspect,
+                    trusted_cells && !stats_suspect,
                     carried_board(staged.carried, staged.carried_at, captured_at),
                     guesses,
                 );
@@ -1259,7 +1270,7 @@ pub(crate) async fn handle_capture(
                 // stores this guess when it closes (alpha.8).
                 // An all-suspect read, including a suspect own row, must not
                 // be saved later as the game's best guess either.
-                let best_guess = if own_row_suspect || suspect.iter().all(|&cell| cell) {
+                let best_guess = if stats_suspect || suspect.iter().all(|&cell| cell) {
                     None
                 } else {
                     raw_guess.map(|guess| {
@@ -1289,7 +1300,7 @@ pub(crate) async fn handle_capture(
                 panel: career_portrait.as_ref(),
                 pack_hero: pack_hero.as_deref(),
                 row: player_row_idx,
-                own_row,
+                own_row: own_row_for_storage(own_row, stats_suspect),
                 team_size,
                 hero: source.is_authority().then_some(parsed.hero.as_str()),
                 damage: big_reads[0],

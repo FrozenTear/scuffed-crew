@@ -776,6 +776,10 @@ pub async fn run_migrations(client: &Surreal<Any>) -> DbResult<()> {
         -- Additive: rows already on disk are not rewritten and read back as
         -- none.
         DEFINE FIELD OVERWRITE rank ON personal_match TYPE option<object> FLEXIBLE;
+        -- Per-account Overwatch stats (#1333). Untagged rows keep NONE and
+        -- count toward the member's current main at read time. Existing rows
+        -- are not rewritten.
+        DEFINE FIELD OVERWRITE account_id ON personal_match TYPE option<string> DEFAULT NONE;
 
         DEFINE INDEX IF NOT EXISTS pm_member_idx ON personal_match COLUMNS member_id, played_at;
         -- Non-unique placeholder only. `DEFINE INDEX IF NOT EXISTS` will not
@@ -784,6 +788,27 @@ pub async fn run_migrations(client: &Surreal<Any>) -> DbResult<()> {
         -- applied afterwards by `migrate_personal_match_session_index`
         -- (REMOVE INDEX, then DEFINE ... UNIQUE).
         DEFINE INDEX IF NOT EXISTS pm_session_idx ON personal_match COLUMNS member_id, session_id;
+
+        -- ================================================
+        -- Overwatch accounts (per member, #1333). Distinct from game_account.
+        -- ================================================
+        DEFINE TABLE IF NOT EXISTS member_ow_account SCHEMAFULL;
+        DEFINE FIELD OVERWRITE member_id ON member_ow_account TYPE string;
+        DEFINE FIELD OVERWRITE name ON member_ow_account TYPE string;
+        DEFINE FIELD OVERWRITE name_key ON member_ow_account TYPE string;
+        DEFINE FIELD OVERWRITE aliases ON member_ow_account TYPE array<string> DEFAULT [];
+        DEFINE FIELD OVERWRITE alias_keys ON member_ow_account TYPE array<string> DEFAULT [];
+        DEFINE FIELD OVERWRITE is_main ON member_ow_account TYPE bool DEFAULT false;
+        DEFINE FIELD OVERWRITE hidden ON member_ow_account TYPE bool DEFAULT true;
+        DEFINE FIELD OVERWRITE merged_into ON member_ow_account TYPE option<string> DEFAULT NONE;
+        DEFINE FIELD OVERWRITE created_at ON member_ow_account TYPE datetime DEFAULT time::now();
+        DEFINE INDEX IF NOT EXISTS mow_member_key_idx ON member_ow_account COLUMNS member_id, name_key UNIQUE;
+        -- One row per member. Account creates, main changes, hide, and merge
+        -- UPSERT this row inside their transaction so concurrent writers
+        -- conflict and retry instead of both seeing an empty account list.
+        DEFINE TABLE IF NOT EXISTS member_ow_account_lock SCHEMAFULL;
+        DEFINE FIELD OVERWRITE member_id ON member_ow_account_lock TYPE string;
+        DEFINE FIELD OVERWRITE bumped_at ON member_ow_account_lock TYPE datetime DEFAULT time::now();
         -- Dropped: content-based dedup is obsolete under per-session upserts,
         -- and it wedged the sync queue — the "unique" error-string check that
         -- guarded it never matched SurrealDB v3's IndexExists message, so any

@@ -68,19 +68,20 @@ struct MatchPage {
 }
 
 /// `GET` path for one page of a member's matches.
+/// Combined visible totals: send `?account=all` (issue 1333).
 fn matches_path(member_id: &str, cursor: Option<&str>) -> String {
     let base = format!(
         "/api/stats/member/{}/matches?limit={PAGE_LIMIT}",
         encode_query(member_id)
     );
     match cursor {
-        Some(c) => format!("{base}&cursor={}", encode_query(c)),
-        None => base,
+        Some(c) => format!("{base}&cursor={}&account=all", encode_query(c)),
+        None => format!("{base}&account=all"),
     }
 }
 
 fn totals_path(member_id: &str) -> String {
-    format!("/api/stats/member/{}", encode_query(member_id))
+    format!("/api/stats/member/{}?account=all", encode_query(member_id))
 }
 
 fn name_path(member_id: &str) -> String {
@@ -555,13 +556,13 @@ mod tests {
     fn paths_use_the_601_routes() {
         assert_eq!(
             matches_path("abc", None),
-            "/api/stats/member/abc/matches?limit=25"
+            "/api/stats/member/abc/matches?limit=25&account=all"
         );
         assert_eq!(
             matches_path("abc", Some("00000025")),
-            "/api/stats/member/abc/matches?limit=25&cursor=00000025"
+            "/api/stats/member/abc/matches?limit=25&cursor=00000025&account=all"
         );
-        assert_eq!(totals_path("abc"), "/api/stats/member/abc");
+        assert_eq!(totals_path("abc"), "/api/stats/member/abc?account=all");
         assert_eq!(name_path("abc"), "/api/members/abc");
         assert!(matches_path("a/b", None).contains("a%2Fb"));
     }

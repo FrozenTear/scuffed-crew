@@ -848,53 +848,74 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
     })
 }
 
-/// The kit's rank crops for a report with "Include rank screen" ticked,
-/// and the ones left out. A crop the kit does not have is not listed
-/// (debug log only); one that is not a readable PNG, is over
-/// [`MAX_IMAGE_SIDE`] or over [`RANK_CROP_MAX_BYTES`] is left out with a
-/// warning and listed for the preview. Never an error.
+/// The kit's rank panel for a report with "Include rank screen" ticked,
+/// and the crop left out. `crops/rank_banner.png` never leaves: voice
+/// overlays on that banner can show other people's names (#954). The
+/// panel's overlap with the banner is filled first. A crop the kit does
+/// not have is not listed (debug log only); one that is not a readable
+/// PNG, is over [`MAX_IMAGE_SIDE`] or over [`RANK_CROP_MAX_BYTES`] is
+/// left out with a warning and listed for the preview. Never an error.
 pub fn rank_crop_images(kit: &super::kit::Kit) -> (Vec<ReportImage>, Vec<LeftOut>) {
     let mut out = Vec::new();
     let mut left_out = Vec::new();
-    for (path, png) in RANK_CROPS
-        .into_iter()
-        .zip([kit.rank_png.as_ref(), kit.rank_banner_png.as_ref()])
-    {
-        let Some(png) = png else {
-            tracing::debug!(path, "report: no rank screen crop for this game");
-            continue;
-        };
-        if png.len() > RANK_CROP_MAX_BYTES {
+    let path = super::rank_privacy::REPORT_RANK_CROPS[0];
+    let Some(png) = kit.rank_png.as_ref() else {
+        tracing::debug!(path, "report: no rank screen crop for this game");
+        return (out, left_out);
+    };
+    if png.len() > RANK_CROP_MAX_BYTES {
+        tracing::warn!(
+            path,
+            bytes = png.len(),
+            "report: rank screen crop left out, over the size cap"
+        );
+        left_out.push(LeftOut {
+            path: path.to_string(),
+            reason: LeftOutReason::OverSizeLimit,
+        });
+        return (out, left_out);
+    }
+    let Some(blanked) = super::rank_privacy::blank_rank_panel_banner(png) else {
+        tracing::warn!(
+            path,
+            "report: rank screen crop left out, not a readable picture"
+        );
+        left_out.push(LeftOut {
+            path: path.to_string(),
+            reason: LeftOutReason::NotReadable,
+        });
+        return (out, left_out);
+    };
+    if blanked.len() > RANK_CROP_MAX_BYTES {
+        tracing::warn!(
+            path,
+            bytes = blanked.len(),
+            "report: rank screen crop left out, over the size cap"
+        );
+        left_out.push(LeftOut {
+            path: path.to_string(),
+            reason: LeftOutReason::OverSizeLimit,
+        });
+        return (out, left_out);
+    }
+    match png_size(&blanked) {
+        Ok((width, height)) if width <= MAX_IMAGE_SIDE && height <= MAX_IMAGE_SIDE => {
+            out.push(ReportImage {
+                path: path.to_string(),
+                png: blanked,
+                width,
+                height,
+            });
+        }
+        _ => {
             tracing::warn!(
                 path,
-                bytes = png.len(),
-                "report: rank screen crop left out, over the size cap"
+                "report: rank screen crop left out, not a readable picture"
             );
             left_out.push(LeftOut {
                 path: path.to_string(),
-                reason: LeftOutReason::OverSizeLimit,
+                reason: LeftOutReason::NotReadable,
             });
-            continue;
-        }
-        match png_size(png) {
-            Ok((width, height)) if width <= MAX_IMAGE_SIDE && height <= MAX_IMAGE_SIDE => {
-                out.push(ReportImage {
-                    path: path.to_string(),
-                    png: png.clone(),
-                    width,
-                    height,
-                });
-            }
-            _ => {
-                tracing::warn!(
-                    path,
-                    "report: rank screen crop left out, not a readable picture"
-                );
-                left_out.push(LeftOut {
-                    path: path.to_string(),
-                    reason: LeftOutReason::NotReadable,
-                });
-            }
         }
     }
     (out, left_out)

@@ -396,6 +396,8 @@ mod tests {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         }
     }
 
