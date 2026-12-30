@@ -1113,7 +1113,7 @@ fn esc_restores_the_field_after_a_press_and_release_on_a_page_button() {
 /// the view. A CursorMoved (and a second move) plus a RedrawRequested
 /// after the release must not drop the restore target; Esc still
 /// returns focus to the field. Covers both layouts for "What leaves
-/// your PC" and "Report a problem", and Games "Report misread".
+/// your PC" and "Report a problem", and Games "Report this game".
 #[test]
 fn esc_restores_the_field_after_a_click_and_moves_on_the_still_live_page() {
     fn apply(ui: &mut Ui, app: &mut TrackerApp, sent: Sent) {
@@ -1198,16 +1198,13 @@ fn esc_restores_the_field_after_a_click_and_moves_on_the_still_live_page() {
         );
     }
 
-    // Games Edit, Elims focused. Top tabs uses the 0.7 "Report misread"
-    // on the open row; classic uses "Report this game" on the card.
+    // Games Edit, Elims focused. Both layouts use "Report this game".
     for nav in LAYOUTS {
         let (_dir, mut app, mut ui, field) =
             games_elims_field_in_at(nav, Size::new(1280.0, 2000.0));
         let page_field = ui.focuses(&app).all[field];
-        let label = match nav {
-            NavStyle::TopTabs => "Report misread",
-            NavStyle::ClassicSidebar => "Report this game",
-        };
+        let label = "Report this game";
+        let _ = nav;
         let point = ui.click_point_for(&app, label, |hits| hits[0]);
         restore_after_moves(
             nav,
@@ -1228,7 +1225,7 @@ fn types_into_elims(sent: &Sent) -> bool {
 }
 
 /// A Games fixture row in Edit, with the Elims field focused, so
-/// "Report misread" is on the page and typing goes to that field.
+/// "Report this game" is on the page and typing goes to that field.
 fn games_elims_field_in_at(
     nav: NavStyle,
     size: Size,

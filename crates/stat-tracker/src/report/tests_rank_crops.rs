@@ -151,30 +151,35 @@ fn off_puts_no_rank_crop_in_the_report() {
 }
 
 #[test]
-fn ticked_with_a_rank_frame_carries_both_crops_as_rank_update() {
+fn ticked_with_a_rank_frame_carries_the_rank_panel_as_rank_update() {
     let tmp = seeded(true);
     let inp = ticked(tmp.path());
     let zip = build_game_report(&inp).unwrap();
     let files = unzip(&zip.bytes);
-    assert_eq!(rank_paths(&zip), RANK_CROPS.map(String::from).to_vec());
+    assert_eq!(rank_paths(&zip), vec!["crops/rank.png".to_string()]);
+    assert!(!files.contains_key("crops/rank_banner.png"));
     for (path, role, class) in listed(&zip) {
-        let rank = RANK_CROPS.contains(&path.as_str());
+        let rank = path == "crops/rank.png";
         if path != bundle::LOG_PATH {
             assert_eq!(role, "crop", "{path}");
         }
-        // those two paths carry rank_update, and nothing else does
+        // the rank panel carries rank_update, and nothing else does
         assert_eq!(class == RANK_SCREEN_CLASS, rank, "{path}: {class}");
     }
-    for (path, kept) in RANK_CROPS
-        .into_iter()
-        .zip([&inp.kit.rank_png, &inp.kit.rank_banner_png])
-    {
-        assert_eq!(Some(&files[path]), kept.as_ref(), "{path}");
-        let img = zip.images.iter().find(|i| i.path == path).unwrap();
-        assert_eq!(files[path], img.png);
-        assert!(files[path].len() <= RANK_CROP_MAX_BYTES);
-    }
-    assert_eq!(files.len(), 6, "{:?}", files.keys().collect::<Vec<_>>());
+    let sent = files.get("crops/rank.png").expect("rank panel");
+    assert_ne!(
+        Some(sent),
+        inp.kit.rank_png.as_ref(),
+        "the banner overlap is filled before the panel leaves"
+    );
+    let img = zip
+        .images
+        .iter()
+        .find(|i| i.path == "crops/rank.png")
+        .unwrap();
+    assert_eq!(sent, &img.png);
+    assert!(sent.len() <= RANK_CROP_MAX_BYTES);
+    assert_eq!(files.len(), 5, "{:?}", files.keys().collect::<Vec<_>>());
     assert!(zip.left_out.is_empty(), "{:?}", zip.left_out);
 }
 
@@ -190,12 +195,11 @@ fn ticked_without_a_rank_frame_builds_without_them() {
 fn an_over_cap_or_unreadable_rank_crop_is_left_out_and_the_report_builds() {
     let tmp = seeded(true);
     let mut inp = ticked(tmp.path());
-    let banner = inp.kit.rank_banner_png.clone().unwrap();
     // just over the cap, as the site would count it
     inp.kit.rank_png = Some(vec![0u8; RANK_CROP_MAX_BYTES + 1]);
     let zip = build_game_report(&inp).unwrap();
-    assert_eq!(rank_paths(&zip), vec!["crops/rank_banner.png".to_string()]);
-    assert_eq!(unzip(&zip.bytes)["crops/rank_banner.png"], banner);
+    assert!(rank_paths(&zip).is_empty());
+    assert!(!unzip(&zip.bytes).contains_key("crops/rank_banner.png"));
     assert_eq!(
         zip.left_out,
         vec![LeftOut {
@@ -214,10 +218,7 @@ fn an_over_cap_or_unreadable_rank_crop_is_left_out_and_the_report_builds() {
         .iter()
         .map(|l| (l.path.as_str(), l.reason))
         .collect();
-    assert_eq!(
-        left,
-        RANK_CROPS.map(|p| (p, LeftOutReason::NotReadable)).to_vec()
-    );
+    assert_eq!(left, vec![("crops/rank.png", LeftOutReason::NotReadable)]);
 }
 
 #[test]
@@ -225,7 +226,7 @@ fn rank_crops_that_would_push_the_zip_over_10_mb_are_dropped() {
     let tmp = seeded(true);
     let mut inp = ticked(tmp.path());
     // A large outcome picture (it is not capped per file) leaves no room.
-    inp.kit.outcome_png = Some(noise_png(1500, 1500, 1));
+    inp.kit.outcome_png = Some(noise_png(1700, 1700, 1));
     inp.kit.rank_png = Some(noise_png(800, 800, 2));
     inp.kit.rank_banner_png = Some(noise_png(800, 800, 3));
     assert!(inp.kit.rank_png.as_ref().unwrap().len() <= RANK_CROP_MAX_BYTES);
@@ -238,12 +239,7 @@ fn rank_crops_that_would_push_the_zip_over_10_mb_are_dropped() {
         .iter()
         .map(|l| (l.path.as_str(), l.reason))
         .collect();
-    assert_eq!(
-        left,
-        RANK_CROPS
-            .map(|p| (p, LeftOutReason::ReportTooBig))
-            .to_vec()
-    );
+    assert_eq!(left, vec![("crops/rank.png", LeftOutReason::ReportTooBig)]);
 }
 
 #[test]
