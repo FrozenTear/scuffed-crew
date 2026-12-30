@@ -258,12 +258,10 @@ pub(crate) async fn shutdown_from_signal(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
 ) -> Option<ShutdownStage> {
-    // Ask the compact to stop now. Pre-swap work only reads the live store.
-    // Persist the open session before any stage waits on the store: a swap
-    // that has already closed the live engine cannot reopen it until that
-    // close finishes.
+    // Ask the compact to stop now. Pre-swap work only reads the live store;
+    // an in-progress swap is serialized by the engine write lock. Do not
+    // wait here: the stages below need the shutdown deadline.
     store.abort_idle_compact();
-    persist_active_game(data_dir, st.active_game.as_ref());
     let at = std::sync::atomic::AtomicUsize::new(0);
     tokio::select! {
         _ = async {
@@ -283,17 +281,38 @@ pub(crate) async fn shutdown_from_signal(
                     }
                     ShutdownStage::ScreencastClose => close_screencast_on_shutdown().await,
                     ShutdownStage::FinalUpload => {
-                        finish_sync_on_shutdown(
-                            sync_client,
-                            sync_backoff,
-                            sync_task,
-                            store,
-                            data_dir,
-                        )
-                        .await;
+                        // A swap already under way holds the engine until the
+                        // live close finishes. Waiting here can pass the
+                        // shutdown deadline. Unsynced rows stay queued for
+                        // the next start.
+                        if store.swap_in_progress() {
+                            tracing::info!(
+                                target: "scuffed_stat_tracker",
+                                "skipping the final upload: a vacuum swap is in progress"
+                            );
+                        } else {
+                            finish_sync_on_shutdown(
+                                sync_client,
+                                sync_backoff,
+                                sync_task,
+                                store,
+                                data_dir,
+                            )
+                            .await;
+                        }
                     }
                     ShutdownStage::SnapshotExport => {
-                        flush_snapshot_if_dirty(store, data_dir).await;
+                        // Same close wait as the final upload. The store stays
+                        // authoritative; the next start or GUI refresh rewrites
+                        // a snapshot that was still dirty.
+                        if store.swap_in_progress() {
+                            tracing::info!(
+                                target: "scuffed_stat_tracker",
+                                "skipping the snapshot export: a vacuum swap is in progress"
+                            );
+                        } else {
+                            flush_snapshot_if_dirty(store, data_dir).await;
+                        }
                         // The query server holds a store handle; it ends here, before
                         // the store closes. The app then reads that file.
                         super::query_server::stop(data_dir);

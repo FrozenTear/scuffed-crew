@@ -1201,7 +1201,22 @@ pub(crate) async fn run_loop(
                 // Opt-in training crops: own task and clock, never awaited.
                 let paused = stats_sync_paused(&sync_backoff);
                 training.tick(sync_client, paused, data_dir, Instant::now());
-                idle_vacuum.tick(store, data_dir, &mut game_gate);
+                idle_vacuum.tick(
+                    store,
+                    data_dir,
+                    &mut game_gate,
+                    daemon::idle_vacuum::CompactBusy {
+                        session_open: st.active_game.is_some(),
+                        capture_in_flight: capture_task
+                            .as_ref()
+                            .is_some_and(|t| !t.is_finished()),
+                        sync_in_flight: sync_task.as_ref().is_some_and(|t| !t.is_finished()),
+                        snapshot_dirty: SNAPSHOT_STATE
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .dirty(),
+                    },
+                );
             }
         }
     }

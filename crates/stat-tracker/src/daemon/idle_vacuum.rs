@@ -15,6 +15,24 @@ pub(crate) const RETRY_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// When nothing is due, do not walk the store or rescan `/proc` every tick.
 pub(crate) const DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
+/// Why an idle compact must not start, or must stop if it is already running.
+/// Shutdown writes the store for a session, a capture, a sync, or a dirty
+/// snapshot. A swap that has closed the live engine would make those writes
+/// wait past the shutdown deadline.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CompactBusy {
+    pub session_open: bool,
+    pub capture_in_flight: bool,
+    pub sync_in_flight: bool,
+    pub snapshot_dirty: bool,
+}
+
+impl CompactBusy {
+    fn blocks_compact(self) -> bool {
+        self.session_open || self.capture_in_flight || self.sync_in_flight || self.snapshot_dirty
+    }
+}
+
 pub(crate) struct IdleVacuum {
     retry_after: Option<Instant>,
     pub(crate) last_due_check: Option<Instant>,
@@ -30,16 +48,18 @@ impl IdleVacuum {
         }
     }
 
-    /// Called from the command tick. Starts a compact when the store is due
-    /// and Overwatch is confirmed stopped. Any other game state aborts a
-    /// compact that is already running.
+    /// Called from the command tick. Starts a compact when the store is due,
+    /// Overwatch is confirmed stopped, and shutdown would have no session,
+    /// capture, sync, or dirty snapshot waiting on the store. Any of those
+    /// aborts a compact that is already running.
     pub(crate) fn tick(
         &mut self,
         store: &storage::LocalStore,
         data_dir: &std::path::Path,
         gate: &mut detect::game_running::GameProcessGate,
+        busy: CompactBusy,
     ) {
-        self.tick_at(store, data_dir, gate, Instant::now());
+        self.tick_at(store, data_dir, gate, busy, Instant::now());
     }
 
     pub(crate) fn tick_at(
@@ -47,15 +67,19 @@ impl IdleVacuum {
         store: &storage::LocalStore,
         data_dir: &std::path::Path,
         gate: &mut detect::game_running::GameProcessGate,
+        busy: CompactBusy,
         now: Instant,
     ) {
         if store.reap_compact_task() && self.last_outcome_failed.swap(false, Ordering::AcqRel) {
             self.retry_after = Some(now + RETRY_BACKOFF);
         }
         if store.compact_task_running() {
-            if !gate.confirmed_stopped() {
+            if busy.blocks_compact() || !gate.confirmed_stopped() {
                 store.compact_abort().store(true, Ordering::Release);
             }
+            return;
+        }
+        if busy.blocks_compact() {
             return;
         }
         if self.retry_after.is_some_and(|until| now < until) {

@@ -212,13 +212,8 @@ pub struct LocalStore {
     /// Test-only: the next swap on this store fails once.
     #[cfg(test)]
     fail_next_swap: Arc<std::sync::atomic::AtomicBool>,
-    /// Wakes [`Self::db`] waiters when a swap puts an engine back in the slot.
-    engine_ready: Arc<tokio::sync::Notify>,
-    /// Pause the next live-store close wait so a shutdown can start while
-    /// that close is held up. Production never arms this.
-    hold_live_close: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
-    /// Set when the live-store close wait has entered the hold.
-    live_close_held: Arc<std::sync::atomic::AtomicBool>,
+    /// Set while a swap has closed the live engine and not yet reopened.
+    swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
@@ -346,9 +341,7 @@ impl LocalStore {
             compact_task: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            engine_ready: Arc::new(tokio::sync::Notify::new()),
-            hold_live_close: Arc::new(std::sync::Mutex::new(None)),
-            live_close_held: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -464,56 +457,17 @@ impl LocalStore {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// Hold the next live-store close wait until the returned notify is
-    /// signalled. The close itself still has to finish before a reopen.
-    pub fn hold_next_live_close(&self) -> Arc<tokio::sync::Notify> {
-        let notify = Arc::new(tokio::sync::Notify::new());
-        *self
-            .hold_live_close
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(notify.clone());
-        self.live_close_held
-            .store(false, std::sync::atomic::Ordering::Release);
-        notify
-    }
-
-    pub fn live_close_is_held(&self) -> bool {
-        self.live_close_held
+    /// True while a swap has closed the live engine and not yet reopened it.
+    pub fn swap_in_progress(&self) -> bool {
+        self.swap_in_progress
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub(super) async fn wait_if_live_close_held(&self) {
-        let hold = self
-            .hold_live_close
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(notify) = hold {
-            let notified = notify.notified();
-            self.live_close_held
-                .store(true, std::sync::atomic::Ordering::Release);
-            notified.await;
-            self.live_close_held
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
-    }
-
-    pub(super) fn note_engine_ready(&self) {
-        self.engine_ready.notify_waiters();
-    }
-
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
-    /// takes the write lock only for the short rename. While a swap has the
-    /// slot empty, wait until an engine is back instead of panicking.
+    /// takes the write lock only for the short close-and-swap.
     pub(super) async fn db(&self) -> DbGuard<'_> {
-        loop {
-            let notified = self.engine_ready.notified();
-            let guard = self.engine.read().await;
-            if guard.is_some() {
-                return DbGuard { guard };
-            }
-            drop(guard);
-            notified.await;
+        DbGuard {
+            guard: self.engine.read().await,
         }
     }
 }

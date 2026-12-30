@@ -694,9 +694,7 @@ fn the_shutdown_hold_times_write_refreshes_the_snapshot() {
         .split_whitespace()
         .collect();
     assert!(
-        shutdown.contains(
-            "ShutdownStage::SnapshotExport=>{flush_snapshot_if_dirty(store,data_dir).await;"
-        ),
+        shutdown.contains("flush_snapshot_if_dirty(store,data_dir).await;"),
         "the export stage writes a marked snapshot"
     );
 }
