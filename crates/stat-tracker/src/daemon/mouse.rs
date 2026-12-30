@@ -34,7 +34,19 @@ struct PendingEnd {
     /// Early confirm with no session row yet: keep the summary until the
     /// row exists, instead of dropping it.
     hold_if_unrecorded: bool,
+    /// Snapshot taken at outcome confirm. A later full-match save may
+    /// replace it. A final summary is never overwritten.
+    early: bool,
     reply: Receiver<Option<stat_tracker::mouse::MatchMouseSummary>>,
+}
+
+/// On-disk summary plus a marker that this file is an early snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSummary {
+    #[serde(flatten)]
+    summary: stat_tracker::mouse::MatchMouseSummary,
+    #[serde(default)]
+    early: bool,
 }
 
 struct Runtime {
@@ -271,13 +283,7 @@ pub(crate) fn on_retired(session_id: &str, session_created: bool) {
         if rt.handle.is_none() {
             return;
         }
-        if rt.capturing.as_deref() == Some(session_id) {
-            rt.capturing = None;
-        }
         if rt.finalized.as_deref() == Some(session_id) {
-            if let Some(handle) = rt.handle.as_ref() {
-                let _ = handle.match_discarded(session_id);
-            }
             if session_created {
                 mark_session_created(rt, session_id);
             }
@@ -285,7 +291,22 @@ pub(crate) fn on_retired(session_id: &str, session_created: bool) {
             if session_created {
                 save_held(rt, session_id);
             }
-            return;
+            if session_created && summary_saved(rt, session_id) {
+                if rt.capturing.as_deref() == Some(session_id) {
+                    rt.capturing = None;
+                }
+                if let Some(handle) = rt.handle.as_ref() {
+                    let _ = handle.match_discarded(session_id);
+                }
+                mark_final(rt, session_id);
+                return;
+            }
+            // The early write failed or never landed. Keep the buffer and
+            // take the retirement save.
+            rt.finalized = None;
+        }
+        if rt.capturing.as_deref() == Some(session_id) {
+            rt.capturing = None;
         }
         if !session_created {
             if let Some(handle) = rt.handle.as_ref() {
@@ -328,11 +349,22 @@ pub(crate) fn after_retire(session_id: &str, session_created: bool) {
     });
 }
 
+/// Drop an early snapshot when the outcome is cleared. Called from
+/// [`unlatch_false_outcome`] and from tick, so a shutdown drain that
+/// unlatches after the last tick still removes the file.
+pub(crate) fn on_outcome_withdrawn(session_id: &str) {
+    with_runtime(|rt| {
+        resume_after_withdrawn_outcome(rt, session_id);
+    });
+}
+
 fn resume_after_withdrawn_outcome(rt: &mut Runtime, session_id: &str) {
     rt.pending.retain(|p| p.session_id != session_id);
     drop_held(rt, session_id);
     storage::delete_mouse_summary(&rt.data_dir, session_id);
-    rt.finalized = None;
+    if rt.finalized.as_deref() == Some(session_id) {
+        rt.finalized = None;
+    }
 }
 
 fn snapshot_match(rt: &mut Runtime, session_id: &str, session_created: bool) {
@@ -350,6 +382,7 @@ fn snapshot_match(rt: &mut Runtime, session_id: &str, session_created: bool) {
         session_id: session_id.to_string(),
         session_created,
         hold_if_unrecorded: true,
+        early: true,
         reply,
     });
 }
@@ -374,6 +407,7 @@ fn finalize_match(rt: &mut Runtime, session_id: &str, session_created: bool) {
             session_id: session_id.to_string(),
             session_created,
             hold_if_unrecorded: false,
+            early: false,
             reply,
         });
     }
@@ -395,7 +429,7 @@ fn save_held(rt: &mut Runtime, session_id: &str) {
         rt.held = Some((held_id, summary));
         return;
     }
-    store_summary(rt, session_id, &summary);
+    store_summary(rt, session_id, &summary, true);
 }
 
 fn drop_held(rt: &mut Runtime, session_id: &str) {
@@ -408,16 +442,47 @@ fn drop_held(rt: &mut Runtime, session_id: &str) {
     }
 }
 
-fn store_summary(rt: &Runtime, session_id: &str, summary: &stat_tracker::mouse::MatchMouseSummary) {
-    if storage::load_mouse_summary::<stat_tracker::mouse::MatchMouseSummary>(
-        &rt.data_dir,
-        session_id,
-    )
-    .is_some()
+fn load_stored(rt: &Runtime, session_id: &str) -> Option<StoredSummary> {
+    storage::load_mouse_summary::<StoredSummary>(&rt.data_dir, session_id)
+}
+
+fn summary_saved(rt: &Runtime, session_id: &str) -> bool {
+    load_stored(rt, session_id).is_some()
+}
+
+fn mark_final(rt: &Runtime, session_id: &str) {
+    let Some(mut stored) = load_stored(rt, session_id) else {
+        return;
+    };
+    if !stored.early {
+        return;
+    }
+    stored.early = false;
+    if let Err(e) = storage::save_mouse_summary(&rt.data_dir, session_id, &stored) {
+        tracing::warn!(
+            target: "scuffed_stat_tracker",
+            error = %e,
+            "mouse telemetry: could not mark the match summary final, game recording goes on"
+        );
+    }
+}
+
+fn store_summary(
+    rt: &Runtime,
+    session_id: &str,
+    summary: &stat_tracker::mouse::MatchMouseSummary,
+    early: bool,
+) {
+    if let Some(existing) = load_stored(rt, session_id)
+        && (!existing.early || early)
     {
         return;
     }
-    if let Err(e) = storage::save_mouse_summary(&rt.data_dir, session_id, summary) {
+    let stored = StoredSummary {
+        summary: summary.clone(),
+        early,
+    };
+    if let Err(e) = storage::save_mouse_summary(&rt.data_dir, session_id, &stored) {
         tracing::warn!(
             target: "scuffed_stat_tracker",
             error = %e,
@@ -447,7 +512,7 @@ fn finish_ready(rt: &mut Runtime) {
             continue;
         };
         if pending.session_created {
-            store_summary(rt, &pending.session_id, &summary);
+            store_summary(rt, &pending.session_id, &summary, pending.early);
         } else if pending.hold_if_unrecorded {
             rt.held = Some((pending.session_id, summary));
         }
@@ -457,12 +522,23 @@ fn finish_ready(rt: &mut Runtime) {
 /// Stop the capture thread. A match retired just before stop may still be
 /// waiting on its reply: join first, then save whatever arrived.
 pub(crate) fn stop() {
+    stop_open(None);
+}
+
+/// Stop, and if the open game is unfinished, drop any early snapshot so a
+/// restart cannot keep a false-outcome file.
+pub(crate) fn stop_open(st: Option<&SessionState>) {
     with_runtime(|rt| {
         finish_ready(rt);
         if let Some(handle) = rt.handle.take() {
             handle.stop();
         }
         finish_ready(rt);
+        if let Some(g) = st.and_then(|st| st.active_game.as_ref())
+            && !g.finished()
+        {
+            resume_after_withdrawn_outcome(rt, &g.session_id);
+        }
         rt.capturing = None;
         rt.pending.clear();
         rt.finalized = None;

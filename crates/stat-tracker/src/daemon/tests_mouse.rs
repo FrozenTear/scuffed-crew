@@ -170,8 +170,6 @@ fn retire_after_early_save_does_not_replace_or_duplicate() {
     mouse::begin_match_for_test("s1");
     let finished = open_mouse_game("s1", true, crate::detect::MatchOutcome::Victory);
     let first = wait_for_summary(dir.path(), "s1", &finished);
-    let path = dir.path().join("mouse-summaries").join("s1.json");
-    let before = std::fs::read(&path).unwrap();
     mouse::tick(&finished);
     mouse::tick(&finished);
     assert_eq!(
@@ -181,12 +179,13 @@ fn retire_after_early_save_does_not_replace_or_duplicate() {
     );
     mouse::on_retired("s1", true);
     mouse::stop();
-    let after = std::fs::read(&path).unwrap();
-    assert_eq!(before, after, "retire must not overwrite the early summary");
+    let loaded = load_summary(dir.path(), "s1").unwrap();
+    assert_eq!(
+        loaded, first,
+        "retire must not overwrite the early summary data"
+    );
     let ids = stat_tracker::storage::list_mouse_summary_ids(dir.path());
     assert_eq!(ids, vec!["s1".to_string()]);
-    let loaded = load_summary(dir.path(), "s1").unwrap();
-    assert_eq!(loaded, first);
 }
 
 #[test]
@@ -282,4 +281,110 @@ fn after_retire_without_a_row_drops_a_pending_early_reply() {
     );
     assert!(load_summary(dir.path(), "s1").is_none());
     mouse::stop();
+}
+
+#[test]
+fn drain_unlatch_after_the_last_tick_does_not_survive_restart() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    mouse::start(&mouse_cfg(dir.path()));
+    mouse::begin_match_for_test("s1");
+    let finished = open_mouse_game("s1", true, crate::detect::MatchOutcome::Victory);
+    wait_for_summary(dir.path(), "s1", &finished);
+    // Shutdown drain unlatches after the last mouse tick: no later tick.
+    mouse::on_outcome_withdrawn("s1");
+    assert!(
+        load_summary(dir.path(), "s1").is_none(),
+        "unlatch must delete the early snapshot without waiting for tick"
+    );
+    let unfinished = open_mouse_game("s1", true, crate::detect::MatchOutcome::Unknown);
+    mouse::stop_open(Some(&unfinished));
+    mouse::start(&mouse_cfg(dir.path()));
+    mouse::begin_match_for_test("s1");
+    let playing = open_mouse_game("s1", true, crate::detect::MatchOutcome::Unknown);
+    mouse::tick(&playing);
+    mouse::on_retired("s1", true);
+    mouse::stop();
+    let summary = load_summary(dir.path(), "s1").expect("restart must save the full-match summary");
+    assert_eq!(summary.session_id, "s1");
+}
+
+#[test]
+fn shutdown_after_an_early_save_keeps_the_summary() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    mouse::start(&mouse_cfg(dir.path()));
+    mouse::begin_match_for_test("s1");
+    let finished = open_mouse_game("s1", true, crate::detect::MatchOutcome::Victory);
+    let first = wait_for_summary(dir.path(), "s1", &finished);
+    mouse::stop_open(Some(&finished));
+    let loaded = load_summary(dir.path(), "s1").expect("shutdown must keep a valid early save");
+    assert_eq!(loaded, first);
+}
+
+#[test]
+fn failed_early_write_still_saves_on_retirement() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    mouse::start(&mouse_cfg(dir.path()));
+    mouse::begin_match_for_test("s1");
+    std::fs::write(dir.path().join("mouse-summaries"), b"not a directory").unwrap();
+    let finished = open_mouse_game("s1", true, crate::detect::MatchOutcome::Victory);
+    for _ in 0..20 {
+        mouse::tick(&finished);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(load_summary(dir.path(), "s1").is_none());
+    std::fs::remove_file(dir.path().join("mouse-summaries")).unwrap();
+    mouse::on_retired("s1", true);
+    mouse::stop();
+    let summary =
+        load_summary(dir.path(), "s1").expect("retirement must save when the early write failed");
+    assert_eq!(summary.session_id, "s1");
+}
+
+#[test]
+fn later_full_match_save_replaces_an_early_snapshot() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    let leftover = serde_json::json!({
+        "schema_version": 2,
+        "session_id": "s1",
+        "bin_ms": 4,
+        "captured_ms": 1,
+        "early": true,
+        "quality": {
+            "syn_dropped": 0,
+            "partial": false,
+            "focus_unconfirmed_ms": 0,
+            "device_lost": false,
+            "buffer_overflow": false
+        },
+        "flick": {
+            "count": 0,
+            "with_correction": 0,
+            "linked_corrections": 0,
+            "median_primary_sparc": null,
+            "median_settle_ms": null,
+            "median_straightness": null,
+            "median_corr_ratio": null,
+            "median_peak_counts_per_s": null
+        },
+        "tracking": {
+            "segments": 0,
+            "total_ms": 0,
+            "median_sparc": null,
+            "lateral_tremor_ratio": null
+        }
+    });
+    stat_tracker::storage::save_mouse_summary(dir.path(), "s1", &leftover).unwrap();
+    mouse::start(&mouse_cfg(dir.path()));
+    mouse::begin_match_for_test("s1");
+    mouse::on_retired("s1", true);
+    mouse::stop();
+    let summary = load_summary(dir.path(), "s1").expect("full-match save");
+    assert_ne!(
+        summary.captured_ms, 1,
+        "a later full-match save must replace an early snapshot"
+    );
 }
