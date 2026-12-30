@@ -1782,8 +1782,10 @@ mod tests {
             let settings = text
                 .matches("member_stats_url(&auth(), \"/api/stats/settings\"")
                 .count();
+            // Account lists are not a season window (issue 1333).
+            let accounts = text.matches("accounts_path").count();
             assert!(
-                fetches > 0 && filtered + settings >= fetches,
+                fetches > 0 && filtered + settings + accounts >= fetches,
                 "{rel} has {fetches} use_api_with, {filtered} season.fetch_path, {settings} settings"
             );
         }
@@ -1792,11 +1794,11 @@ mod tests {
             "my stats history paging must restart on any season move"
         );
         assert!(
-            stats.contains("season.fetch_path(&with_queue(role::my_roles_path(), page_queue()))"),
+            stats.contains("with_queue(role::my_roles_path(), page_queue())"),
             "my stats role request must use the resolved filter"
         );
         assert!(
-            member.contains("season.fetch_path(&with_queue(&member_roles_path("),
+            member.contains("with_queue(&member_roles_path("),
             "member role request must use the resolved filter"
         );
         assert!(boards.contains("season.fetch_path("));

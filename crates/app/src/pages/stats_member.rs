@@ -2,6 +2,11 @@ use dioxus::prelude::*;
 
 use serde::Deserialize;
 
+use super::stats::accounts::{
+    ACCOUNTS_CSS, AccountSelect, AccountStatus, crew_accounts_path, crew_choice_from_select,
+    crew_default_choice, crew_select_options, crew_select_value, is_account_not_found,
+    resolve_choice, show_selector, with_account,
+};
 use super::stats::queue_filter::{
     EMPTY_QUEUE, MAIN_QUEUES_NOTE, MEMBER_STADIUM_ONLY_MESSAGE, MEMBER_STADIUM_ONLY_TITLE,
     QueueSelect, SHOW_STADIUM, query_from_bucket, summary_for_member, use_summary_for_member,
@@ -26,6 +31,7 @@ use crate::sample::{
 use crate::state::use_auth;
 use crate::stats_privacy;
 use crate::util::encode_query;
+use scuffed_types::OwAccountCrewList;
 use scuffed_types::{BreakdownQueue, StatsQueueQuery};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -563,6 +569,7 @@ const MEMBER_STATS_CSS: &str = r#"
 }
 /* The season and queue selects are 44px controls, as on Your stats. */
 .member-stats .member-stats-season select { min-height: var(--hit-target-min); }
+.member-stats .member-stats-season .account-select { display: flex; flex-direction: column; gap: var(--space-1); }
 /* The tiles sit in the panel stack. A section gap, not a stack step, parts
    them from the section title under them. */
 .member-stats .member-stats-summary {
@@ -580,6 +587,7 @@ const MEMBER_STATS_CSS: &str = r#"
   .member-stats .member-stats-season,
   .member-stats .member-stats-season .season-select,
   .member-stats .member-stats-season .queue-select,
+  .member-stats .member-stats-season .account-select,
   .member-stats .member-stats-season select {
     flex: 1 1 100%;
     width: 100%;
@@ -602,7 +610,7 @@ enum MemberView {
 
 fn member_view(summary_error: Option<&str>) -> MemberView {
     match summary_error {
-        Some(err) if is_http_status(err, 404) => MemberView::Missing,
+        Some(err) if is_http_status(err, 404) && !is_account_not_found(err) => MemberView::Missing,
         Some(err) => match stats_privacy::member_stats_denied(err) {
             Some(copy) => MemberView::Denied(copy),
             None => MemberView::Open,
@@ -700,11 +708,13 @@ pub fn StatsMember(id: String) -> Element {
     // what the fetch closures read, so a new member refetches every resource.
     let mut member_id = use_signal(|| id.clone());
     let mut page_queue = use_signal(|| Option::<scuffed_types::StatsQueueQuery>::None);
+    let mut page_account = use_signal(|| super::stats::accounts::AccountChoice::Default);
     let route_id = id.clone();
     use_effect(use_reactive((&id,), move |(next,)| {
         if member_id.peek().as_str() != next.as_str() {
             member_id.set(next);
             page_queue.set(None);
+            page_account.set(super::stats::accounts::AccountChoice::Default);
         }
     }));
 
@@ -712,18 +722,59 @@ pub fn StatsMember(id: String) -> Element {
     // "current" sentinel. Nothing saved stays all time.
     let season = use_stats_season();
 
+    let crew_accounts = use_api_with::<OwAccountCrewList>(move || {
+        let id = member_id();
+        if id.is_empty() {
+            String::new()
+        } else {
+            crew_accounts_path(&id)
+        }
+    });
+    let crew_ready = move || {
+        crew_accounts
+            .data
+            .read()
+            .as_ref()
+            .and_then(|data| data.as_ref())
+            .is_some()
+            || crew_accounts.error.read().is_some()
+    };
+    let crew_choice = move || {
+        if !crew_ready() {
+            return crew_default_choice(&[]);
+        }
+        let loaded = crew_accounts
+            .data
+            .read()
+            .as_ref()
+            .and_then(|data| data.as_ref())
+            .map(|list| list.accounts.clone());
+        match loaded {
+            Some(accounts) if crew_accounts.error.read().is_none() => {
+                let ids: Vec<String> = accounts.iter().map(|account| account.id.clone()).collect();
+                let fallback = crew_default_choice(&accounts);
+                match page_account() {
+                    super::stats::accounts::AccountChoice::Default => fallback,
+                    other => resolve_choice(&other, &ids, fallback),
+                }
+            }
+            _ => super::stats::accounts::AccountChoice::Default,
+        }
+    };
+
     let stats = use_summary_for_member::<PersonalStats>(move || {
         let id = member_id();
         let queue = page_queue();
-        (
-            season.fetch_path(&with_queue(
-                &format!("/api/stats/member/{}", encode_query(&id)),
-                queue,
-            )),
-            id,
-            season.selected_id(),
-            queue,
-        )
+        let choice = crew_choice();
+        let url = if crew_ready() {
+            season.fetch_path(&with_account(
+                &with_queue(&format!("/api/stats/member/{}", encode_query(&id)), queue),
+                &choice,
+            ))
+        } else {
+            String::new()
+        };
+        (url, id, season.selected_id(), queue, choice.stamp())
     });
 
     // Member stats has no breakdown route. When All main queues is empty,
@@ -731,58 +782,104 @@ pub fn StatsMember(id: String) -> Element {
     // they have no games. Show Stadium picks stadium, then stadium_comp,
     // then stadium_qp.
     let stadium = use_api_with::<PersonalStats>(move || {
+        if !crew_ready() {
+            return String::new();
+        }
         let id = member_id();
         member_stadium_probe_url(
             &id,
             page_queue(),
-            season.fetch_path(&with_queue(
-                &format!("/api/stats/member/{}", encode_query(&id)),
-                Some(StatsQueueQuery::Bucket(BreakdownQueue::Stadium)),
+            season.fetch_path(&with_account(
+                &with_queue(
+                    &format!("/api/stats/member/{}", encode_query(&id)),
+                    Some(StatsQueueQuery::Bucket(BreakdownQueue::Stadium)),
+                ),
+                &crew_choice(),
             )),
         )
     });
     let stadium_comp = use_api_with::<PersonalStats>(move || {
+        if !crew_ready() {
+            return String::new();
+        }
         let id = member_id();
         member_stadium_probe_url(
             &id,
             page_queue(),
-            season.fetch_path(&with_queue(
-                &format!("/api/stats/member/{}", encode_query(&id)),
-                Some(StatsQueueQuery::Bucket(BreakdownQueue::StadiumComp)),
+            season.fetch_path(&with_account(
+                &with_queue(
+                    &format!("/api/stats/member/{}", encode_query(&id)),
+                    Some(StatsQueueQuery::Bucket(BreakdownQueue::StadiumComp)),
+                ),
+                &crew_choice(),
             )),
         )
     });
     let stadium_qp = use_api_with::<PersonalStats>(move || {
+        if !crew_ready() {
+            return String::new();
+        }
         let id = member_id();
         member_stadium_probe_url(
             &id,
             page_queue(),
-            season.fetch_path(&with_queue(
-                &format!("/api/stats/member/{}", encode_query(&id)),
-                Some(StatsQueueQuery::Bucket(BreakdownQueue::StadiumQp)),
+            season.fetch_path(&with_account(
+                &with_queue(
+                    &format!("/api/stats/member/{}", encode_query(&id)),
+                    Some(StatsQueueQuery::Bucket(BreakdownQueue::StadiumQp)),
+                ),
+                &crew_choice(),
             )),
         )
     });
 
     let heroes = use_api_with::<Vec<HeroStats>>(move || {
+        if !crew_ready() {
+            return String::new();
+        }
         let id = member_id();
-        season.fetch_path(&with_queue(
-            &format!("/api/stats/member/{}/heroes", encode_query(&id)),
-            page_queue(),
+        season.fetch_path(&with_account(
+            &with_queue(
+                &format!("/api/stats/member/{}/heroes", encode_query(&id)),
+                page_queue(),
+            ),
+            &crew_choice(),
         ))
     });
 
     let maps = use_api_with::<Vec<MapStats>>(move || {
+        if !crew_ready() {
+            return String::new();
+        }
         let id = member_id();
-        season.fetch_path(&with_queue(
-            &format!("/api/stats/member/{}/maps", encode_query(&id)),
-            page_queue(),
+        season.fetch_path(&with_account(
+            &with_queue(
+                &format!("/api/stats/member/{}/maps", encode_query(&id)),
+                page_queue(),
+            ),
+            &crew_choice(),
         ))
     });
 
     let roles = use_api_with::<Vec<scuffed_types::RoleStats>>(move || {
+        if !crew_ready() {
+            return String::new();
+        }
         let id = member_id();
-        season.fetch_path(&with_queue(&member_roles_path(&id), page_queue()))
+        season.fetch_path(&with_account(
+            &with_queue(&member_roles_path(&id), page_queue()),
+            &crew_choice(),
+        ))
+    });
+    use_effect(move || {
+        if stats
+            .error
+            .read()
+            .as_deref()
+            .is_some_and(is_account_not_found)
+        {
+            page_account.set(super::stats::accounts::AccountChoice::Default);
+        }
     });
 
     let mut tab = use_signal(|| MemberStatsTab::Overview);
@@ -796,6 +893,7 @@ pub fn StatsMember(id: String) -> Element {
             &route_id,
             season.selected_id().as_deref(),
             page_queue(),
+            &crew_choice().stamp(),
         )
         .is_some_and(|s| s.total_matches == 0)
     };
@@ -839,6 +937,7 @@ pub fn StatsMember(id: String) -> Element {
 
     rsx! {
         crate::styles::StyleOnce { id: STATS_VIEWS_CSS_ID, css: STATS_VIEWS_CSS }
+        crate::styles::StyleOnce { id: "scuffed-css-pages-stats-accounts", css: ACCOUNTS_CSS }
         crate::styles::StyleOnce { id: "scuffed-css-pages-stats_member-member-stats-css", css: MEMBER_STATS_CSS }
 
         PageShell { width: PageWidth::Wide, class: "member-stats",
@@ -892,6 +991,34 @@ pub fn StatsMember(id: String) -> Element {
                             page_queue.set(queue);
                         },
                     }
+                    {
+                        let rows = crew_accounts
+                            .data
+                            .read()
+                            .as_ref()
+                            .and_then(|data| data.as_ref())
+                            .map(|list| list.accounts.clone())
+                            .unwrap_or_default();
+                        if show_selector(rows.len()) {
+                            rsx! {
+                                AccountSelect {
+                                    id: "member-stats-account".to_string(),
+                                    name: "member-stats-account".to_string(),
+                                    value: crew_select_value(&crew_choice(), &rows),
+                                    options: crew_select_options(&rows),
+                                    onchange: move |raw: String| {
+                                        page_account.set(crew_choice_from_select(&raw, &rows));
+                                    },
+                                }
+                            }
+                        } else {
+                            rsx! {}
+                        }
+                    }
+                    AccountStatus {
+                        id: "member-stats-account-status".to_string(),
+                        text: String::new(),
+                    }
                     if page_queue().is_none() {
                         p { class: "stats-view-note", "{MAIN_QUEUES_NOTE}" }
                     }
@@ -911,6 +1038,7 @@ pub fn StatsMember(id: String) -> Element {
                         &route_id,
                         season.selected_id().as_deref(),
                         page_queue(),
+                        &crew_choice().stamp(),
                     );
                     match s {
                         None => member_pending(&auth(), &stats, "member stats"),
@@ -1271,6 +1399,10 @@ mod tests {
             MemberView::Missing
         );
         assert_eq!(
+            member_view(Some("HTTP error 404: Account not found")),
+            MemberView::Open
+        );
+        assert_eq!(
             member_view(Some("HTTP error 403: stats_private")),
             MemberView::Denied("This member keeps their stats private.")
         );
@@ -1470,7 +1602,11 @@ mod tests {
         let page = include_str!("stats_member.rs");
         let prod = &page[..page.find("#[cfg(test)]").unwrap()];
         // Split needle: the season filter test counts this text file-wide.
-        assert_eq!(prod.matches(concat!("use_api_with", "::<")).count(), 6);
+        assert_eq!(prod.matches(concat!("use_api_with", "::<")).count(), 7);
+        assert!(prod.contains("crew_accounts_path"), "{prod}");
+        assert!(prod.contains("with_account("), "{prod}");
+        assert!(prod.contains("id: \"member-stats-account\""), "{prod}");
+        assert!(prod.contains("crew_default_choice"), "{prod}");
         assert!(prod.contains("use_summary_for_member"), "{prod}");
         assert!(prod.contains("encode_query"), "{prod}");
         assert!(prod.contains("member_id()"), "{prod}");
