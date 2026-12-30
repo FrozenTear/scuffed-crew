@@ -1,9 +1,10 @@
 //! Daemon wiring for opt-in mouse telemetry.
 //!
 //! Starts capture only when `mouse_telemetry` is on. Accumulates while a
-//! match is active. Finalizes when the outcome is confirmed, or when the
-//! game is retired if no outcome arrived, and stores only for a real
-//! recorded game. A mouse failure never stops recording.
+//! match is active. Snapshots the summary when the outcome is confirmed,
+//! and leaves the match buffer running. Retirement discards any leftover
+//! buffer and stores a summary only when none was saved early. Stores only
+//! for a real recorded game. A mouse failure never stops recording.
 
 use crate::*;
 use stat_tracker::mouse::{
@@ -41,8 +42,8 @@ struct Runtime {
     capturing: Option<String>,
     recovered_pending: bool,
     pending: Vec<PendingEnd>,
-    /// Session whose capture already ended because the outcome was confirmed.
-    /// The still-open game must not start a new recording.
+    /// Session whose outcome was confirmed and snapshotted. The live buffer
+    /// keeps running until retirement or a withdrawn outcome.
     finalized: Option<String>,
     /// Summary waiting for the session row after an early confirm.
     held: Option<(String, stat_tracker::mouse::MatchMouseSummary)>,
@@ -199,8 +200,8 @@ pub(crate) fn start(config: &config::Config) {
 }
 
 /// Keep capture in step with the open game. Does not wait on match end.
-/// A confirmed outcome ends capture here so the summary is stored before
-/// the session is retired.
+/// A confirmed outcome snapshots the summary here and leaves the buffer
+/// running, so a withdrawn result can keep accumulating.
 pub(crate) fn tick(st: &SessionState) {
     with_runtime(|rt| {
         if rt.handle.is_none() {
@@ -213,23 +214,22 @@ pub(crate) fn tick(st: &SessionState) {
             resume_after_withdrawn_outcome(rt, &g.session_id);
         }
         let current = st.active_game.as_ref().map(|g| g.session_id.clone());
-        let skip_start = st.active_game.as_ref().is_some_and(|g| {
-            g.finished() || rt.finalized.as_deref() == Some(g.session_id.as_str())
-        });
+        let skip_start = st.active_game.as_ref().is_some_and(|g| g.finished());
         if current != rt.capturing {
             if let Some(prev) = rt.capturing.take() {
-                // Retire or an early confirm stores the summary. If the game
-                // vanished without either, drop the buffer.
+                // Retire stores or discards the buffer. If the game vanished
+                // without retire, drop the buffer.
                 if !rt.pending.iter().any(|p| p.session_id == prev)
-                    && rt.finalized.as_deref() != Some(prev.as_str())
                     && let Some(handle) = rt.handle.as_ref()
                 {
                     let _ = handle.match_discarded(&prev);
                 }
             }
-            if let Some(sid) = current.clone()
-                && !skip_start
-            {
+            if skip_start {
+                // A restored finished game was seen. Do not carry recovered
+                // into the next new game.
+                rt.recovered_pending = false;
+            } else if let Some(sid) = current.clone() {
                 let recovered = rt.recovered_pending;
                 rt.recovered_pending = false;
                 if rt
@@ -247,7 +247,7 @@ pub(crate) fn tick(st: &SessionState) {
             && g.finished()
             && rt.finalized.as_deref() != Some(g.session_id.as_str())
         {
-            finalize_match(rt, &g.session_id, g.session_created, true);
+            snapshot_match(rt, &g.session_id, g.session_created);
         }
         if let Some(g) = st.active_game.as_ref()
             && g.session_created
@@ -264,7 +264,8 @@ pub(crate) fn tick(st: &SessionState) {
 }
 
 /// A game left memory. Finalize capture without blocking the daemon loop.
-/// If the outcome already ended capture, keep that summary.
+/// If the outcome already saved a snapshot, discard the leftover buffer
+/// and keep that summary.
 pub(crate) fn on_retired(session_id: &str, session_created: bool) {
     with_runtime(|rt| {
         if rt.handle.is_none() {
@@ -274,6 +275,9 @@ pub(crate) fn on_retired(session_id: &str, session_created: bool) {
             rt.capturing = None;
         }
         if rt.finalized.as_deref() == Some(session_id) {
+            if let Some(handle) = rt.handle.as_ref() {
+                let _ = handle.match_discarded(session_id);
+            }
             if session_created {
                 mark_session_created(rt, session_id);
             }
@@ -290,7 +294,7 @@ pub(crate) fn on_retired(session_id: &str, session_created: bool) {
             storage::delete_mouse_summary(&rt.data_dir, session_id);
             return;
         }
-        finalize_match(rt, session_id, true, false);
+        finalize_match(rt, session_id, true);
         finish_ready(rt);
     });
 }
@@ -299,7 +303,11 @@ pub(crate) fn on_retired(session_id: &str, session_created: bool) {
 /// held for a missing row is written or dropped here.
 pub(crate) fn after_retire(session_id: &str, session_created: bool) {
     with_runtime(|rt| {
-        if rt.handle.is_none() && rt.held.is_none() && rt.finalized.is_none() {
+        if rt.handle.is_none()
+            && rt.held.is_none()
+            && rt.finalized.is_none()
+            && rt.pending.is_empty()
+        {
             return;
         }
         finish_ready(rt);
@@ -307,9 +315,12 @@ pub(crate) fn after_retire(session_id: &str, session_created: bool) {
             mark_session_created(rt, session_id);
             finish_ready(rt);
             save_held(rt, session_id);
-        } else if rt.finalized.as_deref() == Some(session_id) {
+        } else {
+            rt.pending.retain(|p| p.session_id != session_id);
             drop_held(rt, session_id);
-            storage::delete_mouse_summary(&rt.data_dir, session_id);
+            if rt.finalized.as_deref() == Some(session_id) {
+                storage::delete_mouse_summary(&rt.data_dir, session_id);
+            }
         }
         if rt.finalized.as_deref() == Some(session_id) {
             rt.finalized = None;
@@ -324,22 +335,33 @@ fn resume_after_withdrawn_outcome(rt: &mut Runtime, session_id: &str) {
     rt.finalized = None;
 }
 
-fn finalize_match(
-    rt: &mut Runtime,
-    session_id: &str,
-    session_created: bool,
-    hold_if_unrecorded: bool,
-) {
+fn snapshot_match(rt: &mut Runtime, session_id: &str, session_created: bool) {
+    if rt.pending.iter().any(|p| p.session_id == session_id) {
+        return;
+    }
+    let Some(handle) = rt.handle.as_ref() else {
+        return;
+    };
+    let Some(reply) = handle.request_match_snapshot(session_id) else {
+        return;
+    };
+    rt.finalized = Some(session_id.to_string());
+    rt.pending.push(PendingEnd {
+        session_id: session_id.to_string(),
+        session_created,
+        hold_if_unrecorded: true,
+        reply,
+    });
+}
+
+fn finalize_match(rt: &mut Runtime, session_id: &str, session_created: bool) {
     let Some(handle) = rt.handle.as_ref() else {
         return;
     };
     if rt.capturing.as_deref() == Some(session_id) {
         rt.capturing = None;
     }
-    if hold_if_unrecorded {
-        rt.finalized = Some(session_id.to_string());
-    }
-    if !session_created && !hold_if_unrecorded {
+    if !session_created {
         let _ = handle.match_discarded(session_id);
         storage::delete_mouse_summary(&rt.data_dir, session_id);
         return;
@@ -351,7 +373,7 @@ fn finalize_match(
         rt.pending.push(PendingEnd {
             session_id: session_id.to_string(),
             session_created,
-            hold_if_unrecorded,
+            hold_if_unrecorded: false,
             reply,
         });
     }
@@ -468,4 +490,14 @@ pub(crate) fn thread_started() -> bool {
 #[cfg(test)]
 pub(crate) fn capturing_id() -> Option<String> {
     with_runtime(|rt| rt.capturing.clone())
+}
+
+#[cfg(test)]
+pub(crate) fn recovered_pending() -> bool {
+    with_runtime(|rt| rt.recovered_pending)
+}
+
+#[cfg(test)]
+pub(crate) fn held_session() -> Option<String> {
+    with_runtime(|rt| rt.held.as_ref().map(|(id, _)| id.clone()))
 }

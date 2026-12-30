@@ -125,3 +125,16 @@ fn discard_clears_every_device_buffer() {
     assert!(capture.buffers_are_zero());
     assert_eq!(capture.device_count(), 0);
 }
+
+#[test]
+fn snapshot_leaves_the_live_buffer_running() {
+    let mut capture = MatchCapture::new("s1".into(), false);
+    feed(&mut capture, "/dev/input/event6", 40, 10, true);
+    let early = capture.snapshot();
+    assert_eq!(capture.device_count(), 1);
+    assert!(!capture.buffers_are_zero());
+    feed(&mut capture, "/dev/input/event6", 8, 2, true);
+    let later = capture.finish();
+    assert!(later.captured_ms >= early.captured_ms);
+    assert_eq!(later.session_id, "s1");
+}

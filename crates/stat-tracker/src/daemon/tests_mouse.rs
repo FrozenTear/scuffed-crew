@@ -176,8 +176,8 @@ fn retire_after_early_save_does_not_replace_or_duplicate() {
     mouse::tick(&finished);
     assert_eq!(
         mouse::capturing_id().as_deref(),
-        None,
-        "the still-open finished session must not start a new mouse recording"
+        Some("s1"),
+        "the still-open finished session keeps the same mouse buffer"
     );
     mouse::on_retired("s1", true);
     mouse::stop();
@@ -227,9 +227,59 @@ fn withdrawn_outcome_drops_the_early_summary_and_retire_saves_again() {
         load_summary(dir.path(), "s1").is_none(),
         "a withdrawn outcome must drop the early summary"
     );
-    assert_eq!(mouse::capturing_id().as_deref(), Some("s1"));
+    assert_eq!(
+        mouse::capturing_id().as_deref(),
+        Some("s1"),
+        "a withdrawn outcome keeps accumulating in the same buffer"
+    );
     mouse::on_retired("s1", true);
     mouse::stop();
     let summary = load_summary(dir.path(), "s1").expect("retire after a continued game saves");
     assert_eq!(summary.session_id, "s1");
+}
+
+#[test]
+fn restored_finished_game_does_not_mark_the_next_game_recovered() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    mouse::start(&mouse_cfg(dir.path()));
+    assert!(mouse::recovered_pending());
+    let restored = open_mouse_game("s-old", true, crate::detect::MatchOutcome::Victory);
+    mouse::tick(&restored);
+    assert!(
+        !mouse::recovered_pending(),
+        "seeing the restored finished game must clear recovered_pending"
+    );
+    mouse::on_retired("s-old", true);
+    mouse::after_retire("s-old", true);
+    let next = open_mouse_game("s-new", true, crate::detect::MatchOutcome::Unknown);
+    mouse::tick(&next);
+    assert_eq!(mouse::capturing_id().as_deref(), Some("s-new"));
+    assert!(!mouse::recovered_pending());
+    mouse::stop();
+}
+
+#[test]
+fn after_retire_without_a_row_drops_a_pending_early_reply() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    mouse::start(&mouse_cfg(dir.path()));
+    mouse::begin_match_for_test("s1");
+    let finished_unrecorded = open_mouse_game("s1", false, crate::detect::MatchOutcome::Defeat);
+    mouse::tick(&finished_unrecorded);
+    mouse::on_retired("s1", false);
+    mouse::after_retire("s1", false);
+    for _ in 0..20 {
+        mouse::tick(&crate::main_tests::session(
+            None,
+            crate::main_tests::test_now(),
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        mouse::held_session().is_none(),
+        "a late early reply must not stay held after an unrecorded close"
+    );
+    assert!(load_summary(dir.path(), "s1").is_none());
+    mouse::stop();
 }
