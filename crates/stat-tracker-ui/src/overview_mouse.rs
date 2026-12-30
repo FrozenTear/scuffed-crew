@@ -1004,6 +1004,36 @@ mod tests {
     }
 
     #[test]
+    fn newly_saved_summary_is_visible_on_the_next_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let games = vec![game_row("live", 3_000)];
+        let first = view_summaries(dir.path(), &games, &["live"]);
+        assert!(first.get("live").is_none());
+        let before = view_summaries_before(dir.path(), &games, "live");
+        assert!(before.get("live").is_none());
+        let s = summary("live", 80, -1.22, 0.05, 140.0, false);
+        stat_tracker::storage::save_mouse_summary(dir.path(), "live", &s).unwrap();
+        let overview = view_summaries(dir.path(), &games, &["live"]);
+        assert_eq!(
+            overview
+                .get("live")
+                .expect("Overview must pick up a summary saved after the last load")
+                .flick
+                .median_primary_sparc,
+            Some(-1.22)
+        );
+        let games_view = view_summaries_before(dir.path(), &games, "live");
+        assert_eq!(
+            games_view
+                .get("live")
+                .expect("Games must pick up a summary saved after the last load")
+                .flick
+                .median_primary_sparc,
+            Some(-1.22)
+        );
+    }
+
+    #[test]
     fn overview_loads_usable_games_before_the_latest_session() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut games = Vec::new();

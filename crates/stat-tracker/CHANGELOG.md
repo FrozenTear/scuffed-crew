@@ -15,6 +15,10 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## Unreleased
+
+With Local mouse telemetry on, the per-match mouse summary is saved as soon as the match outcome is confirmed. Games and Overview can show it without waiting for the next map vote or the quiet-period close. If no outcome is confirmed, the summary is still saved when the session retires. A later retirement does not replace that early summary. If a confirmed outcome is withdrawn and the game continues, the early summary is dropped and recording resumes. Mouse summaries stay on this PC.
+
 ## 0.8.0-alpha.1
 
 0.8.0-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-29. Companion can show how you do on the current map, and stats pages can split games by saved account name. Optional local mouse stats stay off until you turn them on.
