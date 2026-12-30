@@ -1300,7 +1300,7 @@ pub(crate) async fn handle_capture(
                 panel: career_portrait.as_ref(),
                 pack_hero: pack_hero.as_deref(),
                 row: player_row_idx,
-                own_row,
+                own_row: own_row_for_storage(own_row, stats_suspect),
                 team_size,
                 hero: source.is_authority().then_some(parsed.hero.as_str()),
                 damage: big_reads[0],

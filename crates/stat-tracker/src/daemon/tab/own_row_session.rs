@@ -27,6 +27,20 @@ pub(crate) fn last_sure_row_for_capture(
     })?
 }
 
+/// The own-row verdict after a split may lower trust. A sure row whose
+/// stats were stored as suspect is suspect here too. Trust is never raised.
+pub(crate) fn own_row_for_storage(
+    own_row: Option<detect::own_row::OwnRow>,
+    stats_suspect: bool,
+) -> Option<detect::own_row::OwnRow> {
+    own_row.map(|mut own| {
+        if stats_suspect && own.trust == detect::own_row::Trust::Sure {
+            own.trust = detect::own_row::Trust::Suspect;
+        }
+        own
+    })
+}
+
 /// Record a [`detect::own_row::Trust::Sure`] row, or clear on a split.
 pub(crate) fn remember_confident_own_row(
     store: Option<&Arc<std::sync::Mutex<detect::own_row::SeedStore>>>,
