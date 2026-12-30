@@ -9,6 +9,9 @@ use surrealdb::types::Datetime as SurrealDatetime;
 use surrealdb::Surreal;
 use surrealdb_types::{RecordId, SurrealValue};
 
+use crate::queries::ow_accounts::{
+    account_scope_sql, bind_account_scope, StatsAccountScope, CREW_VISIBLE_GLOBAL_SQL,
+};
 use crate::types::{
     HeroStats, LeaderboardHeroAgg, LeaderboardSnapshot, MapStats, MemberHeroScopedAgg,
     MemberLeaderboardRow, PersonalMatch, PersonalStats, RoleStats,
@@ -76,6 +79,10 @@ struct DbPersonalMatch {
     #[serde(default)]
     #[surreal(default)]
     rank: Option<serde_json::Value>,
+    /// Absent on untagged rows and rows written before the column existed.
+    #[serde(default)]
+    #[surreal(default)]
+    account_id: Option<String>,
 }
 
 fn db_to_personal_match(db: DbPersonalMatch) -> PersonalMatch {
@@ -110,6 +117,8 @@ fn db_to_personal_match(db: DbPersonalMatch) -> PersonalMatch {
             .as_ref()
             .and_then(scuffed_types::bans_picks_from_stored),
         rank: scuffed_types::resolve_rank(db.rank.as_ref()),
+        account_id: db.account_id.filter(|id| !id.is_empty()),
+        account: None,
     }
 }
 
@@ -540,6 +549,18 @@ const UPSERT_BY_ID_SQL: &str = r#"UPSERT $rid SET
     played_at = $played, uploaded_at = time::now()
     RETURN AFTER"#;
 
+const UPSERT_BY_ID_ACCOUNT_SQL: &str = r#"UPSERT $rid SET
+    member_id = $mid, session_id = $sid,
+    hero = $hero, map_name = $map, game_mode = $mode,
+    role = $role, outcome = $outcome,
+    elims = $elims, deaths = $deaths, assists = $assists,
+    damage = $damage, healing = $healing, mitigation = $mit,
+    edited = $edited, recognizer = $recognizer, name_recognizer = $name_recognizer,
+    suspect_fields = $suspect_fields, bans_picks = $bans_picks, rank = $rank,
+    account_id = $account_id,
+    played_at = $played, uploaded_at = time::now()
+    RETURN AFTER"#;
+
 const UPDATE_BY_SESSION_SQL: &str = r#"UPDATE personal_match SET
     hero = $hero, map_name = $map, game_mode = $mode,
     role = $role, outcome = $outcome,
@@ -547,6 +568,18 @@ const UPDATE_BY_SESSION_SQL: &str = r#"UPDATE personal_match SET
     damage = $damage, healing = $healing, mitigation = $mit,
     edited = $edited, recognizer = $recognizer, name_recognizer = $name_recognizer,
     suspect_fields = $suspect_fields, bans_picks = $bans_picks, rank = $rank,
+    played_at = $played, uploaded_at = time::now()
+    WHERE member_id = $mid AND session_id = $sid
+    RETURN AFTER"#;
+
+const UPDATE_BY_SESSION_ACCOUNT_SQL: &str = r#"UPDATE personal_match SET
+    hero = $hero, map_name = $map, game_mode = $mode,
+    role = $role, outcome = $outcome,
+    elims = $elims, deaths = $deaths, assists = $assists,
+    damage = $damage, healing = $healing, mitigation = $mit,
+    edited = $edited, recognizer = $recognizer, name_recognizer = $name_recognizer,
+    suspect_fields = $suspect_fields, bans_picks = $bans_picks, rank = $rank,
+    account_id = $account_id,
     played_at = $played, uploaded_at = time::now()
     WHERE member_id = $mid AND session_id = $sid
     RETURN AFTER"#;
@@ -707,10 +740,11 @@ impl Database {
         session_id: &str,
         m: &crate::types::PersonalMatch,
     ) -> DbResult<u32> {
-        let sql = if by_id {
-            UPSERT_BY_ID_SQL
-        } else {
-            UPDATE_BY_SESSION_SQL
+        let sql = match (by_id, m.account_id.is_some()) {
+            (true, true) => UPSERT_BY_ID_ACCOUNT_SQL,
+            (true, false) => UPSERT_BY_ID_SQL,
+            (false, true) => UPDATE_BY_SESSION_ACCOUNT_SQL,
+            (false, false) => UPDATE_BY_SESSION_SQL,
         };
         with_timeout(async {
             let mut q = self.client.query(sql);
@@ -743,6 +777,7 @@ impl Database {
                 .bind(("suspect_fields", m.suspect_fields.clone()))
                 .bind(("bans_picks", bans_picks_value(m.bans_picks.as_ref())))
                 .bind(("rank", rank_value(m.rank.as_ref())))
+                .bind(("account_id", m.account_id.clone()))
                 .bind(("played", SurrealDatetime::from(m.played_at)))
                 .await?
                 .check()?;
@@ -848,6 +883,7 @@ impl Database {
         extra: &'static str,
         season: Option<SeasonWindow>,
         scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
     ) -> DbResult<u32> {
         #[derive(Deserialize, SurrealValue)]
         struct CountResult {
@@ -856,13 +892,15 @@ impl Database {
         let mut q = self
             .client
             .query(format!(
-                "SELECT count() FROM personal_match WHERE member_id = $mid{extra}{}{} GROUP ALL",
+                "SELECT count() FROM personal_match WHERE member_id = $mid{extra}{}{}{} GROUP ALL",
                 season_filter(season),
-                queue_scope_sql(scope)
+                queue_scope_sql(scope),
+                account_scope_sql(accounts)
             ))
             .bind(("mid", member_id.to_string()));
         q = bind_season(q, season);
         q = bind_queue_scope(q, scope);
+        q = bind_account_scope(q, accounts);
         let mut result = q.await?;
         let rows: Vec<CountResult> = result.take(0)?;
         Ok(rows.first().map(|c| c.count).unwrap_or(0))
@@ -880,16 +918,41 @@ impl Database {
         season: Option<SeasonWindow>,
         scope: StatsQueueScope,
     ) -> DbResult<PersonalStats> {
+        self.get_personal_stats_scoped(member_id, season, scope, &StatsAccountScope::All)
+            .await
+    }
+
+    pub async fn get_personal_stats_scoped(
+        &self,
+        member_id: &str,
+        season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<PersonalStats> {
         with_timeout(async {
-            let total = self.count_matches(member_id, "", season, scope).await?;
+            let total = self
+                .count_matches(member_id, "", season, scope, accounts)
+                .await?;
             let wins = self
-                .count_matches(member_id, " AND outcome = 'victory'", season, scope)
+                .count_matches(
+                    member_id,
+                    " AND outcome = 'victory'",
+                    season,
+                    scope,
+                    accounts,
+                )
                 .await?;
             let losses = self
-                .count_matches(member_id, " AND outcome = 'defeat'", season, scope)
+                .count_matches(
+                    member_id,
+                    " AND outcome = 'defeat'",
+                    season,
+                    scope,
+                    accounts,
+                )
                 .await?;
             let draws = self
-                .count_matches(member_id, " AND outcome = 'draw'", season, scope)
+                .count_matches(member_id, " AND outcome = 'draw'", season, scope, accounts)
                 .await?;
             Ok(PersonalStats {
                 member_id: member_id.to_string(),
@@ -904,6 +967,17 @@ impl Database {
 
     pub async fn get_hero_stats(&self, member_id: &str) -> DbResult<Vec<HeroStats>> {
         self.get_hero_stats_in(member_id, None, StatsQueueScope::All)
+            .await
+    }
+
+    pub async fn get_hero_stats_scoped(
+        &self,
+        member_id: &str,
+        season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<Vec<HeroStats>> {
+        self.get_hero_stats_in_scoped(member_id, season, scope, accounts)
             .await
     }
 
@@ -925,6 +999,17 @@ impl Database {
         season: Option<SeasonWindow>,
         scope: StatsQueueScope,
     ) -> DbResult<Vec<HeroStats>> {
+        self.get_hero_stats_in_scoped(member_id, season, scope, &StatsAccountScope::All)
+            .await
+    }
+
+    pub async fn get_hero_stats_in_scoped(
+        &self,
+        member_id: &str,
+        season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<Vec<HeroStats>> {
         with_timeout(async {
             let sums = stat_sums_sql();
             let mut q = self
@@ -938,16 +1023,18 @@ impl Database {
                         math::sum(IF outcome = 'defeat' THEN 1 ELSE 0 END) AS losses,
                         {sums}
                     FROM personal_match
-                    WHERE member_id = $mid{}{}
+                    WHERE member_id = $mid{}{}{}
                     GROUP BY hero
                 "#,
                     season_filter(season),
-                    queue_scope_sql(scope)
+                    queue_scope_sql(scope),
+                    account_scope_sql(accounts)
                 ))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
             q = bind_season(q, season);
             q = bind_queue_scope(q, scope);
+            q = bind_account_scope(q, accounts);
             let mut result = q.await?;
             let rows: Vec<HeroSumRow> = result.take(0)?;
             Ok(fold_hero_case(rows))
@@ -1043,7 +1130,14 @@ impl Database {
     /// `limit == 0` returns **all** heroes (no truncation). Non-zero limits
     /// take the first `limit` rows after ranking (hero-stats W2 B4).
     pub async fn top_heroes(&self, member_id: &str, limit: u32) -> DbResult<Vec<HeroStats>> {
-        let mut all = self.get_hero_stats(member_id).await?;
+        let mut all = self
+            .get_hero_stats_in_scoped(
+                member_id,
+                None,
+                StatsQueueScope::All,
+                &StatsAccountScope::CrewVisible,
+            )
+            .await?;
         if limit > 0 {
             all.truncate(limit as usize);
         }
@@ -1098,6 +1192,8 @@ impl Database {
         season_window: Option<(DateTime<Utc>, DateTime<Utc>)>,
         crew: bool,
     ) -> DbResult<LeaderboardSnapshot> {
+        let (members_with_accounts, visible_account_ids, members_main_visible) =
+            self.crew_visible_board_binds().await?;
         with_timeout(async {
             #[derive(Deserialize, SurrealValue)]
             struct AggRow {
@@ -1118,6 +1214,7 @@ impl Database {
                 ""
             };
             let kd_pair = kd_pair_plausible_sql();
+            let crew_filter = CREW_VISIBLE_GLOBAL_SQL;
             let sql = format!(
                 r#"
                     SELECT
@@ -1131,12 +1228,16 @@ impl Database {
                         math::sum(IF {kd_pair} THEN deaths ELSE 0 END) AS deaths,
                         math::sum(IF {kd_pair} THEN 1 ELSE 0 END) AS kd_games
                     FROM personal_match
-                    WHERE outcome IN ['victory', 'defeat', 'draw']{season_filter}
+                    WHERE outcome IN ['victory', 'defeat', 'draw']{season_filter}{crew_filter}
                     GROUP BY member_id, hero
                     "#
             );
 
             let mut q = bind_stat_caps(self.client.query(sql));
+            q = q
+                .bind(("members_with_accounts", members_with_accounts.clone()))
+                .bind(("visible_account_ids", visible_account_ids.clone()))
+                .bind(("members_main_visible", members_main_visible.clone()));
             if let Some((start, end)) = season_window {
                 q = q
                     .bind(("season_start", SurrealDatetime::from(start)))
@@ -1241,6 +1342,8 @@ impl Database {
         if member_ids.is_empty() {
             return Ok(Vec::new());
         }
+        let (members_with_accounts, visible_account_ids, members_main_visible) =
+            self.crew_visible_board_binds().await?;
         with_timeout(async {
             #[derive(Deserialize, SurrealValue)]
             struct AggRow {
@@ -1251,10 +1354,8 @@ impl Database {
                 draws: u32,
             }
 
-            let mut result = self
-                .client
-                .query(
-                    r#"
+            let sql = format!(
+                r#"
                     SELECT
                         member_id,
                         count() AS games,
@@ -1265,11 +1366,18 @@ impl Database {
                     WHERE member_id IN $ids
                       AND hero = $hero
                       AND outcome IN ['victory', 'defeat', 'draw']
+                      {CREW_VISIBLE_GLOBAL_SQL}
                     GROUP BY member_id
-                    "#,
-                )
+                    "#
+            );
+            let mut result = self
+                .client
+                .query(sql)
                 .bind(("ids", member_ids.to_vec()))
                 .bind(("hero", hero.to_owned()))
+                .bind(("members_with_accounts", members_with_accounts.clone()))
+                .bind(("visible_account_ids", visible_account_ids.clone()))
+                .bind(("members_main_visible", members_main_visible.clone()))
                 .await?;
             let rows: Vec<AggRow> = result.take(0)?;
             Ok(rows
@@ -1311,6 +1419,17 @@ impl Database {
         season: Option<SeasonWindow>,
         scope: StatsQueueScope,
     ) -> DbResult<Vec<MapStats>> {
+        self.get_map_stats_scoped(member_id, season, scope, &StatsAccountScope::All)
+            .await
+    }
+
+    pub async fn get_map_stats_scoped(
+        &self,
+        member_id: &str,
+        season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<Vec<MapStats>> {
         with_timeout(async {
             #[derive(Deserialize, SurrealValue)]
             struct MapRow {
@@ -1332,16 +1451,18 @@ impl Database {
                         count() AS matches,
                         math::sum(IF outcome = 'victory' THEN 1 ELSE 0 END) AS wins
                     FROM personal_match
-                    WHERE member_id = $mid{}{}
+                    WHERE member_id = $mid{}{}{}
                     GROUP BY map_name
                     ORDER BY matches DESC
                 "#,
                     season_filter(season),
-                    queue_scope_sql(scope)
+                    queue_scope_sql(scope),
+                    account_scope_sql(accounts)
                 ))
                 .bind(("mid", member_id.to_string()));
             q = bind_season(q, season);
             q = bind_queue_scope(q, scope);
+            q = bind_account_scope(q, accounts);
             let mut result = q.await?;
             let rows: Vec<MapRow> = result.take(0)?;
 
@@ -1350,13 +1471,15 @@ impl Database {
                 let mut lq = self
                     .client
                     .query(format!(
-                        "SELECT count() FROM personal_match WHERE member_id = $mid AND map_name = $map AND outcome = 'defeat'{}{} GROUP ALL",
+                        "SELECT count() FROM personal_match WHERE member_id = $mid AND map_name = $map AND outcome = 'defeat'{}{}{} GROUP ALL",
                         season_filter(season),
-                        queue_scope_sql(scope)
+                        queue_scope_sql(scope),
+                        account_scope_sql(accounts)
                     ))
                     .bind(("mid", member_id.to_string()))
                     .bind(("map", row.map_name.clone()));
                 lq = bind_season(lq, season);
+                lq = bind_account_scope(lq, accounts);
                 lq = bind_queue_scope(lq, scope);
                 let mut losses_result = lq.await?;
                 let losses_vec: Vec<Cnt> = losses_result.take(0)?;
@@ -1993,6 +2116,8 @@ mod tests {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         }
     }
 

@@ -14,13 +14,16 @@ here).
 
 | Route | Query | Answers |
 |-------|-------|---------|
-| `GET /api/stats/me` | `season`, `queue` | `PersonalStats` |
-| `GET /api/stats/me/matches` | `season`, `cursor`, `limit`, `queue`, `role` | `{"data": [PersonalMatch, ...], "next_cursor": "..."}` |
+| `GET /api/stats/me` | `season`, `queue`, `account` | `PersonalStats` |
+| `GET /api/stats/me/matches` | `season`, `cursor`, `limit`, `queue`, `role`, `account` | `{"data": [PersonalMatch, ...], "next_cursor": "..."}` |
 | `GET /api/stats/me/matches/{id}` | none | `PersonalMatch` |
-| `GET /api/stats/me/heroes` | `season`, `queue` | `[HeroStats, ...]` |
-| `GET /api/stats/me/roles` | `season`, `queue` | `[RoleStats, ...]` |
-| `GET /api/stats/me/breakdown` | `season`, `group_by`, `queue` | `[BreakdownStats, ...]` |
-| `GET /api/stats/me/maps` | `season`, `queue` | `[MapStats, ...]` |
+| `GET /api/stats/me/heroes` | `season`, `queue`, `account` | `[HeroStats, ...]` |
+| `GET /api/stats/me/roles` | `season`, `queue`, `account` | `[RoleStats, ...]` |
+| `GET /api/stats/me/breakdown` | `season`, `group_by`, `queue`, `account` | `[BreakdownStats, ...]` |
+| `GET /api/stats/me/maps` | `season`, `queue`, `account` | `[MapStats, ...]` |
+| `GET /api/stats/me/accounts` | none | `{"accounts": [owner account, ...]}` |
+| `PATCH /api/stats/me/accounts/{id}` | none | owner account |
+| `POST /api/stats/me/accounts/{id}/merge` | none | surviving owner account |
 
 ## Who can call them
 
@@ -163,6 +166,7 @@ match a role filter unless its stored role is already one of those three.
 | `suspect_fields` | array of strings | Stats the tracker marked as unsure. `[]` when none |
 | `bans_picks` | object or null | Bans and picks read for the game (`BansPicks` in `crates/types/src/api/stats.rs`) |
 | `rank` | object or null | The rank screen read for the game (`MatchRank` in `crates/types/src/api/stats.rs`) |
+| `account` | object, omitted when untagged | `{"id":"...","name":"RiverMain"}`. The name never includes a `#1234` discriminator. Owner rows include hidden accounts. |
 
 ## GET /api/stats/me/matches/{id}
 
@@ -262,9 +266,62 @@ including one with an unsure stat.
 ]
 ```
 
+## Account filter
+
+`account` is optional on the `/me` totals, list, heroes, roles, maps and
+breakdown routes, and on the matching `/api/stats/member/{id}` routes. It is
+not accepted on the single-match routes.
+
+Season and queue are parsed first and keep their current errors. Then:
+
+| Value | Meaning |
+|-------|---------|
+| omitted or blank | the member's main account, plus untagged games. A member with no accounts still sees every game. |
+| `all` (any case) | every account the caller may see, plus untagged games |
+| account id | that account. A main account also includes untagged games. A merged-away id resolves to the surviving account. |
+
+Owner routes include hidden accounts. Crew routes exclude them. An unknown
+id, another member's id, or any other value is 404 `{"error":"Account not found"}`.
+On a crew route, a hidden account id uses that same 404.
+
+## Owner accounts
+
+`GET /api/stats/me/accounts` lists the caller's live accounts, main first,
+then by `last_played_at` descending. Each owner object has `id`, `name`,
+`aliases`, `is_main`, `hidden`, `matches`, and `last_played_at`.
+`untagged_matches` is present only on the main account. No accounts yet is
+`{"accounts":[]}`.
+
+`PATCH /api/stats/me/accounts/{id}` accepts `is_main: true` and/or `hidden`.
+`is_main: false` is 400
+`{"error":"is_main can only be set to true; make another account main instead"}`.
+An empty body or an unknown key is 400. Unknown, unowned, or merged-away ids
+are 404 `{"error":"Account not found"}`. Changing main, hide, or merge drops
+the leaderboard cache.
+
+`POST /api/stats/me/accounts/{id}/merge` with `{"into":"<id>"}` moves the
+source games onto the target, copies the source name and aliases onto the
+target, and leaves the source row merged away. If the source was main, the
+target becomes main. The target keeps its own `hidden` value. `into` missing
+or equal to `{id}` is 400. Either id unknown, unowned, or already merged is
+404.
+
+## Crew accounts
+
+`GET /api/stats/member/{id}/accounts` uses the same visibility gate as
+`GET /api/stats/member/{id}`. It returns only visible accounts, main first:
+
+```json
+{ "accounts": [ { "id": "a1b2c3", "name": "RiverMain", "is_main": true } ] }
+```
+
+Hidden accounts, aliases, hide flags and hidden-account counts are omitted.
+No accounts yet is `{"accounts":[]}`.
+
 ## Other members
 
 To read another member's stats, use `GET /api/stats/member/{id}` and its
-`/heroes`, `/roles` and `/maps` routes (any active member, subject to that
+`/heroes`, `/roles`, `/maps` and `/accounts` routes (any active member, subject to that
 member's `stats_visibility`), or the officer match routes. Both are described
-in [Stats privacy](stats-privacy.md).
+in [Stats privacy](stats-privacy.md). Hidden accounts stay hidden from
+officers too.

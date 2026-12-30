@@ -63,6 +63,7 @@ const TABLES: &[&str] = &[
     "forum_thread",
     "forum_reply",
     "personal_match",
+    "member_ow_account",
     "dm_message",
     "dm_read_marker",
     "daemon_token",

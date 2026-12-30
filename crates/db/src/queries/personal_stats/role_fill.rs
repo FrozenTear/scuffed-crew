@@ -16,6 +16,7 @@ use super::{
     bind_queue_scope, bind_season, bind_stat_caps, queue_scope_sql, season_filter, SeasonWindow,
     StatsQueueScope, DEATHS_PLAUSIBLE_SQL, ELIMS_PLAUSIBLE_SQL,
 };
+use crate::queries::ow_accounts::{account_scope_sql, bind_account_scope, StatsAccountScope};
 use crate::types::RoleStats;
 use crate::{with_timeout, Database, DbResult};
 
@@ -49,7 +50,11 @@ fn sum_and_count(column: &str, predicate: &str) -> String {
     )
 }
 
-fn role_hero_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String {
+fn role_hero_sql(
+    season: Option<SeasonWindow>,
+    scope: StatsQueueScope,
+    accounts: &StatsAccountScope,
+) -> String {
     let sums = [
         sum_and_count("elims", ELIMS_PLAUSIBLE_SQL),
         sum_and_count("deaths", DEATHS_PLAUSIBLE_SQL),
@@ -68,11 +73,12 @@ fn role_hero_sql(season: Option<SeasonWindow>, scope: StatsQueueScope) -> String
             math::sum(IF outcome = 'draw' THEN 1 ELSE 0 END) AS draws,
             {sums}
         FROM personal_match
-        WHERE member_id = $mid{}{}
+        WHERE member_id = $mid{}{}{}
         GROUP BY role, hero
     "#,
         season_filter(season),
-        queue_scope_sql(scope)
+        queue_scope_sql(scope),
+        account_scope_sql(accounts)
     )
 }
 
@@ -139,14 +145,26 @@ impl Database {
         season: Option<SeasonWindow>,
         scope: StatsQueueScope,
     ) -> DbResult<Vec<RoleStats>> {
+        self.get_filled_role_stats_scoped(member_id, season, scope, &StatsAccountScope::All)
+            .await
+    }
+
+    pub async fn get_filled_role_stats_scoped(
+        &self,
+        member_id: &str,
+        season: Option<SeasonWindow>,
+        scope: StatsQueueScope,
+        accounts: &StatsAccountScope,
+    ) -> DbResult<Vec<RoleStats>> {
         with_timeout(async {
             let mut q = self
                 .client
-                .query(role_hero_sql(season, scope))
+                .query(role_hero_sql(season, scope, accounts))
                 .bind(("mid", member_id.to_string()));
             q = bind_stat_caps(q);
             q = bind_season(q, season);
             q = bind_queue_scope(q, scope);
+            q = bind_account_scope(q, accounts);
             let mut result = q.await?;
             let rows: Vec<RoleHeroRow> = result.take(0)?;
             Ok(fold_filled_roles(rows))
@@ -206,6 +224,8 @@ mod tests {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         }
     }
 
