@@ -39,7 +39,15 @@
 //!    variant. A hero is named only when its score is at least
 //!    [`MIN_SCORE`] and it leads the runner-up hero by [`MIN_MARGIN`]; with
 //!    one hero learned there is no runner-up and the score alone decides.
-//!    Otherwise the frame is rejected, never a guess.
+//!    Otherwise the frame is rejected, never a guess. When that matcher
+//!    rejects a crop that passed the gate (low confidence or low margin),
+//!    the edge fallback scores the same crop by gradient direction (`R`:
+//!    blur sigma 1.0, hex eroded 4 px, eps 6, max over 15 query offsets).
+//!    A hero is named on that scale at [`edge::EDGE_MIN_SCORE`] with
+//!    margin [`edge::EDGE_MIN_MARGIN`]. The source (baseline or edge) is
+//!    carried with the verdict so the 0.566 edge score is never treated
+//!    as an NCC score. An edge accept feeds the same smoother as a
+//!    baseline match. It never learns a template.
 //! 6. [`StableHeroTracker`] confirms a new hero only after
 //!    [`STABLE_FRAMES`] matched frames in a row name it. Short gate
 //!    rejects and close calls neither advance nor reset that count.
@@ -96,25 +104,32 @@
 //!
 //! Templates are masked portrait pixels only. The player name strip below
 //! the crop is never read. [`HudPortraitCache::save_to_data_dir`] writes
-//! them as JSON under `<data_dir>/private/hud-own-hero/cache.json`
-//! ([`cache_path`]). The
-//! file is written atomically: a 0600 temp file, synced, then renamed. The
-//! file never leaves the machine. No report bundle, upload or log line
+//! them as compact u8 under `<data_dir>/private/hud-own-hero/cache.bin`
+//! ([`cache_path`]). Version 1 `<data_dir>/private/hud-own-hero/cache.json`
+//! ([`legacy_cache_path`]) still loads when `cache.bin` is missing, and a
+//! save never deletes or overwrites that JSON. An older build that only
+//! reads `cache.json` keeps the portraits from before the upgrade and does
+//! not see variants learned after it. Rounding to u8 cannot be reversed.
+//! The file is written atomically: a 0600 temp file, synced, then renamed.
+//! The file never leaves the machine. No report bundle, upload or log line
 //! reads it. [`HudPortraitCache::load_from_data_dir`] refuses a link, a
 //! file that is not a plain file, a file over [`MAX_CACHE_FILE`] bytes,
-//! another [`CACHE_FILE_VERSION`], another template geometry, more than
-//! [`MAX_HEROES`] heroes, a label over [`MAX_LABEL_BYTES`] bytes, a hero
-//! with no variant or more than [`MAX_VARIANTS_PER_HERO`] variants, and any
-//! template that is not [`mask_pixel_count`] x 3 values in
-//! 0.0..=[`MAX_TEMPLATE_VALUE`]. [`HudPortraitCache::save_to_data_dir`]
-//! refuses to write such a cache, so a save never leaves a file the next
-//! load refuses. Each save writes its own temp file, so two saves never
-//! mix, and the daemon's feed serializes saves through one background
-//! worker. Load refuses a linked or non-folder `private` or cache folder
-//! before it reads or sweeps anything, as `own_row::SeedStore::open` does
-//! (a symlinked saved-games `data_dir` itself is allowed). Both uninstallers
-//! remove the folder. `Debug` of the cache and of a
-//! [`Portrait`] shows labels, counts and gate signals, never pixel values.
+//! another [`CACHE_FILE_VERSION`] or [`CACHE_BIN_VERSION`], another
+//! template geometry, more than [`MAX_HEROES`] heroes, a label over
+//! [`MAX_LABEL_BYTES`] bytes, a hero with no variant or more than
+//! [`MAX_VARIANTS_PER_HERO`] variants, a compact checksum mismatch, and a
+//! version 1 template that is not [`mask_pixel_count`] x 3 values in
+//! 0.0..=[`MAX_TEMPLATE_VALUE`]. A corrupt `cache.bin` stops the reader
+//! for that run even when `cache.json` is still readable.
+//! [`HudPortraitCache::save_to_data_dir`] refuses to write such a cache, so
+//! a save never leaves a file the next load refuses. Each save writes its
+//! own temp file, so two saves never mix, and the daemon's feed serializes
+//! saves through one background worker. Load refuses a linked or
+//! non-folder `private` or cache folder before it reads or sweeps anything,
+//! as `own_row::SeedStore::open` does (a symlinked saved-games `data_dir`
+//! itself is allowed). Both uninstallers remove the folder. `Debug` of the
+//! cache and of a [`Portrait`] shows labels, counts and gate signals, never
+//! pixel values.
 //!
 //! Hero labels are hero keys (`scuffed_types::hero_key`, such as `dva` or
 //! `soldier-76`): [`HudPortraitCache::learn`] and
@@ -126,12 +141,20 @@
 //! known hero so one hero never splits in two.
 
 mod cache;
+mod cache_bin;
+mod edge;
 mod smoother;
 
 pub use cache::{
     CACHE_FILE_VERSION, HudPortraitCache, LearnResult, MAX_CACHE_FILE, MAX_HEROES, MAX_LABEL_BYTES,
-    MAX_TEMPLATE_VALUE, cache_dir, cache_path, hero_label,
+    MAX_TEMPLATE_VALUE, cache_dir, cache_path, hero_label, legacy_cache_path,
 };
+pub use cache_bin::CACHE_BIN_VERSION;
+pub use edge::{
+    EDGE_FEATURE_LEN, EDGE_MIN_MARGIN, EDGE_MIN_SCORE, EdgeLibrary, EdgeScore, HudRead,
+    MatchSource, PairR, pair_r, read_portrait,
+};
+pub use edge::{parity_masked, parity_masked_glow};
 pub use smoother::{GATED_UNKNOWN_FRAMES, STABLE_FRAMES, StableHeroTracker, UNKNOWN_FRAMES};
 
 use std::sync::Arc;
@@ -231,7 +254,7 @@ pub const MIN_MARGIN: f32 = 0.15;
 /// of the same hero scores at least this.
 pub const SAME_VARIANT_SCORE: f32 = 0.92;
 /// Most variants (skins) one hero may hold.
-pub const MAX_VARIANTS_PER_HERO: usize = 6;
+pub const MAX_VARIANTS_PER_HERO: usize = 40;
 /// Lowest mean chroma of a live portrait.
 pub const MIN_CHROMA: f32 = 15.0;
 /// Lowest mean luma of a live portrait. Tab frames fail the chroma gate first.
@@ -634,6 +657,10 @@ impl HudMatch {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_cache;
+#[cfg(test)]
+mod tests_edge;
 #[cfg(test)]
 mod tests_shots;
 #[cfg(test)]

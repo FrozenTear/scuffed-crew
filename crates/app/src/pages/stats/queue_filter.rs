@@ -222,29 +222,40 @@ pub(crate) fn QueueSelect(
     }
 }
 
+/// Season, queue and account stamp plus the summary payload.
+type QueueSummaryStamp<T> = (Option<String>, Option<StatsQueueQuery>, String, T);
+/// Member id, season, queue and account stamp plus the summary payload.
+type MemberSummaryStamp<T> = (String, Option<String>, Option<StatsQueueQuery>, String, T);
+
 /// Held summary whose season and queue stamps match the current filter.
 /// A season switch must miss the stamp: Dioxus keeps the previous `Some`
 /// while the refetch is pending, and a held `total_matches == 0` would
 /// otherwise flash onboarding or the Stadium card.
 pub(crate) fn summary_for_queue<'a, T>(
-    held: Option<&'a (Option<String>, Option<StatsQueueQuery>, T)>,
+    held: Option<&'a QueueSummaryStamp<T>>,
     season: Option<&str>,
     queue: Option<StatsQueueQuery>,
+    account: &str,
 ) -> Option<&'a T> {
-    held.and_then(|(got_season, got_queue, stats)| {
-        (got_season.as_deref() == season && *got_queue == queue).then_some(stats)
+    held.and_then(|(got_season, got_queue, got_account, stats)| {
+        (got_season.as_deref() == season && *got_queue == queue && got_account == account)
+            .then_some(stats)
     })
 }
 
 /// Held member summary whose member, season and queue stamps match the page.
 pub(crate) fn summary_for_member<'a, T>(
-    held: Option<&'a (String, Option<String>, Option<StatsQueueQuery>, T)>,
+    held: Option<&'a MemberSummaryStamp<T>>,
     member_id: &str,
     season: Option<&str>,
     queue: Option<StatsQueueQuery>,
+    account: &str,
 ) -> Option<&'a T> {
-    held.and_then(|(got_id, got_season, got_queue, stats)| {
-        (got_id == member_id && got_season.as_deref() == season && *got_queue == queue)
+    held.and_then(|(got_id, got_season, got_queue, got_account, stats)| {
+        (got_id == member_id
+            && got_season.as_deref() == season
+            && *got_queue == queue
+            && got_account == account)
             .then_some(stats)
     })
 }
@@ -322,8 +333,8 @@ pub(crate) fn empty_stats_kind(
 /// Dioxus keeps the previous `Some` while a refetch is pending, so the stamp
 /// lets the page treat a mismatch as still loading.
 pub(crate) fn use_summary_for_queue<T: DeserializeOwned + 'static>(
-    request: impl Fn() -> (String, Option<String>, Option<StatsQueueQuery>) + 'static,
-) -> ApiResource<(Option<String>, Option<StatsQueueQuery>, T)> {
+    request: impl Fn() -> (String, Option<String>, Option<StatsQueueQuery>, String) + 'static,
+) -> ApiResource<QueueSummaryStamp<T>> {
     let refresh = use_signal(|| 0u64);
     let mut error = use_signal(|| Option::<String>::None);
     let mut failed = use_signal(|| false);
@@ -331,7 +342,7 @@ pub(crate) fn use_summary_for_queue<T: DeserializeOwned + 'static>(
     let shown = use_signal(|| 0usize);
     let page_budget = use_signal(|| 10usize);
     let data = use_resource(move || {
-        let (url, season, queue) = request();
+        let (url, season, queue, account) = request();
         async move {
             let _ = refresh();
             error.set(None);
@@ -342,7 +353,7 @@ pub(crate) fn use_summary_for_queue<T: DeserializeOwned + 'static>(
             match ApiClient::web().fetch::<T>(&url).await {
                 Ok(v) => {
                     failed.set(false);
-                    Some((season, queue, v))
+                    Some((season, queue, account, v))
                 }
                 Err(e) => {
                     error.set(Some(crate::client_error::logged_message(&url, &e)));
@@ -366,8 +377,14 @@ pub(crate) fn use_summary_for_queue<T: DeserializeOwned + 'static>(
 /// Member summary fetch that stamps the member id, season and queue used for
 /// the request.
 pub(crate) fn use_summary_for_member<T: DeserializeOwned + 'static>(
-    request: impl Fn() -> (String, String, Option<String>, Option<StatsQueueQuery>) + 'static,
-) -> ApiResource<(String, Option<String>, Option<StatsQueueQuery>, T)> {
+    request: impl Fn() -> (
+        String,
+        String,
+        Option<String>,
+        Option<StatsQueueQuery>,
+        String,
+    ) + 'static,
+) -> ApiResource<MemberSummaryStamp<T>> {
     let refresh = use_signal(|| 0u64);
     let mut error = use_signal(|| Option::<String>::None);
     let mut failed = use_signal(|| false);
@@ -375,7 +392,7 @@ pub(crate) fn use_summary_for_member<T: DeserializeOwned + 'static>(
     let shown = use_signal(|| 0usize);
     let page_budget = use_signal(|| 10usize);
     let data = use_resource(move || {
-        let (url, member_id, season, queue) = request();
+        let (url, member_id, season, queue, account) = request();
         async move {
             let _ = refresh();
             error.set(None);
@@ -386,7 +403,7 @@ pub(crate) fn use_summary_for_member<T: DeserializeOwned + 'static>(
             match ApiClient::web().fetch::<T>(&url).await {
                 Ok(v) => {
                     failed.set(false);
-                    Some((member_id, season, queue, v))
+                    Some((member_id, season, queue, account, v))
                 }
                 Err(e) => {
                     error.set(Some(crate::client_error::logged_message(&url, &e)));
@@ -594,42 +611,69 @@ mod tests {
         let held = (
             Some("current".to_string()),
             bucket(BreakdownQueue::Stadium),
+            String::new(),
             0u32,
         );
         assert_eq!(
             summary_for_queue(
                 Some(&held),
                 Some("current"),
-                bucket(BreakdownQueue::Stadium)
+                bucket(BreakdownQueue::Stadium),
+                ""
             ),
             Some(&0)
         );
-        assert_eq!(summary_for_queue(Some(&held), Some("current"), None), None);
+        assert_eq!(
+            summary_for_queue(Some(&held), Some("current"), None, ""),
+            None
+        );
         assert_eq!(
             summary_for_queue(
                 Some(&held),
                 Some("current"),
-                Some(StatsQueueQuery::Competitive)
+                Some(StatsQueueQuery::Competitive),
+                ""
             ),
             None
         );
         assert_eq!(
-            summary_for_queue(Some(&held), None, bucket(BreakdownQueue::Stadium)),
+            summary_for_queue(Some(&held), None, bucket(BreakdownQueue::Stadium), ""),
             None,
             "a season switch must not reuse a held zero-match summary"
         );
-        assert_eq!(summary_for_queue::<u32>(None, None, None), None);
-        let competitive = (None, Some(StatsQueueQuery::Competitive), 0u32);
         assert_eq!(
-            summary_for_queue(Some(&competitive), None, Some(StatsQueueQuery::Competitive)),
+            summary_for_queue(
+                Some(&held),
+                Some("current"),
+                bucket(BreakdownQueue::Stadium),
+                "all"
+            ),
+            None,
+            "an account switch must not reuse a held zero-match summary"
+        );
+        assert_eq!(summary_for_queue::<u32>(None, None, None, ""), None);
+        let competitive = (
+            None,
+            Some(StatsQueueQuery::Competitive),
+            String::new(),
+            0u32,
+        );
+        assert_eq!(
+            summary_for_queue(
+                Some(&competitive),
+                None,
+                Some(StatsQueueQuery::Competitive),
+                ""
+            ),
             Some(&0)
         );
-        assert_eq!(summary_for_queue(Some(&competitive), None, None), None);
+        assert_eq!(summary_for_queue(Some(&competitive), None, None, ""), None);
         assert_eq!(
             summary_for_queue(
                 Some(&competitive),
                 Some("s4"),
-                Some(StatsQueueQuery::Competitive)
+                Some(StatsQueueQuery::Competitive),
+                ""
             ),
             None
         );
@@ -641,6 +685,7 @@ mod tests {
             "devmember".to_string(),
             Some("current".to_string()),
             bucket(BreakdownQueue::Stadium),
+            String::new(),
             0u32,
         );
         assert_eq!(
@@ -648,7 +693,8 @@ mod tests {
                 Some(&held),
                 "devmember",
                 Some("current"),
-                bucket(BreakdownQueue::Stadium)
+                bucket(BreakdownQueue::Stadium),
+                ""
             ),
             Some(&0)
         );
@@ -657,12 +703,13 @@ mod tests {
                 Some(&held),
                 "other",
                 Some("current"),
-                bucket(BreakdownQueue::Stadium)
+                bucket(BreakdownQueue::Stadium),
+                ""
             ),
             None
         );
         assert_eq!(
-            summary_for_member(Some(&held), "devmember", Some("current"), None),
+            summary_for_member(Some(&held), "devmember", Some("current"), None, ""),
             None
         );
         assert_eq!(
@@ -670,7 +717,8 @@ mod tests {
                 Some(&held),
                 "devmember",
                 Some("current"),
-                Some(StatsQueueQuery::Competitive)
+                Some(StatsQueueQuery::Competitive),
+                ""
             ),
             None
         );
@@ -679,7 +727,18 @@ mod tests {
                 Some(&held),
                 "devmember",
                 None,
-                bucket(BreakdownQueue::Stadium)
+                bucket(BreakdownQueue::Stadium),
+                ""
+            ),
+            None
+        );
+        assert_eq!(
+            summary_for_member(
+                Some(&held),
+                "devmember",
+                Some("current"),
+                bucket(BreakdownQueue::Stadium),
+                "all"
             ),
             None
         );

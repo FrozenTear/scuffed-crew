@@ -444,6 +444,8 @@ pub(super) struct HistoryFilters {
     pub mode: Signal<String>,
     pub queue: Signal<Option<StatsQueueQuery>>,
     pub breakdown: ApiResource<Vec<BreakdownStats>>,
+    /// Subtle account name on each row. True only for All accounts with 2+ accounts.
+    pub show_account: bool,
 }
 
 /// One empty card per held game. The count is the only input: the cards
@@ -558,6 +560,7 @@ pub(super) fn history_tab(
     let mut mode_filter = filters.mode;
     let queue_filter = filters.queue;
     let breakdown = filters.breakdown;
+    let show_account = filters.show_account;
     let failed = matches.error.read().is_some();
     // Pending stays true while the previous page is still in the slot, so
     // the frame ignores that page until the new request finishes.
@@ -859,6 +862,12 @@ pub(super) fn history_tab(
                                                                 {marked_value(&m.id, "match-mode", &mode_text, "Mode", false, mode_unsure)}
                                                                 span { class: "match-map-sep", " · " }
                                                                 "{role_label}"
+                                                                if show_account {
+                                                                    if let Some(name) = super::accounts::history_account_name(m.account.as_ref()) {
+                                                                        span { class: "match-map-sep", " · " }
+                                                                        span { class: "match-account", "{name}" }
+                                                                    }
+                                                                }
                                                                 if mit_unsure {
                                                                     span { class: "match-map-sep", " · " }
                                                                     {marked_value(&m.id, "stat-flagged", &mit_text, "Mitigation", false, true)}
@@ -1036,6 +1045,7 @@ mod tests {
             suspect_fields: Some(suspect.iter().map(|name| (*name).to_string()).collect()),
             bans_picks: None,
             rank: None,
+            account: None,
         }
     }
 
@@ -1150,6 +1160,7 @@ mod tests {
                     mode: use_signal(|| "all".to_string()),
                     queue: use_signal(|| None),
                     breakdown: resource_of(Some(Vec::new())),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )
@@ -1229,6 +1240,7 @@ mod tests {
                         avg_damage: 1.0,
                         avg_healing: 1.0,
                     }])),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )
@@ -1295,6 +1307,7 @@ mod tests {
                         avg_damage: 1.0,
                         avg_healing: 1.0,
                     }])),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )
@@ -1373,6 +1386,7 @@ mod tests {
                         avg_damage: 1.0,
                         avg_healing: 1.0,
                     }])),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )
@@ -1425,6 +1439,7 @@ mod tests {
                     mode,
                     queue: use_signal(|| None),
                     breakdown: resource_of(Some(Vec::new())),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )
@@ -2110,6 +2125,7 @@ mod tests {
                         avg_damage: 1.0,
                         avg_healing: 1.0,
                     }])),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )
@@ -2256,6 +2272,7 @@ mod tests {
                     mode: use_signal(|| "all".to_string()),
                     queue: queue_filter,
                     breakdown: resource_of(Some(Vec::new())),
+                    show_account: false,
                 },
                 ChartFor::default(),
             )

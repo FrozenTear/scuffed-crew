@@ -360,7 +360,7 @@ fn match_config_defaults_keep_min_luma_40() {
             min_score: 0.80,
             min_margin: 0.15,
             same_variant_score: 0.92,
-            max_variants_per_hero: 6,
+            max_variants_per_hero: 40,
             gate: GateConfig {
                 min_chroma: 15.0,
                 min_luma: 40.0,
@@ -375,7 +375,7 @@ fn match_config_defaults_keep_min_luma_40() {
             SAME_VARIANT_SCORE,
             MAX_VARIANTS_PER_HERO
         ),
-        (0.80, 0.15, 0.92, 6)
+        (0.80, 0.15, 0.92, 40)
     );
     assert_eq!((MIN_CHROMA, MIN_LUMA, MIN_LUMA_STD), (15.0, 40.0, 40.0));
     assert_eq!((TPL_W, TPL_H, REF_HEIGHT), (96, 112, 1440.0));
@@ -671,7 +671,7 @@ fn learn_adds_keeps_caps_and_gates() {
         cache.learn(&hero_1440(1), "D.Mon"),
         LearnResult::AddedNewVariant { variants: 2 }
     );
-    for k in 2..6 {
+    for k in 2..MAX_VARIANTS_PER_HERO {
         assert_eq!(
             cache.learn(&hero_1440(k), "D.Mon"),
             LearnResult::AddedNewVariant { variants: k + 1 }
@@ -679,17 +679,17 @@ fn learn_adds_keeps_caps_and_gates() {
     }
     assert_eq!(cache.variant_count("D.Mon"), MAX_VARIANTS_PER_HERO);
     assert_eq!(
-        cache.learn(&hero_1440(6), "D.Mon"),
+        cache.learn(&hero_1440(MAX_VARIANTS_PER_HERO), "D.Mon"),
         LearnResult::VariantCapReached
     );
-    assert_eq!(cache.variant_count("D.Mon"), 6);
+    assert_eq!(cache.variant_count("D.Mon"), MAX_VARIANTS_PER_HERO);
     // A known look is still kept, not refused, at the cap.
     assert_eq!(
         cache.learn(&hero_1440(3), "D.Mon"),
         LearnResult::KeptExistingVariant
     );
     // Every variant names the hero.
-    for k in 0..6 {
+    for k in 0..MAX_VARIANTS_PER_HERO {
         assert_eq!(
             cache.match_frame(&hero_1440(k)).hero(),
             Some(key("D.Mon")),
@@ -707,21 +707,24 @@ fn learn_adds_keeps_caps_and_gates() {
     );
     assert_eq!(cache.variant_count("Hudson"), 0);
     assert_eq!(cache.heroes(), vec![key("D.Mon").to_string()]);
-    assert_eq!((cache.hero_count(), cache.template_count()), (1, 6));
+    assert_eq!(
+        (cache.hero_count(), cache.template_count()),
+        (1, MAX_VARIANTS_PER_HERO)
+    );
 }
 
 #[test]
 fn learn_never_goes_over_the_variant_cap_even_when_the_config_asks() {
     let mut cache = HudPortraitCache::default();
-    cache.config.max_variants_per_hero = 10;
-    for k in 0..6 {
+    cache.config.max_variants_per_hero = MAX_VARIANTS_PER_HERO + 10;
+    for k in 0..MAX_VARIANTS_PER_HERO {
         assert!(matches!(
             cache.learn(&hero_1440(k), "D.Mon"),
             LearnResult::AddedFirstVariant | LearnResult::AddedNewVariant { .. }
         ));
     }
     assert_eq!(
-        cache.learn(&hero_1440(6), "D.Mon"),
+        cache.learn(&hero_1440(MAX_VARIANTS_PER_HERO), "D.Mon"),
         LearnResult::VariantCapReached
     );
     let mut small = HudPortraitCache::default();
@@ -808,8 +811,9 @@ fn learn_and_lookup_fold_every_spelling_to_one_hero_key() {
     // this build does not know (rollback from a newer build) is dropped on
     // load and still refused on save.
     let dir = tempfile::tempdir().unwrap();
-    let path = cache_path(dir.path());
-    cache.save_to_data_dir(dir.path()).unwrap();
+    let path = legacy_cache_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, cache.to_v1_json()).unwrap();
     let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let mut bad_spelling = good.clone();
     bad_spelling["heroes"]["D.Va"] = good["heroes"]["dva"].clone();
@@ -996,7 +1000,7 @@ pub(super) fn file_cache() -> HudPortraitCache {
     cache
 }
 
-fn queries() -> Vec<RgbImage> {
+pub(super) fn queries() -> Vec<RgbImage> {
     let mut q: Vec<RgbImage> = (0..8).map(hero_1440).collect();
     q.push(render(1920, 1080, hero_pattern(2)));
     q.push(with_saturation(&hero_1440(1), 0.0));
@@ -1008,12 +1012,12 @@ fn cache_path_is_under_private() {
     let p = cache_path(std::path::Path::new("/data"));
     assert_eq!(
         p,
-        std::path::Path::new("/data/private/hud-own-hero/cache.json")
+        std::path::Path::new("/data/private/hud-own-hero/cache.bin")
     );
 }
 
 #[test]
-fn json_round_trip_matches_the_same_and_is_private() {
+fn compact_round_trip_matches_the_same_and_is_private() {
     let dir = tempfile::tempdir().unwrap();
     let path = cache_path(dir.path());
     let cache = file_cache();
@@ -1033,7 +1037,7 @@ fn json_round_trip_matches_the_same_and_is_private() {
         .collect();
     assert_eq!(
         names,
-        vec![std::ffi::OsString::from("cache.json")],
+        vec![std::ffi::OsString::from("cache.bin")],
         "no temp file left"
     );
     // Saving again replaces the file.
@@ -1059,8 +1063,9 @@ fn json_round_trip_matches_the_same_and_is_private() {
 }
 
 fn saved_json(data_dir: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
-    let path = cache_path(data_dir);
-    file_cache().save_to_data_dir(data_dir).unwrap();
+    let path = legacy_cache_path(data_dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, file_cache().to_v1_json()).unwrap();
     let v = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     (path, v)
 }
@@ -1189,7 +1194,7 @@ fn load_refuses_a_bad_file() {
             "{name}"
         );
     }
-    // Six variants is still fine.
+    // Forty variants is still fine.
     let mut v = good.clone();
     let one = v["heroes"][hk(1)][0].clone();
     v["heroes"][hk(1)] = serde_json::Value::Array(vec![one; MAX_VARIANTS_PER_HERO]);
@@ -1198,7 +1203,7 @@ fn load_refuses_a_bad_file() {
         HudPortraitCache::load_from_data_dir(dir.path())
             .unwrap()
             .variant_count(hk(1)),
-        6
+        MAX_VARIANTS_PER_HERO
     );
 
     std::fs::write(&path, b"not json at all").unwrap();
@@ -1299,7 +1304,8 @@ fn an_existing_loose_cache_folder_is_tightened() {
 #[test]
 fn save_refuses_what_load_would_refuse_and_keeps_the_old_file() {
     let dir = tempfile::tempdir().unwrap();
-    let (path, _) = saved_json(dir.path());
+    file_cache().save_to_data_dir(dir.path()).unwrap();
+    let path = cache_path(dir.path());
     let before = std::fs::read(&path).unwrap();
     let p = HudPortraitCache::default().portrait(&hero_1440(0));
     let mut too_many_variants = file_cache();
@@ -1312,15 +1318,10 @@ fn save_refuses_what_load_would_refuse_and_keeps_the_old_file() {
     }
     let mut short = file_cache();
     short.insert_template_unchecked(key("Mercy"), vec![1.0; 30]);
-    let mut out_of_range = file_cache();
-    let mut bad = p.masked.clone();
-    bad[3] = 3e38;
-    out_of_range.insert_template_unchecked(key("Hudson"), bad);
     for (name, cache) in [
         ("variants", too_many_variants),
         ("heroes", too_many_heroes),
         ("short", short),
-        ("range", out_of_range),
     ] {
         let err = cache.save_to_data_dir(dir.path()).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name}");
@@ -1337,16 +1338,16 @@ fn save_refuses_what_load_would_refuse_and_keeps_the_old_file() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(names, vec![std::ffi::OsString::from("cache.json")]);
+    assert_eq!(names, vec![std::ffi::OsString::from("cache.bin")]);
 }
 
 #[test]
 fn load_removes_only_stale_temp_files() {
     let dir = tempfile::tempdir().unwrap();
-    let _ = saved_json(dir.path());
+    file_cache().save_to_data_dir(dir.path()).unwrap();
     let folder = cache_dir(dir.path());
-    let stale = folder.join(".cache.json.1.0.tmp");
-    let fresh = folder.join(".cache.json.2.0.tmp");
+    let stale = folder.join(".cache.bin.1.0.tmp");
+    let fresh = folder.join(".cache.bin.2.0.tmp");
     let other = folder.join(".other.json.1.0.tmp");
     for p in [&stale, &fresh, &other] {
         std::fs::write(p, b"{}").unwrap();
@@ -1366,36 +1367,19 @@ fn load_removes_only_stale_temp_files() {
     assert!(other.exists());
 }
 
-/// The size cap holds a full cache of worst-case values: every value
-/// prints in at most 16 characters, and the bound from the cap's doc
-/// comment fits.
+/// The size cap holds a full compact cache: 64 heroes x 40 variants of
+/// 15,162 bytes, plus headers, labels and the digest.
 #[test]
 fn the_size_cap_fits_a_full_cache_of_worst_case_values() {
-    let worst = [
-        0.000_001_234_567_9_f32,
-        0.000_009_876_543_f32,
-        0.000_123_456_79,
-        1.234_567_9e-7,
-        f32::MIN_POSITIVE,
-        254.999_98,
-        255.000_02,
-        MAX_TEMPLATE_VALUE,
-        0.0,
-        100.123_46,
-    ];
-    for v in worst {
-        let text = serde_json::to_string(&v).unwrap();
-        assert!(text.len() <= 16, "{v}: {text}");
-    }
-    let values = 5_054 * 3;
-    let per_variant = values * 17 + 16;
-    let labels = MAX_HEROES * (MAX_LABEL_BYTES * 6 + 6);
-    let bound = MAX_HEROES * MAX_VARIANTS_PER_HERO * per_variant + labels + 100;
+    let payload = 5_054 * 3;
+    let per_hero = 2 + MAX_LABEL_BYTES + 2 + MAX_VARIANTS_PER_HERO * payload;
+    let bound = 8 + 4 + 4 + 4 + 4 + 4 + MAX_HEROES * per_hero + 32;
     assert!((bound as u64) < MAX_CACHE_FILE, "{bound}");
+    assert_eq!(payload, 15_162);
 }
 
 #[test]
-fn the_file_holds_masked_values_and_geometry_only() {
+fn the_legacy_json_holds_masked_values_and_geometry_only() {
     let dir = tempfile::tempdir().unwrap();
     let (_, v) = saved_json(dir.path());
     let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();

@@ -579,6 +579,7 @@ plant_canaries "$HOME_DIR" "$PREFIX"
 mkdir -p "$DATA/private/own-name" "$DATA/private/hud-own-hero"
 printf 'seed\n' > "$DATA/private/own-name/seeds.json"
 printf 'cache\n' > "$DATA/private/hud-own-hero/cache.json"
+printf 'cache\n' > "$DATA/private/hud-own-hero/cache.bin"
 env HOME="$HOME_DIR" PREFIX="$PREFIX" \
     SCUFFED_SYSTEMCTL="$FAKE_CTL" \
     bash "$UNINSTALL" --yes >/dev/null

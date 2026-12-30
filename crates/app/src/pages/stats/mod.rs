@@ -1,3 +1,4 @@
+pub(crate) mod accounts;
 mod bans_picks;
 mod breakdown;
 mod game;
@@ -32,12 +33,19 @@ use crate::sample::Tally;
 use crate::state::{AuthState, use_auth, use_relay_availability_state};
 use crate::stats_privacy;
 
+use accounts::{
+    ACCOUNTS_CSS, AccountSelect, MergeBody, OwnerAccountsPanel, PatchHidden, PatchMain,
+    is_account_not_found, owner_account_path, owner_accounts_path, owner_choice_from_select,
+    owner_default_choice, owner_merge_path, owner_select_options, owner_select_value,
+    resolve_choice, show_history_account_name, show_selector, with_account,
+};
 use queue_filter::{
     EMPTY_QUEUE, EmptyStatsKind, MAIN_QUEUES_NOTE, QueueSelect, SHOW_ALL_QUEUES, SHOW_STADIUM,
     STADIUM_ONLY_MESSAGE, STADIUM_ONLY_TITLE, default_my_stats_queue, empty_stats_kind,
     query_from_bucket, stadium_queue_with_games, summary_for_queue, use_summary_for_queue,
     with_queue,
 };
+use scuffed_types::{OwAccountOwner, OwAccountOwnerList};
 
 // -- Shared data models (fetched once here, consumed by the tab modules) --
 
@@ -117,6 +125,9 @@ struct PersonalMatch {
     /// value that does not parse is None. See [`rank`].
     #[serde(default, deserialize_with = "rank::lenient")]
     rank: Option<scuffed_types::MatchRank>,
+    /// Account tag. Missing on untagged rows and on older servers.
+    #[serde(default)]
+    account: Option<scuffed_types::PersonalMatchAccount>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -542,7 +553,8 @@ const STATS_CSS: &str = r#"
         max-width: 100%;
     }
     .stats-header-actions .season-select select,
-    .stats-header-actions .queue-select select { min-height: var(--hit-target-min); }
+    .stats-header-actions .queue-select select,
+    .stats-header-actions .account-select select { min-height: var(--hit-target-min); }
     /* The tabs are the shared chips in a ChipRow. */
     .my-stats .stats-tabs { flex: 0 1 auto; }
     /* The tabpanel: summary tiles, then the selected tab. */
@@ -1320,14 +1332,16 @@ const STATS_CSS: &str = r#"
         .stats-header { align-items: stretch; }
         .stats-header-actions { flex: 1 1 100%; }
         .stats-header-actions .season-select,
-        .stats-header-actions .queue-select {
+        .stats-header-actions .queue-select,
+        .stats-header-actions .account-select {
             flex: 1 1 100%;
             min-width: 0;
             width: 100%;
             max-width: 100%;
         }
         .stats-header-actions .season-select select,
-        .stats-header-actions .queue-select select {
+        .stats-header-actions .queue-select select,
+        .stats-header-actions .account-select select {
             width: 100%;
             min-width: 0;
             max-width: 100%;
@@ -1435,32 +1449,71 @@ pub fn Stats() -> Element {
     // breakdown chips write the same signal, so they cannot disagree with
     // the page select.
     let page_queue = use_signal(default_my_stats_queue);
-    let stats = use_summary_for_queue::<PersonalStats>(move || {
+    // issue 1333: default is main. All accounts sends ?account=all.
+    let mut page_account = use_signal(owner_default_choice);
+    let mut accounts_busy = use_signal(|| false);
+    let mut accounts_status = use_signal(String::new);
+    let mut owner_accounts = use_api_with::<OwAccountOwnerList>(move || {
+        member_stats_url(&auth(), owner_accounts_path().to_string())
+    });
+    let owner_choice = move || {
+        let loaded = owner_accounts
+            .data
+            .read()
+            .as_ref()
+            .and_then(|data| data.as_ref())
+            .map(|list| list.accounts.clone());
+        match loaded {
+            Some(accounts) if owner_accounts.error.read().is_none() => {
+                let ids: Vec<String> = accounts.iter().map(|account| account.id.clone()).collect();
+                resolve_choice(&page_account(), &ids, owner_default_choice())
+            }
+            _ => owner_default_choice(),
+        }
+    };
+    let mut stats = use_summary_for_queue::<PersonalStats>(move || {
+        let choice = owner_choice();
         (
             member_stats_url(
                 &auth(),
-                season.fetch_path(&with_queue("/api/stats/me", page_queue())),
+                season.fetch_path(&with_account(
+                    &with_queue("/api/stats/me", page_queue()),
+                    &choice,
+                )),
             ),
             season.selected_id(),
             page_queue(),
+            choice.stamp(),
         )
     });
-    let heroes = use_api_with::<Vec<HeroStats>>(move || {
+    let mut heroes = use_api_with::<Vec<HeroStats>>(move || {
+        let choice = owner_choice();
         member_stats_url(
             &auth(),
-            season.fetch_path(&with_queue("/api/stats/me/heroes", page_queue())),
+            season.fetch_path(&with_account(
+                &with_queue("/api/stats/me/heroes", page_queue()),
+                &choice,
+            )),
         )
     });
-    let role_stats = use_api_with::<Vec<scuffed_types::RoleStats>>(move || {
+    let mut role_stats = use_api_with::<Vec<scuffed_types::RoleStats>>(move || {
+        let choice = owner_choice();
         member_stats_url(
             &auth(),
-            season.fetch_path(&with_queue(role::my_roles_path(), page_queue())),
+            season.fetch_path(&with_account(
+                &with_queue(role::my_roles_path(), page_queue()),
+                &choice,
+            )),
         )
     });
-    let maps = use_api_with::<Vec<MapStats>>(move || {
+    let mut maps = use_api_with::<Vec<MapStats>>(move || {
+        let choice = owner_choice();
         member_stats_url(
             &auth(),
-            season.fetch_path(&with_queue("/api/stats/me/maps", page_queue())),
+            season.fetch_path(&with_account(
+                &with_queue("/api/stats/me/maps", page_queue()),
+                &choice,
+            )),
         )
     });
     let server_settings = use_api_with::<MemberSettingsResponse>(move || {
@@ -1543,19 +1596,48 @@ pub fn Stats() -> Element {
             cursor_history.set(vec![None]);
         }
     });
-    let matches = use_api_with::<MatchPage>(move || {
+    use_effect(move || {
+        let _ = page_account();
+        if page_cursor.peek().is_some() || cursor_history.peek().len() > 1 {
+            page_cursor.set(None);
+            cursor_history.set(vec![None]);
+        }
+    });
+    let mut matches = use_api_with::<MatchPage>(move || {
+        let choice = owner_choice();
         let base = breakdown::my_matches_path(page_cursor().as_deref(), hist_queue());
-        member_stats_url(&auth(), season.fetch_path(&base))
+        member_stats_url(&auth(), season.fetch_path(&with_account(&base, &choice)))
     });
-    let breakdown_rows = use_api_with::<Vec<scuffed_types::BreakdownStats>>(move || {
-        member_stats_url(&auth(), season.fetch_path(&breakdown::my_breakdown_path()))
-    });
-    // Overview form strip: same endpoint, limit=10, no new backend (Q3).
-    let form_matches = use_api_with::<MatchPage>(move || {
+    let mut breakdown_rows = use_api_with::<Vec<scuffed_types::BreakdownStats>>(move || {
+        let choice = owner_choice();
         member_stats_url(
             &auth(),
-            season.fetch_path(&with_queue("/api/stats/me/matches?limit=10", page_queue())),
+            season.fetch_path(&with_account(&breakdown::my_breakdown_path(), &choice)),
         )
+    });
+    // Overview form strip: same endpoint, limit=10, no new backend (Q3).
+    let mut form_matches = use_api_with::<MatchPage>(move || {
+        let choice = owner_choice();
+        member_stats_url(
+            &auth(),
+            season.fetch_path(&with_account(
+                &with_queue("/api/stats/me/matches?limit=10", page_queue()),
+                &choice,
+            )),
+        )
+    });
+    use_effect(move || {
+        let stale = [
+            stats.error.read().clone(),
+            heroes.error.read().clone(),
+            maps.error.read().clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|err| is_account_not_found(&err));
+        if stale {
+            page_account.set(owner_default_choice());
+        }
     });
 
     let hero_role = use_signal(|| "All");
@@ -1578,6 +1660,7 @@ pub fn Stats() -> Element {
             data.as_ref().and_then(|d| d.as_ref()),
             season.selected_id().as_deref(),
             page_queue(),
+            &owner_choice().stamp(),
         )
         .map(|s| s.total_matches)
     };
@@ -1652,14 +1735,14 @@ pub fn Stats() -> Element {
         match tab() {
             StatsTab::Overview if no_matches => rsx! {},
             StatsTab::Overview => overview::overview_tab(
-                heroes,
-                role_stats,
-                maps,
-                form_matches,
+                heroes.clone(),
+                role_stats.clone(),
+                maps.clone(),
+                form_matches.clone(),
                 open_history,
                 chart_for.clone(),
                 breakdown::BreakdownControls {
-                    rows: breakdown_rows,
+                    rows: breakdown_rows.clone(),
                     queue: breakdown_queue,
                     role: breakdown_role,
                     page_cursor,
@@ -1667,12 +1750,16 @@ pub fn Stats() -> Element {
                     season: season.selected_id(),
                 },
             ),
-            StatsTab::Heroes => {
-                heroes::heroes_tab(heroes, hero_role, hero_sort, queue_filtered, page_queue)
-            }
-            StatsTab::Maps => maps::maps_tab(maps, queue_filtered, page_queue),
+            StatsTab::Heroes => heroes::heroes_tab(
+                heroes.clone(),
+                hero_role,
+                hero_sort,
+                queue_filtered,
+                page_queue,
+            ),
+            StatsTab::Maps => maps::maps_tab(maps.clone(), queue_filtered, page_queue),
             StatsTab::History => history::history_tab(
-                matches,
+                matches.clone(),
                 page_cursor,
                 cursor_history,
                 history::HistoryFilters {
@@ -1680,7 +1767,17 @@ pub fn Stats() -> Element {
                     role: hist_role,
                     mode: hist_mode,
                     queue: hist_queue,
-                    breakdown: breakdown_rows,
+                    breakdown: breakdown_rows.clone(),
+                    show_account: show_history_account_name(
+                        &owner_choice(),
+                        owner_accounts
+                            .data
+                            .read()
+                            .as_ref()
+                            .and_then(|data| data.as_ref())
+                            .map(|list| list.accounts.len())
+                            .unwrap_or(0),
+                    ),
                 },
                 chart_for.clone(),
             ),
@@ -1702,6 +1799,7 @@ pub fn Stats() -> Element {
 
     rsx! {
         crate::styles::StyleOnce { id: "scuffed-css-pages-stats-mod-stats-css", css: STATS_CSS }
+        crate::styles::StyleOnce { id: "scuffed-css-pages-stats-accounts", css: ACCOUNTS_CSS }
         crate::styles::StyleOnce { id: "scuffed-css-admin-shared", css: crate::styles::admin::CSS }
 
         div { class: "stats-page my-stats",
@@ -1780,6 +1878,32 @@ pub fn Stats() -> Element {
                                 cursor_history.set(vec![None]);
                             },
                         }
+                        {
+                            let rows = owner_accounts
+                                .data
+                                .read()
+                                .as_ref()
+                                .and_then(|data| data.as_ref())
+                                .map(|list| list.accounts.clone())
+                                .unwrap_or_default();
+                            if show_selector(rows.len()) {
+                                rsx! {
+                                    AccountSelect {
+                                        id: "stats-account".to_string(),
+                                        name: "stats-account".to_string(),
+                                        value: owner_select_value(&owner_choice(), &rows),
+                                        options: owner_select_options(&rows),
+                                        onchange: move |raw: String| {
+                                            page_account.set(owner_choice_from_select(&raw, &rows));
+                                            page_cursor.set(None);
+                                            cursor_history.set(vec![None]);
+                                        },
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        }
                         Link { to: Route::Leaderboards {}, class: btn_class(false), "Leaderboards" }
                     }
                     if page_queue().is_none() {
@@ -1800,6 +1924,7 @@ pub fn Stats() -> Element {
                             data.as_ref().and_then(|d| d.as_ref()),
                             season.selected_id().as_deref(),
                             page_queue(),
+                            &owner_choice().stamp(),
                         );
                         match (s, empty_kind) {
                             (None, _) | (_, EmptyStatsKind::Loading) => {
@@ -1880,6 +2005,118 @@ pub fn Stats() -> Element {
                         }
                     }
                     div { class: "stats-tab-body", {tab_body} }
+                }
+
+                {
+                    let rows = owner_accounts
+                        .data
+                        .read()
+                        .as_ref()
+                        .and_then(|data| data.as_ref())
+                        .map(|list| list.accounts.clone())
+                        .unwrap_or_default();
+                    rsx! {
+                        OwnerAccountsPanel {
+                            accounts: rows.iter().map(accounts::OwnerAccountView::from).collect(),
+                            busy: accounts_busy(),
+                            status: accounts_status(),
+                            on_make_main: move |id: String| {
+                                accounts_busy.set(true);
+                                spawn(async move {
+                                    match ApiClient::web()
+                                        .patch_json::<_, OwAccountOwner>(
+                                            &owner_account_path(&id),
+                                            &PatchMain { is_main: true },
+                                        )
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            accounts_status.set("Main account updated.".to_string());
+                                            toast.show(Toast::success("Main account updated."));
+                                            owner_accounts.refresh += 1;
+                                            stats.refresh += 1;
+                                            heroes.refresh += 1;
+                                            role_stats.refresh += 1;
+                                            maps.refresh += 1;
+                                            matches.refresh += 1;
+                                            breakdown_rows.refresh += 1;
+                                            form_matches.refresh += 1;
+                                        }
+                                        Err(e) => {
+                                            accounts_status.set("Could not change the main account.".to_string());
+                                            toast.show(Toast::error_from("Could not change the main account", &e));
+                                        }
+                                    }
+                                    accounts_busy.set(false);
+                                });
+                            },
+                            on_set_hidden: move |(id, hidden): (String, bool)| {
+                                accounts_busy.set(true);
+                                spawn(async move {
+                                    match ApiClient::web()
+                                        .patch_json::<_, OwAccountOwner>(
+                                            &owner_account_path(&id),
+                                            &PatchHidden { hidden },
+                                        )
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            accounts_status.set(if hidden {
+                                                "Account hidden from others.".to_string()
+                                            } else {
+                                                "Account visible to others.".to_string()
+                                            });
+                                            toast.show(Toast::success("Account visibility updated."));
+                                            owner_accounts.refresh += 1;
+                                            stats.refresh += 1;
+                                            heroes.refresh += 1;
+                                            role_stats.refresh += 1;
+                                            maps.refresh += 1;
+                                            matches.refresh += 1;
+                                            breakdown_rows.refresh += 1;
+                                            form_matches.refresh += 1;
+                                        }
+                                        Err(e) => {
+                                            accounts_status.set("Could not update visibility.".to_string());
+                                            toast.show(Toast::error_from("Could not update visibility", &e));
+                                        }
+                                    }
+                                    accounts_busy.set(false);
+                                });
+                            },
+                            on_merge: move |(source, into): (String, String)| {
+                                accounts_busy.set(true);
+                                spawn(async move {
+                                    match ApiClient::web()
+                                        .post_json::<_, OwAccountOwner>(
+                                            &owner_merge_path(&source),
+                                            &MergeBody { into },
+                                        )
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            accounts_status.set("Accounts merged.".to_string());
+                                            toast.show(Toast::success("Accounts merged."));
+                                            page_account.set(owner_default_choice());
+                                            owner_accounts.refresh += 1;
+                                            stats.refresh += 1;
+                                            heroes.refresh += 1;
+                                            role_stats.refresh += 1;
+                                            maps.refresh += 1;
+                                            matches.refresh += 1;
+                                            breakdown_rows.refresh += 1;
+                                            form_matches.refresh += 1;
+                                        }
+                                        Err(e) => {
+                                            accounts_status.set("Could not merge accounts.".to_string());
+                                            toast.show(Toast::error_from("Could not merge accounts", &e));
+                                        }
+                                    }
+                                    accounts_busy.set(false);
+                                });
+                            },
+                        }
+                    }
                 }
 
                 // Tracker setup. Members with matches get one slim row; a
@@ -2804,8 +3041,8 @@ mod signed_out_tests {
         );
         assert_eq!(
             prod.matches("member_stats_url(").count(),
-            9,
-            "the helper plus summary, heroes, roles, maps, settings, history, form, and breakdown"
+            10,
+            "the helper plus accounts, summary, heroes, roles, maps, settings, history, form, and breakdown"
         );
         for path in [
             "\"/api/stats/me\"",
@@ -2824,8 +3061,8 @@ mod signed_out_tests {
             "My Stats must open on Competitive"
         );
         assert!(
-            prod.contains("season.fetch_path(&breakdown::my_breakdown_path())"),
-            "breakdown must stay unfiltered so queue chips stay populated"
+            prod.contains("with_account(&breakdown::my_breakdown_path(), &choice)"),
+            "breakdown must stay unfiltered by queue so queue chips stay populated"
         );
         assert!(
             !prod.contains("BreakdownQueue::parse(\"competitive\")"),
@@ -2834,6 +3071,14 @@ mod signed_out_tests {
         assert!(
             prod.contains("with_queue(\"/api/stats/me/matches?limit=10\", page_queue())"),
             "Recent form must send the page queue"
+        );
+        assert!(
+            prod.contains("owner_accounts_path()"),
+            "My Stats must load the owner account list"
+        );
+        assert!(
+            prod.contains("id: \"stats-account\""),
+            "My Stats must offer the account select"
         );
     }
 }
