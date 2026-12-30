@@ -30,7 +30,6 @@ pub(crate) struct SnapshotWriter {
     store: Mutex<Option<stat_tracker::storage::LocalStore>>,
     data_dir: Mutex<PathBuf>,
     gui: Mutex<GuiFn>,
-    pending_acks: Mutex<Vec<PathBuf>>,
     write_lock: tokio::sync::Mutex<()>,
     retry_after: Mutex<Option<Instant>>,
     #[cfg(test)]
@@ -55,7 +54,6 @@ impl SnapshotWriter {
             store: Mutex::new(None),
             data_dir: Mutex::new(PathBuf::new()),
             gui: Mutex::new(Arc::new(|| false)),
-            pending_acks: Mutex::new(Vec::new()),
             write_lock: tokio::sync::Mutex::new(()),
             retry_after: Mutex::new(None),
             #[cfg(test)]
@@ -100,44 +98,8 @@ impl SnapshotWriter {
         self.writes.load(Ordering::Acquire)
     }
 
-    /// Remember a GUI command file until the snapshot that includes it lands.
-    pub(crate) fn defer_ack(&self, path: PathBuf) {
-        self.pending_acks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(path);
-    }
-
-    pub(crate) fn ack_pending(&self, path: &Path) -> bool {
-        self.pending_acks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| p == path)
-    }
-
-    fn take_acks(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut *self.pending_acks.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    fn restore_acks(&self, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
-        }
-        self.pending_acks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(paths);
-    }
-
-    fn drop_acks(paths: Vec<PathBuf>) {
-        for path in paths {
-            stat_tracker::storage::remove_command_file(&path);
-        }
-    }
-
     /// Record that startup already wrote the file, so a later mark with an
-    /// unchanged store can skip.
+    /// unchanged store can skip. Call only after a successful export.
     pub(crate) fn note_startup_write(&self, store: &stat_tracker::storage::LocalStore) {
         *self.last_rev.lock().unwrap_or_else(|e| e.into_inner()) = Some(store.rev());
         let generation = self.lock_policy().generation();
@@ -170,6 +132,14 @@ impl SnapshotWriter {
         store.swap_in_progress() || store.compact_task_running()
     }
 
+    fn write_blocked(store: &stat_tracker::storage::LocalStore, shutdown: bool) -> bool {
+        if shutdown {
+            store.swap_in_progress()
+        } else {
+            Self::store_blocked(store)
+        }
+    }
+
     /// Write if the policy says so. Returns whether a rewrite ran.
     pub(crate) async fn write_if_due(&self, force: bool) -> bool {
         let Some(store) = self.store() else {
@@ -185,7 +155,17 @@ impl SnapshotWriter {
         data_dir: &Path,
         force: bool,
     ) -> bool {
-        if Self::store_blocked(store) {
+        self.write_snapshot(store, data_dir, force, false).await
+    }
+
+    async fn write_snapshot(
+        &self,
+        store: &stat_tracker::storage::LocalStore,
+        data_dir: &Path,
+        force: bool,
+        shutdown: bool,
+    ) -> bool {
+        if Self::write_blocked(store, shutdown) {
             return false;
         }
         if !force
@@ -198,7 +178,7 @@ impl SnapshotWriter {
             return false;
         }
         let _one = self.write_lock.lock().await;
-        if Self::store_blocked(store) {
+        if Self::write_blocked(store, shutdown) {
             return false;
         }
         let generation = {
@@ -223,28 +203,28 @@ impl SnapshotWriter {
             }
         }
 
-        if Self::store_blocked(store) {
+        if Self::write_blocked(store, shutdown) {
             self.lock_policy().write_failed();
             self.idle.notify_waiters();
             return false;
         }
 
         let rev = store.rev();
-        let unchanged = self
-            .last_rev
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some_and(|last| last == rev);
+        let file_present = data_dir.join("live_snapshot.json").exists();
+        let unchanged = file_present
+            && self
+                .last_rev
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|last| last == rev);
         if unchanged {
             self.lock_policy().wrote(self.now(), generation);
-            Self::drop_acks(self.take_acks());
             self.idle.notify_waiters();
             self.notify.notify_waiters();
             return false;
         }
 
         let started = Instant::now();
-        let acks = self.take_acks();
         match store.export_snapshot(data_dir).await {
             Ok(()) => {
                 // Record the revision the rewrite started from. A store
@@ -257,7 +237,6 @@ impl SnapshotWriter {
                 }
                 self.lock_policy().wrote(self.now(), generation);
                 self.writes.fetch_add(1, Ordering::AcqRel);
-                Self::drop_acks(acks);
                 let ms = started.elapsed().as_millis() as u64;
                 if ms > SLOW_SNAPSHOT_WRITE_MS {
                     tracing::info!(target: "scuffed_stat_tracker", ms, "live snapshot written (slow)");
@@ -272,7 +251,6 @@ impl SnapshotWriter {
                 true
             }
             Err(e) => {
-                self.restore_acks(acks);
                 self.lock_policy().write_failed();
                 *self.retry_after.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(self.now() + Duration::from_secs(1));
@@ -300,22 +278,40 @@ impl SnapshotWriter {
     }
 
     /// Shutdown: write a dirty snapshot whatever the GUI or the debounce.
-    pub(crate) async fn flush_dirty(&self) {
+    /// Skip only while a vacuum swap has the live engine closed. An aborted
+    /// compact that is still copying is waited out within `budget`.
+    pub(crate) async fn flush_dirty(&self, budget: Duration) {
         self.wait_idle().await;
-        if let Some(store) = self.store()
-            && Self::store_blocked(&store)
-        {
-            return;
+        if let Some(store) = self.store() {
+            if store.compact_task_running() {
+                store.wait_idle_compact(budget).await;
+            }
+            if store.swap_in_progress() {
+                return;
+            }
         }
         self.force.store(true, Ordering::Release);
         self.notify.notify_waiters();
-        let _ = self.write_if_due(true).await;
+        let _ = self.write_if_due_for_shutdown(true).await;
         self.force.store(false, Ordering::Release);
         self.wait_idle().await;
         // A mark during the flush still needs to land at shutdown.
         if self.dirty() {
-            let _ = self.write_if_due(true).await;
+            let _ = self.write_if_due_for_shutdown(true).await;
         }
+    }
+
+    /// Like [`Self::write_if_due`], but a compact that is not swapping does
+    /// not block the shutdown write.
+    async fn write_if_due_for_shutdown(&self, force: bool) -> bool {
+        let Some(store) = self.store() else {
+            return false;
+        };
+        if store.swap_in_progress() {
+            return false;
+        }
+        let data_dir = self.data_dir();
+        self.write_snapshot(&store, &data_dir, force, true).await
     }
 
     async fn run_loop(self: Arc<Self>) {
@@ -426,34 +422,8 @@ pub(crate) fn wake() {
 }
 
 pub(crate) async fn flush_if_dirty() {
-    LIVE.flush_dirty().await;
-}
-
-pub(crate) fn defer_ack(path: PathBuf) {
-    LIVE.defer_ack(path);
-}
-
-pub(crate) fn ack_pending(path: &Path) -> bool {
-    LIVE.ack_pending(path)
-}
-
-/// Drop a command file now, or keep it until the snapshot write lands.
-pub(crate) fn ack_applied_command(path: PathBuf) {
-    if started() {
-        defer_ack(path);
-    } else {
-        stat_tracker::storage::remove_command_file(&path);
-    }
-}
-
-/// Queued GUI commands that are not already applied and waiting on a write.
-pub(crate) fn queued_commands(
-    data_dir: &Path,
-) -> Vec<(PathBuf, stat_tracker::storage::StoreCommand)> {
-    stat_tracker::storage::read_commands(data_dir)
-        .into_iter()
-        .filter(|(path, _)| !ack_pending(path))
-        .collect()
+    let budget = stat_tracker::replace::shutdown_time_left();
+    LIVE.flush_dirty(budget).await;
 }
 
 pub(crate) fn started() -> bool {

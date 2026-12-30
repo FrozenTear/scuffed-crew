@@ -194,7 +194,7 @@ async fn shutdown_writes_a_dirty_snapshot_without_a_gui() {
     let writer = writer_with_gui(&store, &dir, gui);
     writer.mark(false);
     assert!(!file(&dir).exists());
-    writer.flush_dirty().await;
+    writer.flush_dirty(Duration::from_secs(2)).await;
     assert!(file(&dir).exists());
 }
 
@@ -263,7 +263,7 @@ async fn a_vacuum_swap_does_not_race_a_snapshot_write() {
         !writer.write_if_due(true).await,
         "no snapshot export during a swap"
     );
-    writer.flush_dirty().await;
+    writer.flush_dirty(Duration::from_millis(50)).await;
     assert_eq!(
         std::fs::read(file(&dir)).unwrap(),
         before,
@@ -277,4 +277,93 @@ async fn a_vacuum_swap_does_not_race_a_snapshot_write() {
     }
     writer.set_clock(t0 + DEBOUNCE);
     assert!(writer.write_if_due(false).await, "write after the swap");
+}
+
+#[tokio::test]
+async fn a_missing_snapshot_file_is_rewritten_even_when_the_store_is_unchanged() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    let t0 = Instant::now();
+    writer.set_clock(t0);
+    writer.note_startup_write(&store);
+    std::fs::remove_file(file(&dir)).unwrap();
+    writer.mark(false);
+    writer.set_clock(t0 + DEBOUNCE);
+    assert!(writer.write_if_due(false).await);
+    assert!(file(&dir).exists());
+}
+
+#[tokio::test]
+async fn shutdown_during_compact_waits_and_then_writes() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("g1", "victory"))
+        .await
+        .unwrap();
+    let gui = Arc::new(AtomicBool::new(false));
+    let writer = writer_with_gui(&store, &dir, gui);
+    writer.mark(false);
+    let abort = store.compact_abort();
+    abort.store(false, Ordering::Release);
+    let flag = abort.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        while !flag.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }));
+    store.abort_idle_compact();
+    writer.flush_dirty(Duration::from_secs(2)).await;
+    assert!(
+        file(&dir).exists(),
+        "shutdown writes after the aborted compact stops"
+    );
+}
+
+#[tokio::test]
+async fn a_gui_command_is_removed_when_applied_and_is_not_applied_again() {
+    let (dir, store) = store().await;
+    store
+        .insert_match(crate::main_tests::test_match("gone", "victory"))
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+    let gui = Arc::new(AtomicBool::new(true));
+    let writer = writer_with_gui(&store, &dir, gui);
+    writer.note_startup_write(&store);
+    stat_tracker::storage::queue_command(
+        dir.path(),
+        &stat_tracker::storage::StoreCommand::DeleteSession {
+            session_id: "gone".into(),
+        },
+    )
+    .unwrap();
+    let mut st = crate::main_tests::session(None, crate::main_tests::test_now());
+    let backoff = Arc::new(std::sync::Mutex::new(
+        stat_tracker::sync::SyncBackoff::default(),
+    ));
+    let mut sync_task = None;
+    crate::apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    assert!(
+        stat_tracker::storage::read_commands(dir.path()).is_empty(),
+        "the command file is removed when the command is applied"
+    );
+    assert_eq!(store.get_pending_tombstones().await.unwrap(), ["gone"]);
+    // Restart without a snapshot flush: the file is already gone, so the
+    // delete is not applied again.
+    crate::apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    assert_eq!(
+        store.get_pending_tombstones().await.unwrap(),
+        ["gone"],
+        "a restart does not insert a second deleted_session row"
+    );
+    writer.mark(false);
+    writer.flush_dirty(Duration::from_secs(2)).await;
+    let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
+    assert!(snap.matches.iter().all(|m| m.session_id != "gone"));
 }

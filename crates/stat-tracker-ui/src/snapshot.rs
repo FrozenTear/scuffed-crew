@@ -88,8 +88,101 @@ pub fn open_games(
     (mtime, load_with_status(data_dir))
 }
 
+/// Commands this GUI queued. The tracker deletes the file when it applies
+/// the command, which can be before the next `live_snapshot.json` write.
+/// The overlay stays until that snapshot already shows the change.
+static HELD_OVERLAY: std::sync::Mutex<Vec<(std::path::PathBuf, storage::StoreCommand)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Remember `cmd` so a reload still shows it after the tracker removes the
+/// command file and before the snapshot catches up.
+pub fn hold_overlay(data_dir: &Path, cmd: storage::StoreCommand) {
+    HELD_OVERLAY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((data_dir.to_path_buf(), cmd));
+}
+
+fn held_overlay(data_dir: &Path) -> Vec<storage::StoreCommand> {
+    HELD_OVERLAY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(dir, _)| dir == data_dir)
+        .map(|(_, cmd)| cmd.clone())
+        .collect()
+}
+
+fn drop_reflected_overlay(data_dir: &Path, snap: &Snapshot) {
+    HELD_OVERLAY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(dir, cmd)| dir != data_dir || !overlay_reflected(snap, cmd));
+}
+
+fn overlay_reflected(snap: &Snapshot, cmd: &storage::StoreCommand) -> bool {
+    match cmd {
+        storage::StoreCommand::DeleteSession { session_id } => {
+            snap.matches.iter().all(|m| m.session_id != *session_id)
+                && snap.sessions.iter().all(|s| s.session_id != *session_id)
+        }
+        storage::StoreCommand::EditMatch { session_id, edit } => snap
+            .matches
+            .iter()
+            .filter(|m| m.session_id == *session_id)
+            .all(|m| edit_reflected(m, edit)),
+        storage::StoreCommand::SetOutcome {
+            session_id,
+            outcome,
+        } => snap
+            .matches
+            .iter()
+            .filter(|m| m.session_id == *session_id)
+            .all(|m| m.corrected_outcome.as_deref().unwrap_or(m.outcome.as_str()) == outcome),
+        storage::StoreCommand::RetryUpload { session_id } => snap
+            .matches
+            .iter()
+            .filter(|m| m.session_id == *session_id)
+            .all(|m| m.upload_reject.is_none()),
+        storage::StoreCommand::RetryRejectedUploads => {
+            snap.matches.iter().all(|m| m.upload_reject.is_none())
+        }
+        storage::StoreCommand::ResolveSegment { .. } => true,
+    }
+}
+
+fn edit_reflected(m: &storage::PersonalMatch, edit: &storage::MatchEdit) -> bool {
+    edit.hero
+        .as_ref()
+        .is_none_or(|v| m.corrected_hero.as_ref() == Some(v))
+        && edit
+            .role
+            .as_ref()
+            .is_none_or(|v| m.corrected_role.as_ref() == Some(v))
+        && edit
+            .map_name
+            .as_ref()
+            .is_none_or(|v| m.corrected_map_name.as_ref() == Some(v))
+        && edit
+            .outcome
+            .as_ref()
+            .is_none_or(|v| m.corrected_outcome.as_ref() == Some(v))
+        && edit.elims.is_none_or(|v| m.corrected_elims == Some(v))
+        && edit.deaths.is_none_or(|v| m.corrected_deaths == Some(v))
+        && edit.assists.is_none_or(|v| m.corrected_assists == Some(v))
+        && edit.damage.is_none_or(|v| m.corrected_damage == Some(v))
+        && edit.healing.is_none_or(|v| m.corrected_healing == Some(v))
+        && edit
+            .mitigation
+            .is_none_or(|v| m.corrected_mitigation == Some(v))
+}
+
 fn apply_queued(data_dir: &Path, snap: &mut Snapshot) {
-    let cmds = queued_commands(data_dir);
+    // Drop holds the fresh file already shows, then overlay what is still
+    // queued on disk and what this GUI is still waiting to see.
+    drop_reflected_overlay(data_dir, snap);
+    let mut cmds = queued_commands(data_dir);
+    cmds.extend(held_overlay(data_dir));
     let queued: Vec<String> = cmds
         .iter()
         .filter_map(|c| match c {
@@ -156,6 +249,10 @@ fn install_fixture_in(
     std::fs::create_dir_all(data_dir)?;
     if clear_commands {
         let _ = std::fs::remove_dir_all(data_dir.join("commands"));
+        HELD_OVERLAY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(dir, _)| dir != data_dir);
     }
     let snap = fixtures::snapshot(kind);
     let bytes = serde_json::to_vec_pretty(&snap)?;
@@ -308,6 +405,42 @@ mod tests {
             "still queued for the tracker to apply and upload"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After the tracker applies a delete it removes the command file. The
+    /// game stays hidden until a snapshot written after that apply arrives.
+    #[test]
+    fn a_delete_stays_hidden_after_the_command_file_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = install_fixture(dir.path(), FixtureKind::Sample).expect("install");
+        let sid = snap.matches[0].session_id.clone();
+        crate::commands::delete_session(dir.path(), &sid).expect("queue");
+        for (path, _) in storage::read_commands(dir.path()) {
+            storage::remove_command_file(&path);
+        }
+        assert!(storage::read_commands(dir.path()).is_empty());
+        let reloaded = load_snapshot(dir.path());
+        assert!(
+            games_from_snapshot(&reloaded)
+                .iter()
+                .all(|g| g.session_id != sid),
+            "the overlay stays after the command file is gone"
+        );
+        // A snapshot that already dropped the game releases the hold.
+        let mut caught_up = snap;
+        caught_up.matches.retain(|m| m.session_id != sid);
+        caught_up.sessions.retain(|s| s.session_id != sid);
+        std::fs::write(
+            dir.path().join("live_snapshot.json"),
+            serde_json::to_vec(&caught_up).unwrap(),
+        )
+        .unwrap();
+        let after = load_snapshot(dir.path());
+        assert!(
+            games_from_snapshot(&after)
+                .iter()
+                .all(|g| g.session_id != sid)
+        );
     }
 
     /// A map or hero pick and an upload retry made while the tracker has
