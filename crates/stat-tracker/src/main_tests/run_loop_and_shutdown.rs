@@ -777,3 +777,130 @@ fn the_restart_after_close_hands_off_and_leaves_the_pid_file_alone() {
     assert!(fn_source("run_loop").contains("replace::EXEC_FAILED_ENV"));
     assert!(fn_source("main").contains("replace::name_after_self_restart();"));
 }
+
+/// A compact stuck in its snapshot must not eat the shutdown deadline.
+/// Stages still run, and the live store stays readable.
+#[tokio::test]
+async fn a_slow_idle_compact_does_not_consume_the_shutdown_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    store
+        .insert_match(unfinished_row("slow-compact"))
+        .await
+        .unwrap();
+    let abort = store.compact_abort();
+    let compact_store = store.clone();
+    let started_compact = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = started_compact.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        let _ = storage::idle_vacuum::compact_open_store_with(
+            &compact_store,
+            &abort,
+            || {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+                async {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                }
+            },
+            || async {},
+        )
+        .await;
+    }));
+    let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !started_compact.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(
+            std::time::Instant::now() < wait_until,
+            "compact never entered the snapshot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        store.get_all_matches().await.is_ok(),
+        "the store stays usable while a compact is in its snapshot"
+    );
+
+    let now = test_now();
+    let mut st = session(None, now);
+    let started = std::time::Instant::now();
+    let stopped = shutdown_from_signal(
+        &mut st,
+        &mut None,
+        &mut tokio::sync::mpsc::unbounded_channel().1,
+        &mut None,
+        None,
+        &std::sync::Mutex::new(sync::SyncBackoff::default()),
+        &store,
+        dir.path(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(stopped, None, "shutdown stages must finish");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "a slow compact must not consume the shutdown budget: {elapsed:?}"
+    );
+    let rows = store.get_all_matches().await.unwrap();
+    assert_eq!(rows[0].session_id, "slow-compact");
+}
+
+/// Shutdown during a swap has no session to save, and finishes inside the
+/// deadline with the stored rows intact.
+#[tokio::test]
+async fn shutdown_during_a_swap_finishes_within_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    store
+        .insert_match(unfinished_row("swap-idle"))
+        .await
+        .unwrap();
+    let release = store.hold_swap_for_test();
+    let abort = store.compact_abort();
+    let compact_store = store.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        let _ = storage::idle_vacuum::compact_open_store(&compact_store, &abort, || async {}).await;
+    }));
+    let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !store.swap_in_progress() {
+        assert!(
+            std::time::Instant::now() < wait_until,
+            "compact never reached the swap"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let now = test_now();
+    let mut st = session(None, now);
+    let started = std::time::Instant::now();
+    let stopped = shutdown_from_signal(
+        &mut st,
+        &mut None,
+        &mut tokio::sync::mpsc::unbounded_channel().1,
+        &mut None,
+        None,
+        &std::sync::Mutex::new(sync::SyncBackoff::default()),
+        &store,
+        dir.path(),
+    )
+    .await;
+    assert!(
+        store.swap_in_progress(),
+        "shutdown must run while the swap is still held open"
+    );
+    assert_eq!(stopped, None, "shutdown stages must finish");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "shutdown during a swap must finish inside the deadline: {:?}",
+        started.elapsed()
+    );
+    release.notify_one();
+    let done = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while store.compact_task_running() {
+        assert!(
+            std::time::Instant::now() < done,
+            "held swap did not finish after release"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let rows = store.get_all_matches().await.unwrap();
+    assert_eq!(rows[0].session_id, "swap-idle");
+}

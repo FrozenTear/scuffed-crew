@@ -15,6 +15,10 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## Unreleased
+
+- Startup no longer waits for auto-vacuum, so the tracker can read pre-game screens right away. Compaction runs later, only while Overwatch is confirmed not running. If the game starts, or the game state cannot be read, the live store is kept. A crash between the two vacuum renames is recovered at the next open. The growth needed before the next auto-vacuum is at least 8 MB and a quarter of the size the last vacuum left, so a large store is compacted less often (#1410).
+
 ## 0.8.0-alpha.1
 
 0.8.0-alpha.1 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-29. Companion can show how you do on the current map, and stats pages can split games by saved account name. Optional local mouse stats stay off until you turn them on.

@@ -556,8 +556,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         }
     };
 
-    // Log rotate, prune old pre-vacuum backups, auto-vacuum if store is bloated.
-    // Must run before open_store (single-writer SurrealKV).
+    // Rotate the log and prune backups. Swap recovery runs when the store
+    // opens. Auto-vacuum runs later, only while Overwatch is not running.
     if let Err(e) = storage::maintain::startup_maintenance(&config.data_dir).await {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "startup maintenance failed: continuing with live store");
     }
@@ -1048,7 +1048,7 @@ pub(crate) fn handle_preinit_flags() -> bool {
              \x20 --list-outputs        list capture outputs and exit\n\
              \x20 --generate-tessdata   build the game-font tessdata model and exit\n\
              \x20 --vacuum              compact the local stats DB and exit\n\
-             \x20                       (daemon also auto-vacuums at start if store is bloated)\n\
+             \x20                       (daemon auto-vacuums later, only while Overwatch is not running)\n\
              \x20 --collect-portraits   only fills missing portraits and the Doctrine stand-in; it never overwrites an existing reference\n\
              \x20 --dump-poll-frames    dev: save every polled frame while running\n\
              \x20 --ocr-threads N       OCR workers 1..=8 (RAM vs speed; also config/env)\n\

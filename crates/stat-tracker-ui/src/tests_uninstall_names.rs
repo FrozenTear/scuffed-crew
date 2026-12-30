@@ -35,6 +35,22 @@ fn both_uninstallers_remove_the_last_vacuum_size() {
     assert!(sh.contains("|vacuum.last-size|"), "dist/uninstall.sh");
 }
 
+/// The store owner lock and the vacuum swap marker go with the saved games,
+/// in both uninstallers.
+#[test]
+fn both_uninstallers_remove_the_store_owner_and_swap_marker() {
+    assert_eq!(stat_tracker::storage::STORE_OWNER_LOCK, "stats.owner");
+    assert_eq!(
+        stat_tracker::storage::idle_vacuum::SWAP_MARKER_FILE,
+        "vacuum.swap"
+    );
+    assert!(is_tracker_data_name("stats.owner"));
+    assert!(is_tracker_data_name("vacuum.swap"));
+    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
+    assert!(sh.contains("|stats.owner|"), "dist/uninstall.sh");
+    assert!(sh.contains("|vacuum.swap|"), "dist/uninstall.sh");
+}
+
 /// The shell uninstaller keeps the same list (dist/uninstall.sh).
 #[test]
 fn the_shell_uninstaller_removes_the_timeline_backups_too() {

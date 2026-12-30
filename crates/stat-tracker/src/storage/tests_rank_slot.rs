@@ -95,7 +95,8 @@ async fn a_set_aside_game_is_not_retried_for_a_title_that_changes_nothing() {
 /// `team_size` (the field is new in 0.7), already uploaded.
 async fn insert_06_row(store: &LocalStore, session_id: &str, elims: u32) {
     store
-        .db
+        .db()
+        .await
         .query(
             "CREATE personal_match SET hero = 'Reinhardt', map_name = 'Busan', \
              game_mode = 'Control', role = 'Tank', outcome = 'victory', elims = $e, \

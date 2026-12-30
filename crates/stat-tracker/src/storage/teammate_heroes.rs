@@ -27,7 +27,8 @@ impl LocalStore {
             .rev()
             .find_map(|row| row.teammate_heroes.clone());
         let heroes = fresher_teammate_heroes(heroes, stored);
-        self.db
+        self.db()
+            .await
             .query("UPDATE personal_match SET teammate_heroes = $th WHERE session_id = $sid")
             .bind(("th", heroes.clone()))
             .bind(("sid", session_id.to_string()))
