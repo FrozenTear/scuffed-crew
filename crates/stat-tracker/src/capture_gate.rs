@@ -37,7 +37,9 @@
 //! real row can replace it when that read repeats. A value confirmed by a
 //! clean read, and not a row shift, cannot go down. A read whose every cell
 //! is suspect, including a suspect own row, does not seed or raise the
-//! baseline and stores none of its numbers. A real new game is the
+//! baseline. The capture path may still store newer flagged stats from a
+//! suspect own row that continues the last sure row of the open game; a
+//! later sure read replaces those values. A real new game is the
 //! whole-board reset in `boundary`, and the caller passes `split = true` so
 //! this gate stores the new counters instead of holding them.
 //!
