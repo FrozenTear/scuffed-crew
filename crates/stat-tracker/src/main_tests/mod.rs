@@ -243,6 +243,7 @@ pub(crate) fn upload_ok() -> scuffed_types::api::StatsUploadResponse {
         inserted: 1,
         skipped: 0,
         deleted: 0,
+        account_ignored: 0,
     }
 }
 
