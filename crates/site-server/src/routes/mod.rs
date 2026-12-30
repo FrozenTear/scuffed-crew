@@ -28,6 +28,7 @@ pub mod seo;
 pub mod settings;
 pub mod stat_reports;
 pub mod stats;
+pub mod stats_accounts;
 pub mod teams;
 pub mod tournaments;
 pub mod training_crops;

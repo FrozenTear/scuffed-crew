@@ -18,6 +18,7 @@ summary, then the highlights, and tucks the remaining text under Details.
 ## Unreleased
 
 - The tracker keeps every learned in-game name when you switch accounts, and a clear own-row read is no longer marked unsure just because the highlight or career hero is missing.
+- Saving a Tab no longer stalls the tracker while `live_snapshot.json` is rewritten. The file is written in the background, repeated rewrites of the same data are skipped, and a burst of changes becomes one follow-up write.
 - Report a problem is easier to fill in: game reports ask what the right value should have been, a missed game asks roughly when and which map, the newest game is picked for you, and Send stays off until a game is chosen. The preview uses plain names, and Include rank screen sends the rank panel only, with the queue banner kept on this PC. On the default layout, Report a problem is on the Settings page without opening Troubleshooting (#1386, #1074, #954).
 - Settings help under Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440 (#968).
 - Startup no longer waits for auto-vacuum, so the tracker can read pre-game screens right away. Compaction runs later, only while Overwatch is confirmed not running. If the game starts, or the game state cannot be read, the live store is kept. A crash between the two vacuum renames is recovered at the next open. The growth needed before the next auto-vacuum is at least 8 MB and a quarter of the size the last vacuum left, so a large store is compacted less often (#1410).

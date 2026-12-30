@@ -578,6 +578,12 @@ pub struct PersonalMatch {
     /// the session replaces it. See [`scuffed_types::MatchRank`] for the shape.
     #[serde(default)]
     pub rank: Option<scuffed_types::MatchRank>,
+    /// Stored `member_ow_account` id. Not returned on match JSON.
+    #[serde(default, skip_serializing)]
+    pub account_id: Option<String>,
+    /// Resolved account tag. Omitted on untagged rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<scuffed_types::PersonalMatchAccount>,
 }
 
 /// Aggregated personal stats for a member.

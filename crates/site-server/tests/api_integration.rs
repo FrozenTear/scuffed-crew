@@ -7295,6 +7295,8 @@ async fn public_leaderboard_and_hero_scoped_carry_wins_losses_draws() {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         }
     }
 
@@ -7445,6 +7447,8 @@ async fn public_members_hero_scoped_query() {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         },
         PersonalMatch {
             id: String::new(),
@@ -7469,6 +7473,8 @@ async fn public_members_hero_scoped_query() {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         },
         // Different hero must not count toward Ana-scoped games.
         PersonalMatch {
@@ -7494,6 +7500,8 @@ async fn public_members_hero_scoped_query() {
             suspect_fields: Vec::new(),
             bans_picks: None,
             rank: None,
+            account_id: None,
+            account: None,
         },
     ];
     state
@@ -9327,6 +9335,8 @@ async fn seasons_crud_and_stats_season_filter() {
         suspect_fields: Vec::new(),
         bans_picks: None,
         rank: None,
+        account_id: None,
+        account: None,
     };
     // January game inside season 1, July game outside it.
     let matches = vec![
@@ -9645,6 +9655,8 @@ async fn role_stats_endpoints_match_heroes_auth_and_group_stored_role() {
         suspect_fields: Vec::new(),
         bans_picks: None,
         rank: None,
+        account_id: None,
+        account: None,
     };
 
     state

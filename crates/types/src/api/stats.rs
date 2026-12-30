@@ -120,6 +120,41 @@ where
     })
 }
 
+/// How one raw upload `account` or `main_account` value should be treated.
+///
+/// Omitted, null, empty and whitespace are absent. A present value that
+/// fails [`normalize_upload_account`] is invalid and never rejects the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadAccountParse {
+    Absent,
+    Valid(String),
+    Invalid,
+}
+
+/// Parse a raw JSON `account` field the way the upload route does.
+///
+/// `None` is omitted. The `#1234` discriminator is stripped by
+/// [`normalize_upload_account`] and is never returned.
+pub fn parse_upload_account_json(value: Option<&serde_json::Value>) -> UploadAccountParse {
+    match value {
+        None | Some(serde_json::Value::Null) => UploadAccountParse::Absent,
+        Some(serde_json::Value::String(s)) if s.trim().is_empty() => UploadAccountParse::Absent,
+        Some(serde_json::Value::String(s)) => match normalize_upload_account(s) {
+            Some(name) => UploadAccountParse::Valid(name),
+            None => UploadAccountParse::Invalid,
+        },
+        Some(_) => UploadAccountParse::Invalid,
+    }
+}
+
+/// Account name comparison key: Unicode lowercase of the stored display name.
+pub fn account_name_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Cap on `member_ow_account` rows per member, merged-away rows included.
+pub const OW_ACCOUNT_CAP: usize = 20;
+
 /// Recognizer id stored when an upload omits the field.
 ///
 /// Every tracker through 0.4.x reads digits with Tesseract and does not send
@@ -973,6 +1008,9 @@ pub struct StatsUploadBody {
     /// Same tombstone list as [`StatsUploadRequest::deleted_sessions`].
     #[serde(default)]
     pub deleted_sessions: Vec<String>,
+    /// Raw `main_account`. Read like `rank`: a wrong type never fails decode.
+    #[serde(default)]
+    pub main_account: Option<serde_json::Value>,
 }
 
 /// One match from [`StatsUploadBody`], plus optional reader ids and suspect fields.
@@ -997,13 +1035,16 @@ pub struct StatsUploadMatch {
     /// Raw `rank` value, `None` when omitted. Read by [`resolve_rank`] in
     /// the upload route. It never rejects the upload.
     pub rank: Option<serde_json::Value>,
+    /// Raw `account` value, `None` when omitted. Read by
+    /// [`parse_upload_account_json`]. A wrong type never fails decode.
+    pub account: Option<serde_json::Value>,
 }
 
 impl TryFrom<serde_json::Value> for StatsUploadMatch {
     type Error = String;
 
     fn try_from(mut value: serde_json::Value) -> Result<Self, Self::Error> {
-        let (recognizer, name_recognizer, suspect_fields, bans_picks, rank) = {
+        let (recognizer, name_recognizer, suspect_fields, bans_picks, rank, account) = {
             let Some(obj) = value.as_object_mut() else {
                 return Err("match entry must be a JSON object".into());
             };
@@ -1033,12 +1074,14 @@ impl TryFrom<serde_json::Value> for StatsUploadMatch {
             };
             let bans_picks = obj.remove("bans_picks");
             let rank = obj.remove("rank");
+            let account = obj.remove("account");
             (
                 recognizer,
                 name_recognizer,
                 suspect_fields,
                 bans_picks,
                 rank,
+                account,
             )
         };
         let entry = serde_json::from_value(value).map_err(|err| err.to_string())?;
@@ -1049,6 +1092,7 @@ impl TryFrom<serde_json::Value> for StatsUploadMatch {
             suspect_fields,
             bans_picks,
             rank,
+            account,
         })
     }
 }
@@ -1061,6 +1105,45 @@ pub struct StatsUploadResponse {
     /// tolerate older servers that don't report it.
     #[serde(default)]
     pub deleted: u32,
+}
+
+/// Account tag on a stored match row. Omitted when the game is untagged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalMatchAccount {
+    pub id: String,
+    pub name: String,
+}
+
+/// Owner view of one Overwatch account.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwAccountOwner {
+    pub id: String,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub is_main: bool,
+    pub hidden: bool,
+    pub matches: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untagged_matches: Option<u32>,
+    pub last_played_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Crew view of one visible Overwatch account. No hide flag, aliases or counts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwAccountCrew {
+    pub id: String,
+    pub name: String,
+    pub is_main: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwAccountOwnerList {
+    pub accounts: Vec<OwAccountOwner>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwAccountCrewList {
+    pub accounts: Vec<OwAccountCrew>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2253,6 +2336,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bad.account, None);
+
+        assert_eq!(parse_upload_account_json(None), UploadAccountParse::Absent);
+        assert_eq!(
+            parse_upload_account_json(Some(&serde_json::Value::Null)),
+            UploadAccountParse::Absent
+        );
+        assert_eq!(
+            parse_upload_account_json(Some(&serde_json::json!("  "))),
+            UploadAccountParse::Absent
+        );
+        assert_eq!(
+            parse_upload_account_json(Some(&serde_json::json!("PlayerOne#1234"))),
+            UploadAccountParse::Valid("PlayerOne".into())
+        );
+        assert_eq!(
+            parse_upload_account_json(Some(&serde_json::json!(12))),
+            UploadAccountParse::Invalid
+        );
+        assert_eq!(
+            parse_upload_account_json(Some(&serde_json::json!("ab"))),
+            UploadAccountParse::Invalid
+        );
+        assert_eq!(account_name_key("PlayerOne"), "playerone");
 
         let mut req = sample_request();
         let raw = serde_json::to_string(&req).unwrap();

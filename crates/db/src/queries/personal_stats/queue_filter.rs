@@ -58,6 +58,8 @@ fn game(
         suspect_fields: Vec::new(),
         bans_picks: None,
         rank,
+        account_id: None,
+        account: None,
     }
 }
 
