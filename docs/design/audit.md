@@ -1,5 +1,7 @@
 # Scuffed Tracker UX audit (Settings and start/restart)
 
+**This is a record of 19 Nov 2026, not the app today.** The status pill (#904) and the pinned Settings bar (#921) have since shipped. See `README.md` in this folder.
+
 Audited `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` (Europe/Oslo, 19 Nov 2026).
 Crate: `crates/stat-tracker-ui` (Iced 0.14). Default chrome is top tabs and the 0.6 Settings page (`NavStyle::TopTabs`). `SCUFFED_TRACKER_LAYOUT=classic` keeps the 0.5 sidebar and the old Settings cards with a Save button.
 

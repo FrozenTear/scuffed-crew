@@ -1,6 +1,8 @@
 # Heroes: teammate hero pills
 
-UX spec for teammate hero pairings on the tracker Heroes page. Design only. No em or en dashes. Call the game Overwatch. Heroes only, never player names.
+**Status:** shipped in 0.7.1-alpha.1 (#1298). Since 0.7.1-alpha.3 the setting Read teammate heroes from the Tab board (off by default) fills it. Not built: Crew on the site, which is drawn disabled. The text below is the spec from before that, except the card height rule, which was corrected after #1306.
+
+UX spec for teammate hero pairings on the tracker Heroes page. No em or en dashes. Call the game Overwatch. Heroes only, never player names.
 
 Builds on issue #782 (teammate hero pairing win rates) and the Dec 16 sketch of the Heroes cards with a Teammates panel. Privacy follows issue #781 and `docs/api/stats-privacy.md` (heroes only, never names). Decided by FrozenTear on 2026-12-19.
 
@@ -44,7 +46,7 @@ The 3-column sketch widths FrozenTear checked are about 277 px inner card width 
 
 The live Heroes grid is 5 cards across from 1100 px upward and 2 cards across below 1100 px (`TWO_ACROSS_BELOW` in `heroes_page.rs`), with 12 px gaps (`GAP`) and 12 by 16 px padding below 1440 px (16 px from 1440 px, `card_metrics`). That gives roughly 169 px inner card width at 1100 px and 205 px inner width at 1280 px (5-across), and roughly 438 px inner width at 1000 px (2-across).
 
-On the live 5-across grid (169 to 205 px inner), 3 full-name pills wrap to 2 or 3 rows. Longer names like `Junker Queen 3-4` take a full row on their own. Below 1100 px, all 3 pills fit on 1 row from about 940 px, while narrower windows (720 to 940 px) can wrap to 2 rows. The 720 px minimum window is `WINDOW_MIN_W` in `layout.rs` (about 298 px inner). At 1000 px the 2-across inner width is about 438 px. Card heights stay uniform across a row (section 3), so a 3-row card grows that whole five-card row. That wrap is why the cap stays at 3 pills, not 4 or 5. Pills wrap. They do not truncate.
+On the live 5-across grid (169 to 205 px inner), 3 full-name pills wrap to 2 or 3 rows. Longer names like `Junker Queen 3-4` take a full row on their own. Below 1100 px, all 3 pills fit on 1 row from about 940 px, while narrower windows (720 to 940 px) can wrap to 2 rows. The 720 px minimum window is `WINDOW_MIN_W` in `layout.rs` (about 298 px inner). At 1000 px the 2-across inner width is about 438 px. A 3-row card is taller than its neighbours (section 3). That wrap is why the cap stays at 3 pills, not 4 or 5. Pills wrap. They do not truncate.
 
 ### Pill content and colouring
 
@@ -94,7 +96,7 @@ Crew on the site (`docs/api/stats-privacy.md`): the server does not return a pai
 
 ## 3. Real tracker states
 
-Keep card heights uniform across a row. Empty, loading, and error treatments occupy the same footer slot as the pills.
+Cards size to their own content, so heights in a row can differ. Do not make a card fill the row height: the row sits in an unbounded scrollable and the cards collapse to 0 px (#1306). Empty, loading, and error treatments occupy the same footer slot as the pills.
 
 ### Starting and loading
 
@@ -104,7 +106,7 @@ Keep card heights uniform across a row. Empty, loading, and error treatments occ
 
 ### Empty, reader off, 0 teammate slots
 
-When this hero has no teammate slots read (reader off, no scoreboard teammate heroes stored, or 0 slots for this hero in the active filters), the footer shows one muted line, `No teammate data yet`, in `TEXT_3`. No empty pill chrome. Card heights stay uniform.
+When this hero has no teammate slots read (reader off, no scoreboard teammate heroes stored, or 0 slots for this hero in the active filters), the footer shows one muted line, `No teammate data yet`, in `TEXT_3`. No empty pill chrome.
 
 If the reader is off, the same line is enough on the card. The extended panel, if opened, repeats that line and does not invent heroes.
 

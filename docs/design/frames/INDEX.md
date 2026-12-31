@@ -66,13 +66,23 @@ Sheet: `sheets/24-ban-winrate.png`
 | companion-ban-hint-more-maps.png | Bans and picks, More maps list open for Kiriko |
 | companion-ban-hint-under-min.png | Under 5 decided games on this map |
 | companion-matchup.png | Matchup. Against-enemy and teammate rows stay hidden. |
-| companion-tip-with-death.png | Pre-match tip, with the optional death-rate line |
-| companion-tip-without-death.png | Pre-match tip, ban and play only |
+| companion-tip-with-death.png | Superseded wording: pre-match tip, with the optional death-rate line |
+| companion-tip-without-death.png | Superseded wording: pre-match tip, ban and play only |
 | companion-tip-too-few.png | Pre-match tip, not enough games |
-| companion-tip-with-death-alt.png | Pre-match tip (shipped wording), with the death-rate line |
-| companion-tip-without-death-alt.png | Pre-match tip (shipped wording), ban and play only |
+| companion-tip-with-death-alt.png | Pre-match tip (chosen wording, page not built), with the death-rate line |
+| companion-tip-without-death-alt.png | Pre-match tip (chosen wording, page not built), ban and play only |
 | companion-nav-held.png | Tonight, held on the stream page |
 
-Sheets in `sheets/`: 25-companion-pages.png, 25b-companion-tip.png, 25b-companion-tip-alt.png, 25c-companion-nav.png, 25d-companion-map-vote-compare.png, 25e-companion-map-vote-map-winrate.png (superseded), 25f-companion-map-vote-record-options.png (option B on this sheet is superseded; option A is the chosen record pill).
+Sheets in `sheets/`: 25-companion-pages.png, 25b-companion-tip.png (superseded), 25b-companion-tip-alt.png, 25c-companion-nav.png, 25d-companion-map-vote-compare.png, 25e-companion-map-vote-map-winrate.png (superseded), 25f-companion-map-vote-record-options.png (option B on this sheet is superseded; option A is the chosen record pill).
 
 Switch state sheet: `switch-spec.png` in this folder, for `../switch-spec.md`.
+
+## Teammate hero pills (issue 782)
+
+In `teammate-pairings/`, for `../teammate-pairings.md`. Sample data. Frames 1 and 2 are the 3-column sketch layout, not the live Heroes grid.
+
+| File | State |
+| --- | --- |
+| 1-heroes-cards-1280.png | Heroes cards at 1280 px (1280x1511) |
+| 2-heroes-cards-1000.png | Heroes cards at 1000 px (1000x845) |
+| 3-phone-crop-cards.png | Phone crop, four card states: panel open, mixed pills, all under 10 decided games, no teammate data (1080x800) |

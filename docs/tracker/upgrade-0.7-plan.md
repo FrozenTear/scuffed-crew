@@ -1,6 +1,6 @@
 # Scuffed Tracker 0.7 upgrade plan
 
-Plan and record. No code comes with this document. It is for Chief and FrozenTear.
+**Finished, kept as a record.** 0.7.0 was released on 16 Dec 2026 (`stat-tracker-v0.7.0`, `62b3ab3b`) and 0.7.1 followed on 29 Dec 2026 (#1402). This file stops at the update pass of 15 Dec, so "not done" and "open" below mean that day. For later releases see `crates/stat-tracker/CHANGELOG.md`. Known not built from this plan as of 0.8.0-alpha.2: one switch control (C9, #777) and the companion Tip page (C8).
 
 - Written: Mon 23 Nov 2026 (Europe/Oslo).
 - Update pass: Tue 15 Dec 2026 (Europe/Oslo), on review [CHANGES at 17cfc175](https://github.com/FrozenTear/scuffed-crew/pull/887#issuecomment-7216221692). The plan was reconciled with `wip/0.7` at `4a54307e`.
