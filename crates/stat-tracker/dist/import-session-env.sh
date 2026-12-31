@@ -23,7 +23,9 @@
 #      the user manager does not win when a compositor is visible.
 #      WAYLAND_DISPLAY is usually not in there: a compositor picks its
 #      socket after it started. Then it is the wayland-N socket in
-#      $XDG_RUNTIME_DIR whose lock file that process holds a lock on.
+#      $XDG_RUNTIME_DIR whose lock file that process holds a lock on. A
+#      display some other process in the list was started with goes first:
+#      a compositor that only serves a remote desktop has a socket too.
 #   2. This process's own environment, for a variable no compositor had.
 #      That is the install-from-a-graphical-terminal path, and the path
 #      used when /proc cannot be read.
@@ -46,8 +48,12 @@
 #     of an earlier Wayland login.
 #   - No display was found, and the old file has one: the old file is kept
 #     as it is. It can be stale, but starting without a display records
-#     nothing for certain. It is not kept when the session type found now
-#     is x11 and the file says wayland, or the other way round.
+#     nothing for certain. It is not kept when this login is known to be
+#     of the other kind: on X11 a file with a WAYLAND_DISPLAY or the type
+#     wayland, on Wayland a file with the type x11 or with only a DISPLAY
+#     and no type. This login is X11 when its session type says so, or when
+#     an X server runs and no Wayland compositor does (startx from a text
+#     console has the type tty).
 #   - Nothing at all was found: an old file with any value is kept.
 # Kept values are not imported into the user manager. They may belong to a
 # login that has ended, and from there the next start would read them back
@@ -164,6 +170,8 @@ SCANNED=0
 UNREADABLE=""
 UNREADABLE_SOCKET=""
 UNREADABLE_SOCKET_NOTE=""
+# Set when an X server of this user runs and no Wayland compositor does.
+X11_LOGIN=""
 
 # Milliseconds since the epoch, without a command where bash has
 # EPOCHREALTIME (5.0 and later, Mint 21 included).
@@ -216,6 +224,7 @@ socket_of_pid() {
 
 scan_compositors() {
     local i comm pid_dir pid got line k v rank started environ_fd has_display
+    local x_server="" wayland="" named="" own_socket="" own_socket_note=""
     # pids per rank, filled in one pass over the process table.
     local -a by_rank=()
     SCANNED=0
@@ -250,6 +259,11 @@ scan_compositors() {
         comm="${COMPOSITOR_COMMS[$i]}"
         for pid in ${by_rank[i]:-}; do
             pid_dir="$PROC_ROOT/$pid"
+            case "$comm" in
+                Xorg|X|kwin_x11) x_server=1 ;;
+                gnome-shell|mutter|plasmashell|cinnamon) ;; # on either
+                *) wayland=1 ;;
+            esac
             # Only the open tells whether the kernel allows the read.
             if ! { exec {environ_fd}< "$pid_dir/environ"; } 2>/dev/null; then
                 # Not a process that exited since the scan.
@@ -268,6 +282,15 @@ scan_compositors() {
                 k="${line%%=*}"
                 v="${line#*=}"
                 case "$k" in WAYLAND_DISPLAY|DISPLAY) has_display=1 ;; esac
+                # The desktop's own display. Not Xwayland's, which may
+                # belong to any of the compositors, and not the DISPLAY of
+                # a compositor that is a window inside this session.
+                case "$comm $k" in
+                    "Xwayland "*) ;;
+                    *" WAYLAND_DISPLAY") named=1 ;;
+                    "plasmashell DISPLAY"|"kwin_x11 DISPLAY"|"cinnamon DISPLAY") named=1 ;;
+                    "Xorg DISPLAY"|"X DISPLAY") named=1 ;;
+                esac
                 FOUND["$k"]="$v"
                 FOUND_NOTE["$k"]="compositor pid $pid ($comm)"
             done < <(read_environ "$pid_dir/environ" <&"$environ_fd")
@@ -277,11 +300,16 @@ scan_compositors() {
             [[ -z "$has_display" ]] || continue
             socket_of_pid "$pid"
             if [[ -n "$SOCKET" ]]; then
-                FOUND[WAYLAND_DISPLAY]="$SOCKET"
-                FOUND_NOTE[WAYLAND_DISPLAY]="socket of compositor pid $pid ($comm)"
+                own_socket="$SOCKET"
+                own_socket_note="socket of compositor pid $pid ($comm)"
             fi
         done
     done
+    if [[ -n "$own_socket" && -z "$named" ]]; then
+        FOUND[WAYLAND_DISPLAY]="$own_socket"
+        FOUND_NOTE[WAYLAND_DISPLAY]="$own_socket_note"
+    fi
+    [[ -z "$x_server" || -n "$wayland" ]] || X11_LOGIN=1
 }
 
 fill_from_process_env() {
@@ -308,7 +336,7 @@ have_display() {
 # True when the existing file is worth more than what was found now. The
 # rule is in the header.
 keep_session_env_file() {
-    local file="$1" line key val display="" any=""
+    local file="$1" line key val any="" old_wayland="" old_x11="" old_type="" type
     have_display && return 1
     [[ -f "$file" && -r "$file" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -317,15 +345,23 @@ keep_session_env_file() {
         valid_session_value "$key" "$val" || continue
         any=1
         case "$key" in
-            WAYLAND_DISPLAY|DISPLAY) display=1 ;;
-            XDG_SESSION_TYPE)
-                case "$val ${FOUND[$key]:-}" in
-                    "wayland x11"|"x11 wayland") return 1 ;;
-                esac
-                ;;
+            WAYLAND_DISPLAY) old_wayland=1 ;;
+            DISPLAY) old_x11=1 ;;
+            XDG_SESSION_TYPE) old_type="$val" ;;
         esac
     done < "$file"
-    [[ -n "$display" ]] || [[ -n "$any" && ${#FOUND[@]} -eq 0 ]]
+    type="${FOUND[XDG_SESSION_TYPE]:-}"
+    [[ -z "$X11_LOGIN" ]] || type=x11
+    case "$type" in
+        x11)
+            [[ -z "$old_wayland" && "$old_type" != wayland ]] || return 1
+            ;;
+        wayland)
+            [[ "$old_type" != x11 ]] || return 1
+            [[ -n "$old_wayland" || "$old_type" == wayland ]] || return 1
+            ;;
+    esac
+    [[ -n "$old_wayland$old_x11" ]] || [[ -n "$any" && ${#FOUND[@]} -eq 0 ]]
 }
 
 write_session_env_file() {

@@ -394,6 +394,30 @@ run_helper "$SOCK" "$ENV_FILE"
 grep -q 'WAYLAND_DISPLAY' "$ENV_FILE" && fail "a nested compositor's socket was used: $(cat "$ENV_FILE")"
 pass "WAYLAND_DISPLAY is the socket the compositor serves"
 
+# A headless compositor for a remote desktop serves a socket too. The
+# desktop on the screen is the one its shell was started with.
+HEADLESS="$TMP/headless-proc"
+mkdir -p "$HEADLESS/51" "$HEADLESS/52"
+printf 'sway\n' > "$HEADLESS/51/comm"
+write_environ "$HEADLESS/51/environ" "WLR_BACKENDS=headless"
+printf 'plasmashell\n' > "$HEADLESS/52/comm"
+flock_line 51 wayland-1 > "$HEADLESS/locks"
+write_environ "$HEADLESS/52/environ" "WAYLAND_DISPLAY=wayland-0" "XDG_CURRENT_DESKTOP=KDE"
+run_helper "$HEADLESS" "$ENV_FILE"
+grep -qx 'WAYLAND_DISPLAY=wayland-0' "$ENV_FILE" \
+    || fail "a headless compositor replaced the desktop's display: $(cat "$ENV_FILE")"
+write_environ "$HEADLESS/52/environ" "DISPLAY=:0" "XDG_CURRENT_DESKTOP=KDE"
+run_helper "$HEADLESS" "$ENV_FILE"
+grep -q 'WAYLAND_DISPLAY' "$ENV_FILE" \
+    && fail "a headless compositor's socket was added to an X11 desktop: $(cat "$ENV_FILE")"
+# Xwayland does not count: it can belong to either compositor.
+printf 'Xwayland\n' > "$HEADLESS/52/comm"
+write_environ "$HEADLESS/52/environ" "WAYLAND_DISPLAY=wayland-0" "DISPLAY=:0"
+run_helper "$HEADLESS" "$ENV_FILE"
+[[ "$(grep -v '^#' "$ENV_FILE")" == $'WAYLAND_DISPLAY=wayland-1\nDISPLAY=:0' ]] \
+    || fail "Xwayland hid the compositor's own socket: $(cat "$ENV_FILE")"
+pass "a compositor's socket does not replace the desktop's display"
+
 # ── helper: an existing session.env, and a compositor it may not read ────────
 
 # environ is a socket: test -r says yes and open fails, as in /proc from
@@ -473,6 +497,37 @@ assert_refusal_logged
 cp "$OLD_ENV" "$ENV_FILE"
 run_helper "$TMP/empty-proc" "$ENV_FILE" XDG_SESSION_TYPE=x11
 grep -q 'DISPLAY' "$ENV_FILE" && fail "x11 session kept a Wayland display: $(cat "$ENV_FILE")"
+# Old file, then the session type found now, then keep or drop. The old file
+# may have no type: only a socket was found for a compositor that refused.
+check_kept() {
+    local old="$1" type="$2" want="$3" proc="${4:-$TMP/empty-proc}" got=drop
+    printf '%b\n' "$old" > "$ENV_FILE"
+    cp "$ENV_FILE" "$TMP/before.env"
+    run_helper "$proc" "$ENV_FILE" ${type:+XDG_SESSION_TYPE="$type"}
+    if cmp -s "$TMP/before.env" "$ENV_FILE"; then got=keep; fi
+    [[ "$got" == "$want" ]] \
+        || fail "'$old' with type '$type' in ${proc##*/}: $got, want $want: $(cat "$ERR")"
+}
+check_kept 'WAYLAND_DISPLAY=wayland-0' x11 drop
+check_kept 'WAYLAND_DISPLAY=wayland-0' wayland keep
+check_kept 'WAYLAND_DISPLAY=wayland-0' tty keep
+check_kept 'DISPLAY=:0' wayland drop
+check_kept 'DISPLAY=:0' x11 keep
+check_kept 'DISPLAY=:0\nXDG_SESSION_TYPE=wayland' wayland keep
+check_kept 'DISPLAY=:0\nXDG_SESSION_TYPE=wayland' x11 drop
+check_kept 'WAYLAND_DISPLAY=wayland-0\nXDG_SESSION_TYPE=x11' wayland drop
+# startx from a text console: the type is tty, but an X server runs.
+STARTX="$TMP/startx-proc"
+mkdir -p "$STARTX/80"
+printf 'Xorg\n' > "$STARTX/80/comm"
+write_environ "$STARTX/80/environ" "XDG_SESSION_TYPE=tty"
+check_kept 'WAYLAND_DISPLAY=wayland-1\nXDG_SESSION_TYPE=wayland' '' drop "$STARTX"
+check_kept 'DISPLAY=:0' '' keep "$STARTX"
+# Not when a Wayland compositor runs next to it.
+mkdir -p "$STARTX/81"
+printf 'sway\n' > "$STARTX/81/comm"
+write_environ "$STARTX/81/environ" "XDG_SESSION_TYPE=tty"
+check_kept 'WAYLAND_DISPLAY=wayland-1\nXDG_SESSION_TYPE=wayland' '' keep "$STARTX"
 pass "a new login does not keep values of the old one"
 
 # A file with nothing usable in it is not worth keeping.
