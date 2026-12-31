@@ -71,6 +71,7 @@ mod teammate_heroes;
 mod timeline;
 mod tombstones;
 mod upload_queue;
+mod write;
 
 use serde::{Deserialize, Serialize};
 use surrealdb::Surreal;
@@ -801,3 +802,9 @@ mod tests_snapshot_cache;
 
 #[cfg(test)]
 mod tests_schema;
+
+#[cfg(test)]
+mod tests_writes;
+
+#[cfg(test)]
+mod tests_failed_edits;

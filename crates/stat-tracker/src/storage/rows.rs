@@ -134,12 +134,7 @@ impl LocalStore {
             return Ok(());
         }
         if let Some(id) = row.id {
-            self.db()
-                .await
-                .query("DELETE $rid")
-                .bind(("rid", id))
-                .await?
-                .check()?;
+            self.write("DELETE $rid").bind(("rid", id)).await?;
         }
         rewrite_match_log_session(&self.data_dir, &row.session_id, None);
         tracing::info!(
@@ -173,6 +168,17 @@ impl LocalStore {
             .await?;
         let rows: Vec<SessionOutcome> = result.take(0)?;
         Ok(rows.into_iter().next())
+    }
+
+    /// The stored session has no win, loss or draw.
+    pub async fn session_is_undecided(
+        &self,
+        session_id: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self
+            .session_outcome(session_id)
+            .await?
+            .is_some_and(|s| !outcome_is_decided(&s.final_outcome)))
     }
 
     pub async fn match_count(&self) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
@@ -209,13 +215,10 @@ impl LocalStore {
             return Err("compact copy: match row has no record id".into());
         };
         match_data.id = None;
-        self.db()
-            .await
-            .query("UPSERT $rid CONTENT $row RETURN NONE")
+        self.write("UPSERT $rid CONTENT $row RETURN NONE")
             .bind(("rid", id))
             .bind(("row", match_data))
-            .await?
-            .check()?;
+            .await?;
         Ok(())
     }
 
@@ -277,24 +280,26 @@ impl LocalStore {
             session.outcome_source.as_deref(),
             keep_unsourced,
         );
-        self.db()
-            .await
-            .query(
-                "UPSERT match_session SET hero = $hero, map_name = $map, role = $role, \
-                 started_at = $started, last_capture_at = $last, capture_count = $count, \
-                 final_outcome = $outcome, outcome_source = $source, session_id = $sid \
-                 WHERE session_id = $sid",
-            )
-            .bind(("hero", session.hero.clone()))
-            .bind(("map", session.map_name.clone()))
-            .bind(("role", session.role.clone()))
-            .bind(("started", session.started_at))
-            .bind(("last", session.last_capture_at))
-            .bind(("count", session.capture_count))
-            .bind(("outcome", stored.outcome))
-            .bind(("source", stored.source))
-            .bind(("sid", session.session_id.clone()))
-            .await?;
+        // Not `UPSERT .. WHERE`: SurrealDB drops the error of the row that one
+        // creates (see `write.rs`).
+        const SET: &str = "hero = $hero, map_name = $map, role = $role, \
+             started_at = $started, last_capture_at = $last, capture_count = $count, \
+             final_outcome = $outcome, outcome_source = $source, session_id = $sid";
+        self.write(format!(
+            "LET $updated = (UPDATE match_session SET {SET} WHERE session_id = $sid \
+             RETURN VALUE id); \
+             IF array::is_empty($updated) {{ CREATE match_session SET {SET} }}"
+        ))
+        .bind(("hero", session.hero.clone()))
+        .bind(("map", session.map_name.clone()))
+        .bind(("role", session.role.clone()))
+        .bind(("started", session.started_at))
+        .bind(("last", session.last_capture_at))
+        .bind(("count", session.capture_count))
+        .bind(("outcome", stored.outcome))
+        .bind(("source", stored.source))
+        .bind(("sid", session.session_id.clone()))
+        .await?;
         Ok(())
     }
 
@@ -364,9 +369,7 @@ impl LocalStore {
         } else {
             "UPDATE match_session SET last_capture_at = $time, capture_count += 1 WHERE session_id = $sid"
         };
-        self.db()
-            .await
-            .query(query)
+        self.write(query)
             .bind(("time", time))
             .bind(("outcome", stored.outcome))
             .bind(("source", stored.source))
@@ -421,12 +424,13 @@ impl LocalStore {
         let _rev = self.rev_guard();
         // Local reset only — deliberately does NOT tombstone: clearing a
         // machine must not wipe the account's server history.
-        self.db().await.query("DELETE personal_match").await?;
-        self.db().await.query("DELETE match_session").await?;
-        self.db().await.query("DELETE deleted_session").await?;
-        // The marker stays: an empty store already has the new layout, so
-        // the next start takes no backup and moves nothing.
-        self.db().await.query("DELETE hero_timeline").await?;
+        // The marker (`store_meta`) stays: an empty store already has the new
+        // layout, so the next start takes no backup and moves nothing.
+        self.write(
+            "DELETE personal_match RETURN NONE; DELETE match_session RETURN NONE; \
+             DELETE deleted_session RETURN NONE; DELETE hero_timeline RETURN NONE",
+        )
+        .await?;
         super::clear_mouse_summaries(&self.data_dir);
         super::clear_mouse_status(&self.data_dir);
         super::idle_vacuum::clear_vacuum_leftovers(&self.data_dir);

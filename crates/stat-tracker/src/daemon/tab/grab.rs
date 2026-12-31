@@ -1370,7 +1370,7 @@ pub(crate) async fn handle_capture(
             if !created_this_capture
                 && let Err(e) = store.refresh_session_hero_timeline(&target_session).await
             {
-                tracing::debug!(target: "scuffed_stat_tracker", error = %e, "failed to refresh session hero timeline");
+                tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to refresh session hero timeline");
             }
             // Diagnostics: after N consecutive scoreboard captures that parsed but
             // resolved no map, dump the map-label region so the next failure is

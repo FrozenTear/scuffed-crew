@@ -28,13 +28,10 @@ impl LocalStore {
             return Ok(false);
         }
         let _rev = self.rev_guard_session(session_id);
-        self.db()
-            .await
-            .query("UPDATE personal_match SET enemy_heroes = $eh WHERE session_id = $sid")
+        self.write("UPDATE personal_match SET enemy_heroes = $eh WHERE session_id = $sid")
             .bind(("eh", heroes.clone()))
             .bind(("sid", session_id.to_string()))
-            .await?
-            .check()?;
+            .await?;
         rewrite_match_log_session(
             &self.data_dir,
             session_id,

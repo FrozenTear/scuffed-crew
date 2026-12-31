@@ -47,8 +47,23 @@ pub enum StoreCommand {
     RetryRejectedUploads,
 }
 
+impl StoreCommand {
+    /// The one game this command changes, or `None` when it is not about one.
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::SetOutcome { session_id, .. }
+            | Self::DeleteSession { session_id }
+            | Self::EditMatch { session_id, .. }
+            | Self::ResolveSegment { session_id, .. }
+            | Self::RetryUpload { session_id } => Some(session_id),
+            Self::RetryRejectedUploads => None,
+        }
+    }
+}
+
 impl LocalStore {
-    /// Apply a queued store command (see [`StoreCommand`]).
+    /// Apply a queued store command (see [`StoreCommand`]). An error means
+    /// nothing of it was stored.
     pub async fn apply_command(
         &self,
         cmd: &StoreCommand,
@@ -61,20 +76,7 @@ impl LocalStore {
                 let _rev = self.rev_guard_session(session_id);
                 // The raw outcome makes the row eligible for the next sync.
                 // The overlay marks it edited so the upload carries edited=true.
-                self.set_session_outcome(
-                    session_id,
-                    outcome,
-                    Some(crate::model::OUTCOME_SOURCE_MANUAL),
-                )
-                .await?;
-                self.edit_match(
-                    session_id,
-                    &MatchEdit {
-                        outcome: Some(outcome.clone()),
-                        ..MatchEdit::default()
-                    },
-                )
-                .await
+                self.set_member_outcome(session_id, outcome).await
             }
             StoreCommand::DeleteSession { session_id } => {
                 let _rev = self.rev_guard_session(session_id);
