@@ -626,11 +626,12 @@ run_install() {
     local home="$1" prefix="$2"
     rm -f "$LOG"
     env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
-        -u XDG_RUNTIME_DIR \
+        -u XDG_RUNTIME_DIR -u XDG_CONFIG_HOME \
         HOME="$home" \
         PREFIX="$prefix" \
         SCUFFED_PROC_ROOT="$PROC" \
         SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        ${INSTALL_ENV:+"$INSTALL_ENV"} \
         bash "$PKG/install.sh"
 }
 
@@ -1047,6 +1048,45 @@ if grep -q '^PrivateDevices=' "$DROP_UNIT" || grep -q '^DeviceAllow=' "$DROP_UNI
 fi
 DROP_MANIFEST="$DROP_PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
 grep -qx "$DROP" "$DROP_MANIFEST" || fail "drop-in missing from manifest: $(cat "$DROP_MANIFEST")"
+
+# An update that cannot read the config keeps the drop-in, or the tracker
+# cannot write its data. An old python3 has no tomllib.
+DROP_CFG="$DROP_HOME/.config/scuffed-stat-tracker/config.toml"
+assert_drop_kept() {
+    grep -qx 'ReadWritePaths=-/var/lib/scuffed-outside' "$DROP" 2>/dev/null \
+        || fail "$1: the drop-in was not kept"
+    grep -qx "$DROP" "$DROP_MANIFEST" || fail "$1: the drop-in is not in the manifest"
+}
+mkdir -p "$TMP/no-tomllib"
+echo 'raise ImportError("no tomllib")' > "$TMP/no-tomllib/tomllib.py"
+rm -f "$DROP_MANIFEST"
+INSTALL_ENV="PYTHONPATH=$TMP/no-tomllib" run_install "$DROP_HOME" "$DROP_PREFIX" 2> "$ERR"
+assert_drop_kept "python3 without tomllib"
+grep -q "could not read data_dir from $DROP_CFG" "$ERR" || fail "kept drop-in not explained: $(cat "$ERR")"
+printf '%s\n' 'data_dir = "/var/lib/scuffed-outside' > "$DROP_CFG"
+run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "config that does not parse"
+# The config the tracker reads is the one in XDG_CONFIG_HOME.
+printf '%s\n' 'capture_mode = "auto"' > "$DROP_CFG"
+mkdir -p "$TMP/xdg/scuffed-stat-tracker"
+printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
+INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "config in XDG_CONFIG_HOME"
+pass "a data_dir drop-in is kept when the config cannot be read"
+# A config that was read and uses the default folder removes it.
+run_install "$DROP_HOME" "$DROP_PREFIX"
+[[ ! -e "$DROP" ]] || fail "back on the default folder, but the drop-in stayed"
+write_drop() {
+    printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$DROP_CFG"
+    run_install "$DROP_HOME" "$DROP_PREFIX"
+    [[ -f "$DROP" ]] || fail "drop-in was not written again"
+}
+write_drop
+rm -f "$DROP_CFG"
+run_install "$DROP_HOME" "$DROP_PREFIX"
+[[ ! -e "$DROP" ]] || fail "no config means the default folder, but the drop-in stayed"
+write_drop
+pass "a config that uses the default folder, or no config, removes the drop-in"
 env -u WAYLAND_DISPLAY \
     HOME="$DROP_HOME" \
     PREFIX="$DROP_PREFIX" \

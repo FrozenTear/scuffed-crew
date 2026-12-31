@@ -743,7 +743,7 @@ else
     )
     if [[ -n "${DATA_DIR_DROPIN:-}" && -f "$DATA_DIR_DROPIN" ]]; then
         MANIFEST_ENTRIES+=("$DATA_DIR_DROPIN")
-        info "Custom data_dir is outside the unit sandbox: wrote $DATA_DIR_DROPIN"
+        info "Custom data_dir is outside the unit sandbox: $DATA_DIR_DROPIN lets the tracker write there"
     fi
     SYSTEMCTL_BIN="${SCUFFED_SYSTEMCTL:-systemctl}"
     if [[ -x "$SYSTEMCTL_BIN" ]] || command -v "$SYSTEMCTL_BIN" &>/dev/null; then

@@ -199,26 +199,28 @@ start_enabled_daemon() {
     return 0
 }
 
-# Absolute data_dir from config.toml, or empty. Relative paths are skipped:
-# the unit cannot name them.
+# Absolute data_dir from config.toml. Returns 3 when there is none: no file
+# (the tracker then uses the default), no such key, or a relative path the
+# unit cannot name. Any other failure means the file could not be read: it
+# does not parse, or python3 is missing or older than 3.11 (no tomllib).
 data_dir_from_config() {
     local cfg="$1"
-    [[ -f "$cfg" ]] || return 1
-    python3 - "$cfg" <<'PY'
+    [[ -f "$cfg" ]] || return 3
+    python3 - "$cfg" 2>/dev/null <<'PY'
 import sys
 try:
     import tomllib
-except ImportError:
+    with open(sys.argv[1], "rb") as fh:
+        cfg = tomllib.load(fh)
+except Exception:
     sys.exit(2)
-with open(sys.argv[1], "rb") as fh:
-    cfg = tomllib.load(fh)
 raw = cfg.get("data_dir")
 if isinstance(raw, str) and raw.startswith("/") and "\n" not in raw and "\0" not in raw:
     while len(raw) > 1 and raw.endswith("/"):
         raw = raw[:-1]
     print(raw)
     sys.exit(0)
-sys.exit(1)
+sys.exit(3)
 PY
 }
 
@@ -263,13 +265,20 @@ systemd_read_write_token() {
 
 # Write or remove ~/.config/systemd/user/scuffed-stat-tracker.service.d/data-dir.conf
 # from the current config. Only a file this installer wrote (marker line) is
-# replaced or removed. DATA_DIR_DROPIN is the path when a drop-in is left in place.
+# replaced or removed, and it is kept when the config could not be read: without
+# it a tracker with a custom data_dir cannot write and does not start.
+# DATA_DIR_DROPIN is the path when a drop-in is left in place.
 install_data_dir_dropin() {
     local systemd_dir="$1" home="$2"
     local cfg="${SCUFFED_CONFIG_FILE:-$home/.config/scuffed-stat-tracker/config.toml}"
+    # The tracker reads its config from XDG_CONFIG_HOME when that is set.
+    if [[ -z "${SCUFFED_CONFIG_FILE:-}" \
+        && -f "${XDG_CONFIG_HOME:-}/scuffed-stat-tracker/config.toml" ]]; then
+        cfg="$XDG_CONFIG_HOME/scuffed-stat-tracker/config.toml"
+    fi
     local dropdir="$systemd_dir/scuffed-stat-tracker.service.d"
     local drop="$dropdir/data-dir.conf"
-    local data_dir token
+    local data_dir token read_status=0
     DATA_DIR_DROPIN=""
     if [[ -z "$home" ]]; then
         return 0
@@ -278,7 +287,15 @@ install_data_dir_dropin() {
         echo "leaving $drop alone (not written by this installer)" >&2 || true
         return 0
     fi
-    if ! data_dir="$(data_dir_from_config "$cfg")" || data_dir_covered_by_unit "$data_dir" "$home"; then
+    data_dir="$(data_dir_from_config "$cfg")" || read_status=$?
+    if [[ "$read_status" -ne 0 && "$read_status" -ne 3 ]]; then
+        if [[ -f "$drop" ]]; then
+            echo "could not read data_dir from $cfg, so $drop was kept" >&2 || true
+            DATA_DIR_DROPIN="$drop"
+        fi
+        return 0
+    fi
+    if [[ "$read_status" -eq 3 ]] || data_dir_covered_by_unit "$data_dir" "$home"; then
         rm -f "$drop"
         rmdir "$dropdir" 2>/dev/null || true
         return 0
