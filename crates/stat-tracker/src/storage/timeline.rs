@@ -38,6 +38,10 @@ pub(super) struct TimelineRecord {
     pub(super) updated_at: Option<SurrealDatetime>,
 }
 
+/// Store one game's timeline: `$rid`, `$sid`, `$hp` and `$sr`.
+pub(super) const UPSERT_TIMELINE: &str = "UPSERT $rid SET session_id = $sid, heroes_played = $hp, \
+     segment_resolutions = $sr, updated_at = time::now() RETURN NONE";
+
 pub(super) fn timeline_id(session_id: &str) -> RecordId {
     RecordId::new(TIMELINE_TABLE, session_id)
 }
@@ -116,18 +120,12 @@ impl LocalStore {
             return Ok(());
         }
         let _rev = self.rev_guard_session(session_id);
-        self.db()
-            .await
-            .query(
-                "UPSERT $rid SET session_id = $sid, heroes_played = $hp, \
-                 segment_resolutions = $sr, updated_at = time::now() RETURN NONE",
-            )
+        self.write(UPSERT_TIMELINE)
             .bind(("rid", timeline_id(session_id)))
             .bind(("sid", session_id.to_string()))
             .bind(("hp", heroes_played.to_vec()))
             .bind(("sr", segment_resolutions.to_vec()))
-            .await?
-            .check()?;
+            .await?;
         Ok(())
     }
 
@@ -149,19 +147,16 @@ impl LocalStore {
         t: &TimelineRecord,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _rev = self.rev_guard();
-        self.db()
-            .await
-            .query(
-                "UPSERT $rid SET session_id = $sid, heroes_played = $hp, \
+        self.write(
+            "UPSERT $rid SET session_id = $sid, heroes_played = $hp, \
                  segment_resolutions = $sr, updated_at = $at RETURN NONE",
-            )
-            .bind(("rid", timeline_id(&t.session_id)))
-            .bind(("sid", t.session_id.clone()))
-            .bind(("hp", t.heroes_played.clone()))
-            .bind(("sr", t.segment_resolutions.clone()))
-            .bind(("at", t.updated_at))
-            .await?
-            .check()?;
+        )
+        .bind(("rid", timeline_id(&t.session_id)))
+        .bind(("sid", t.session_id.clone()))
+        .bind(("hp", t.heroes_played.clone()))
+        .bind(("sr", t.segment_resolutions.clone()))
+        .bind(("at", t.updated_at))
+        .await?;
         Ok(())
     }
 }

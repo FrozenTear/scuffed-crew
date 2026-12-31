@@ -31,24 +31,16 @@ impl LocalStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string());
-        let deleted = match self
-            .db()
-            .await
-            .query(
-                "BEGIN TRANSACTION; \
-                 DELETE match_session WHERE session_id = $sid; \
+        let deleted = self
+            .write(
+                "DELETE match_session WHERE session_id = $sid; \
                  DELETE personal_match WHERE session_id = $sid; \
                  CREATE deleted_session SET session_id = $sid, deleted_at = time::now(); \
-                 DELETE $tid; \
-                 COMMIT TRANSACTION;",
+                 DELETE $tid",
             )
             .bind(("sid", session_id.to_string()))
             .bind(("tid", super::timeline::timeline_id(session_id)))
-            .await
-        {
-            Ok(response) => response.check().map(|_| ()),
-            Err(e) => Err(e),
-        };
+            .await;
         if let Err(e) = deleted {
             if newly_marked {
                 self.deleted_here
@@ -85,14 +77,12 @@ impl LocalStore {
         }
         let pending = self.get_pending_tombstones().await?;
         sids.retain(|sid| !pending.contains(sid));
-        for sid in sids {
-            self.db()
-                .await
-                .query("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
-                .bind(("sid", sid))
-                .await?
-                .check()?;
-        }
+        self.write(
+            "FOR $sid IN $sids { \
+             CREATE deleted_session SET session_id = $sid, deleted_at = time::now(); }",
+        )
+        .bind(("sids", sids))
+        .await?;
         Ok(())
     }
 
@@ -118,9 +108,7 @@ impl LocalStore {
         if session_ids.is_empty() {
             return Ok(());
         }
-        self.db()
-            .await
-            .query("DELETE deleted_session WHERE session_id IN $sids")
+        self.write("DELETE deleted_session WHERE session_id IN $sids")
             .bind(("sids", session_ids))
             .await?;
         Ok(())
@@ -133,9 +121,7 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _rev = self.rev_guard();
-        self.db()
-            .await
-            .query("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
+        self.write("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
             .bind(("sid", session_id.to_string()))
             .await?;
         Ok(())

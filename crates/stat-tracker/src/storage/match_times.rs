@@ -30,13 +30,10 @@ impl LocalStore {
         if snaps.is_empty() || snaps.iter().all(|m| m.match_times.as_ref() == Some(times)) {
             return Ok(false);
         }
-        self.db()
-            .await
-            .query("UPDATE personal_match SET match_times = $mt WHERE session_id = $sid")
+        self.write("UPDATE personal_match SET match_times = $mt WHERE session_id = $sid")
             .bind(("mt", times.clone()))
             .bind(("sid", session_id.to_string()))
-            .await?
-            .check()?;
+            .await?;
         Ok(true)
     }
 }

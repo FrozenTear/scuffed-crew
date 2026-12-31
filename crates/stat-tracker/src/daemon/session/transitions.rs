@@ -295,6 +295,16 @@ pub(crate) fn begin_retire(
     Some((g, had_outcome))
 }
 
+/// The game has a result with a named read, and the store holds none: the
+/// write failed when the result was recorded. The close is the last chance.
+async fn result_was_not_stored(store: &storage::LocalStore, g: &ActiveGame) -> bool {
+    stat_tracker::model::named_outcome_source(g.outcome_source.as_deref()).is_some()
+        && store
+            .session_is_undecided(&g.session_id)
+            .await
+            .unwrap_or(false)
+}
+
 pub(crate) async fn commit_retired_game(
     st: &mut SessionState,
     store: &storage::LocalStore,
@@ -307,7 +317,9 @@ pub(crate) async fn commit_retired_game(
     // The sealed outcome first, then the times, then one snapshot mark for
     // both: a game that already had its outcome still marks the snapshot
     // when its times changed, so the shutdown write carries them.
-    let sealed = g.session_created && g.finished() && !had_outcome;
+    let sealed = g.session_created
+        && g.finished()
+        && (!had_outcome || result_was_not_stored(store, &g).await);
     if sealed
         && let Err(e) = store
             .set_session_outcome(

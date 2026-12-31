@@ -82,6 +82,33 @@ fn rewrite_pack_key_fields(row: &mut PersonalMatch) -> bool {
 const PACK_KEY_PAGE: usize = 500;
 
 impl LocalStore {
+    /// Give rows stored before `recognizer` and `suspect_fields` existed the
+    /// defaults the schema has for them.
+    ///
+    /// SurrealDB applies a field's `DEFAULT` to a new row only. An `UPDATE` of
+    /// a row without the field is refused, so no edit, result or synced mark
+    /// of such a game could be stored.
+    ///
+    /// Runs on every open; a second run finds no row. Uploads already read a
+    /// row without a recognizer as `ocr-v1`, so no game is queued. A failure
+    /// does not keep the store from opening: the next open tries again.
+    pub(super) async fn fill_row_defaults(&self) {
+        let _rev = self.rev_guard();
+        let filled = self
+            .write(
+                "UPDATE personal_match SET recognizer = recognizer ?? 'ocr-v1', \
+                 suspect_fields = suspect_fields ?? [] \
+                 WHERE recognizer = NONE OR suspect_fields = NONE RETURN NONE",
+            )
+            .await;
+        if let Err(e) = filled {
+            tracing::warn!(
+                error = %e,
+                "could not bring games from an older version up to date; trying again at the next start"
+            );
+        }
+    }
+
     /// Rewrite saved pack-key heroes to the display name, and set the role
     /// from the hero table. A row that already says `Wrecking Ball` keeps
     /// that name and still gets Tank when the stored role is wrong.
@@ -95,6 +122,12 @@ impl LocalStore {
     /// (with its game's `hero_timeline` record). Timeline records are renamed
     /// too, written after the row pass so every page compares against the
     /// records as they were.
+    ///
+    /// A write that fails does not keep the store from opening: the game
+    /// keeps its old name, a warning says so, and the next open tries again.
+    /// Its timeline record is left alone too, or that next pass would see no
+    /// change in what the site gets and not queue the game. A read that
+    /// fails is still an error.
     pub async fn migrate_pack_key_heroes(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -102,6 +135,8 @@ impl LocalStore {
         let mut rewritten = 0usize;
         let mut reupload = 0usize;
         let mut sessions = std::collections::BTreeSet::new();
+        let mut failed = std::collections::BTreeSet::new();
+        let mut last_error = None;
         let mut renamed: std::collections::HashMap<String, super::timeline::TimelineRecord> =
             std::collections::HashMap::new();
         let mut pages = super::export::RowPages::new(PACK_KEY_PAGE);
@@ -144,7 +179,11 @@ impl LocalStore {
                 if !row_changed && !queue {
                     continue;
                 }
-                self.write_rewritten_match(&row, queue).await?;
+                if let Err(e) = self.write_rewritten_match(&row, queue).await {
+                    failed.insert(row.session_id.clone());
+                    last_error = Some(e.to_string());
+                    continue;
+                }
                 if !row.session_id.is_empty() {
                     sessions.insert(row.session_id.clone());
                 }
@@ -154,8 +193,14 @@ impl LocalStore {
                 }
             }
         }
-        for t in renamed.values() {
-            self.put_timeline(t).await?;
+        for (session_id, t) in &renamed {
+            if failed.contains(session_id) {
+                continue;
+            }
+            if let Err(e) = self.put_timeline(t).await {
+                failed.insert(session_id.clone());
+                last_error = Some(e.to_string());
+            }
         }
         for session in self.get_all_sessions().await? {
             // The update below is keyed by session id, and an empty id would
@@ -169,18 +214,22 @@ impl LocalStore {
             if session.hero == hero && session.role == role {
                 continue;
             }
-            self.db()
-                .await
-                .query(
+            let written = self
+                .write(
                     "UPDATE match_session SET hero = $hero, role = $role WHERE session_id = $sid",
                 )
                 .bind(("hero", hero.to_string()))
                 .bind(("role", role))
                 .bind(("sid", session.session_id.clone()))
-                .await?;
+                .await;
+            if let Err(e) = written {
+                failed.insert(session.session_id);
+                last_error = Some(e.to_string());
+                continue;
+            }
             sessions.insert(session.session_id);
         }
-        for session_id in &sessions {
+        for session_id in sessions.difference(&failed) {
             rewrite_match_log_session(
                 self.data_dir.as_path(),
                 session_id,
@@ -191,6 +240,13 @@ impl LocalStore {
         }
         if rewritten > 0 {
             tracing::info!(rewritten, reupload, "rewrote saved pack key heroes");
+        }
+        if let Some(error) = last_error {
+            tracing::warn!(
+                games = failed.len(),
+                error = %error,
+                "could not rewrite the saved hero names of some games; trying again at the next start"
+            );
         }
         Ok(())
     }
@@ -211,9 +267,8 @@ impl LocalStore {
         if row.corrected_hero.is_some() {
             sql.push_str(", corrected_hero = $ch, corrected_role = $cr");
         }
-        let db = self.db().await;
-        let mut query = db
-            .query(sql)
+        let mut query = self
+            .write(sql)
             .bind(("id", id))
             .bind(("hero", row.hero.clone()))
             .bind(("role", row.role.clone()))

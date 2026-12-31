@@ -3,10 +3,61 @@
 
 use surrealdb_types::Datetime as SurrealDatetime;
 
+use super::timeline::{UPSERT_TIMELINE, timeline_id};
 use super::{
-    LocalStore, MatchEdit, SegmentResolution, apply_match_edit, apply_segment_action,
-    collect_segment_resolutions, derive_hero_segments, rewrite_match_log_session,
+    LocalStore, MatchEdit, PersonalMatch, SegmentResolution, apply_match_edit,
+    apply_segment_action, collect_segment_resolutions, derive_hero_segments,
+    rewrite_match_log_session,
 };
+
+/// Store the edit overlay of each row in `$rows` and queue it for upload.
+const WRITE_EDITED_ROWS: &str = "FOR $m IN $rows { \
+     UPDATE $m.id SET corrected_hero = $m.corrected_hero, corrected_role = $m.corrected_role, \
+     corrected_map_name = $m.corrected_map_name, corrected_outcome = $m.corrected_outcome, \
+     corrected_elims = $m.corrected_elims, corrected_deaths = $m.corrected_deaths, \
+     corrected_assists = $m.corrected_assists, corrected_damage = $m.corrected_damage, \
+     corrected_healing = $m.corrected_healing, corrected_mitigation = $m.corrected_mitigation, \
+     game_mode = $m.game_mode, edited_fields = $m.edited_fields, edited_at = $m.edited_at, \
+     suspect_fields = $m.suspect_fields, \
+     synced = false, upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 RETURN NONE; }";
+
+/// Store the suspect names of each row in `$rows`.
+const WRITE_SUSPECTS: &str =
+    "FOR $m IN $rows { UPDATE $m.id SET suspect_fields = $m.suspect_fields RETURN NONE; }";
+
+/// The rows whose suspect names an edit of `storage_field` clears, with
+/// those names dropped.
+fn rows_with_cleared_suspects(
+    snaps: Vec<PersonalMatch>,
+    storage_field: &str,
+) -> Vec<PersonalMatch> {
+    snaps
+        .into_iter()
+        .filter_map(|mut m| {
+            let before = m.suspect_fields.clone();
+            crate::suspect::clear_edited_suspects(&mut m.suspect_fields, storage_field);
+            (m.suspect_fields != before).then_some(m)
+        })
+        .collect()
+}
+
+/// The rows whose uploaded hero or role changes with this timeline. Compared
+/// through the real display methods, so it stays in step with the sync path
+/// (a `corrected_hero` pins the value whatever the timeline says).
+fn rows_to_upload_again(
+    snaps: &[PersonalMatch],
+    segments: &[super::HeroSegment],
+) -> Vec<surrealdb_types::RecordId> {
+    snaps
+        .iter()
+        .filter(|m| {
+            let mut probe = (*m).clone();
+            probe.heroes_played = segments.to_vec();
+            m.display_hero() != probe.display_hero() || m.display_role() != probe.display_role()
+        })
+        .filter_map(|m| m.id.clone())
+        .collect()
+}
 
 impl LocalStore {
     /// MANUAL repair helper: stamp a hero/role onto a session and ALL its
@@ -29,18 +80,16 @@ impl LocalStore {
         // a session-only update is invisible to both (the 07-18 "Tracer" game).
         // The `hero != $hero` guard keeps re-sync churn out of the every-capture
         // refresh path.
-        self.db()
-            .await
-            .query(
-                "UPDATE match_session SET hero = $hero, role = $role WHERE session_id = $sid; \
+        self.write(
+            "UPDATE match_session SET hero = $hero, role = $role WHERE session_id = $sid; \
                  UPDATE personal_match SET hero = $hero, role = $role, synced = false, \
                  upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
                  WHERE session_id = $sid AND (hero != $hero OR role != $role)",
-            )
-            .bind(("hero", hero.to_string()))
-            .bind(("role", role.to_string()))
-            .bind(("sid", session_id.to_string()))
-            .await?;
+        )
+        .bind(("hero", hero.to_string()))
+        .bind(("role", role.to_string()))
+        .bind(("sid", session_id.to_string()))
+        .await?;
         // Keep the append-only log in step too (HW-1a jsonl parity). Nothing
         // in the app reads matches.jsonl any more; a manual repair is rare,
         // so the rewrite stays until the log itself is retired.
@@ -94,42 +143,7 @@ impl LocalStore {
                 .store_session_timeline(session_id, &snaps, &segments, &resolutions)
                 .await;
         }
-        for m in &snaps {
-            let Some(id) = m.id.clone() else { continue };
-            if m.heroes_played == segments {
-                continue; // already current — no write, no sync churn
-            }
-            // Re-queue for sync only when the value the upload sends
-            // (`display_hero`/`display_role`) actually changes. Compare via the
-            // real display methods so this stays lock-step with the sync path
-            // (a `corrected_hero` pins the effective value regardless of the
-            // timeline, so such rows never re-queue).
-            let old_hero = m.display_hero().to_string();
-            let old_role = m.display_role().to_string();
-            let mut probe = m.clone();
-            probe.heroes_played = segments.clone();
-            let requeue = old_hero.as_str() != probe.display_hero()
-                || old_role.as_str() != probe.display_role();
-
-            if requeue {
-                self.db()
-                    .await
-                    .query(
-                        "UPDATE $id SET heroes_played = $hp, synced = false, \
-                         upload_reject = '', sync_rev = (sync_rev ?? 0) + 1",
-                    )
-                    .bind(("id", id))
-                    .bind(("hp", segments.clone()))
-                    .await?;
-            } else {
-                self.db()
-                    .await
-                    .query("UPDATE $id SET heroes_played = $hp")
-                    .bind(("id", id))
-                    .bind(("hp", segments.clone()))
-                    .await?;
-            }
-        }
+        self.stamp_row_timelines(&snaps, &segments, None).await?;
         // matches.jsonl is not stamped: nothing reads it, and this runs after
         // every capture, so a whole-file rewrite here cost a parse of every
         // logged row per capture.
@@ -157,25 +171,55 @@ impl LocalStore {
         if current || (stored.is_none() && segments.is_empty() && resolutions.is_empty()) {
             return Ok(());
         }
-        self.upsert_timeline(session_id, segments, resolutions)
-            .await?;
-        for m in snaps {
-            let Some(id) = m.id.clone() else { continue };
-            let mut probe = m.clone();
-            probe.heroes_played = segments.to_vec();
-            if m.display_hero() == probe.display_hero() && m.display_role() == probe.display_role()
-            {
-                continue;
-            }
-            self.db()
-                .await
-                .query(
-                    "UPDATE $id SET synced = false, upload_reject = '', \
-                     sync_rev = (sync_rev ?? 0) + 1 RETURN NONE",
-                )
-                .bind(("id", id))
-                .await?;
+        self.write(format!(
+            "{UPSERT_TIMELINE}; \
+             UPDATE $changed SET synced = false, upload_reject = '', \
+             sync_rev = (sync_rev ?? 0) + 1 RETURN NONE"
+        ))
+        .bind(("rid", timeline_id(session_id)))
+        .bind(("sid", session_id.to_string()))
+        .bind(("hp", segments.to_vec()))
+        .bind(("sr", resolutions.to_vec()))
+        .bind(("changed", rows_to_upload_again(snaps, segments)))
+        .await?;
+        Ok(())
+    }
+
+    /// Before the timeline move: stamp `segments` on the rows that carry
+    /// another list, and `resolutions` (a decision the member just made) on
+    /// the rows without it. Only rows whose uploaded hero or role changes
+    /// are queued for sync; a segment's `snapshots` and `last_seen` move
+    /// with every capture. No write when every row is current.
+    async fn stamp_row_timelines(
+        &self,
+        snaps: &[PersonalMatch],
+        segments: &[super::HeroSegment],
+        resolutions: Option<&[SegmentResolution]>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let ids = |pick: &dyn Fn(&PersonalMatch) -> bool| -> Vec<surrealdb_types::RecordId> {
+            snaps
+                .iter()
+                .filter(|m| pick(m))
+                .filter_map(|m| m.id.clone())
+                .collect()
+        };
+        let stamped = ids(&|m| m.heroes_played != segments);
+        let resolved = ids(&|m| resolutions.is_some_and(|r| m.segment_resolutions != r));
+        if stamped.is_empty() && resolved.is_empty() {
+            return Ok(());
         }
+        self.write(
+            "UPDATE $resolved SET segment_resolutions = $sr RETURN NONE; \
+             UPDATE $stamped SET heroes_played = $hp RETURN NONE; \
+             UPDATE $changed SET synced = false, upload_reject = '', \
+             sync_rev = (sync_rev ?? 0) + 1 RETURN NONE",
+        )
+        .bind(("resolved", resolved))
+        .bind(("sr", resolutions.unwrap_or_default().to_vec()))
+        .bind(("stamped", stamped))
+        .bind(("hp", segments.to_vec()))
+        .bind(("changed", rows_to_upload_again(snaps, segments)))
+        .await?;
         Ok(())
     }
 
@@ -184,10 +228,9 @@ impl LocalStore {
     /// the same index replaces it, and an unrecognized action clears it,
     /// except that Undo of a Dismiss over a hand confirm restores the
     /// confirm: [`apply_segment_action`]) on
-    /// EVERY snapshot row — uniform, like `heroes_played` — then re-derives the
-    /// timeline via [`Self::refresh_session_hero_timeline`] so the flags and
-    /// the effective primary update (and any resulting hero change re-queues
-    /// for sync). Handles the 1-snapshot flap (e.g. Lijiang "Wuyang"/"Mizuki"):
+    /// EVERY snapshot row (uniform, like `heroes_played`), re-derives the
+    /// timeline so the flags and the effective primary update, and queues the
+    /// rows whose uploaded hero changes, all in one write. Handles the 1-snapshot flap (e.g. Lijiang "Wuyang"/"Mizuki"):
     /// confirm keeps it as a real swap, dismiss drops it from display+majority.
     pub async fn resolve_hero_segment(
         &self,
@@ -197,49 +240,35 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
-        let snaps = self.get_session_snapshots(session_id).await?;
+        let mut snaps = self.get_session_snapshots(session_id).await?;
         if snaps.is_empty() {
             return Ok(());
         }
         let mut resolutions = collect_segment_resolutions(&snaps);
         apply_segment_action(&mut resolutions, segment, action);
+        let segments = derive_hero_segments(&snaps, &resolutions);
 
-        if self.timeline_migrated() {
-            // One record holds the decisions; the re-derive below writes the
-            // flags and re-queues the rows whose effective hero changed.
-            // The timeline as the game shows it now (no record: the rows'
-            // own list), so the re-derive below compares against it and
-            // re-queues the rows whose uploaded hero changes.
-            let segments = match self.get_timeline(session_id).await? {
-                Some(t) => t.heroes_played,
-                None => snaps
-                    .last()
-                    .map(|m| m.heroes_played.clone())
-                    .unwrap_or_default(),
-            };
-            self.upsert_timeline(session_id, &segments, &resolutions)
-                .await?;
-            return self.refresh_session_hero_timeline(session_id).await;
+        // The decision, the flags it sets and the re-queued rows are one
+        // write. The decision itself is never uploaded, only its effect.
+        if !self.timeline_migrated() {
+            return self
+                .stamp_row_timelines(&snaps, &segments, Some(&resolutions))
+                .await;
         }
-        // Persist the resolution set on all rows. This field is never uploaded
-        // (only its effect via the derived primary is), so it does NOT flip
-        // `synced` here — the re-derive below re-queues exactly the rows whose
-        // effective hero changed.
-        for m in &snaps {
-            let Some(id) = m.id.clone() else { continue };
-            if m.segment_resolutions == resolutions {
-                continue;
+        // A game with no record shows its last row's own list. Compare every
+        // row against that one, so the rows whose uploaded hero changes are
+        // queued again.
+        if self.get_timeline(session_id).await?.is_none() {
+            let shown = snaps
+                .last()
+                .map(|m| m.heroes_played.clone())
+                .unwrap_or_default();
+            for m in &mut snaps {
+                m.heroes_played = shown.clone();
             }
-            self.db()
-                .await
-                .query("UPDATE $id SET segment_resolutions = $sr")
-                .bind(("id", id))
-                .bind(("sr", resolutions.clone()))
-                .await?;
         }
-
-        // Re-derive with the updated resolutions and re-stamp heroes_played.
-        self.refresh_session_hero_timeline(session_id).await
+        self.store_session_timeline(session_id, &snaps, &segments, &resolutions)
+            .await
     }
 
     /// Set a session's map and stamp it onto ALL its snapshots, re-queuing
@@ -252,25 +281,44 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
-        let mode = crate::parse::stored_game_mode(map);
-        self.db()
+        let snaps = self.get_session_snapshots(session_id).await?;
+        self.write_session_map(session_id, map, snaps, Vec::new())
             .await
-            .query(
-                "UPDATE match_session SET map_name = $map WHERE session_id = $sid; \
-                 UPDATE personal_match SET map_name = $map, game_mode = $mode, synced = false, \
-                 upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
-                 WHERE session_id = $sid AND (map_name != $map OR game_mode != $mode)",
-            )
-            .bind(("map", map.to_string()))
-            .bind(("mode", mode.clone()))
-            .bind(("sid", session_id.to_string()))
-            .await?;
-        self.clear_session_suspects(session_id, "map_name").await?;
+    }
+
+    /// The session's map, and the map and mode of every row but the `kept`
+    /// ones, in one write. `snaps` are the session's other rows.
+    async fn write_session_map(
+        &self,
+        session_id: &str,
+        map: &str,
+        snaps: Vec<PersonalMatch>,
+        kept: Vec<surrealdb_types::RecordId>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mode = crate::parse::stored_game_mode(map);
+        let keeping = !kept.is_empty();
+        self.write(format!(
+            "UPDATE match_session SET map_name = $map WHERE session_id = $sid; \
+             UPDATE personal_match SET map_name = $map, game_mode = $mode, synced = false, \
+             upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
+             WHERE session_id = $sid AND id NOT IN $kept \
+             AND (map_name != $map OR game_mode != $mode); \
+             {WRITE_SUSPECTS}"
+        ))
+        .bind(("map", map.to_string()))
+        .bind(("mode", mode.clone()))
+        .bind(("sid", session_id.to_string()))
+        .bind(("kept", kept))
+        .bind(("rows", rows_with_cleared_suspects(snaps, "map_name")))
+        .await?;
         let map = map.to_string();
         rewrite_match_log_session(
             &self.data_dir,
             session_id,
             Some(&|m| {
+                if keeping && m.has_member_map_edit() {
+                    return;
+                }
                 m.map_name = map.clone();
                 m.game_mode = mode.clone();
                 m.upload_reject = None;
@@ -300,62 +348,13 @@ impl LocalStore {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
         let snaps = self.get_session_snapshots(session_id).await?;
-        let kept = snaps.iter().filter(|m| m.has_member_map_edit()).count();
-        if kept == 0 {
-            self.set_session_map(session_id, map).await?;
-            return Ok(0);
-        }
-        let mode = crate::parse::stored_game_mode(map);
-        self.db()
-            .await
-            .query("UPDATE match_session SET map_name = $map WHERE session_id = $sid")
-            .bind(("map", map.to_string()))
-            .bind(("sid", session_id.to_string()))
+        let (kept, others): (Vec<_>, Vec<_>) =
+            snaps.into_iter().partition(|m| m.has_member_map_edit());
+        let kept: Vec<_> = kept.into_iter().filter_map(|m| m.id).collect();
+        let count = kept.len();
+        self.write_session_map(session_id, map, others, kept)
             .await?;
-        for m in &snaps {
-            let Some(id) = m.id.clone() else { continue };
-            if m.has_member_map_edit() {
-                continue;
-            }
-            // the two writes of `set_session_map`, for this row only
-            if m.map_name != map || m.game_mode != mode {
-                self.db()
-                    .await
-                    .query(
-                        "UPDATE $id SET map_name = $map, game_mode = $mode, synced = false, \
-                         upload_reject = '', sync_rev = (sync_rev ?? 0) + 1",
-                    )
-                    .bind(("id", id.clone()))
-                    .bind(("map", map.to_string()))
-                    .bind(("mode", mode.clone()))
-                    .await?;
-            }
-            let mut suspects = m.suspect_fields.clone();
-            crate::suspect::clear_edited_suspects(&mut suspects, "map_name");
-            if suspects != m.suspect_fields {
-                self.db()
-                    .await
-                    .query("UPDATE $id SET suspect_fields = $sf")
-                    .bind(("id", id))
-                    .bind(("sf", suspects))
-                    .await?;
-            }
-        }
-        let map = map.to_string();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| {
-                if m.has_member_map_edit() {
-                    return;
-                }
-                m.map_name = map.clone();
-                m.game_mode = mode.clone();
-                m.upload_reject = None;
-                crate::suspect::clear_edited_suspects(&mut m.suspect_fields, "map_name");
-            }),
-        );
-        Ok(kept)
+        Ok(count)
     }
 
     /// Back-fill an outcome onto a session and every capture snapshot it
@@ -371,59 +370,79 @@ impl LocalStore {
         outcome: &str,
         source: Option<&str>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.write_session_outcome(session_id, outcome, source, None)
+            .await
+    }
+
+    /// The member's own result: the outcome on the session and its rows, and
+    /// the edit overlay that uploads it as edited, in one write. With only
+    /// the first stored, the game would upload the result as a read.
+    pub(super) async fn set_member_outcome(
+        &self,
+        session_id: &str,
+        outcome: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let edit = MatchEdit {
+            outcome: Some(outcome.to_string()),
+            ..MatchEdit::default()
+        };
+        self.write_session_outcome(
+            session_id,
+            outcome,
+            Some(crate::model::OUTCOME_SOURCE_MANUAL),
+            Some(edit),
+        )
+        .await
+    }
+
+    async fn write_session_outcome(
+        &self,
+        session_id: &str,
+        outcome: &str,
+        source: Option<&str>,
+        edit: Option<MatchEdit>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
         let stored = crate::model::stored_outcome(outcome, source);
-        self.db()
-            .await
-            .query(
-                "UPDATE match_session SET final_outcome = $outcome, outcome_source = $source \
-                 WHERE session_id = $sid; \
-                 UPDATE personal_match SET outcome = $outcome, outcome_source = $source, \
-                 synced = false, upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
-                 WHERE session_id = $sid",
-            )
-            .bind(("outcome", stored.outcome.clone()))
-            .bind(("source", stored.source.clone()))
-            .bind(("sid", session_id.to_string()))
-            .await?;
-        self.clear_session_suspects(session_id, "outcome").await?;
+        let now = SurrealDatetime::from(chrono::Utc::now());
+        let mut snaps = self.get_session_snapshots(session_id).await?;
+        let (write_rows, rows) = match &edit {
+            Some(edit) => {
+                // Clears the outcome's suspect names too.
+                snaps.retain_mut(|m| apply_match_edit(m, edit, now));
+                (WRITE_EDITED_ROWS, snaps)
+            }
+            None => (WRITE_SUSPECTS, rows_with_cleared_suspects(snaps, "outcome")),
+        };
+        self.write(format!(
+            "UPDATE match_session SET final_outcome = $outcome, outcome_source = $source \
+             WHERE session_id = $sid; \
+             UPDATE personal_match SET outcome = $outcome, outcome_source = $source, \
+             synced = false, upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
+             WHERE session_id = $sid; \
+             {write_rows}"
+        ))
+        .bind(("outcome", stored.outcome.clone()))
+        .bind(("source", stored.source.clone()))
+        .bind(("sid", session_id.to_string()))
+        .bind(("rows", rows))
+        .await?;
         let outcome = stored.outcome;
         let source = stored.source;
         rewrite_match_log_session(
             &self.data_dir,
             session_id,
-            Some(&|m| {
+            Some(&move |m| {
                 m.outcome = outcome.clone();
                 m.outcome_source = source.clone();
                 m.upload_reject = None;
                 crate::suspect::clear_edited_suspects(&mut m.suspect_fields, "outcome");
+                if let Some(edit) = &edit {
+                    apply_match_edit(m, edit, now);
+                }
             }),
         );
-        Ok(())
-    }
-
-    /// Drop one edited field's suspect names on every snapshot of a session.
-    async fn clear_session_suspects(
-        &self,
-        session_id: &str,
-        storage_field: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let snaps = self.get_session_snapshots(session_id).await?;
-        for m in snaps {
-            let Some(id) = m.id.clone() else { continue };
-            let mut fields = m.suspect_fields.clone();
-            crate::suspect::clear_edited_suspects(&mut fields, storage_field);
-            if fields == m.suspect_fields {
-                continue;
-            }
-            self.db()
-                .await
-                .query("UPDATE $id SET suspect_fields = $sf")
-                .bind(("id", id))
-                .bind(("sf", fields))
-                .await?;
-        }
         Ok(())
     }
 
@@ -443,39 +462,10 @@ impl LocalStore {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
         let now = SurrealDatetime::from(chrono::Utc::now());
-        let snaps = self.get_session_snapshots(session_id).await?;
-        for mut m in snaps {
-            let Some(id) = m.id.clone() else { continue };
-            if !apply_match_edit(&mut m, edit, now) {
-                continue; // empty edit — nothing to persist
-            }
-            self.db()
-                .await
-                .query(
-                    "UPDATE $id SET corrected_hero = $ch, corrected_role = $cr, \
-                     corrected_map_name = $cmap, corrected_outcome = $co, \
-                     corrected_elims = $ce, corrected_deaths = $cd, corrected_assists = $ca, \
-                     corrected_damage = $cdmg, corrected_healing = $chl, \
-                     corrected_mitigation = $cmit, game_mode = $mode, edited_fields = $ef, \
-                     edited_at = $ea, suspect_fields = $sf, \
-                     synced = false, upload_reject = '', sync_rev = (sync_rev ?? 0) + 1",
-                )
-                .bind(("id", id))
-                .bind(("ch", m.corrected_hero.clone()))
-                .bind(("cr", m.corrected_role.clone()))
-                .bind(("cmap", m.corrected_map_name.clone()))
-                .bind(("mode", m.game_mode.clone()))
-                .bind(("co", m.corrected_outcome.clone()))
-                .bind(("ce", m.corrected_elims))
-                .bind(("cd", m.corrected_deaths))
-                .bind(("ca", m.corrected_assists))
-                .bind(("cdmg", m.corrected_damage))
-                .bind(("chl", m.corrected_healing))
-                .bind(("cmit", m.corrected_mitigation))
-                .bind(("ef", m.edited_fields.clone()))
-                .bind(("ea", m.edited_at))
-                .bind(("sf", m.suspect_fields.clone()))
-                .await?;
+        let mut rows = self.get_session_snapshots(session_id).await?;
+        rows.retain_mut(|m| apply_match_edit(m, edit, now));
+        if !rows.is_empty() {
+            self.write(WRITE_EDITED_ROWS).bind(("rows", rows)).await?;
         }
         let edit = edit.clone();
         rewrite_match_log_session(

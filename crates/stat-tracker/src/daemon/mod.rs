@@ -7,6 +7,7 @@
 
 pub(crate) mod bans_picks;
 pub(crate) mod board_heroes;
+mod commands;
 mod companion_stage;
 mod debug_dumps;
 mod event_loop;
@@ -37,6 +38,8 @@ pub(crate) mod snapshot_writer;
 mod sync_sched;
 mod tab;
 mod tab_keys;
+#[cfg(test)]
+mod tests_commands;
 #[cfg(test)]
 mod tests_companion_stage;
 #[cfg(test)]
@@ -119,6 +122,7 @@ mod tests_training_sched;
 mod tests_vision_size;
 mod training_crops;
 
+pub(crate) use commands::*;
 pub(crate) use debug_dumps::*;
 pub(crate) use event_loop::*;
 pub(crate) use lifecycle::*;

@@ -159,7 +159,7 @@ pub(crate) async fn store_held_board_in(
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to append the deferred board to the session");
     }
     if let Err(e) = store.refresh_session_hero_timeline(session_id).await {
-        tracing::debug!(target: "scuffed_stat_tracker", error = %e, "failed to refresh hero timeline for the deferred board");
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to refresh hero timeline for the deferred board");
     }
     Ok(())
 }

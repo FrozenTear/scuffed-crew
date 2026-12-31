@@ -335,13 +335,10 @@ impl LocalStore {
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _rev = self.rev_guard();
-        self.db()
-            .await
-            .query("UPSERT $rid SET timeline_v = $v, migrated_at = time::now() RETURN NONE")
+        self.write("UPSERT $rid SET timeline_v = $v, migrated_at = time::now() RETURN NONE")
             .bind(("rid", marker_id()))
             .bind(("v", TIMELINE_V))
-            .await?
-            .check()?;
+            .await?;
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! The daemon's event loop: `run_loop` with its poll, keyboard, Tab and
-//! signal arms, the race helpers those arms share, and the command tick
-//! that applies queued store commands.
+//! signal arms, and the race helpers those arms share. The command tick that
+//! applies queued store commands is in `commands.rs`.
 
 use crate::*;
 
@@ -1208,102 +1208,6 @@ pub(crate) async fn run_loop(
             }
         }
     }
-}
-
-/// One command tick of the GUI queue. A SetOutcome or a delete schedules
-/// an upload on this same tick, so a deleted game leaves the site right
-/// away instead of at the next Tab sync or daemon restart (O3). An edit
-/// does not; the idle sync tick picks it up.
-pub(crate) async fn apply_queued_commands(
-    st: &mut SessionState,
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
-    sync_task: &mut Option<tokio::task::JoinHandle<()>>,
-    sync_backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
-    sync_client: Option<&sync::SyncClient>,
-) {
-    let cmds = storage::read_commands(data_dir);
-    if cmds.is_empty() {
-        flush_snapshot_if_due(store, data_dir).await;
-        return;
-    }
-    for (cmd_file, cmd) in &cmds {
-        tracing::info!(target: "scuffed_stat_tracker", ?cmd, "applying GUI command");
-        match cmd {
-            storage::StoreCommand::SetOutcome {
-                session_id,
-                outcome,
-            } => {
-                if let Some(g) = st.active_game.as_mut()
-                    && g.session_id == *session_id
-                {
-                    g.record_member_outcome(
-                        outcome.parse().unwrap_or(detect::MatchOutcome::Unknown),
-                    );
-                    persist_active_game(data_dir, Some(g));
-                }
-            }
-            storage::StoreCommand::DeleteSession { session_id } => {
-                // A deleted game's report kit goes too (QC1-6).
-                stat_tracker::report::kit::remove(
-                    data_dir,
-                    session_id,
-                    stat_tracker::report::kit::KitRemoval::GameDeleted,
-                );
-                if st
-                    .active_game
-                    .as_ref()
-                    .is_some_and(|g| g.session_id == *session_id)
-                {
-                    st.active_game = None;
-                    persist_active_game(data_dir, None);
-                }
-            }
-            storage::StoreCommand::EditMatch { session_id, edit } => {
-                if let Some(g) = st.active_game.as_mut()
-                    && g.session_id == *session_id
-                    && let Some(outcome) = &edit.outcome
-                {
-                    g.record_member_outcome(
-                        outcome.parse().unwrap_or(detect::MatchOutcome::Unknown),
-                    );
-                    persist_active_game(data_dir, Some(g));
-                }
-            }
-            storage::StoreCommand::ResolveSegment { .. }
-            | storage::StoreCommand::RetryUpload { .. }
-            | storage::StoreCommand::RetryRejectedUploads => {}
-        }
-        match store.apply_command(cmd).await {
-            Ok(()) => {
-                storage::remove_command_file(cmd_file);
-                if matches!(
-                    cmd,
-                    storage::StoreCommand::SetOutcome { .. }
-                        | storage::StoreCommand::DeleteSession { .. }
-                        | storage::StoreCommand::RetryUpload { .. }
-                        | storage::StoreCommand::RetryRejectedUploads
-                ) {
-                    schedule_store_sync(
-                        sync_task,
-                        sync_backoff,
-                        store,
-                        sync_client,
-                        data_dir,
-                        None,
-                    );
-                }
-            }
-            Err(e) if e.downcast_ref::<storage::Refused>().is_some() => {
-                tracing::warn!(target: "scuffed_stat_tracker", error = %e, "GUI command refused; dropped");
-                storage::remove_command_file(cmd_file);
-            }
-            Err(e) => {
-                tracing::warn!(target: "scuffed_stat_tracker", error = %e, "GUI command failed; will retry");
-            }
-        }
-    }
-    daemon::snapshot_writer::after_gui_commands(store, data_dir).await;
 }
 
 /// How a poll's grab or read ended when raced against shutdown and the

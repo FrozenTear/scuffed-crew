@@ -59,6 +59,20 @@ impl SyncClaim {
     }
 }
 
+/// The claims' record ids, and each id with its claimed `sync_rev` (what
+/// `[id, sync_rev ?? 0] IN $revs` compares with).
+fn claim_revs(
+    claims: &[SyncClaim],
+) -> (
+    Vec<surrealdb_types::RecordId>,
+    Vec<(surrealdb_types::RecordId, u64)>,
+) {
+    claims
+        .iter()
+        .map(|c| (c.id.clone(), (c.id.clone(), c.sync_rev)))
+        .unzip()
+}
+
 impl LocalStore {
     /// Rows awaiting upload. Holds back `unknown` outcomes: the server only
     /// stores decided games, and one unstorable row at the head of the queue
@@ -92,12 +106,15 @@ impl LocalStore {
         &self,
         unknown_only: bool,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
-        let sql = if unknown_only {
-            "SELECT * FROM personal_match WHERE synced = false AND outcome = 'unknown' ORDER BY played_at ASC"
-        } else {
-            "SELECT * FROM personal_match WHERE synced = false AND outcome != 'unknown' ORDER BY played_at ASC"
-        };
-        let mut result = self.db().await.query(sql).await?;
+        let mut result = self
+            .db()
+            .await
+            .query(if unknown_only {
+                "SELECT * FROM personal_match WHERE synced = false AND outcome = 'unknown' ORDER BY played_at ASC"
+            } else {
+                "SELECT * FROM personal_match WHERE synced = false AND outcome != 'unknown' ORDER BY played_at ASC"
+            })
+            .await?;
         let mut matches: Vec<PersonalMatch> = result.take(0)?;
         // The upload sends display_hero/display_role, which come from the
         // game's stored timeline.
@@ -130,24 +147,22 @@ impl LocalStore {
             None => self.rev_guard(),
         };
         let message = format_upload_rejection(code, message);
-        let mut touched = std::collections::HashSet::new();
-        for claim in claims {
-            let mut response = self
-                .db()
-                .await
-                .query(
-                    "UPDATE $id SET upload_reject = $msg \
-                     WHERE (sync_rev ?? 0) = $rev AND synced = false RETURN AFTER",
-                )
-                .bind(("id", claim.id.clone()))
-                .bind(("msg", message.clone()))
-                .bind(("rev", claim.sync_rev))
-                .await?;
-            let updated: Vec<PersonalMatch> = response.take(0)?;
-            if !updated.is_empty() && !claim.session_id.is_empty() {
-                touched.insert(claim.session_id.clone());
-            }
-        }
+        // One statement for the whole game: with only its newest snapshot set
+        // aside, the next sync would send an older one.
+        let (ids, revs) = claim_revs(claims);
+        let mut response = self
+            .write(
+                "UPDATE $ids SET upload_reject = $msg \
+                 WHERE [id, sync_rev ?? 0] IN $revs AND synced = false \
+                 RETURN VALUE session_id",
+            )
+            .bind(("ids", ids))
+            .bind(("revs", revs))
+            .bind(("msg", message.clone()))
+            .await?;
+        let touched: Vec<String> = response.take(1)?;
+        let touched: std::collections::HashSet<String> =
+            touched.into_iter().filter(|sid| !sid.is_empty()).collect();
         for session_id in touched {
             let message = message.clone();
             rewrite_match_log_session(
@@ -168,9 +183,7 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
-        self.db()
-            .await
-            .query("UPDATE personal_match SET upload_reject = '' WHERE session_id = $sid")
+        self.write("UPDATE personal_match SET upload_reject = '' WHERE session_id = $sid")
             .bind(("sid", session_id.to_string()))
             .await?;
         rewrite_match_log_session(
@@ -204,63 +217,46 @@ impl LocalStore {
         if claims.is_empty() {
             return Ok(());
         }
-        let mut groups: std::collections::HashMap<String, Vec<usize>> =
+        let mut groups: std::collections::HashMap<String, Vec<SyncClaim>> =
             std::collections::HashMap::new();
-        for (i, claim) in claims.iter().enumerate() {
-            groups.entry(claim.group_key()).or_default().push(i);
+        for claim in claims {
+            groups
+                .entry(claim.group_key())
+                .or_default()
+                .push(claim.clone());
         }
-        for idxs in groups.values() {
-            let mut marked: Vec<usize> = Vec::new();
-            let mut all_ok = true;
-            for &i in idxs {
-                if self
-                    .cas_set_synced(&claims[i].id, claims[i].sync_rev, true)
-                    .await?
-                {
-                    marked.push(i);
-                } else {
-                    all_ok = false;
-                }
-            }
-            if !all_ok {
+        for group in groups.values() {
+            if !self.mark_group_synced(group).await? {
                 tracing::info!(
-                    session_id = %claims[idxs[0]].session_id,
+                    session_id = %group[0].session_id,
                     "sync left session unsynced: a snapshot changed during upload"
                 );
-                for i in marked {
-                    self.cas_set_synced(&claims[i].id, claims[i].sync_rev, false)
-                        .await?;
-                }
             }
         }
         Ok(())
     }
 
-    /// Set `synced` only when `sync_rev` is still `rev`. Returns whether this
-    /// call applied the write. A missing `sync_rev` (legacy row) compares as 0.
-    /// Setting it also clears a reason a tracker update kept on a requeued
-    /// row ([`PersonalMatch::upload_retry_pending`]): the site took it.
-    async fn cas_set_synced(
+    /// Mark one session's rows synced in one write, only when every one
+    /// still has the `sync_rev` of its claim (a missing one, a legacy row,
+    /// compares as 0). Returns whether it did. Marking also clears a reason
+    /// a tracker update kept on a requeued row
+    /// ([`PersonalMatch::upload_retry_pending`]): the site took it.
+    async fn mark_group_synced(
         &self,
-        id: &surrealdb_types::RecordId,
-        rev: u64,
-        synced: bool,
+        group: &[SyncClaim],
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let sql = if synced {
-            "UPDATE $id SET synced = true, upload_reject = '' \
-             WHERE (sync_rev ?? 0) = $rev RETURN AFTER"
-        } else {
-            "UPDATE $id SET synced = false WHERE (sync_rev ?? 0) = $rev RETURN AFTER"
-        };
+        let (ids, revs) = claim_revs(group);
         let mut response = self
-            .db()
-            .await
-            .query(sql)
-            .bind(("id", id.clone()))
-            .bind(("rev", rev))
+            .write(
+                "LET $same = (SELECT VALUE id FROM $ids WHERE [id, sync_rev ?? 0] IN $revs); \
+                 UPDATE $ids SET synced = true, upload_reject = '' \
+                 WHERE array::len($same) = array::len($ids) RETURN VALUE id",
+            )
+            .bind(("ids", ids))
+            .bind(("revs", revs))
             .await?;
-        let updated: Vec<PersonalMatch> = response.take(0)?;
-        Ok(updated.iter().any(|m| m.synced == synced))
+        let marked: Vec<surrealdb_types::RecordId> = response.take(2)?;
+        Ok(!marked.is_empty())
     }
 
     /// Clear every quarantined upload and put those rows back on the queue.
@@ -291,9 +287,7 @@ impl LocalStore {
             return Ok(());
         }
         let ids: Vec<surrealdb_types::RecordId> = targets.iter().map(|t| t.id.clone()).collect();
-        self.db()
-            .await
-            .query("UPDATE personal_match SET upload_reject = '' WHERE id IN $ids")
+        self.write("UPDATE personal_match SET upload_reject = '' WHERE id IN $ids")
             .bind(("ids", ids))
             .await?;
         for session_id in &sessions {
@@ -436,28 +430,22 @@ impl LocalStore {
             if !targets.is_empty() {
                 let ids: Vec<surrealdb_types::RecordId> =
                     targets.iter().map(|t| t.id.clone()).collect();
-                self.db()
-                    .await
-                    .query(
-                        "UPDATE personal_match \
+                self.write(
+                    "UPDATE personal_match \
                          SET upload_reject = string::concat($mark, upload_reject) \
                          WHERE id IN $ids \
                          AND !string::starts_with(upload_reject, $mark)",
-                    )
-                    .bind(("mark", UPLOAD_RETRY_MARK))
-                    .bind(("ids", ids))
-                    .await?
-                    .check()?;
+                )
+                .bind(("mark", UPLOAD_RETRY_MARK))
+                .bind(("ids", ids))
+                .await?;
             }
         }
         let _rev = self.rev_guard();
-        self.db()
-            .await
-            .query("UPSERT $rid SET version = $v RETURN NONE")
+        self.write("UPSERT $rid SET version = $v RETURN NONE")
             .bind(("rid", upload_retry_marker()))
             .bind(("v", version.to_string()))
-            .await?
-            .check()?;
+            .await?;
         Ok(true)
     }
 }
