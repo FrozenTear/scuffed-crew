@@ -5,6 +5,7 @@
 use serde::Deserialize;
 use surrealdb_types::{Datetime as SurrealDatetime, SurrealValue};
 
+use super::rules::carry_member_edits;
 use super::{
     LocalStore, MatchSession, PersonalMatch, name_recognizer_absent, outcome_is_decided,
     rewrite_match_log_session,
@@ -21,6 +22,7 @@ impl LocalStore {
             self.rev_guard_session(&match_data.session_id)
         };
         self.wait_if_write_held().await;
+        let _edits = self.edit_lock.lock().await;
         if !match_data.session_id.is_empty() {
             // A capture that was in flight when its game was deleted must not
             // bring the game back. The caller already logged the row to
@@ -82,6 +84,18 @@ impl LocalStore {
             crate::enemy_heroes::keep_valid_enemy_heroes(match_data.enemy_heroes);
         if !match_data.session_id.is_empty() {
             let snaps = self.get_session_snapshots(&match_data.session_id).await?;
+            if carry_member_edits(&snaps, &mut match_data) {
+                // The caller logged the row without them.
+                rewrite_match_log_session(
+                    &self.data_dir,
+                    &match_data.session_id,
+                    Some(&|m| {
+                        if m.played_at == match_data.played_at {
+                            carry_member_edits(&snaps, m);
+                        }
+                    }),
+                );
+            }
             let stored_teammates = snaps
                 .iter()
                 .rev()

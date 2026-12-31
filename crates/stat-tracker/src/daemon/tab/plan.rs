@@ -403,30 +403,6 @@ pub(crate) async fn session_rows_have_member_map_edit(
     }
 }
 
-/// `reader = "new"`: copy the member's own hero pick on `session_id`
-/// ([`storage::member_hero_edit`]) onto `parsed`, a row of that session about
-/// to be written. The stored read stays as read; the pick is the overlay the
-/// display and upload use, so the read never overrides it. A store error
-/// carries nothing and is logged: the pick cannot be known then.
-pub(crate) async fn carry_session_hero_edit(
-    store: &storage::LocalStore,
-    session_id: &str,
-    parsed: &mut storage::PersonalMatch,
-) {
-    match store.get_session_snapshots(session_id).await {
-        Ok(rows) => {
-            if let Some(edited) = storage::member_hero_edit(&rows)
-                && storage::carry_member_hero_edit(edited, parsed)
-            {
-                tracing::info!(target: "scuffed_stat_tracker", read = %parsed.hero, "member hero pick kept on this capture");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "session rows unreadable; member hero pick not checked")
-        }
-    }
-}
-
 /// The previous game is not a latch for a session that has no board yet.
 ///
 /// Guard. [`build_capture_request`] already omits a gate this session does

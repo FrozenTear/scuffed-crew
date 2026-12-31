@@ -273,7 +273,8 @@ impl LocalStore {
 
     /// Set a session's map and stamp it onto ALL its snapshots, re-queuing
     /// them for sync. A game has exactly one map, so snapshots that disagree
-    /// (missed or misread the label) are corrected, not preserved.
+    /// (missed or misread the label) are corrected, not preserved. A row with
+    /// a member's own map keeps the mode of that map.
     pub async fn set_session_map(
         &self,
         session_id: &str,
@@ -299,10 +300,11 @@ impl LocalStore {
         let keeping = !kept.is_empty();
         self.write(format!(
             "UPDATE match_session SET map_name = $map WHERE session_id = $sid; \
-             UPDATE personal_match SET map_name = $map, game_mode = $mode, synced = false, \
+             UPDATE personal_match SET map_name = $map, \
+             game_mode = IF corrected_map_name {{ game_mode }} ELSE {{ $mode }}, synced = false, \
              upload_reject = '', sync_rev = (sync_rev ?? 0) + 1 \
              WHERE session_id = $sid AND id NOT IN $kept \
-             AND (map_name != $map OR game_mode != $mode); \
+             AND (map_name != $map OR (!corrected_map_name AND game_mode != $mode)); \
              {WRITE_SUSPECTS}"
         ))
         .bind(("map", map.to_string()))
@@ -320,7 +322,9 @@ impl LocalStore {
                     return;
                 }
                 m.map_name = map.clone();
-                m.game_mode = mode.clone();
+                if m.corrected_map_name.is_none() {
+                    m.game_mode = mode.clone();
+                }
                 m.upload_reject = None;
                 crate::suspect::clear_edited_suspects(&mut m.suspect_fields, "map_name");
             }),
@@ -333,11 +337,10 @@ impl LocalStore {
     /// A row that carries a member's map choice
     /// ([`PersonalMatch::has_member_map_edit`]) keeps the `map_name` read
     /// under the choice and the `game_mode` stored with it. The session and
-    /// every other row take `map`, as in [`Self::set_session_map`]: a map
-    /// choice is stamped on the rows that exist when it is made, so the rows
-    /// captured after it (the newest is the game's row) have none and must
-    /// not keep an untrusted or empty map. Returns how many rows were left
-    /// alone. With none, this is [`Self::set_session_map`].
+    /// every other row take `map`, as in [`Self::set_session_map`]: rows
+    /// stored after a choice carry it, but a game from an older version can
+    /// have rows without it. Returns how many rows were left alone. With
+    /// none, this is [`Self::set_session_map`].
     ///
     /// [`PersonalMatch::has_member_map_edit`]: super::PersonalMatch::has_member_map_edit
     pub async fn set_session_map_keeping_member_choices(
@@ -404,6 +407,7 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
+        let _edits = self.edit_lock.lock().await;
         let stored = crate::model::stored_outcome(outcome, source);
         let now = SurrealDatetime::from(chrono::Utc::now());
         let mut snaps = self.get_session_snapshots(session_id).await?;
@@ -461,6 +465,7 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
+        let _edits = self.edit_lock.lock().await;
         let now = SurrealDatetime::from(chrono::Utc::now());
         let mut rows = self.get_session_snapshots(session_id).await?;
         rows.retain_mut(|m| apply_match_edit(m, edit, now));
