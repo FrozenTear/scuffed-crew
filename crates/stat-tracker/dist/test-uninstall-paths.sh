@@ -11,7 +11,7 @@ set -euo pipefail
 export SCUFFED_SYSTEMCTL=/bin/true
 # Nor see a tracker package or settings of this machine.
 export SCUFFED_SYSTEM_UNIT_DIRS=/nonexistent
-unset XDG_CONFIG_HOME
+unset XDG_CONFIG_HOME XDG_DATA_HOME
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
@@ -827,6 +827,43 @@ said "$CSETTINGS/config.toml" && said "$TMP/far/scuffed-stat-tracker/config.toml
     || case_fail "a sync token that stays was not named"
 pass "purge finds the settings with XDG_CONFIG_HOME, and names a token it leaves"
 
+# XDG_DATA_HOME moves the default folder. The installer still puts the
+# reading models in ~/.local/share.
+new_case
+rm -rf "$CDATA/stats.surrealkv"
+XGAMES="$CHOME/xdata/scuffed-stat-tracker"
+mkdir -p "$CDATA/tessdata" "$XGAMES/stats.surrealkv" "$XGAMES/private/own-name"
+printf 'model\n' > "$CDATA/tessdata/eng.traineddata"
+run_case XDG_DATA_HOME="$CHOME/xdata" -- --purge --yes
+[[ $CODE -eq 0 && ! -e "$XGAMES" && ! -e "$CDATA" ]] || case_fail "purge missed XDG_DATA_HOME"
+said "Deleted the tracker's saved games in $XGAMES." || case_fail "the XDG_DATA_HOME folder was not named"
+if said "Deleted the tracker's saved games in $CDATA."; then
+    case_fail "reading models were reported as saved games"
+fi
+
+# Two settings folders, each with its own saved games.
+# Usage: two_settings  (after new_case; A is in conf, B in ~/.config)
+two_settings() {
+    mkdir -p "$CHOME/conf/scuffed-stat-tracker" "$CHOME/A/stats.surrealkv" "$CHOME/B/stats.surrealkv"
+    printf 'data_dir = "%s/A"\n' "$CHOME" > "$CHOME/conf/scuffed-stat-tracker/config.toml"
+    printf 'data_dir = "%s/B"\n' "$CHOME" > "$CSETTINGS/config.toml"
+}
+new_case
+two_settings
+run_case XDG_CONFIG_HOME="$CHOME/conf" -- --purge --yes
+[[ $CODE -eq 0 && ! -e "$CHOME/A" && ! -e "$CHOME/B" ]] || case_fail "purge missed one of two data_dirs"
+said "saved games in $CHOME/A." && said "saved games in $CHOME/B." \
+    || case_fail "one of two deleted folders was not named"
+[[ -f "$CDATA/stats.surrealkv/db" ]] || case_fail "purge took games the settings do not name"
+said "Kept the saved games in $CDATA" || case_fail "saved games that stay were not named"
+new_case
+two_settings
+printf 'data_dir = "/games/\\u00e5"\n' > "$CSETTINGS/config.toml"
+run_case XDG_CONFIG_HOME="$CHOME/conf" -- --purge --yes
+[[ $CODE -ne 0 && -d "$CHOME/A/stats.surrealkv" && -f "$CHOME/conf/scuffed-stat-tracker/config.toml" ]] \
+    || case_fail "one unreadable data_dir of two did not keep games and settings"
+pass "purge finds every saved-games folder, and names the ones that stay"
+
 # A tracker the app started: only daemon.pid knows it.
 # Usage: fake_tracker PROGRAM START_TICKS  (as process 4242 in $TMP/proc)
 fake_tracker() {
@@ -857,6 +894,19 @@ for ctl in "$NO_BUS" "$TMP/no-such-systemctl"; do
     run_case SCUFFED_SYSTEMCTL="$ctl" SCUFFED_PROC_ROOT="$TMP/proc" -- --yes
     [[ $CODE -eq 0 && ! -e "$CPREFIX/bin/stat-tracker-gui" ]] \
         || case_fail "a stale daemon.pid blocked the uninstall ($ctl)"
+done
+# In the XDG_DATA_HOME folder, and in the second of two settings folders.
+new_case
+two_settings
+fake_tracker "$CPREFIX/bin/scuffed-stat-tracker" 999
+mkdir -p "$CHOME/xdata/scuffed-stat-tracker"
+for pid_dir in "$CHOME/xdata/scuffed-stat-tracker" "$CHOME/B"; do
+    printf '4242\n999\n' > "$pid_dir/daemon.pid"
+    run_case SCUFFED_SYSTEMCTL="$NO_BUS" SCUFFED_PROC_ROOT="$TMP/proc" \
+        XDG_DATA_HOME="$CHOME/xdata" XDG_CONFIG_HOME="$CHOME/conf" -- --purge --yes
+    [[ $CODE -ne 0 && -x "$CPREFIX/bin/stat-tracker-gui" && -d "$CHOME/A" ]] \
+        || case_fail "a live tracker in $pid_dir did not stop the uninstall"
+    rm -f "$pid_dir/daemon.pid"
 done
 new_case
 printf '4242\n' > "$CDATA/daemon.pid"

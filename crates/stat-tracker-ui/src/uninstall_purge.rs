@@ -7,7 +7,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use stat_tracker::data_files::{child_matches, is_tracker_data_name, shared_folder_children};
+use stat_tracker::data_files::{
+    COMMON_FOLDERS, child_matches, is_tracker_data_name, shared_folder_children,
+};
 
 use super::{PathClass, UninstallRequest, confined_path, path_exists, spec_path};
 
@@ -123,28 +125,83 @@ fn purge_shared_folder(folder: &Path, ours: &[&str], left: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let is_ours = name
-            .to_str()
-            .is_some_and(|name| ours.iter().any(|pattern| child_matches(pattern, name)));
-        if is_ours && !delete_entry(&entry.path()) {
+        if is_listed(&name, ours) && !delete_entry(&entry.path()) {
             left.push(entry.path());
         }
     }
     let _ = fs::remove_dir(folder);
 }
 
+/// The folders a purge of a shared `data_dir` leaves, because they hold
+/// files that may not be the tracker's.
+pub(super) fn kept_folders(data_dir: &Path, home: &Path, prefix: &Path) -> Vec<PathBuf> {
+    if !confined_path(data_dir, home, prefix) || !super::is_real_dir(data_dir) {
+        return Vec::new();
+    }
+    let holds_others = |name: &str, folder: &Path| {
+        let Some(ours) = shared_folder_children(data_dir, name) else {
+            return false;
+        };
+        super::is_real_dir(folder)
+            && fs::read_dir(folder).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| !is_listed(&entry.file_name(), ours))
+            })
+    };
+    COMMON_FOLDERS
+        .iter()
+        .map(|(name, _)| (name, data_dir.join(name)))
+        .filter(|(name, folder)| holds_others(name, folder))
+        .map(|(_, folder)| folder)
+        .collect()
+}
+
+fn is_listed(name: &std::ffi::OsStr, ours: &[&str]) -> bool {
+    name.to_str()
+        .is_some_and(|name| ours.iter().any(|pattern| child_matches(pattern, name)))
+}
+
+/// Saved games that `config.toml` in the settings folder `dir` names and
+/// this uninstall did not delete. The settings folder of the app itself is
+/// the first one: its games are `req.data_dir`. Deleting the other file
+/// would leave games that nothing names.
+fn games_only_named_by(dir: &Path, req: &UninstallRequest) -> Option<PathBuf> {
+    if req.settings_dirs.first().is_some_and(|own| own == dir) {
+        return None;
+    }
+    let file = dir.join("config.toml");
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(file),
+    };
+    let games = match stat_tracker::config::Config::named_data_dir(&text) {
+        Ok(None) => spec_path(&req.home, &req.prefix, PathClass::Data),
+        Ok(Some(dir)) => dir,
+        Err(_) => return Some(file),
+    };
+    (games != req.data_dir && path_exists(&games.join("stats.surrealkv"))).then_some(games)
+}
+
 /// Delete `config.toml` (with the sync token) and `session.env` in every
 /// settings folder. Returns the ones that are still there: behind a link,
-/// outside the home folder, or not deletable.
+/// outside the home folder, not deletable, or the only one that names other
+/// saved games, which are then in the list too.
 pub(super) fn purge_settings(req: &UninstallRequest) -> Vec<PathBuf> {
     let mut left = Vec::new();
     for dir in &req.settings_dirs {
         let ours = super::is_real_dir(dir) && confined_path(dir, &req.home, &req.prefix);
+        let games = games_only_named_by(dir, req);
         for name in ["config.toml", "session.env"] {
             let file = dir.join(name);
-            if path_exists(&file) && !(ours && delete_entry(&file)) {
+            let keep = name == "config.toml" && games.is_some();
+            if path_exists(&file) && (keep || !(ours && delete_entry(&file))) {
                 left.push(file);
             }
+        }
+        if let Some(games) = games.filter(|games| !left.contains(games)) {
+            left.push(games);
         }
         if ours && !req.prefix.starts_with(dir) {
             let _ = fs::remove_dir(dir);

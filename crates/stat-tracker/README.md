@@ -202,11 +202,16 @@ scuffed-stat-tracker-uninstall
 ```
 
 The first command keeps saved games and settings. `--purge` deletes them too:
-the folder that `data_dir` in `config.toml` names, and the settings in
-`~/.config` and in `$XDG_CONFIG_HOME`. It prints the folder it deleted. If it
-cannot read `data_dir`, it keeps games and settings and says so. In a
-saved-games folder that also holds other things, only files the tracker writes
-go from `debug/`, `shadow/`, `commands/`, `portraits/` and `tessdata/`.
+the folder that `data_dir` in `config.toml` names, or else the default one in
+`~/.local/share` and in `$XDG_DATA_HOME`, and the settings in `~/.config` and
+in `$XDG_CONFIG_HOME`. It prints each folder it deleted. If it cannot read
+`data_dir`, it keeps games and settings and says so. In a
+saved-games folder with another name than `scuffed-stat-tracker`, only files
+that are surely the tracker's go from `debug/`, `shadow/` and `commands/`.
+Pictures in `portraits/` and models in `tessdata/` stay there, also the ones
+the tracker saved: delete them by hand. Both uninstallers name the folders
+they keep.
+
 `scuffed-stat-tracker-uninstall` does the same as the first command. It lists
 the files and asks before removing them. Add `--yes` to skip the question.
 
@@ -238,10 +243,10 @@ them in that case. You can delete `private/own-name/` or
 A terminal uninstall removes nothing while a tracker that the app started is
 running. Stop it in the app first.
 
-With a second install on this computer, `scuffed-stat-tracker-uninstall`
-names it. The tracker service, the menu entry and the reading models stay if
-the other install uses them, and so do the two folders above without
-`--purge`.
+With a second install on this computer, the terminal uninstaller and the
+app's Uninstall name it. The tracker service, the menu entry and the reading
+models stay if the other install uses them, and so do the two folders above
+unless you also delete saved games. Both installs use the same saved games and settings.
 
 If a system package owns this copy, nothing is removed. The app shows
 `sudo pacman -R <pkg>` or `sudo apt remove <pkg>` and can copy that command.

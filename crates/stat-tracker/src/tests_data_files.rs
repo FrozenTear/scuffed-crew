@@ -66,6 +66,12 @@ const VARIABLES: &[(&str, &str, &[&str])] = &[
     ("stat-tracker/src/mapcrops.rs", "rel", &["debug"]),
     ("stat-tracker-core/src/perf_log.rs", "name", &["perf.log"]),
     ("stat-tracker-ui/src/settings_env.rs", "dir", &["templates"]),
+    // The names of COMMON_FOLDERS.
+    (
+        "stat-tracker-ui/src/uninstall_purge.rs",
+        "name",
+        &["commands", "debug", "shadow", "portraits", "tessdata"],
+    ),
 ];
 
 struct Source {

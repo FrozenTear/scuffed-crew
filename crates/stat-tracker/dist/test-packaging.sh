@@ -9,7 +9,7 @@ set -euo pipefail
 export SCUFFED_SYSTEMCTL=/bin/true
 # Nor see a tracker package or settings of this machine.
 export SCUFFED_SYSTEM_UNIT_DIRS=/nonexistent
-unset XDG_CONFIG_HOME
+unset XDG_CONFIG_HOME XDG_DATA_HOME
 
 DIST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUNDLE="$DIST/bundle-native-libs.sh"

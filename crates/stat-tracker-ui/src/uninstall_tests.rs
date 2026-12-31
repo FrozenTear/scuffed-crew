@@ -443,10 +443,10 @@ fn the_hud_hero_pictures_are_removed_even_when_data_is_kept() {
     // the shell uninstaller removes the same folder, with the same rules
     let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
     assert!(
-        sh.contains("remove_private_folder \"$DATA_DIR\" hud-own-hero"),
+        sh.contains("remove_private_folder \"$dir\" hud-own-hero"),
         "dist/uninstall.sh"
     );
-    assert!(sh.contains("remove_private_folder \"$DATA_DIR\" own-name"));
+    assert!(sh.contains("remove_private_folder \"$dir\" own-name"));
 }
 
 #[test]

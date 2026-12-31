@@ -74,8 +74,8 @@ GUI_BIN="$(require_path "GUI binary" bin stat-tracker-gui)"
 DAEMON_BIN="$(require_path "tracker binary" bin scuffed-stat-tracker)"
 LIB_DIR="$(require_path "library directory" libdir scuffed-stat-tracker)"
 LICENSE_DIR="$(require_path "license texts" licenses scuffed-stat-tracker)"
-DATA_DIR="$(require_path "data directory" data scuffed-stat-tracker)"
-MODEL_DIR="$DATA_DIR/tessdata"
+DEFAULT_DATA_DIR="$(require_path "data directory" data scuffed-stat-tracker)"
+MODEL_DIR="$DEFAULT_DATA_DIR/tessdata"
 declare -a SETTINGS_DIRS=()
 while IFS= read -r dir; do
     SETTINGS_DIRS+=("$dir")
@@ -166,22 +166,53 @@ data_dir_from_settings() {
     printf '%s\n' "$value"
 }
 
-# The saved-games folder: config.toml first, then the drop-in, then the
-# default. Read here, before --purge can delete the settings.
+# Add $2 to the array named $1, once.
+add_folder() {
+    local -n folders="$1"
+    local have
+    for have in "${folders[@]}"; do
+        [[ "$have" != "$2" ]] || return 0
+    done
+    folders+=("$2")
+}
+
+# The saved-games folders. Read here, before --purge can delete the settings.
+# Each settings folder can name its own: config.toml of a terminal with
+# XDG_CONFIG_HOME, and the one of a service without it. A config.toml that
+# names none means the drop-in, then the default. The tracker follows
+# XDG_DATA_HOME for the default, a service without that variable does not.
+declare -a DEFAULT_DIRS=() DATA_DIRS=() KNOWN_DIRS=()
+if [[ "${XDG_DATA_HOME:-}" == /* && -d "${XDG_DATA_HOME%/}/scuffed-stat-tracker" ]]; then
+    add_folder DEFAULT_DIRS "${XDG_DATA_HOME%/}/scuffed-stat-tracker"
+fi
+add_folder DEFAULT_DIRS "$DEFAULT_DATA_DIR"
+# Every folder a tracker may use, also those the settings do not name.
+KNOWN_DIRS=("${DEFAULT_DIRS[@]}")
 DROPIN="$(require_path "data dir drop-in" dropin data-dir.conf)"
 if custom="$(data_dir_from_dropin "$DROPIN")"; then
-    DATA_DIR="$custom"
+    DEFAULT_DIRS=("$custom")
+    add_folder KNOWN_DIRS "$custom"
 fi
 # Set to the settings file when its data_dir cannot be read.
 UNREAD_SETTINGS=""
+use_default=0
 for dir in "${SETTINGS_DIRS[@]}"; do
     status=0
     custom="$(data_dir_from_settings "$dir/config.toml")" || status=$?
-    case "$status" in
-        0) DATA_DIR="$custom"; break ;;
-        2) UNREAD_SETTINGS="$dir/config.toml"; break ;;
-    esac
+    if [[ $status -eq 0 ]]; then
+        add_folder DATA_DIRS "$custom"
+        add_folder KNOWN_DIRS "$custom"
+    elif [[ $status -eq 2 ]]; then
+        UNREAD_SETTINGS="${UNREAD_SETTINGS:-$dir/config.toml}"
+    elif [[ -e "$dir/config.toml" ]]; then
+        use_default=1
+    fi
 done
+if [[ $use_default -eq 1 || ${#DATA_DIRS[@]} -eq 0 ]]; then
+    for dir in "${DEFAULT_DIRS[@]}"; do
+        add_folder DATA_DIRS "$dir"
+    done
+fi
 
 # Another tracker install a user service names. It uses the same saved games
 # and settings, so files the two share stay.
@@ -255,11 +286,11 @@ disable_user_units() {
     done < <(systemd_units_to_disable)
 }
 
-# The program of the live tracker that daemon.pid names, the way the app
+# The program of the live tracker that daemon.pid in $1 names, the way the app
 # checks it (proc_id.rs): the process runs the tracker program, and it
 # started when the file says. Fails when no tracker runs.
 running_tracker() {
-    local file="$DATA_DIR/daemon.pid" pid="" started="" proc program="" stat="" comm=""
+    local file="$1/daemon.pid" pid="" started="" proc program="" stat="" comm=""
     local -a fields=()
     [[ -f "$file" && -r "$file" ]] || return 1
     {
@@ -292,17 +323,30 @@ running_tracker() {
     printf '%s\n' "$program"
 }
 
+# True when a tracker runs from one of the saved-games folders.
+any_tracker_running() {
+    local dir
+    for dir in "${KNOWN_DIRS[@]}"; do
+        if running_tracker "$dir" >/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # A tracker the app started is not stopped by the service. Remove nothing
 # under it. Another install's own tracker may run on: its files stay.
 refuse_while_running() {
-    local program
-    program="$(running_tracker)" || return 0
-    if [[ $PURGE -eq 0 && -n "$OTHER_INSTALL" ]] && is_another_program "$program" "$DAEMON_BIN"; then
-        return 0
-    fi
-    error "Open the app, stop the tracker there, and run this again."
-    error "The tracker is still running. Nothing was removed."
-    exit 1
+    local dir program
+    for dir in "${KNOWN_DIRS[@]}"; do
+        program="$(running_tracker "$dir")" || continue
+        if [[ $PURGE -eq 0 && -n "$OTHER_INSTALL" ]] && is_another_program "$program" "$DAEMON_BIN"; then
+            continue
+        fi
+        error "Open the app, stop the tracker there, and run this again."
+        error "The tracker is still running. Nothing was removed."
+        exit 1
+    done
 }
 
 # True when $1 is a child of $2, not $2 itself.
@@ -468,7 +512,7 @@ for idx in "${!REMOVE_FILES[@]}"; do
     if [[ "$(basename "$f")" == "config.toml" ]]; then
         continue
     fi
-    if [[ "$f" == "$DATA_DIR" || "$f" == "$CONFIG_DIR" || "$f" == "/" || "$f" == "$HOME" ]]; then
+    if [[ "$f" == "$DEFAULT_DATA_DIR" || "$f" == "$CONFIG_DIR" || "$f" == "/" || "$f" == "$HOME" ]]; then
         warn "not removing $f (saved games stay unless --purge)"
         continue
     fi
@@ -637,8 +681,11 @@ remove_private_folder() {
     info "$done_msg"
 }
 remove_private_folders() {
-    remove_private_folder "$DATA_DIR" own-name "Removed the saved crops of your own name."
-    remove_private_folder "$DATA_DIR" hud-own-hero "Removed the saved hero portrait pictures."
+    local dir
+    for dir in "${DATA_DIRS[@]}"; do
+        remove_private_folder "$dir" own-name "Removed the saved crops of your own name."
+        remove_private_folder "$dir" hud-own-hero "Removed the saved hero portrait pictures."
+    done
 }
 if [[ -n "$UNREAD_SETTINGS" ]]; then
     warn "Could not read data_dir in $UNREAD_SETTINGS."
@@ -649,7 +696,7 @@ fi
 
 if [[ $PURGE -eq 0 && $ASSUME_YES -eq 0 && -t 0 && -t 2 ]]; then
     reply=""
-    printf '%b' "${YLW}[uninstall]${NC} Also delete local data ($DATA_DIR: games database, debug crops, training crops waiting to be sent, logs, screen-share permission) and config ($(join_paths "${SETTINGS_DIRS[@]}"), including the sync token)? [y/N] " >&2
+    printf '%b' "${YLW}[uninstall]${NC} Also delete local data ($(join_paths "${DATA_DIRS[@]}"): games database, debug crops, training crops waiting to be sent, logs, screen-share permission) and config ($(join_paths "${SETTINGS_DIRS[@]}"), including the sync token)? [y/N] " >&2
     IFS= read -r reply || reply=""
     case "$reply" in
         [yY]*) PURGE=1 ;;
@@ -772,7 +819,7 @@ holds_settings() {
 # Remove tracker files inside $1, and say what was done. Leave the folder
 # when it holds the install folder, the settings folder, or any other files.
 purge_saved_games() {
-    local d="$1" child name patterns resolved="" purged=0
+    local d="$1" child name patterns resolved="" purged=0 games=0
     case "$d" in
         /|""|"$HOME")
             warn "Kept the saved games: $d is not a folder of its own."
@@ -808,10 +855,16 @@ purge_saved_games() {
         else
             purge_entry "$child"
         fi
+        # Reading models alone, as the installer leaves them, are no games.
+        if [[ "$name" == stats.surrealkv && ! -e "$child" ]]; then
+            games=1
+        fi
     done
     shopt -u nullglob dotglob
-    if [[ $purged -gt 0 ]]; then
+    if [[ $games -eq 1 ]]; then
         info "Deleted the tracker's saved games in $d."
+    elif [[ $purged -gt 0 ]]; then
+        info "Deleted the tracker's files in $d. It had no saved games."
     else
         info "Found no saved games to delete in $d."
     fi
@@ -847,18 +900,25 @@ if [[ $PURGE -eq 1 ]]; then
     if [[ -n "$UNREAD_SETTINGS" ]]; then
         # The settings name the folder, so they stay with the games.
         LEFT+=("your saved games and settings (data_dir in $UNREAD_SETTINGS could not be read)")
-    elif running_tracker >/dev/null; then
+    elif any_tracker_running; then
         # Only here when the question above turned --purge on.
         LEFT+=("your saved games and settings (a tracker is running)")
     else
         remove_private_folders
-        purge_saved_games "$DATA_DIR"
+        for dir in "${DATA_DIRS[@]}"; do
+            purge_saved_games "$dir"
+        done
+        for dir in "${KNOWN_DIRS[@]}"; do
+            if [[ -e "$dir/stats.surrealkv" && " ${DATA_DIRS[*]} " != *" $dir "* ]]; then
+                info "Kept the saved games in $dir: the settings do not name that folder."
+            fi
+        done
         for dir in "${SETTINGS_DIRS[@]}"; do
             purge_settings "$dir"
         done
     fi
 else
-    info "Kept local data ($DATA_DIR) and config ($(join_paths "${SETTINGS_DIRS[@]}"))."
+    info "Kept local data ($(join_paths "${DATA_DIRS[@]}")) and config ($(join_paths "${SETTINGS_DIRS[@]}"))."
 fi
 
 if [[ -n "$OTHER_INSTALL" && $SERVICE_IS_OTHERS -eq 0 ]]; then

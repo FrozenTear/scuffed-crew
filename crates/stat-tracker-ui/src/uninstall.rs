@@ -24,7 +24,10 @@ mod leftovers;
 
 #[path = "uninstall_purge.rs"]
 mod purge;
-use purge::{purge_saved_games, purge_settings, settings_dirs_now};
+use purge::{kept_folders, purge_saved_games, purge_settings, settings_dirs_now};
+
+#[path = "uninstall_second.rs"]
+mod second;
 
 #[path = "uninstall_private.rs"]
 mod private;
@@ -480,6 +483,8 @@ pub struct RemovalPlan {
     /// Installed files that stay, because a folder on the way to them is a
     /// link. The dialog and the end of the uninstall name them.
     pub behind_link: Vec<PathBuf>,
+    /// Installed files that stay for another install on this computer.
+    pub for_other: Vec<PathBuf>,
 }
 
 /// Manifest entries when that file exists. Otherwise the fixed install list.
@@ -497,6 +502,13 @@ pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> Removal
     {
         paths.push(extra.to_path_buf());
     }
+    let other = second::find(home, prefix);
+    let (mut for_other, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
+        other
+            .as_ref()
+            .is_some_and(|other| other.uses(path, home, prefix))
+    });
+    for_other.retain(|path| path_exists(path));
     let (behind_link, files): (Vec<_>, Vec<_>) = paths
         .into_iter()
         .partition(|path| is_behind_link(path, home, prefix));
@@ -507,6 +519,7 @@ pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> Removal
             .filter(|path| keep_exact_file(path, home, prefix))
             .collect(),
         behind_link,
+        for_other,
     }
 }
 
@@ -639,6 +652,7 @@ pub fn preview(
     extra: Option<&Path>,
 ) -> Vec<PreviewGroup> {
     let plan = removal_plan(home, prefix, extra);
+    let other = second::find(home, prefix);
     let files: Vec<PathBuf> = if plan.fallback {
         plan.files
             .iter()
@@ -660,10 +674,23 @@ pub fn preview(
         },
         PreviewGroup {
             heading: "Tracker service",
-            note: "The tracker is stopped before anything is removed.",
+            note: if other.as_ref().is_some_and(|other| other.runs_service) {
+                "It starts another install of the tracker, so it stays as it is."
+            } else {
+                "The tracker is stopped before anything is removed."
+            },
             paths: vec![],
         },
     ];
+    if let Some(other) = &other {
+        groups.push(PreviewGroup {
+            heading: "Another install",
+            note: "This tracker is on your computer too. It uses the same saved games and settings. Files it shares with this copy stay:",
+            paths: std::iter::once(other.program.clone())
+                .chain(plan.for_other.clone())
+                .collect(),
+        });
+    }
     if !plan.behind_link.is_empty() {
         groups.push(PreviewGroup {
             heading: "Files that stay",
@@ -682,14 +709,15 @@ pub fn preview(
             paths: vec![],
         });
     }
-    if let Some(seed) = own_name_seed_dir(data_dir, home, prefix) {
+    let pictures_go = other.is_none() || delete_data;
+    if let Some(seed) = own_name_seed_dir(data_dir, home, prefix).filter(|_| pictures_go) {
         groups.push(PreviewGroup {
             heading: "Crops of your own name",
             note: "Small pictures of your own in-game name, kept to find your row. Always removed.",
             paths: vec![seed],
         });
     }
-    if let Some(dir) = hud_own_hero_dir(data_dir, home, prefix) {
+    if let Some(dir) = hud_own_hero_dir(data_dir, home, prefix).filter(|_| pictures_go) {
         groups.push(PreviewGroup {
             heading: HUD_HERO_HEADING,
             note: "Pictures of the hero portrait in your HUD, learned to tell which hero you play. Always removed.",
@@ -707,6 +735,14 @@ pub fn preview(
             note: data_note,
             paths: vec![data_dir.to_path_buf()],
         });
+        let kept = kept_folders(data_dir, home, prefix);
+        if !kept.is_empty() {
+            groups.push(PreviewGroup {
+                heading: "Folders that stay",
+                note: "They hold files that may not be the tracker's, such as hero pictures. Delete them by hand if you do not need them.",
+                paths: kept,
+            });
+        }
         groups.push(PreviewGroup {
             heading: "Settings",
             note: "Settings, including the sync token. A folder outside your home folder is left in place.",
@@ -725,6 +761,21 @@ fn raw_manifest_lines(path: &Path) -> Vec<PathBuf> {
         .filter(|line| line.starts_with('/'))
         .map(PathBuf::from)
         .collect()
+}
+
+/// Stop the running tracker, then [`apply`]. A dead pid is not a running
+/// tracker, so the uninstall goes on. The tracker of another install
+/// runs on when the saved games stay.
+pub async fn stop_and_apply(req: UninstallRequest) -> Result<UninstallReport, String> {
+    if second::others_tracker_runs(&req) {
+        return apply_with_tracker_check(&req, |_| false);
+    }
+    match crate::daemon::stop_daemon(&req.data_dir).await {
+        Ok(()) => {}
+        Err(err) if err.allows_restart() => {}
+        Err(_) => return Err(STOP_FAILED.into()),
+    }
+    apply(&req)
 }
 
 pub fn apply(req: &UninstallRequest) -> Result<UninstallReport, String> {
@@ -754,8 +805,12 @@ fn apply_with_tracker_check(
         });
     }
 
-    // Stop the service and any timer before any file is unlinked.
-    stop_units(&req.systemctl)?;
+    let other = second::find(&req.home, &req.prefix);
+    // Stop the service and any timer before any file is unlinked. A service
+    // that starts another install is not ours to stop.
+    if !other.as_ref().is_some_and(|other| other.runs_service) {
+        stop_units(&req.systemctl)?;
+    }
     // `disable --now` does not stop a tracker the GUI spawned outside the
     // unit. Leave every file in place while that process is still alive.
     if tracker_alive(&req.data_dir) {
@@ -802,8 +857,11 @@ fn apply_with_tracker_check(
     let _ = run_systemctl(&req.systemctl, &["--user", "daemon-reload"]);
 
     // The crops of the member's own name and the HUD hero portrait
-    // pictures never outlive the program, kept data or not.
-    remove_private_pictures(&req.data_dir, &req.home, &req.prefix);
+    // pictures never outlive the program, kept data or not. Another install
+    // still uses them.
+    if other.is_none() || req.delete_data {
+        remove_private_pictures(&req.data_dir, &req.home, &req.prefix);
+    }
 
     if req.delete_data {
         left.extend(purge_saved_games(req));

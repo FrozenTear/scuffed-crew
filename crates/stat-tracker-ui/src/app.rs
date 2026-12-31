@@ -1419,7 +1419,10 @@ impl TrackerApp {
                     return Task::none();
                 }
                 self.uninstall_busy = true;
-                Task::perform(uninstall_from_app(req), Message::UninstallFinished)
+                Task::perform(
+                    crate::uninstall::stop_and_apply(req),
+                    Message::UninstallFinished,
+                )
             }
             Message::UninstallFinished(result) => {
                 self.uninstall_busy = false;
@@ -2440,20 +2443,6 @@ pub use crate::tracker_status::sync_on_for;
 #[cfg(test)]
 pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};
 pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
-
-/// A dead pid is not a running tracker. Uninstall can continue.
-async fn uninstall_from_app(
-    req: crate::uninstall::UninstallRequest,
-) -> Result<crate::uninstall::UninstallReport, String> {
-    match daemon::stop_daemon(&req.data_dir).await {
-        Ok(()) => {}
-        Err(err) if err.allows_restart() => {}
-        Err(_) => {
-            return Err("Could not stop the tracker. Nothing was removed.".into());
-        }
-    }
-    crate::uninstall::apply(&req)
-}
 
 /// How long the package probe may take before the app treats the binary
 /// as a script install (today's behaviour).

@@ -33,7 +33,7 @@ fn case(delete_data: bool) -> Case {
     let data_dir = spec_path(&home, &prefix, PathClass::Data);
     write(&data_dir.join("stats.surrealkv/db"), "games\n");
     let settings = spec_path(&home, &prefix, PathClass::Config);
-    write(&settings.join("config.toml"), "token\n");
+    write(&settings.join("config.toml"), "player_name = \"x\"\n");
     Case {
         req: UninstallRequest {
             data_dir,
@@ -195,4 +195,69 @@ fn settings_dirs_follow_an_absolute_xdg_config_home_only() {
         dirs(Some("/conf")),
         [PathBuf::from("/conf/scuffed-stat-tracker"), listed]
     );
+}
+
+/// Two settings folders with their own saved games: the app deletes the ones
+/// it uses, and keeps and names the rest with the file that names them.
+#[test]
+fn games_of_the_other_settings_folder_are_named_not_lost() {
+    for (text, games) in [
+        ("data_dir = \"{home}/B\"\n", "B"),
+        ("# default\n", ".local/share/scuffed-stat-tracker"),
+    ] {
+        let Case { dir: _dir, mut req } = case(true);
+        let xdg = req.home.join("conf");
+        req.settings_dirs = settings_dirs(&req.home, &req.prefix, Some(xdg.clone()));
+        req.data_dir = req.home.join("A");
+        let used = xdg.join("scuffed-stat-tracker/config.toml");
+        write(&used, &format!("data_dir = \"{}\"", shown(&req.data_dir)));
+        write(&req.data_dir.join("stats.surrealkv/db"), "games");
+        let games = req.home.join(games);
+        write(&games.join("stats.surrealkv/db"), "games");
+        let config = req.settings_dirs[1].join("config.toml");
+        write(&config, &text.replace("{home}", &shown(&req.home)));
+
+        let err = apply(&req).unwrap_err();
+        assert!(!req.data_dir.exists() && !used.exists());
+        assert!(config.is_file() && games.join("stats.surrealkv/db").is_file());
+        assert!(err.contains(&shown(&config)), "{err}");
+        assert!(err.contains(&shown(&games)), "{err}");
+    }
+}
+
+/// A settings file that cannot be read may name saved games, so it stays.
+#[test]
+fn an_unreadable_other_settings_file_stays() {
+    for text in ["data_dir = \"games\"", "not toml"] {
+        let Case { dir: _dir, mut req } = case(true);
+        req.settings_dirs = settings_dirs(&req.home, &req.prefix, Some(req.home.join("conf")));
+        let config = req.settings_dirs[1].join("config.toml");
+        write(&config, text);
+        let err = apply(&req).unwrap_err();
+        assert!(config.is_file());
+        assert_eq!(err.matches(&shown(&config)).count(), 1, "{err}");
+    }
+}
+
+/// S14: the dialog names the folders a shared saved-games folder keeps.
+#[test]
+fn the_dialog_names_the_kept_common_folders() {
+    let Case { dir: _dir, req } = case(true);
+    let games = req.home.join("ow-stats");
+    for name in ["portraits/ana.png", "debug/row_3.png", "commands/list.txt"] {
+        write(&games.join(name), "x");
+        write(&req.data_dir.join(name), "x");
+    }
+    let kept = |data_dir: &Path, delete_data| {
+        preview(&req.home, &req.prefix, delete_data, data_dir, None)
+            .into_iter()
+            .find(|group| group.heading == "Folders that stay")
+            .map(|group| group.paths)
+    };
+    assert_eq!(
+        kept(&games, true),
+        Some(vec![games.join("commands"), games.join("portraits")])
+    );
+    assert_eq!(kept(&games, false), None);
+    assert_eq!(kept(&req.data_dir, true), None, "the tracker's own folder");
 }
