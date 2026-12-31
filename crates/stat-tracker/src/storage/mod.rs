@@ -304,6 +304,40 @@ pub(super) fn lock_store_dir(
     }
 }
 
+/// The store schema, run on every open. Idempotent (`IF NOT EXISTS`).
+const STORE_SCHEMA: &str = "
+            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
+            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
+            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
+            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
+            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
+            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
+            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
+            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
+            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
+";
+
+/// Run a schema query and fail on the first statement error. Without
+/// `.check()` a failing statement only sits in the response, so a schema
+/// error went unnoticed and the store opened half defined.
+async fn apply_store_schema(
+    db: &Surreal<surrealdb::engine::local::Db>,
+    schema: &str,
+) -> Result<(), surrealdb::Error> {
+    db.query(schema).await?.check()?;
+    Ok(())
+}
+
 impl LocalStore {
     pub async fn open(data_dir: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::open_inner(data_dir, true).await
@@ -585,30 +619,7 @@ pub(super) async fn open_engine_with_lock(
     // SurrealKV can create `wal` after the pre-open tighten, with a
     // group-readable mode. Match the owner-only store.
     crate::fs_mode::tighten_private_tree(&db_path);
-    db.query(
-        "
-            DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_synced ON personal_match FIELDS synced;
-            DEFINE INDEX IF NOT EXISTS idx_played_at ON personal_match FIELDS played_at;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON personal_match FIELDS session_id;
-            DEFINE TABLE IF NOT EXISTS match_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_session_id ON match_session FIELDS session_id;
-            DEFINE INDEX IF NOT EXISTS idx_last_capture ON match_session FIELDS last_capture_at;
-            DEFINE TABLE IF NOT EXISTS deleted_session SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_deleted_sid ON deleted_session FIELDS session_id;
-            DEFINE FIELD IF NOT EXISTS recognizer ON personal_match TYPE string DEFAULT 'ocr-v1';
-            DEFINE FIELD IF NOT EXISTS suspect_fields ON personal_match TYPE array<string> DEFAULT [];
-            DEFINE FIELD IF NOT EXISTS name_recognizer ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS bans_picks ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS outcome_source ON personal_match TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS outcome_source ON match_session TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS account ON personal_match TYPE option<string>;
-            DEFINE TABLE IF NOT EXISTS hero_timeline SCHEMALESS;
-            DEFINE INDEX IF NOT EXISTS idx_timeline_session ON hero_timeline FIELDS session_id UNIQUE;
-            DEFINE TABLE IF NOT EXISTS store_meta SCHEMALESS;
-        ",
-    )
-    .await?;
+    apply_store_schema(&db, STORE_SCHEMA).await?;
     Ok(Engine { db, writer_lock })
 }
 
@@ -780,3 +791,6 @@ mod tests_snapshot_dirty;
 
 #[cfg(test)]
 mod tests_snapshot_cache;
+
+#[cfg(test)]
+mod tests_schema;
