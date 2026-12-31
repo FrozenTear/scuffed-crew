@@ -118,6 +118,15 @@ const DEBUG_CHILDREN: &[&str] = &[
     "04_morphological_close.png",
 ];
 
+/// The folder of what the tracker learned about the member.
+pub const PRIVATE_DIR: &str = "private";
+
+/// The folders in [`PRIVATE_DIR`] with pictures of the member's own name and
+/// of hero portraits. The readers name them too (`own_row::seed_dir`,
+/// `hud_own_hero::cache_dir`); a test of the delete in the desktop app
+/// compares.
+pub const LEARNED_DIRS: &[&str] = &["own-name", "hud-own-hero"];
+
 pub const DATA_FILES: &[DataFile] = &[
     // The store, its backups (`pre-vacuum-`, `pre-timeline-`) and exports.
     games("stats.surrealkv"),
@@ -222,7 +231,7 @@ pub const DATA_FILES: &[DataFile] = &[
     kept("templates-kept"),
     // Every uninstall removes our folders in it, with the games kept or not.
     // Other files in it stay.
-    kept("private"),
+    kept(PRIVATE_DIR),
     // The default folder is also `share/scuffed-stat-tracker` of a
     // `~/.local` install. The uninstaller removes this one with the program.
     kept("install-manifest.txt"),

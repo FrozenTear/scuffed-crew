@@ -36,6 +36,7 @@ mod companion_wiring;
 #[cfg(test)]
 mod copy_rules;
 pub mod daemon;
+mod delete_data;
 mod dialog_focus;
 mod enemy_hero_setting;
 mod filter_chips;

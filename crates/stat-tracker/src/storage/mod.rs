@@ -83,7 +83,7 @@ pub use crate::model::{
     primary_hero_role,
 };
 
-pub use clear::{NotDeleted, force_clear_data_dir};
+pub use clear::{NotDeleted, delete_learned_pictures, force_clear_data_dir};
 pub use commands::{StoreCommand, queue_command, read_commands, remove_command_file};
 pub use files::{Snapshot, SnapshotReadError, append_match_log, read_match_log, read_snapshot};
 pub use rules::{

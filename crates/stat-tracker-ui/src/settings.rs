@@ -1651,7 +1651,7 @@ pub(crate) fn diagnostics_body(app: &TrackerApp, _demo: bool) -> Element<'_, Mes
 pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let running = app.daemon.running();
     let mut copy = column![hint(
-        "Compact rewrites the store and keeps one backup. Delete removes local matches with their backups, pictures and logs, training crops not sent yet, and the saved screen-share permission, not the website. The next screen share asks for permission again."
+        "Compact rewrites the store and keeps one backup. Delete removes your games from this PC, not from the website, and shows what goes before you confirm."
     ),]
     .spacing(6);
 
@@ -1663,13 +1663,8 @@ pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .color(theme::WARN),
         );
     }
-    if app.confirm_clear {
-        copy = copy.push(
-            text("Really delete all local match history, with its pictures and logs? The screen-share permission is forgotten too. This cannot be undone.")
-                .size(SIZE_META)
-                .font(FONT_MEDIUM)
-                .color(theme::DANGER),
-        );
+    if let Some(learned) = app.confirm_clear {
+        copy = copy.push(crate::delete_data::confirmation(learned));
     }
     if app.vacuum_busy {
         copy = copy.push(
@@ -1684,18 +1679,14 @@ pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if show_actions {
         actions = actions.push(action_btn("Compact stored data", false, Message::Vacuum));
-        if app.confirm_clear {
+        if app.confirm_clear.is_some() {
             actions = actions
-                .push(action_btn("Cancel", false, Message::ConfirmClear))
+                .push(action_btn("Cancel", false, Message::ConfirmClear(None)))
                 .push(
-                    button(
-                        text("Yes, delete everything")
-                            .size(SIZE_META)
-                            .font(FONT_SEMIBOLD),
-                    )
-                    .padding(Padding::from([8, 16]))
-                    .style(theme::danger_btn(true))
-                    .on_press(Message::ClearData),
+                    button(text("Yes, delete").size(SIZE_META).font(FONT_SEMIBOLD))
+                        .padding(Padding::from([8, 16]))
+                        .style(theme::danger_btn(true))
+                        .on_press(Message::ClearData),
                 );
         } else {
             actions = actions.push(
@@ -1707,7 +1698,7 @@ pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 )
                 .padding(Padding::from([8, 16]))
                 .style(theme::danger_btn(false))
-                .on_press(Message::ConfirmClear),
+                .on_press(Message::ConfirmClear(Some(false))),
             );
         }
     }

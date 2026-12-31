@@ -5,7 +5,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::data_files::{Holds, child_matches, data_file};
+use crate::data_files::{Holds, LEARNED_DIRS, PRIVATE_DIR, child_matches, data_file};
 
 use super::idle_vacuum::SWAP_MARKER_FILE;
 use super::maintain::STORE_DIR_NAME;
@@ -16,7 +16,7 @@ pub struct NotDeleted(Vec<(PathBuf, String)>);
 
 impl std::fmt::Display for NotDeleted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Some match data could not be deleted. Still there: ")?;
+        f.write_str("Some data could not be deleted. Still there: ")?;
         for (at, (path, why)) in self.0.iter().enumerate() {
             let sep = if at == 0 { "" } else { ", " };
             write!(f, "{sep}{} ({why})", path.display())?;
@@ -95,6 +95,23 @@ pub(super) fn delete_game_files(data_dir: &Path, store_is_open: bool) -> Result<
             }
             Some(Holds::Other) | None => {}
         }
+    }
+    if left.0.is_empty() { Ok(()) } else { Err(left) }
+}
+
+/// Delete the pictures the tracker learned of the member's name and hero
+/// portraits. Anything else in their `private` folder stays.
+pub fn delete_learned_pictures(data_dir: &Path) -> Result<(), NotDeleted> {
+    let mut left = NotDeleted::default();
+    let private = data_dir.join(PRIVATE_DIR);
+    if private.is_symlink() {
+        left.delete(&private);
+    } else {
+        for dir in LEARNED_DIRS {
+            left.delete(&private.join(dir));
+        }
+        // Only when nothing else is in it.
+        let _ = std::fs::remove_dir(&private);
     }
     if left.0.is_empty() { Ok(()) } else { Err(left) }
 }
