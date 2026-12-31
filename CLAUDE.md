@@ -32,7 +32,7 @@ Production = `scuffed-server` serving `dist/` (built by `dx build` from crates/a
   - DB → Rust: `db.field.into()` (implements `From<SurrealDatetime> for DateTime<Utc>`)
   - Optional: `db.field.map(|d| d.into())`
 - **Raw SurrealQL datetimes work fine:** `time::now()`, `time::now() + 365d`, etc.
-- **We use SurrealDB v3 only (never v2).** `type::thing()` does NOT work. Use `RecordId` bindings instead: `.bind(("rid", surrealdb::RecordId::from(("table", id))))` and `$rid` in the query. For `RELATE`: `RELATE $member_rid -> edge -> $team_rid`.
+- **We use SurrealDB v3 only (never v2).** `type::thing()` does NOT work. Use `RecordId` bindings instead: `.bind(("rid", RecordId::new("table", id)))` with `use surrealdb_types::RecordId;`, and `$rid` in the query. For `RELATE`: `RELATE $member_rid -> edge -> $team_rid`.
 - **Connect via `Database::connect_from_env()`** in production binaries. Prefer `SURREALDB_AUTH_MODE=scoped`. `PRODUCTION=1` refuses default `root`/`root` and requires `ENCRYPTION_KEY`.
 - **Never interpolate user input into SurrealQL.** Bind params only. Dynamic WHERE clauses may add fixed fragments + `$bind` placeholders (see `get_public_strategies`, `list_scrims`).
 - **Application status updates** use atomic `UPDATE … WHERE status = $expected` (CAS), not read-modify-write.
@@ -42,7 +42,7 @@ Production = `scuffed-server` serving `dist/` (built by `dx build` from crates/a
 
 - `SURREALDB_URL` unset or blank, and `PRODUCTION` not set → in-memory database with auto-seeded dev data (user=devadmin, role=admin). `/api/dev/login` is registered only in this mode.
 - `PRODUCTION` set (truthy) with `SURREALDB_URL` unset or blank → the server exits 1. It does not boot an in-memory database, seed a dev admin, or serve `/api/dev/login`.
-- Run app: `cd crates/app && dx serve` (or `dx build` then serve `dist/` via the server). Restart the server after `dx build`; `index.html` is served from memory.
+- Run app: `cd crates/app && dx serve` (or `./scripts/build.sh`, which runs `dx build --release` and copies `target/dx/scuffed-app/release/web/public` to `dist/`, then serve `dist/` via the server). Restart the server after a build; `index.html` is served from memory.
 - Run server: `PORT=3030 cargo run -p scuffed-server`
 
 ## Production / VPS
@@ -64,7 +64,7 @@ Production = `scuffed-server` serving `dist/` (built by `dx build` from crates/a
 
 - Pure rules in `crates/site-server/src/membership_policy.rs`
 - **Actionable admin** = active admin not suspended/banned (use for last-admin + setup)
-- Policy denials: **403** authz, **400** invalid state, **409** CAS / last-admin race / dup apply
+- Policy denials: **403** authz, **400** invalid state, **409** CAS / last-admin race / dup apply / active ban at trial or accept, **429** apply cooldown and the rolling cap on withdrawn applications
 - After demote/deactivate/suspend/ban of an actionable admin: `assert_has_actionable_admin` + compensate
 - Application transitions (`apply_application_transition`): the CAS status write is the atomic gate. **Destructive** side effects (deactivate recruit + revoke sessions on reject/withdraw) run **only after** the CAS commits, so a lost race returns 409 having touched no membership state (DR1-ACCT-001 lockout fix — do NOT move them before the CAS). Member **provisioning** for trial/accepted runs before the CAS and is idempotent (a lost race leaves the member active, correct for whichever accept won). Compensate/audit after the effect.
 - Submit: if `count_open_applications > 1` after insert, delete the new row and 409
@@ -78,7 +78,7 @@ binding protocol is **`docs/agent-protocol.md`** (front door: `AGENTS.md`) —
 read it at session start. Host Memtrace ops: `docs/notes/memtrace-ops.md`.
 Headlines: IRON LAW (worktree-only), Evidence Law (no claim without artifact),
 dual-agree before every merge (author never merges own branch, except as below),
-dual-channel fleet log, git/gh outranks ydoc after restarts. Queued fleet work:
+dual-channel fleet log, git/gh outranks ydoc after restarts. Old fleet backlog (July 2026, mostly done):
 `docs/notes/night-shift-backlog.md`. `docs/fleet-protocol.md` is superseded.
 
 Standing go (7 Dec 2026, `AGENTS.md` Conventions): for PRs into `wip/*` only, it narrows

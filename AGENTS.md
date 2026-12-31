@@ -123,8 +123,8 @@ crates; this one covers the three tracker crates only.
 
 ## Conventions
 
-- Branches: open PRs against the active dev branch, today `wip/0.7` (not `main`).
-  `wip/0.7.1` carries tracker companion work; target it only when the brief says so.
+- Branches: open PRs against the active dev branch, today `wip/0.8` (not `main`).
+  Target an older `wip/*` branch only when the brief says so.
 - Seats: fleet roles, not git authors (every commit is authored as `FrozenTear`). The
   seats are Chief of Staff (coordinates the fleet and is the only seat that merges), QA,
   Site, API, Vision, and the writing seat for the work (Tracker for tracker work).
