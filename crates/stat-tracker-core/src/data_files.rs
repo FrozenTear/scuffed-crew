@@ -122,9 +122,8 @@ const DEBUG_CHILDREN: &[&str] = &[
 pub const PRIVATE_DIR: &str = "private";
 
 /// The folders in [`PRIVATE_DIR`] with pictures of the member's own name and
-/// of hero portraits. The readers name them too (`own_row::seed_dir`,
-/// `hud_own_hero::cache_dir`); a test of the delete in the desktop app
-/// compares.
+/// of hero portraits. The two readers name them too; a test of the delete in
+/// the desktop app compares.
 pub const LEARNED_DIRS: &[&str] = &["own-name", "hud-own-hero"];
 
 pub const DATA_FILES: &[DataFile] = &[
