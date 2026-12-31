@@ -7,6 +7,11 @@ pub const SYNC_BACKOFF_BASE: std::time::Duration = std::time::Duration::from_sec
 /// Ceiling so a down server is retried, not forgotten, and not hammered.
 pub const SYNC_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// Wait before the next periodic sync after an HTTP 403. An hour: the site
+/// answers 403 for a suspended member and a firewall may for anyone, so it
+/// can end without a new token, but not within minutes.
+pub const SYNC_FORBIDDEN_RETRY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// How long to wait before the next periodic sync after `consecutive_failures`
 /// server/network errors in a row. Zero when there have been none.
 pub fn sync_backoff_delay(consecutive_failures: u32) -> std::time::Duration {
@@ -37,9 +42,13 @@ pub enum SyncAttempt {
     RateLimited {
         retry_after: Option<std::time::Duration>,
     },
-    /// HTTP 401 or 403 from upload or daemon-config. Stop periodic retries
-    /// until the saved server URL or token changes.
+    /// HTTP 401 from upload or daemon-config. Stop periodic retries until the
+    /// saved server URL or token changes.
     AuthRejected,
+    /// HTTP 403 from upload or daemon-config: the token is known, but the
+    /// site (or a firewall before it) refuses. Rows stay queued and the next
+    /// periodic attempt waits [`SYNC_FORBIDDEN_RETRY`]. Not a failure streak.
+    Forbidden,
     /// HTTP 401 with code `token_expired`. Same pause as [`Self::AuthRejected`].
     /// The GUI copy is [`SYNC_TOKEN_EXPIRED_STATUS`].
     ///
@@ -100,13 +109,16 @@ fn saturating_duration_secs(secs: u64) -> std::time::Duration {
 pub struct SyncBackoff {
     failures: u32,
     next_attempt_at: Option<std::time::Instant>,
-    /// Set on HTTP 401/403. Periodic sync stays off until
+    /// Set on HTTP 401. Periodic sync stays off until
     /// [`Self::clear_auth_rejected`] (saved URL or token changed).
     auth_rejected: bool,
     /// Set on HTTP 409 `stats_delete_pending`. Periodic sync stays off until
     /// [`Self::clear_auth_rejected`] (a new token was saved). There is no
     /// timed retry: undoing the delete does not restore the old token.
     delete_pending: bool,
+    /// The last refusal was an HTTP 403. The wait itself is
+    /// `next_attempt_at`; this lets a saved credential change cut it short.
+    forbidden: bool,
 }
 
 impl SyncBackoff {
@@ -130,6 +142,19 @@ impl SyncBackoff {
         self.delete_pending
     }
 
+    /// True after an HTTP 403, until an upload works or
+    /// [`Self::clear_auth_rejected`].
+    pub fn forbidden(&self) -> bool {
+        self.forbidden
+    }
+
+    /// HTTP 403. Wait [`SYNC_FORBIDDEN_RETRY`], then try again. Does not grow
+    /// the failure streak.
+    pub fn record_forbidden(&mut self, now: std::time::Instant) {
+        self.forbidden = true;
+        self.next_attempt_at = Some(now + SYNC_FORBIDDEN_RETRY);
+    }
+
     pub fn record_failure(&mut self, now: std::time::Instant) {
         self.failures = self.failures.saturating_add(1);
         self.next_attempt_at = Some(now + sync_backoff_delay(self.failures));
@@ -140,6 +165,7 @@ impl SyncBackoff {
         self.next_attempt_at = None;
         self.auth_rejected = false;
         self.delete_pending = false;
+        self.forbidden = false;
     }
 
     /// Pause periodic sync. Does not grow the failure streak and does not
@@ -149,13 +175,14 @@ impl SyncBackoff {
         self.next_attempt_at = None;
     }
 
-    /// A saved credential change. Clears an auth pause and a stats-delete
-    /// hold so the next attempt can run immediately. The caller resumes a
-    /// stats-delete hold only when the saved token changed.
+    /// A saved credential change. Clears an auth pause, a stats-delete hold
+    /// and the wait after a 403 so the next attempt can run immediately. The
+    /// caller resumes a stats-delete hold only when the saved token changed.
     pub fn clear_auth_rejected(&mut self) {
         self.auth_rejected = false;
-        if self.delete_pending {
+        if self.delete_pending || self.forbidden {
             self.delete_pending = false;
+            self.forbidden = false;
             self.next_attempt_at = None;
         }
     }
@@ -219,6 +246,7 @@ impl SyncBackoff {
             }
             SyncAttempt::RateLimited { retry_after } => self.record_rate_limit(now, retry_after),
             SyncAttempt::AuthRejected | SyncAttempt::TokenExpired => self.record_auth_rejected(),
+            SyncAttempt::Forbidden => self.record_forbidden(now),
             SyncAttempt::StatsDeletePending => self.record_delete_pending(),
             SyncAttempt::BatchTooLarge => self.record_failure(now),
             SyncAttempt::NoServerCall => {}

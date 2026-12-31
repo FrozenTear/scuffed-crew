@@ -27,7 +27,7 @@ Validation: sync URL is checked with `validate_sync_server_url` and blocks Apply
 | Session window | Dropdown: 15 min, 30 min, 1 hour, 2 hours, 3 hours, 6 hours, plus the stored value if it is not a preset | 30 min (`1800` s) | Player and sessions | Instant, app only, no restart | Groups games on Overview and Games. Also the live-game window for Companion. |
 | Show Companion during games | On/Off switch | Off unless previously enabled | Companion | Instant for this app (bar, tray, shortcut). No tracker restart | Gates the overlay for one game. Off turns the bar, tray and shortcut off too. |
 | Keyboard shortcut to hide or show the overlay | Checkbox, then a text field | On, `Super+Shift+C` | Companion | Checkbox and Enter in the field commit `Commit::Shortcut`. No tracker restart | Only app-level shortcut. "Super = Windows key. Join with +." |
-| Website connection status | Read-only, plus a link into Advanced | Not connected. Games stay on your PC. | Website account | n/a | Refused token (401/403): amber warning, points at Website connection or `SCUFFED_TOKEN`. |
+| Website connection status | Read-only, plus a link into Advanced | Not connected. Games stay on your PC. | Website account | n/a | Refused token (401): amber warning, points at Website connection or `SCUFFED_TOKEN`. |
 | Upload games after each match | Hidden | Key still loads and saves | Website account | Hidden (`live_upload`) | Code already uses a switch, not radios, for when this row returns. |
 | Share stat pictures | On/Off switch | Off | Website account, Sharing | Instant, not read yet | "Waits for the tracker update" copy was in older shots. Current help plus a not-read note. "What leaves your PC" link. |
 | Training crop section | Shown when signed in | n/a | Website account | See `training_card.rs` | Only when a website is connected. |
@@ -129,7 +129,7 @@ What the GUI actually has:
 - Game open: `game_running` is true when the process session key is set (Overwatch is running, menus included). `live_game_session` / `game_file_in_progress` mark an actual match in progress. Header Capturing, CapturingAnyWindow, Paused and FocusUnknown all require `daemon_running && game_running` (`tracker_status.rs:74`).
 - Waiting / Ready: daemon up, Overwatch not open (or demo, which always shows Waiting).
 - Down / Stopped: daemon not running.
-- Token rejected: 401/403 for the saved pair. Takes over the top bar colour and words. The Settings strip still says whether the tracker runs, and turns the mark amber (`settings_page.rs:108`).
+- Token rejected: 401 for the saved pair. Takes over the top bar colour and words. The Settings strip still says whether the tracker runs, and turns the mark amber (`settings_page.rs:108`). A 403 (a suspended member, a firewall) leaves the top bar alone: the health line and the Website account card give the site's reason.
 - Focus variants only apply while capturing: any-window, paused (grey ring, no time), unreadable (amber pill that opens Settings).
 - Test capture (`Check the picture`) does not drive the 0.6 bar. Errors stay under that row.
 

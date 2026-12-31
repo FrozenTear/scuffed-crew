@@ -34,12 +34,13 @@ pub use crate::version::USER_AGENT;
 pub use auth_pause::{
     AuthPauseReason, SYNC_STATS_DELETE_PENDING_STATUS, SYNC_TOKEN_EXPIRED_STATUS,
     SYNC_TOKEN_REJECTED_STATUS, auth_pause_matches, auth_pause_reason, auth_pause_status,
-    clear_auth_pause, delete_pending_status, format_local_date, write_auth_pause,
-    write_auth_pause_reason, write_delete_pending_pause,
+    clear_auth_pause, delete_pending_status, drop_unnamed_auth_pause, forbidden_status,
+    format_local_date, write_auth_pause, write_auth_pause_reason, write_delete_pending_pause,
+    write_forbidden,
 };
 pub use backoff::{
-    SYNC_BACKOFF_BASE, SYNC_BACKOFF_CAP, SyncAttempt, SyncBackoff, parse_retry_after,
-    sync_backoff_delay,
+    SYNC_BACKOFF_BASE, SYNC_BACKOFF_CAP, SYNC_FORBIDDEN_RETRY, SyncAttempt, SyncBackoff,
+    parse_retry_after, sync_backoff_delay,
 };
 pub use batching::{
     ACCEPT_PROOF_WINDOW, BatchCaps, RefusedRows, RejectedUpload, SERVER_REFUSING_UPLOADS,
@@ -131,3 +132,6 @@ mod tests_consent_fetch;
 
 #[cfg(test)]
 mod tests_url_slash;
+
+#[cfg(test)]
+mod tests_forbidden;

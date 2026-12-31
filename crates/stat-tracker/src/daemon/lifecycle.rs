@@ -435,6 +435,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         anyhow::bail!("{err}");
     }
     let _pid_guard = acquire_pid_guard(&config.data_dir)?;
+    sync::drop_unnamed_auth_pause(&config.data_dir);
     stat_tracker::companion_game::reconcile_on_start(
         &config.data_dir,
         chrono::Utc::now().timestamp(),
@@ -1224,6 +1225,10 @@ pub(crate) async fn fetch_player_name_if_needed(
                         "sync token rejected by daemon-config: pausing sync until the URL or token changes in Settings"
                     );
                 }
+            }
+            Err(e) if e.attempt() == sync::SyncAttempt::Forbidden => {
+                record_forbidden(client, &config.data_dir);
+                tracing::error!(target: "scuffed_stat_tracker", error = %e, "the site refused the daemon-config request (HTTP 403), continuing without player_name");
             }
             Err(e) => {
                 tracing::warn!(target: "scuffed_stat_tracker", error = %e, "could not fetch daemon config from server (continuing without player_name)");

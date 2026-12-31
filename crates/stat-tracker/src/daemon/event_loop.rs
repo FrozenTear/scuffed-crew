@@ -124,7 +124,7 @@ pub(crate) async fn run_loop(
                     tracing::error!(target: "scuffed_stat_tracker", "{status}. Sync resumes when the URL or token changes.");
                 }
             }
-            None => {}
+            Some(sync::AuthPauseReason::Forbidden) | None => {}
         }
     }
 

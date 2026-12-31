@@ -531,8 +531,11 @@ async fn server_and_auth_errors_do_not_split_the_batch() {
         assert_eq!(isolation.deferred, vec![0, 1, 2, 3]);
         let attempt = isolation.stopped.expect("stopped").attempt();
         match status {
-            Some(401) | Some(403) => {
+            Some(401) => {
                 assert!(matches!(attempt, SyncAttempt::AuthRejected));
+            }
+            Some(403) => {
+                assert!(matches!(attempt, SyncAttempt::Forbidden));
             }
             Some(429) => {
                 assert!(matches!(attempt, SyncAttempt::RateLimited { .. }));

@@ -5,6 +5,8 @@ use std::path::Path;
 
 use crate::config::normalize_server_url;
 
+use super::backoff::SYNC_FORBIDDEN_RETRY;
+
 /// Overview health copy when the server refused the bearer token.
 /// The GUI shows this string; the hint is the Settings path.
 pub const SYNC_TOKEN_REJECTED_STATUS: &str = "Sync token rejected: update the token in Settings";
@@ -18,6 +20,20 @@ pub const SYNC_TOKEN_EXPIRED_STATUS: &str = "Sync token expired, relink in Setti
 /// delete does not restore the old token.
 pub const SYNC_STATS_DELETE_PENDING_STATUS: &str = "Your site stats are scheduled for deletion. To resume syncing, undo it on the website account page, then make a new sync token there and paste it into the app.";
 
+/// Overview health copy after an HTTP 403, with the site's own `reason` when
+/// it gave one. It names no token: the token is not what was refused.
+pub fn forbidden_status(reason: Option<&str>) -> String {
+    let said = match reason {
+        Some(reason) => format!("The website said: {reason}."),
+        None => "The website refused them and gave no reason.".to_string(),
+    };
+    format!("Uploads are on hold. {said} The tracker tries again about every hour.")
+}
+
+/// How long after a 403 it still counts: the wait before the next attempt,
+/// and time for that attempt to answer.
+const FORBIDDEN_COUNTS_SECS: i64 = SYNC_FORBIDDEN_RETRY.as_secs() as i64 + 10 * 60;
+
 /// JSON `code` on HTTP 409 while a stats delete is pending.
 pub(super) const STATS_DELETE_PENDING_CODE: &str = "stats_delete_pending";
 
@@ -26,13 +42,17 @@ pub(super) const AUTH_PAUSE_FILE: &str = "sync_auth.json";
 /// Why periodic sync is paused for this URL and token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPauseReason {
-    /// HTTP 401 or 403, other than `token_expired`.
+    /// HTTP 401, other than `token_expired`.
     Rejected,
     /// HTTP 401 with code `token_expired`.
     Expired,
     /// HTTP 409 with code `stats_delete_pending`. No automatic retry.
     /// Sync resumes when a new token is saved.
     DeletePending,
+    /// HTTP 403. Sync tries again by itself (`SyncAttempt::Forbidden`), and
+    /// at once after a restart. Recorded for the GUI only, and it stops
+    /// counting on its own once that retry is over.
+    Forbidden,
 }
 
 fn auth_pause_path(data_dir: &Path) -> std::path::PathBuf {
@@ -58,18 +78,26 @@ pub(super) fn token_fingerprint(token: &str) -> String {
 struct AuthPauseFile {
     server_url: String,
     token_fingerprint: String,
-    /// `"expired"` for [`AuthPauseReason::Expired`]. `"stats_delete_pending"`
-    /// for [`AuthPauseReason::DeletePending`]. Absent on older files and on
-    /// a plain rejection.
+    /// `"rejected"` for [`AuthPauseReason::Rejected`]. `"expired"` for
+    /// [`AuthPauseReason::Expired`]. `"stats_delete_pending"` for
+    /// [`AuthPauseReason::DeletePending`]. `"forbidden"` for
+    /// [`AuthPauseReason::Forbidden`]. Absent on a 401 or 403 an older
+    /// tracker recorded ([`drop_unnamed_auth_pause`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     /// Raw `stats_delete_scheduled_at` from the 409 body. Formatted when the
     /// status line is read, so the date follows the machine's locale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stats_delete_scheduled_at: Option<String>,
+    /// The site's reason for a 403, made safe to show (`shown_reason`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forbidden_reason: Option<String>,
+    /// When a 403 came, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forbidden_at: Option<i64>,
 }
 
-/// Remember that this URL + token was refused (401/403). Mode 0600.
+/// Remember that this URL + token was refused (401). Mode 0600.
 pub fn write_auth_pause(data_dir: &Path, server_url: &str, token: &str) -> std::io::Result<()> {
     write_auth_pause_reason(data_dir, server_url, token, AuthPauseReason::Rejected)
 }
@@ -82,6 +110,16 @@ pub fn write_auth_pause_reason(
     reason: AuthPauseReason,
 ) -> std::io::Result<()> {
     write_auth_pause_file(data_dir, server_url, token, reason, None)
+}
+
+/// Remember a 403 for the GUI, with the site's own reason if it gave one.
+pub fn write_forbidden(
+    data_dir: &Path,
+    server_url: &str,
+    token: &str,
+    why: Option<&str>,
+) -> std::io::Result<()> {
+    write_auth_pause_file(data_dir, server_url, token, AuthPauseReason::Forbidden, why)
 }
 
 /// [`write_auth_pause_reason`] for a stats delete, keeping the server's
@@ -106,28 +144,37 @@ fn write_auth_pause_file(
     server_url: &str,
     token: &str,
     reason: AuthPauseReason,
-    scheduled_at: Option<&str>,
+    detail: Option<&str>,
 ) -> std::io::Result<()> {
     if let Some(parent) = auth_pause_path(data_dir).parent() {
         std::fs::create_dir_all(parent)?;
         crate::fs_mode::tighten_private_dir(parent);
     }
-    let scheduled_at = match reason {
-        AuthPauseReason::DeletePending => scheduled_at
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string),
-        AuthPauseReason::Rejected | AuthPauseReason::Expired => None,
+    let detail = detail
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let (scheduled_at, forbidden_reason) = match reason {
+        AuthPauseReason::DeletePending => (detail, None),
+        AuthPauseReason::Forbidden => (None, detail),
+        AuthPauseReason::Rejected | AuthPauseReason::Expired => (None, None),
     };
     let file = AuthPauseFile {
         server_url: server_url.to_string(),
         token_fingerprint: token_fingerprint(token),
-        reason: match reason {
-            AuthPauseReason::Rejected => None,
-            AuthPauseReason::Expired => Some("expired".to_string()),
-            AuthPauseReason::DeletePending => Some(STATS_DELETE_PENDING_CODE.to_string()),
-        },
+        reason: Some(
+            match reason {
+                AuthPauseReason::Rejected => "rejected",
+                AuthPauseReason::Expired => "expired",
+                AuthPauseReason::DeletePending => STATS_DELETE_PENDING_CODE,
+                AuthPauseReason::Forbidden => "forbidden",
+            }
+            .to_string(),
+        ),
         stats_delete_scheduled_at: scheduled_at,
+        forbidden_reason,
+        forbidden_at: (reason == AuthPauseReason::Forbidden)
+            .then(|| chrono::Utc::now().timestamp()),
     };
     let path = auth_pause_path(data_dir);
     let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
@@ -143,15 +190,33 @@ pub fn clear_auth_pause(data_dir: &Path) {
     let _ = std::fs::remove_file(auth_pause_path(data_dir));
 }
 
-/// True when this saved pair is still paused.
+/// Clear a pause with no reason in it. Older trackers wrote one for a
+/// 401 and for a 403 alike, and it would stop uploads for good. The daemon
+/// calls this at start, so the pair gets one more try; a 401 then writes its
+/// pause again, by name.
+pub fn drop_unnamed_auth_pause(data_dir: &Path) {
+    if read_auth_pause(data_dir).is_some_and(|file| file.reason.is_none()) {
+        clear_auth_pause(data_dir);
+    }
+}
+
+fn read_auth_pause(data_dir: &Path) -> Option<AuthPauseFile> {
+    let bytes = std::fs::read(auth_pause_path(data_dir)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// True when this saved pair is still paused until the member changes it. A
+/// 403 is not such a pause: sync tries again by itself.
 ///
 /// A stats-delete pause matches the token alone, because a URL change does
 /// not restore the old token. Other pauses match the URL and the token.
 pub fn auth_pause_matches(data_dir: &Path, server_url: &str, token: &str) -> bool {
-    auth_pause_status(data_dir, server_url, token).is_some()
+    auth_pause_reason(data_dir, server_url, token)
+        .is_some_and(|reason| reason != AuthPauseReason::Forbidden)
 }
 
-/// Why this saved pair is paused. `None` when sync should keep running.
+/// Why this saved pair is paused. `None` when sync should keep running. A
+/// 403 is [`AuthPauseReason::Forbidden`] for a little over an hour.
 ///
 /// A stats-delete pause stays in force for the same token even if the saved
 /// URL changed. A new token clears it.
@@ -160,14 +225,20 @@ pub fn auth_pause_reason(
     server_url: &str,
     token: &str,
 ) -> Option<AuthPauseReason> {
-    let bytes = std::fs::read(auth_pause_path(data_dir)).ok()?;
-    let file = serde_json::from_slice::<AuthPauseFile>(&bytes).ok()?;
+    let file = read_auth_pause(data_dir)?;
     let token_ok = file.token_fingerprint == token_fingerprint(token);
     // A file from before URLs were normalised may hold the slash at the end.
     let url_ok = normalize_server_url(&file.server_url) == normalize_server_url(server_url);
     let reason = match file.reason.as_deref() {
         Some("expired") => AuthPauseReason::Expired,
         Some(STATS_DELETE_PENDING_CODE) => AuthPauseReason::DeletePending,
+        Some("forbidden") => {
+            let age = chrono::Utc::now().timestamp() - file.forbidden_at?;
+            if age.abs() >= FORBIDDEN_COUNTS_SECS {
+                return None;
+            }
+            AuthPauseReason::Forbidden
+        }
         _ => AuthPauseReason::Rejected,
     };
     match reason {
@@ -183,17 +254,16 @@ pub fn auth_pause_reason(
 /// date when the pause file stored `stats_delete_scheduled_at`.
 pub fn auth_pause_status(data_dir: &Path, server_url: &str, token: &str) -> Option<String> {
     let reason = auth_pause_reason(data_dir, server_url, token)?;
-    let scheduled_at = match reason {
-        AuthPauseReason::DeletePending => std::fs::read(auth_pause_path(data_dir))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<AuthPauseFile>(&bytes).ok())
-            .and_then(|file| file.stats_delete_scheduled_at),
-        AuthPauseReason::Rejected | AuthPauseReason::Expired => None,
-    };
+    let file = read_auth_pause(data_dir);
     Some(match reason {
         AuthPauseReason::Rejected => SYNC_TOKEN_REJECTED_STATUS.to_string(),
         AuthPauseReason::Expired => SYNC_TOKEN_EXPIRED_STATUS.to_string(),
-        AuthPauseReason::DeletePending => delete_pending_status(scheduled_at.as_deref()),
+        AuthPauseReason::DeletePending => {
+            delete_pending_status(file.and_then(|f| f.stats_delete_scheduled_at).as_deref())
+        }
+        AuthPauseReason::Forbidden => {
+            forbidden_status(file.and_then(|f| f.forbidden_reason).as_deref())
+        }
     })
 }
 
