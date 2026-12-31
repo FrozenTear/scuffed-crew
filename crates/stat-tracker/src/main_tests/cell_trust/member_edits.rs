@@ -26,6 +26,20 @@ fn damage(value: u32) -> MatchEdit {
     }
 }
 
+fn elims(value: u32) -> MatchEdit {
+    MatchEdit {
+        elims: Some(value),
+        ..MatchEdit::default()
+    }
+}
+
+fn deaths(value: u32) -> MatchEdit {
+    MatchEdit {
+        deaths: Some(value),
+        ..MatchEdit::default()
+    }
+}
+
 /// The stats the app shows for the newest row of `sid`, and that row.
 async fn newest(ctx: &DaemonCtx, sid: &str) -> ([u32; 6], PersonalMatch) {
     let mut rows = ctx.store.get_session_snapshots(sid).await.unwrap();
@@ -61,10 +75,6 @@ async fn open_game(ctx: &DaemonCtx, first: [u32; 6]) -> (SessionState, Instant) 
 async fn a_finished_board_shown_again_after_an_edit_is_the_same_game() {
     let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
     let last = r9_counters(9, 8, 4200);
-    let elims = |value: u32| MatchEdit {
-        elims: Some(value),
-        ..MatchEdit::default()
-    };
     for (edit, right) in [
         (
             damage(1_800),
@@ -105,6 +115,51 @@ async fn a_finished_board_shown_again_after_an_edit_is_the_same_game() {
     }
 }
 
+/// The same when the misread was so low that the board looked like the start
+/// of a game, on every Tab of it: the member's numbers say it was not.
+#[tokio::test]
+async fn a_finished_board_with_a_very_low_misread_is_the_same_game() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let real = [19, 3, 11, 5_600, 0, 900];
+    for (col, low, edit) in [
+        (3, 560, damage(5_600)),
+        (0, 1, elims(19)),
+        (2, 1, deaths(11)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = o8_ctx(dir.path(), true).await;
+        let synced = std::cell::Cell::new(0);
+        let t0 = test_now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut st = o10_session(t0);
+        let mut last = real;
+        last[col] = low;
+        let last = counters_from_cols(last);
+        for secs in [0, 70] {
+            let frame = Ok(r9_frame(last, "Busan"));
+            r9_tab(&mut st, &ctx, at(secs), frame, &synced).await;
+        }
+        for secs in [66, 72] {
+            r9_word(&mut st, &ctx, detect::MatchOutcome::Victory, at(secs)).await;
+        }
+        save(&ctx, &mut st, "o10", edit).await;
+        for (secs, board) in [(150, last), (160, counters_from_cols(real)), (170, last)] {
+            let frame = Ok(r9_frame(board, "Busan"));
+            let verdict = r9_tab(&mut st, &ctx, at(secs), frame, &synced).await;
+            assert_eq!(verdict, Some(FinishedGameTab::SameBoard), "{board:?}");
+        }
+        assert_eq!(ctx.store.get_all_sessions().await.unwrap().len(), 1);
+        assert_eq!(newest(&ctx, "o10").await.0, real);
+        // The next game on that map still opens one of its own.
+        let next = Ok(r9_frame(
+            counters_from_cols([1, 0, 0, 560, 0, 100]),
+            "Busan",
+        ));
+        let verdict = r9_tab(&mut st, &ctx, at(185), next, &synced).await;
+        assert_eq!(verdict, Some(FinishedGameTab::NewGame));
+    }
+}
+
 /// Damage 5600 read as 56000 or 560, corrected, then a Tab every 20 s: the
 /// next sure higher read wins, and so do the ones after it.
 #[tokio::test]
@@ -139,10 +194,6 @@ async fn the_next_sure_higher_read_replaces_an_edit() {
 #[tokio::test]
 async fn the_same_misread_again_never_replaces_an_edit() {
     let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
-    let elims = MatchEdit {
-        elims: Some(23),
-        ..MatchEdit::default()
-    };
     for (first, edit, fixed, next) in [
         (
             [9, 3, 4, 56_000, 0, 900],
@@ -159,7 +210,7 @@ async fn the_same_misread_again_never_replaces_an_edit() {
         // A misread that is a normal rise from the member's number.
         (
             [28, 3, 4, 9_000, 0, 900],
-            elims,
+            elims(23),
             [23, 3, 4, 9_000, 0, 900],
             [24, 7, 5, 9_900, 0, 9_000],
         ),
@@ -277,8 +328,10 @@ async fn an_edit_made_while_a_tab_is_read_is_kept() {
         (56_000, 56_000, 5_600),
         (560, 560, 5_600),
         (560, 610, 5_600),
-        // A sure higher read of that Tab has already won.
+        // A sure higher read of that Tab has already won, also when the
+        // member only confirmed the number shown.
         (560, 6_100, 6_100),
+        (5_600, 6_100, 6_100),
     ] {
         let case = format!("{misread}, then {running}");
         let dir = tempfile::tempdir().unwrap();
@@ -298,9 +351,12 @@ async fn an_edit_made_while_a_tab_is_read_is_kept() {
         let g = st.active_game.as_ref().unwrap();
         let baseline = g.reset_baseline.unwrap().accepted.damage;
         assert_eq!(baseline, held, "{case}");
+        let replaced = g.gate.unwrap().member_fix[3].unwrap().replaced;
+        let known = replaced.contains(&Some(misread));
+        assert_eq!(known, misread != 5_600, "{case}");
 
         // The next Tab starts with the edit: its report changes nothing.
-        for damage in [6_500, 7_000] {
+        for damage in [held, 6_500, 7_000] {
             now += Duration::from_secs(20);
             let ready = || std::future::ready(());
             let req = tab_capture_request(&mut st, &ctx.store, dir.path(), now, ready).await;
@@ -316,6 +372,99 @@ async fn an_edit_made_while_a_tab_is_read_is_kept() {
     }
 }
 
+/// The app showed an unsure 25 over the accepted 23, and the member set 23.
+/// The Tab running then reads 25 for sure: that is the number the edit
+/// replaced, so it has not won.
+#[tokio::test]
+async fn a_running_tab_cannot_bring_the_replaced_number_back() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = o8_ctx(dir.path(), true).await;
+    let (mut st, mut now) = open_game(&ctx, [23, 3, 4, 9_000, 0, 900]).await;
+    let mut cells = all_sure([25, 3, 4, 9_300, 0, 900]);
+    cells[0] = Some((25, true));
+    o10_tab(&ctx, &mut st, &mut now, 60, cells, None).await;
+    assert_eq!(newest(&ctx, "o10").await.0[0], 25);
+    now += Duration::from_secs(60);
+    let ready = || std::future::ready(());
+    let req = tab_capture_request(&mut st, &ctx.store, dir.path(), now, ready).await;
+    save(&ctx, &mut st, "o10", elims(23)).await;
+    *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture {
+        analysis: o8_analysis(None, Some("ana")),
+        board: Some(o10_board(all_sure([25, 3, 4, 9_600, 0, 900]))),
+    });
+    let report = handle_capture(&ctx, req).await.map_err(|e| e.to_string());
+    apply_capture_report(&mut st, &ctx.store, &ctx.data_dir, "o10", report, now).await;
+    assert_eq!(accepted(&st)[0], 23);
+    assert_eq!(newest(&ctx, "o10").await.0[0], 23);
+}
+
+/// The member mistypes a stat and corrects it. The typo is no misread: when
+/// the game reaches that number, the sure read of it wins.
+#[tokio::test]
+async fn a_corrected_typo_does_not_block_the_real_number() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = o8_ctx(dir.path(), true).await;
+    let (mut st, mut now) = open_game(&ctx, [9, 3, 5, 5_600, 0, 900]).await;
+    save(&ctx, &mut st, "o10", deaths(6)).await;
+    save(&ctx, &mut st, "o10", deaths(5)).await;
+    for board in [[10, 3, 5, 6_000, 0, 900], [10, 3, 6, 6_300, 0, 900]] {
+        o10_tab(&ctx, &mut st, &mut now, 60, all_sure(board), None).await;
+        assert_eq!(newest(&ctx, "o10").await.0, board);
+    }
+    assert!(!newest(&ctx, "o10").await.1.is_edited());
+}
+
+/// Two low misreads were corrected before a restart, and the first Tab after
+/// it misreads both again. That is not a scoreboard that started from zero.
+/// A real rejoin after it still continues the game.
+#[tokio::test]
+async fn corrected_misreads_after_a_restart_are_no_rejoin() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    let frame = |cols: [u32; 6]| {
+        let mut frame = r9_frame(counters_from_cols(cols), "Busan");
+        for row in &mut frame.analysis.rows {
+            for (stat, value) in row.stats.iter_mut().zip(cols) {
+                stat.value = value.to_string();
+            }
+        }
+        Ok(frame)
+    };
+    let misread = [1, 3, 11, 560, 0, 900];
+    let real = [19, 3, 11, 5_600, 0, 900];
+    for new_reader in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = o8_ctx(dir.path(), new_reader).await;
+        let synced = std::cell::Cell::new(0);
+        let mut now = test_now();
+        let mut st = o10_session(now);
+        r9_tab(&mut st, &ctx, now, frame(misread), &synced).await;
+        assert_eq!(newest(&ctx, "o10").await.0, misread);
+        let both = MatchEdit {
+            damage: Some(5_600),
+            ..elims(19)
+        };
+        save(&ctx, &mut st, "o10", both).await;
+        let mut st = session(recover_active_game(dir.path()), now);
+        mark_restart_recovered(&mut st, now);
+
+        now += Duration::from_secs(60);
+        r9_tab(&mut st, &ctx, now, frame(misread), &synced).await;
+        assert_eq!(st.active_game.as_ref().unwrap().rejoin_carry, None);
+        assert_eq!(newest(&ctx, "o10").await.0, real, "reader {new_reader}");
+
+        now += Duration::from_secs(60);
+        r9_tab(&mut st, &ctx, now, frame([1, 0, 0, 300, 0, 50]), &synced).await;
+        let carry = st.active_game.as_ref().unwrap().rejoin_carry;
+        assert_eq!(carry, Some(counters_from_cols(real)));
+        // The new reader does not add the carry to its row yet (Q11).
+        if !new_reader {
+            assert_eq!(newest(&ctx, "o10").await.0, [20, 3, 11, 5_900, 0, 950]);
+        }
+    }
+}
+
 /// The game end was missed after edits that raised misread low numbers. The
 /// next game's first boards hold the same low numbers by chance, and must
 /// still open a game of their own.
@@ -325,11 +474,7 @@ async fn edits_do_not_hide_the_next_game() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = o8_ctx(dir.path(), true).await;
     let (mut st, mut now) = open_game(&ctx, [19, 3, 0, 9_000, 0, 900]).await;
-    let deaths = MatchEdit {
-        deaths: Some(6),
-        ..MatchEdit::default()
-    };
-    save(&ctx, &mut st, "o10", deaths).await;
+    save(&ctx, &mut st, "o10", deaths(6)).await;
     let mut split = None;
     for board in [[1, 0, 0, 300, 0, 100], [2, 0, 0, 500, 0, 200]] {
         let tab = o10_tab(&ctx, &mut st, &mut now, 60, all_sure(board), None).await;

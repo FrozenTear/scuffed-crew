@@ -47,8 +47,11 @@ fn mark_edited(fields: &mut Vec<String>, name: &str) {
 /// moment, not a lock: a stat or hero that a board captured after the edit
 /// read for sure wins. The edit stays when the read is suspect or missing, or
 /// is the read the member corrected. (With ocr-v1 only a cell the capture
-/// gate held is marked suspect.) The map and the result do not change during
-/// a game, so they stay, and so does a role edited without a hero.
+/// gate held is marked suspect.) The gate compares reads with the edit
+/// (`capture_gate/member_fix.rs`), so a lower read is held and does not win:
+/// an edit that is too high stays until the member corrects it. The map and
+/// the result do not change during a game, so they stay, and so does a role
+/// edited without a hero.
 /// Returns whether `row` got an edit.
 pub(super) fn carry_member_edits(stored: &[PersonalMatch], row: &mut PersonalMatch) -> bool {
     let Some(edited) = stored.iter().rev().find(|m| m.is_edited()) else {

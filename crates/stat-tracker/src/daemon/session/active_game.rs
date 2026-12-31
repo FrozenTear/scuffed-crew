@@ -740,7 +740,7 @@ pub(crate) fn add_carry(
 ///   the session map filled in), so a different map still starts a new game;
 /// * it is the identified own row with trusted cells and not a suspect row;
 /// * at least two of elims, deaths and damage fell below the last accepted
-///   board.
+///   board. A misread the member already fixed, read again, did not fall.
 ///
 /// The pre-rejoin counters become the game's carry and are added to this
 /// and every later board of the game, so the stored rows stay cumulative
@@ -777,7 +777,7 @@ pub(crate) fn rejoin_board(req: &CaptureRequest, facts: &BoardFacts<'_>) -> Rejo
         (known_label(req.session_map.as_deref()), known_label(read_map)),
         (Some(session), Some(read)) if session.eq_ignore_ascii_case(read)
     );
-    let Some((prev, _)) = req.prev_gate else {
+    let Some((prev, age)) = req.prev_gate else {
         return unchanged;
     };
     let before = prev.accepted;
@@ -787,7 +787,7 @@ pub(crate) fn rejoin_board(req: &CaptureRequest, facts: &BoardFacts<'_>) -> Rejo
         (3, before.damage, raw.damage),
     ]
     .iter()
-    .filter(|(col, b, c)| !facts.held[*col] && c < b)
+    .filter(|(col, b, c)| !facts.held[*col] && c < b && !prev.is_fixed_misread(*col, *c, age))
     .count();
     if !same_map || fell < 2 {
         return unchanged;

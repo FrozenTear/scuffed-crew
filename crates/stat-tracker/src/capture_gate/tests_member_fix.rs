@@ -55,6 +55,16 @@ fn a_second_edit_still_knows_the_misread() {
     assert!(gate.is_fixed_misread(DMG, 56_000, secs(20)));
 }
 
+/// A number the member typed and corrected is not a misread. The numbers
+/// that were read stay known.
+#[test]
+fn a_typo_of_the_member_is_no_misread() {
+    let mut gate = fixed(56_000, 6_500);
+    gate.apply_member_fix(DMG, 5_600);
+    assert!(!gate.is_fixed_misread(DMG, 6_500, secs(20)));
+    assert!(gate.is_fixed_misread(DMG, 56_000, secs(20)));
+}
+
 #[test]
 fn the_misread_counts_until_the_game_can_have_reached_it() {
     let kills = |now: u32| {

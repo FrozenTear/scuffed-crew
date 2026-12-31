@@ -66,7 +66,8 @@ fn probe_mature(prev: &Counters, known: &[bool; GATE_COLS]) -> bool {
 ///
 /// A column the member edited is compared with the member's number, or with
 /// the misread the edit replaced when this Tab shows that misread again
-/// ([`GateState::as_before_member_fix`]).
+/// ([`GateState::as_before_member_fix`]). The board is mature when it is with
+/// either number: a very low misread does not make a real game look new.
 ///
 /// A board that moved on in two or more columns is
 /// [`FinishedGameTab::StillPlaying`] only when the board it is compared with
@@ -99,8 +100,9 @@ pub fn finished_game_tab(
     let known: [bool; GATE_COLS] = std::array::from_fn(|col| {
         !held[col] && !suspect[col] && !prev.unread[col] && !prev.unconfirmed[col]
     });
+    let members = prev.accepted;
     let prev = &prev.as_before_member_fix(cur);
-    if !probe_mature(&prev.accepted, &known) {
+    if !probe_mature(&members, &known) && !probe_mature(&prev.accepted, &known) {
         return FinishedGameTab::NewGame;
     }
     let before = prev.accepted.to_array();

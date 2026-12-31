@@ -16,7 +16,8 @@ use super::state::{Counters, GATE_COLS, GateState};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberFix {
     pub value: u32,
-    /// The numbers the member's edits replaced, newest first.
+    /// The numbers from a read that the member's edits replaced, newest
+    /// first.
     #[serde(default)]
     pub replaced: [Option<u32>; 3],
     /// The edit was made while a Tab capture ran: the accepted value that
@@ -55,7 +56,10 @@ impl GateState {
         let mut kept = 0;
         for number in numbers {
             let known = number == Some(value) || replaced.contains(&number);
-            if kept < replaced.len() && !known {
+            // The member's own earlier number is no misread: it can be a
+            // typo, and the game can still reach it.
+            let typed = old.is_some_and(|fix| number == Some(fix.value));
+            if kept < replaced.len() && !known && !typed {
                 replaced[kept] = number;
                 kept += 1;
             }

@@ -38,7 +38,9 @@ pub(crate) fn follow_member_stats(
 }
 
 /// The part from before a rejoin cannot be above the member's total: it held
-/// the misread. What was read since the rejoin stays.
+/// the misread. What was read since the rejoin stays. A part that was read
+/// too low stays too low: nothing tells which of the two parts the member
+/// corrected. The member's number then stays until the sum passes it.
 fn carry_follows(carry: &mut Option<Counters>, col: usize, was: u32, value: u32) {
     let Some(before) = carry.as_mut() else { return };
     let mut cols = gate_cols(*before);
@@ -58,21 +60,25 @@ pub(crate) fn forget_edits_during_tab(g: &mut ActiveGame) {
 
 /// Edits made while this report's capture ran are not in its gate state and
 /// baseline, which replace the game's: put them there. A sure read of that
-/// capture at or past a number the member raised already won, so its column
-/// stays.
+/// capture above a number the member raised or confirmed already won, so its
+/// accepted value stays.
 pub(crate) fn keep_edits_during_tab(g: &ActiveGame, report: &mut CaptureReport) {
     let Some(gate) = g.gate.filter(|_| !report.split) else {
         return;
     };
     for (col, fix) in gate.member_fix.into_iter().enumerate() {
-        let Some((from, value)) = fix.and_then(|fix| Some((fix.during_tab_from?, fix.value)))
-        else {
+        let Some((fix, from)) = fix.and_then(|fix| Some((fix, fix.during_tab_from?))) else {
             continue;
         };
-        if let Some(state) = report.gate_state.as_mut()
-            && !(from < value && gate_cols(state.accepted)[col] >= value)
-        {
-            state.apply_member_fix(col, value);
+        let value = fix.value;
+        if let Some(state) = report.gate_state.as_mut() {
+            let read = gate_cols(state.accepted)[col];
+            let won = from <= value && read > value && !fix.replaced.contains(&Some(read));
+            // The game's list of replaced numbers goes along either way.
+            state.member_fix[col] = Some(fix);
+            if !won {
+                state.apply_member_fix(col, value);
+            }
         }
         if let Some(baseline) = report.reset_baseline.as_mut() {
             baseline.follow_member_fix(col, from, value);
