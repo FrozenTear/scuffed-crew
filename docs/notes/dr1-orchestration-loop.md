@@ -1,5 +1,7 @@
 # DR-1 Overnight Orchestration Loop — resume contract
 
+> **ARCHIVED. Do not resume this loop.** DR-1 finished on 2026-07-19. Report: `docs/notes/deep-review-2026-07-19.md`. Current rules: `docs/agent-protocol.md`.
+
 Claude (Fable) is the DR-1 orchestrator running an autonomous overnight loop
 (started 2026-07-19, USER away, push authorized). This file is the durable
 resume contract — on any wakeup, read this + git + the fleet log (git wins on

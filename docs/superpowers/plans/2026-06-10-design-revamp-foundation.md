@@ -1,6 +1,6 @@
 # Design Revamp Foundation Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **ARCHIVED.** The token system and `components/ui` were built. The look and fonts described here were later replaced; current tokens are in `crates/app/src/theme/`.
 
 **Goal:** Build a token-based design system (light/dark), a shared `components/ui/` library, and a theming engine, then migrate the entire Dioxus app to the "Direction C — Clean Editorial" aesthetic.
 

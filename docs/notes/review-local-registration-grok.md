@@ -1,5 +1,7 @@
 # Review: feat/local-registration@1b48a29
 
+> **ARCHIVED.** Review of the registration branch on 2026-07-17. The branch is merged and both blockers are fixed: an admin password reset revokes sessions, and `.memdb/` is ignored by git.
+
 **Reviewer:** grok  
 **Verdict:** CHANGES REQUESTED (2 blockers)  
 **Date:** 2026-07-17

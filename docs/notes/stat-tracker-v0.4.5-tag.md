@@ -1,5 +1,7 @@
 # Tag `stat-tracker-v0.4.5` (FrozenTear authorized 2026-09-04)
 
+> **ARCHIVED.** Runbook for `stat-tracker-v0.4.5`, which is tagged and released. Do not follow these steps for a new release; see `.github/workflows/stat-tracker-release.yml`.
+
 Operator runbook; it is not the GitHub Release body. FrozenTear authorized
 the **full 0.4.5 cut**: bump, merge the release PR, annotated tag, and
 `git push origin stat-tracker-v0.4.5`.

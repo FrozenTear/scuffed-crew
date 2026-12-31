@@ -1,5 +1,7 @@
 # G1 Version Integrity Implementation Plan
 
+> **ARCHIVED.** Shipped: the release workflow sets `SST_RELEASE_VERSION` and checks `--version`.
+
 > **For Hermes:** subagent-driven-development.
 
 **Goal:** Tagged releases produce a binary whose `--version` matches the tag (e.g. `stat-tracker-v0.1.2` → `scuffed-stat-tracker 0.1.2`), and CI enforces that. Local/dev builds still use `CARGO_PKG_VERSION`.

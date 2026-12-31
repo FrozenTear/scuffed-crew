@@ -1,5 +1,7 @@
 # Night shift runbook (Grok + Claude fleet)
 
+> **ARCHIVED, NOT BINDING.** Plan for one night shift in July 2026, kept as history. Do not follow its merge rules, its queue or its `fleet::channel` instructions. Current rules: `AGENTS.md` and `docs/agent-protocol.md`.
+
 User offline. Grok continues **#6 leaderboards** + **security train**, keeps up with Claude on fleet.
 
 ## Standing rule (user): dual agreement + fleet-visible work

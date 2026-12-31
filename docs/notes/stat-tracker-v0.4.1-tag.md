@@ -1,5 +1,7 @@
 # Tag `stat-tracker-v0.4.1` (after FrozenTear confirms)
 
+> **ARCHIVED.** Runbook for `stat-tracker-v0.4.1`, which is tagged and released. Do not follow these steps for a new release; see `.github/workflows/stat-tracker-release.yml`.
+
 **Do not create or push this tag until FrozenTear confirms.** Never merge the
 release PR without FrozenTear. This file is the operator runbook; it is not the
 GitHub Release body.

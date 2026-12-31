@@ -1,6 +1,6 @@
 # Map Renderer Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> **ARCHIVED.** Built as `crates/map-renderer`. Kept as the build plan.
 
 **Goal:** Replace Blender's Workbench renderer with a Bevy 0.18 headless renderer that loads a GLB, renders orthographic top-down floor views, and outputs RGBA PNGs.
 

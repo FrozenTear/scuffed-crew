@@ -1,5 +1,7 @@
 # SCUFFED CREW
 
+> **ARCHIVED (February 2026 draft).** Kept for the idea behind the org. The website, design, hosting and status parts were replaced: the site is a Dioxus app with an Axum and SurrealDB backend. The age rule is 16+, not 18+. See `README.md`.
+
 **Gaming Organization**
 **Project Brief & Planning Document**
 *Draft for Review — February 2026*

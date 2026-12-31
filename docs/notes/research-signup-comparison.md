@@ -1,5 +1,7 @@
 # Signup paths — comparison (claude synthesis, 2026-07-17)
 
+> **ARCHIVED.** Written 2026-07-17, before sign-up existed. Local registration (`POST /api/auth/local/register`) and Nostr login are built. Matrix login is not.
+
 Constraint (user decision, standing): privacy-first — no third-party OAuth may ever be
 the *only* signup path. All paths create a **bare user**; membership still goes through
 the application review. Spam exposure is therefore identical and low for every option.

@@ -1,7 +1,7 @@
 # VPS Deploy Hardening + First-Boot Admin
 
 **Date:** 2026-07-10  
-**Status:** Approved direction (awaiting implementation plan)  
+**Status: ARCHIVED.** Built. Follow `docs/deploy.md`, not this file.  
 **Goal:** Make Scuffed Crew installable on a single VPS for real testing without Discord OAuth, with a novice-friendly path that does not require hand-editing `.env`.
 
 ---

@@ -1,5 +1,7 @@
 # Deep Review DR-1 — Admin Backend & User Accounts (2026-07-19)
 
+> **ARCHIVED.** Findings as of 2026-07-19. The fix branches listed below are merged, including NOSTR-001. NOSTR-011 (step-up sign-in for key operations) was left out and is still a follow-up note in `crates/site-server/src/routes/nostr.rs`. This label also applies to the `dr1-p0-*`, `dr1-p1-*` and `dr1-p2-*` notes in this folder.
+
 Orchestrator: claude (Fable) · NOSTR/DB lanes: grok · Implementers: Opus subagents
 Plan: `docs/plans/2026-07-19-dr1-deep-review.md` · Anchor: main@db18605
 

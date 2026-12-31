@@ -1,6 +1,6 @@
 # Map Rendering Pipeline Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> **ARCHIVED.** Built as `crates/map-pipeline`; there is no `cargo xtask`. `crates/map-renderer` was added to render the floor images because Blender's renderer failed on these scenes. The older Blender script, `scripts/export_map.py`, is still in the repo (floor renders and GLB export).
 
 **Goal:** Build a Rust CLI tool + Blender Python script that converts 3D Overwatch maps into 2D tiled tactical maps, split by floor, compatible with the existing Dioxus frontend.
 

@@ -1,5 +1,7 @@
 # Research: why nobody can make an account (claude, 2026-07-17)
 
+> **ARCHIVED.** Written 2026-07-17, before sign-up existed. Local registration (`POST /api/auth/local/register`) and Nostr login are built. Matrix login is not.
+
 ## Root cause — confirmed on prod
 
 `GET https://ow.scuffedcrew.no/api/auth/providers` → `{"local":true,"discord":false,"google":false}`

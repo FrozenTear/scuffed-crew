@@ -1,6 +1,6 @@
 # Dioxus Frontend Cleanup — Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> **ARCHIVED.** Done: shared types in `crates/types/src/api/`, hooks in `crates/app/src/hooks/api.rs`, `ModalController` in the admin pages.
 
 **Goal:** Eliminate type duplication, fetch boilerplate, signal explosion, and CSS repetition across the Dioxus admin frontend.
 

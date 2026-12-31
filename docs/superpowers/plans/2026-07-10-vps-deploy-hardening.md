@@ -1,6 +1,6 @@
 # VPS Deploy Hardening Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **ARCHIVED.** Built. Follow `docs/deploy.md`, not this file.
 
 **Goal:** Ship a novice-friendly VPS install (auto-generated DB secrets via install script + first-boot admin in the browser) with Podman Compose, uploads persistence, docs, and backup fixes—without requiring Discord OAuth.
 

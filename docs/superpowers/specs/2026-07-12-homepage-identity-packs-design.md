@@ -5,7 +5,7 @@
 | **Document** | Homepage identity packs design |
 | **Author** | (draft — platform team) |
 | **Date** | 2026-07-12 |
-| **Status** | Ready for implementation (design review approved 2026-07-12) |
+| **Status** | Implemented (`crates/types/src/org/home_identity.rs`, `crates/app/src/pages/home/`). PR8, removing `public_layout`, is not done. The "current state" sections describe July 2026. |
 | **Canonical path** | `docs/superpowers/specs/2026-07-12-homepage-identity-packs-design.md` |
 | **Related** | `crates/types/src/org/homepage.rs`, `crates/app/src/pages/home.rs`, `docs/superpowers/specs/2026-06-10-design-revamp-foundation-design.md` |
 

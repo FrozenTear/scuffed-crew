@@ -1,5 +1,7 @@
 # DR1-CRIT-NOSTR-001 — deterministic Nostr challenge key fallback
 
+> **RESOLVED 2026-07-19 (af363a84).** The server refuses to start without `NOSTR_CHALLENGE_SECRET` outside dev mode, and `install.sh` and `update.sh` generate it. No action is needed. The text below describes the code before the fix.
+
 **Severity:** CRIT  
 **Lane:** NOSTR (grok)  
 **IDs:** DR1-NOSTR-001  

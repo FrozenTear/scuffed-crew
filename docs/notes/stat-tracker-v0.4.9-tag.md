@@ -1,5 +1,7 @@
 # Tag `stat-tracker-v0.4.9` (author tags after merge)
 
+> **ARCHIVED.** Runbook for `stat-tracker-v0.4.9`, which is tagged and released. Do not follow these steps for a new release; see `.github/workflows/stat-tracker-release.yml`.
+
 Operator runbook; it is not the GitHub Release body. This bump PR
 covers #80 + #81 already on `main`. Author will tag
 `stat-tracker-v0.4.9` after merge. Do not create the tag from this PR.

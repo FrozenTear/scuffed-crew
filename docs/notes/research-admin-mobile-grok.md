@@ -1,5 +1,7 @@
 # Research: admin UI mobile audit (grok, 2026-07-17)
 
+> **ARCHIVED.** Audit from 2026-07-17. The admin layout has had mobile breakpoints since (`crates/app/src/layouts/admin.rs`, `crates/app/src/styles/admin.rs`).
+
 **Scope (research only, no code):** `layouts/admin.rs`, `styles/admin.rs`, `components/admin_shared.rs` (DataTable / FormModal / ConfirmDialog), and representative `pages/admin/**` table-heavy screens.
 
 **Viewport:** `crates/app/index.html` already has  

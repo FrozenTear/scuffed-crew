@@ -1,5 +1,7 @@
 # G3 + DOC-1 Implementation Plan
 
+> **ARCHIVED.** Shipped as `docs/notes/memtrace-ops.md`. The rules now live in `docs/agent-protocol.md`, not `fleet-protocol.md`.
+
 > **For Hermes:** Use subagent-driven-development skill to implement this plan task-by-task.
 
 **Goal:** Docs-only branch delivering (1) rewritten `night-shift-state.json` from git truth (G3) and (2) Memtrace/fleet ops documentation + protocol hooks (DOC-PLAN-1 with Claude ACK additions).
