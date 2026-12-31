@@ -5,7 +5,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::data_files::{Holds, data_file};
+use crate::data_files::{Holds, child_matches, data_file};
 
 use super::idle_vacuum::SWAP_MARKER_FILE;
 use super::maintain::STORE_DIR_NAME;
@@ -28,6 +28,27 @@ impl std::fmt::Display for NotDeleted {
 impl std::error::Error for NotDeleted {}
 
 impl NotDeleted {
+    /// The names in `dir`. None when it is missing or not a folder.
+    fn names_in(&mut self, dir: &Path) -> Vec<String> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+                    self.0.push((dir.into(), e.to_string()));
+                }
+                return Vec::new();
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => names.extend(entry.file_name().into_string().ok()),
+                Err(e) => self.0.push((dir.into(), e.to_string())),
+            }
+        }
+        names
+    }
+
     /// Delete `path`, a file or a whole folder. A link is not followed: what
     /// it points to may hold games, so it is reported, not removed.
     fn delete(&mut self, path: &Path) {
@@ -55,34 +76,22 @@ pub(super) fn delete_game_files(data_dir: &Path, store_is_open: bool) -> Result<
     let mut left = NotDeleted::default();
     // First: the marker names a backup the next open would put back.
     left.delete(&data_dir.join(SWAP_MARKER_FILE));
-    let entries = match std::fs::read_dir(data_dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(NotDeleted(vec![(data_dir.into(), e.to_string())])),
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                left.0.push((data_dir.into(), e.to_string()));
-                continue;
-            }
-        };
-        let name = entry.file_name();
-        let Some(name) = name.to_str().filter(|name| *name != SWAP_MARKER_FILE) else {
-            continue;
-        };
-        if store_is_open && name == STORE_DIR_NAME {
+    for name in left.names_in(data_dir) {
+        if name == SWAP_MARKER_FILE || (store_is_open && name == STORE_DIR_NAME) {
             continue;
         }
-        let path = entry.path();
-        match data_file(name).map(|entry| entry.holds) {
+        let path = data_dir.join(&name);
+        match data_file(&name).map(|entry| entry.holds) {
             Some(Holds::Games) => left.delete(&path),
             Some(Holds::GamesIn(_)) if path.is_symlink() => left.delete(&path),
-            Some(Holds::GamesIn(children)) => {
-                for child in children {
-                    left.delete(&path.join(child));
+            Some(Holds::GamesIn(ours)) => {
+                for child in left.names_in(&path) {
+                    if ours.iter().any(|pattern| child_matches(pattern, &child)) {
+                        left.delete(&path.join(child));
+                    }
                 }
+                // Only an empty folder goes: the rest is not ours to delete.
+                let _ = std::fs::remove_dir(&path);
             }
             Some(Holds::Other) | None => {}
         }

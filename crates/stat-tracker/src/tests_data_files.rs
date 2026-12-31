@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::data_files::{DATA_FILES, data_file};
+use crate::data_files::{DATA_FILES, Holds, child_matches, data_file};
 
 /// Files that call the saved-games folder `dir`.
 const OTHER_RECEIVERS: &[&str] = &[
@@ -59,6 +59,8 @@ const VARIABLES: &[(&str, &str, &[&str])] = &[
         "name",
         COMPANION_KEYS,
     ),
+    // Names read from the folder, to delete what the table lists.
+    ("stat-tracker/src/storage/clear.rs", "name", BACKUPS),
     // Only read there.
     ("stat-tracker/src/report/scrub.rs", "name", &["daemon.log"]),
     ("stat-tracker/src/mapcrops.rs", "rel", &["debug"]),
@@ -303,6 +305,72 @@ fn every_name_joined_to_the_data_folder_is_in_the_table() {
     }
 }
 
+fn is_game_child(folder: &str, name: &str) -> bool {
+    match data_file(folder).map(|entry| entry.holds) {
+        Some(Holds::GamesIn(ours)) => ours.iter().any(|pattern| child_matches(pattern, name)),
+        _ => panic!("{folder} lists its children"),
+    }
+}
+
+/// "Delete all local match data" removes only the listed children of these
+/// folders, so a name missing there would stay behind.
+#[test]
+fn every_child_of_a_folder_with_a_common_name_is_in_the_table() {
+    let sources = sources();
+    let names = Names {
+        by_file: sources
+            .iter()
+            .map(|s| (s.path.as_str(), consts(&s.code)))
+            .collect(),
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for source in &sources {
+        let file = source.path.as_str();
+        let mut args = Vec::new();
+        for (folder, receiver) in [("debug", "join(\"debug\")"), ("shadow", "join(\"shadow\")")] {
+            args.extend(joined_to(&source.code, receiver).map(|arg| (folder, arg)));
+        }
+        if file == "stat-tracker/src/ocr/mod.rs" {
+            args.extend(joined_to(&source.code, "dir").map(|arg| ("debug", arg)));
+        }
+        if file == "stat-tracker/src/ocr/preprocess.rs" {
+            args.extend(joined_to(&source.code, "debug_dir").map(|arg| ("debug", arg)));
+        }
+        for (folder, arg) in args {
+            // `accepted` and `rejected`, for a log line about old folders.
+            if file.ends_with("daemon/debug_dumps.rs") && arg == "name" {
+                continue;
+            }
+            let children = names.of(file, &arg);
+            assert!(!children.is_empty(), "{file}: join({arg}) in {folder}/");
+            for child in children {
+                assert!(
+                    is_game_child(folder, &child),
+                    "{file}: `{folder}/{child}` is not in stat-tracker-core/src/data_files.rs"
+                );
+                found.insert(child);
+            }
+        }
+    }
+    for name in [
+        "poll",
+        "pregame",
+        "digits.jsonl",
+        "row_7.png",
+        "crop.png",
+        "04_final.png",
+    ] {
+        assert!(found.contains(name), "the scan no longer finds {name}");
+    }
+    assert!(is_game_child(
+        "debug",
+        crate::report::kit::REMOVED_KITS_JSONL
+    ));
+    let rotated = crate::shadow::log::ShadowLog::heroes(Path::new("/d")).rotated_path();
+    let rotated = rotated.file_name().unwrap().to_str().unwrap();
+    assert!(is_game_child("shadow", rotated));
+}
+
 #[test]
 fn real_writers_leave_only_names_of_the_table() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -320,6 +388,10 @@ fn real_writers_leave_only_names_of_the_table() {
     crate::sandbox::ensure_data_dir_writable(data).unwrap();
     let (_, run) = crate::report::marker::start_run(data).unwrap();
     crate::report::kit::record_names(data, "s1", &["a".into()]).unwrap();
+    for entry in std::fs::read_dir(data.join("commands")).unwrap().flatten() {
+        let name = entry.file_name().into_string().unwrap();
+        assert!(is_game_child("commands", &name), "commands/{name}");
+    }
     let mut seen = 0;
     for entry in std::fs::read_dir(data).unwrap().flatten() {
         let name = entry.file_name().into_string().unwrap();

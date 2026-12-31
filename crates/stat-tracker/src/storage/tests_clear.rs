@@ -5,6 +5,10 @@ use super::tests::snap;
 use super::*;
 use crate::data_files::{DATA_FILES, Holds};
 
+/// In every folder that mixes games with other things, a file of the
+/// member's own (`~/Games/debug/run.sh`) included.
+const NOT_GAMES: [&str; 3] = ["consent.json", "pending_deletes.json", "run.sh"];
+
 /// One path per table entry (a real name for a prefix), with what is in it.
 fn plant(dir: &Path) {
     for entry in DATA_FILES {
@@ -20,12 +24,14 @@ fn plant(dir: &Path) {
                 std::fs::write(path.join("deep/games"), "games").unwrap();
             }
             Holds::GamesIn(children) => {
-                std::fs::create_dir_all(path.join(children[0]).join("map_name")).unwrap();
+                let real = |child: &str| path.join(child.replace('*', "1_2"));
+                std::fs::create_dir_all(real(children[0]).join("map_name")).unwrap();
                 for child in &children[1..] {
-                    std::fs::write(path.join(child), "games").unwrap();
+                    std::fs::write(real(child), "games").unwrap();
                 }
-                std::fs::write(path.join("consent.json"), "{}").unwrap();
-                std::fs::write(path.join("pending_deletes.json"), "[]").unwrap();
+                for name in NOT_GAMES {
+                    std::fs::write(path.join(name), "mine").unwrap();
+                }
             }
             _ => std::fs::write(path, "x").unwrap(),
         }
@@ -44,12 +50,14 @@ fn assert_only_the_games_went(dir: &Path) {
         let name = format!("{}{end}", entry.name);
         assert!(dir.join(&name).exists(), "{name} is not game data");
     }
-    let mut left: Vec<_> = std::fs::read_dir(dir.join("training_crops"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    left.sort();
-    assert_eq!(left, ["consent.json", "pending_deletes.json"]);
+    for folder in ["training_crops", "debug", "shadow", "commands"] {
+        let mut left: Vec<_> = std::fs::read_dir(dir.join(folder))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, NOT_GAMES, "{folder}");
+    }
     assert!(dir.join("keep-me.txt").exists());
 }
 
@@ -92,8 +100,8 @@ async fn what_cannot_be_deleted_is_named_and_a_link_is_not_followed() {
         let kit = dir.path().join("report-kit");
         std::os::unix::fs::symlink(outside.path(), &kit).unwrap();
         // Inside a folder a link is unlinked, and its target stays.
-        std::fs::create_dir(dir.path().join("debug")).unwrap();
-        std::os::unix::fs::symlink(outside.path(), dir.path().join("debug/away")).unwrap();
+        std::fs::create_dir_all(dir.path().join("debug/poll")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("debug/poll/away")).unwrap();
         std::fs::write(dir.path().join("stat_reads.json"), "{}").unwrap();
         let cleared = if open {
             let store = LocalStore::open(dir.path()).await.expect("open");

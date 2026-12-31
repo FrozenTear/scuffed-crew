@@ -79,14 +79,16 @@ fn the_screen_share_permission_and_the_small_files_go_too() {
     }
 }
 
-/// The shell prompt names the training crops, which are pictures.
+/// The shell prompt names the training crops, which are pictures, and the
+/// saved permission to record the screen.
 #[test]
-fn the_shell_prompt_names_the_training_crops() {
+fn the_shell_prompt_names_the_crops_and_the_screen_share_permission() {
     let prompt = UNINSTALL_SH
         .lines()
         .find(|line| line.contains("Also delete local data"))
         .expect("the purge prompt");
     assert!(prompt.contains("training crops"), "{prompt}");
+    assert!(prompt.contains("screen-share permission"), "{prompt}");
 }
 
 /// Neither uninstaller deletes the reader packs (`templates`) or the

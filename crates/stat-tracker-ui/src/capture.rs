@@ -403,10 +403,11 @@ mod tests {
                 "stats.surrealkv.pre-vacuum-20261028_223456",
                 "report-kit/s1",
                 "commands",
+                "debug/poll",
                 "training_crops/outbox/map_name",
             ] {
                 std::fs::create_dir_all(at(folder)).unwrap();
-                std::fs::write(at(folder).join("game"), GAME).unwrap();
+                std::fs::write(at(folder).join("cmd_1_2.json"), GAME).unwrap();
             }
             for file in ["active_game.json", "stat_reads.json", "matches.jsonl"] {
                 std::fs::write(at(file), GAME).unwrap();

@@ -22,7 +22,9 @@ use crate::fs_mode::{tighten_private_dir, tighten_private_tree};
 pub enum Holds {
     /// Games, or parts of them: rows, pictures, logs with stats.
     Games,
-    /// A folder that mixes both: only these children hold games.
+    /// A folder that mixes both, or has a common name another program may
+    /// use too: only these children are games of ours. One `*` in a name
+    /// stands for any text ([`child_matches`]).
     GamesIn(&'static [&'static str]),
     /// No games: choices, sync state, permissions, locks, packs.
     Other,
@@ -37,6 +39,16 @@ pub struct DataFile {
     pub holds: Holds,
     /// Uninstall removes it with the saved games.
     pub purge: bool,
+}
+
+/// True when `name` is what a [`Holds::GamesIn`] pattern describes.
+pub fn child_matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((start, end)) => {
+            name.len() >= start.len() + end.len() && name.starts_with(start) && name.ends_with(end)
+        }
+        None => name == pattern,
+    }
 }
 
 impl DataFile {
@@ -81,6 +93,31 @@ const fn kept(name: &'static str) -> DataFile {
     }
 }
 
+/// What the tracker writes in `debug/`, today or in an older version.
+const DEBUG_CHILDREN: &[&str] = &[
+    "accepted",
+    "rejected",
+    "mapmiss",
+    "mapcrops",
+    "poll",
+    "pregame",
+    "portal-compare",
+    "unrecorded_games.jsonl",
+    "removed_kits.jsonl",
+    "crop.png",
+    "preprocessed.png",
+    "row_*.png",
+    "00_original.png",
+    "01_hsv_masked.png",
+    "02_grayscale.png",
+    "03_sauvola_binary.png",
+    "04_final.png",
+    // Older versions.
+    "01_grayscale.png",
+    "02_contrast_enhanced.png",
+    "04_morphological_close.png",
+];
+
 pub const DATA_FILES: &[DataFile] = &[
     // The store, its backups (`pre-vacuum-`, `pre-timeline-`) and exports.
     games("stats.surrealkv"),
@@ -94,7 +131,10 @@ pub const DATA_FILES: &[DataFile] = &[
     games("matches.jsonl"),
     games("matches.jsonl.tmp"),
     // Queued edits and deletes from the app.
-    games("commands"),
+    file(
+        "commands",
+        Holds::GamesIn(&["cmd_*.json", "cmd_*.json.tmp"]),
+    ),
     // The game being recorded.
     games("active_game.json"),
     games("active_game.json.tmp"),
@@ -108,8 +148,16 @@ pub const DATA_FILES: &[DataFile] = &[
     games("pregame-summary.log.tmp"),
     // Pictures, reads and logs of games. `daemon.log` has a stat line per Tab.
     games("report-kit"),
-    games("debug"),
-    games("shadow"),
+    file("debug", Holds::GamesIn(DEBUG_CHILDREN)),
+    file(
+        "shadow",
+        Holds::GamesIn(&[
+            "digits.jsonl",
+            "digits.jsonl.1",
+            "heroes.jsonl",
+            "heroes.jsonl.1",
+        ]),
+    ),
     games("mouse-summaries"),
     games("mouse_status.json"),
     games("daemon.log"),
@@ -239,6 +287,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_star_in_a_child_name_stands_for_any_text() {
+        assert!(child_matches("row_*.png", "row_07.png"));
+        assert!(!child_matches("row_*.png", "arrow_07.png"));
+        assert!(!child_matches("cmd_*.json", "cmd_1_2.json.tmp"));
+        assert!(!child_matches("a*a", "a"));
+        assert!(!child_matches("poll", "polls"));
     }
 
     #[test]

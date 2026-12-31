@@ -531,6 +531,30 @@ for broad in ".config" "Documents" "Games"; do
 done
 pass "purge uses data-dir.conf and leaves other files in broad folders"
 
+# A link under a tracker name is not followed and does not stop the purge:
+# the games and the settings go, and the link is named.
+run_install "$HOME_DIR" "$PREFIX"
+plant_canaries "$HOME_DIR" "$PREFIX"
+rm -rf "$HOME_DIR/.config/systemd/user/scuffed-stat-tracker.service.d"
+DATA="$HOME_DIR/.local/share/scuffed-stat-tracker"
+printf 'not ours\n' > "$TMP/linked-log"
+ln -s "$TMP/linked-log" "$DATA/perf.log"
+set +e
+env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    bash "$UNINSTALL" --purge --yes >/dev/null 2>"$TMP/purge-link.err"
+link_code=$?
+set -e
+[[ "$link_code" -ne 0 ]] || fail "a purge that left a link exited 0"
+grep -q "Still there: $DATA/perf.log\." "$TMP/purge-link.err" \
+    || fail "the link was not named: $(cat "$TMP/purge-link.err")"
+[[ ! -e "$DATA/stats.surrealkv" ]] || fail "a link stopped the purge of the games"
+[[ ! -e "$HOME_DIR/.config/scuffed-stat-tracker/config.toml" ]] \
+    || fail "a link stopped the purge of the settings"
+[[ "$(cat "$TMP/linked-log")" == "not ours" ]] || fail "purge followed a link"
+rm -f "$DATA/perf.log"
+pass "a link in the data folder does not stop the purge"
+
 # Private learned folders (private/own-name and private/hud-own-hero) go on
 # every uninstall, with the saved games kept. A neighbor in private/ stays,
 # a linked private folder is not followed, and --purge takes them too.

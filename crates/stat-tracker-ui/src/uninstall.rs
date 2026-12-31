@@ -655,7 +655,7 @@ pub fn preview(
         let data_note = if !confined_path(data_dir, home, prefix) {
             "This folder is outside your home folder, so it will be left in place."
         } else {
-            "Only the tracker's saved games, debug images, and logs in this folder. Other files stay."
+            "The tracker's saved games, debug images, logs, screen-share permission and its other files in this folder. Files that are not the tracker's stay."
         };
         groups.push(PreviewGroup {
             heading: "Saved games",
@@ -773,13 +773,13 @@ fn apply_with_tracker_check(
 
     if req.delete_data {
         let config = spec_path(&req.home, &req.prefix, PathClass::Config);
-        if let Err(still) = purge_saved_games(&req.data_dir, &req.home, &req.prefix) {
-            left.push(still);
-            return Err(partial_message(&removed, &left));
-        }
-        if let Err(still) = purge_settings(&config, &req.home, &req.prefix) {
-            left.push(still);
-            return Err(partial_message(&removed, &left));
+        left.extend(purge_saved_games(&req.data_dir, &req.home, &req.prefix));
+        left.extend(purge_settings(&config, &req.home, &req.prefix).err());
+        if !left.is_empty() {
+            return Err(format!(
+                "Uninstalled, but some of the tracker's data could not be deleted. Still there: {}.",
+                plain_list(&left)
+            ));
         }
     }
 
@@ -1103,25 +1103,29 @@ fn parent_is_symlink(path: &Path) -> bool {
 
 /// Delete only the tracker's own files inside `dir`. Never the folder when
 /// it contains the install folder, the settings folder, or other files.
-/// A symlink is not followed. Returns the path that is still present.
-fn purge_saved_games(dir: &Path, home: &Path, prefix: &Path) -> Result<(), PathBuf> {
+/// A symlink is not followed. Goes on after a failure and returns the paths
+/// that are still present.
+fn purge_saved_games(dir: &Path, home: &Path, prefix: &Path) -> Vec<PathBuf> {
     if !confined_path(dir, home, prefix) {
-        return Ok(());
+        return Vec::new();
     }
     let meta = match fs::symlink_metadata(dir) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(dir.to_path_buf()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => return vec![dir.to_path_buf()],
     };
     if meta.file_type().is_symlink() {
-        return Err(dir.to_path_buf());
+        return vec![dir.to_path_buf()];
     }
     if !meta.is_dir() {
-        return Ok(());
+        return Vec::new();
     }
     let config = spec_path(home, prefix, PathClass::Config);
     let protected = dir_contains(dir, prefix) || dir_contains(dir, &config);
-    let entries = fs::read_dir(dir).map_err(|_| dir.to_path_buf())?;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return vec![dir.to_path_buf()];
+    };
+    let mut left = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -1131,21 +1135,20 @@ fn purge_saved_games(dir: &Path, home: &Path, prefix: &Path) -> Result<(), PathB
             continue;
         }
         let child = entry.path();
-        let child_meta = fs::symlink_metadata(&child).map_err(|_| child.clone())?;
-        if child_meta.file_type().is_symlink() {
-            return Err(child);
-        }
-        if child_meta.is_dir() {
-            fs::remove_dir_all(&child).map_err(|_| child)?;
-        } else {
-            fs::remove_file(&child).map_err(|_| child)?;
+        let deleted = match fs::symlink_metadata(&child) {
+            Ok(meta) if meta.file_type().is_symlink() => false,
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&child).is_ok(),
+            Ok(_) => fs::remove_file(&child).is_ok(),
+            Err(_) => false,
+        };
+        if !deleted {
+            left.push(child);
         }
     }
-    if protected || is_broad_saved_folder(dir, home) {
-        return Ok(());
+    if !protected && !is_broad_saved_folder(dir, home) {
+        let _ = fs::remove_dir(dir);
     }
-    let _ = fs::remove_dir(dir);
-    Ok(())
+    left
 }
 
 fn purge_settings(dir: &Path, home: &Path, prefix: &Path) -> Result<(), PathBuf> {
@@ -1308,7 +1311,7 @@ fn confirm_card<'a>(
     );
     body = body.push(
         wrap_text(format!(
-            "{}\nSaved games, debug images, and logs.\n{}\nSettings, including the sync token.",
+            "{}\nSaved games, debug images, logs, and the screen-share permission.\n{}\nSettings, including the sync token.",
             data_dir.display(),
             config.display()
         ))

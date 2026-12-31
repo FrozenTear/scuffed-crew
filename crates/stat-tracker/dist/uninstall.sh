@@ -487,7 +487,7 @@ remove_private_folder "$DATA_DIR" hud-own-hero "Removed the saved hero portrait 
 
 if [[ $PURGE -eq 0 && $ASSUME_YES -eq 0 && -t 0 && -t 2 ]]; then
     reply=""
-    printf '%b' "${YLW}[uninstall]${NC} Also delete local data ($DATA_DIR: games database, debug crops, training crops waiting to be sent, shadow logs) and config ($CONFIG_DIR, including the sync token)? [y/N] " >&2
+    printf '%b' "${YLW}[uninstall]${NC} Also delete local data ($DATA_DIR: games database, debug crops, training crops waiting to be sent, logs, screen-share permission) and config ($CONFIG_DIR, including the sync token)? [y/N] " >&2
     IFS= read -r reply || reply=""
     case "$reply" in
         [yY]*) PURGE=1 ;;
@@ -547,6 +547,10 @@ dir_contains() {
     [[ -n "$1" && ( "$2" == "$1" || "$2" == "$1"/* ) ]]
 }
 
+# What --purge could not delete. A link is not followed, so it stays too.
+# The purge goes on, and the end names these.
+declare -a PURGE_LEFT=()
+
 # Remove tracker files inside $1. Leave the folder when it holds the install
 # folder, the settings folder, or any other files.
 purge_saved_games() {
@@ -558,8 +562,8 @@ purge_saved_games() {
             ;;
     esac
     if [[ -L "$d" ]]; then
-        error "Uninstall stopped. Still there: $d."
-        exit 1
+        PURGE_LEFT+=("$d")
+        return 0
     fi
     if [[ ! -d "$d" ]]; then
         return 0
@@ -575,14 +579,8 @@ purge_saved_games() {
         name="$(basename "$child")"
         [[ "$name" == "." || "$name" == ".." ]] && continue
         tracker_data_name "$name" || continue
-        if [[ -L "$child" ]]; then
-            error "Uninstall stopped. Still there: $child."
-            exit 1
-        fi
-        if [[ -d "$child" ]]; then
-            rm -rf -- "$child"
-        else
-            rm -f -- "$child"
+        if [[ -L "$child" ]] || ! rm -rf -- "$child"; then
+            PURGE_LEFT+=("$child")
         fi
     done
     shopt -u nullglob dotglob
@@ -595,8 +593,8 @@ purge_saved_games() {
 purge_settings() {
     local d="$1"
     if [[ -L "$d" ]]; then
-        error "Uninstall stopped. Still there: $d."
-        exit 1
+        PURGE_LEFT+=("$d")
+        return 0
     fi
     if [[ ! -d "$d" ]]; then
         return 0
@@ -620,6 +618,10 @@ if [[ $PURGE -eq 1 ]]; then
     purge_saved_games "$DATA_DIR"
     if [[ "$CONFIG_DIR" != "$DATA_DIR" ]]; then
         purge_settings "$CONFIG_DIR"
+    fi
+    if [[ ${#PURGE_LEFT[@]} -gt 0 ]]; then
+        error "Uninstalled, but some of the tracker's data could not be deleted. Still there: $(join_paths "${PURGE_LEFT[@]}")."
+        exit 1
     fi
     info "Deleted the tracker's saved games and settings."
 else
