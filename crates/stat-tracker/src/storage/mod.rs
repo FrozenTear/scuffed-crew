@@ -65,6 +65,7 @@ mod queue_title;
 mod rank_update;
 mod rows;
 mod rules;
+mod snapshot_dirty;
 mod teammate_heroes;
 mod timeline;
 mod tombstones;
@@ -195,6 +196,8 @@ pub struct LocalStore {
     timeline_migrated: Arc<std::sync::atomic::AtomicBool>,
     /// Stored-data revision ([`LocalStore::rev`]): moves on every write.
     rev: Arc<std::sync::atomic::AtomicU64>,
+    /// Sessions changed since the last snapshot export, or Full.
+    snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
     /// Writes that have started and not yet finished. A swap waits until
     /// this is zero while holding the engine write lock.
     writes_in_progress: Arc<std::sync::atomic::AtomicU32>,
@@ -336,6 +339,7 @@ impl LocalStore {
             deleted_here: Arc::default(),
             timeline_migrated: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
+            snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -365,16 +369,6 @@ impl LocalStore {
     /// the second bump, after the write, makes it read again.
     pub fn rev(&self) -> u64 {
         self.rev.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub(super) fn rev_guard(&self) -> RevGuard {
-        self.writes_in_progress
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.rev.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        RevGuard {
-            rev: self.rev.clone(),
-            writes: self.writes_in_progress.clone(),
-        }
     }
 
     pub(super) fn writes_in_progress(&self) -> u32 {
@@ -721,3 +715,6 @@ mod tests_timeline;
 
 #[cfg(test)]
 mod tests_idle_vacuum;
+
+#[cfg(test)]
+mod tests_snapshot_dirty;

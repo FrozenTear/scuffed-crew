@@ -125,7 +125,10 @@ impl LocalStore {
         code: Option<&str>,
         message: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
+        let _rev = match super::snapshot_dirty::claim_session_ids(claims) {
+            Some(ids) => self.rev_guard_sessions(ids),
+            None => self.rev_guard(),
+        };
         let message = format_upload_rejection(code, message);
         let mut touched = std::collections::HashSet::new();
         for claim in claims {
@@ -164,7 +167,7 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         self.db()
             .await
             .query("UPDATE personal_match SET upload_reject = '' WHERE session_id = $sid")
@@ -194,7 +197,10 @@ impl LocalStore {
         &self,
         claims: &[SyncClaim],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
+        let _rev = match super::snapshot_dirty::claim_session_ids(claims) {
+            Some(ids) => self.rev_guard_sessions(ids),
+            None => self.rev_guard(),
+        };
         if claims.is_empty() {
             return Ok(());
         }
@@ -264,21 +270,27 @@ impl LocalStore {
     pub async fn clear_rejected_uploads(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
         let targets = self
             .set_aside_rows_without_a_newer_synced_snapshot()
             .await?;
+        let mut sessions = Vec::new();
+        let mut blank = false;
+        for target in &targets {
+            if target.session_id.is_empty() {
+                blank = true;
+            } else if !sessions.iter().any(|id| id == &target.session_id) {
+                sessions.push(target.session_id.clone());
+            }
+        }
+        let _rev = if targets.is_empty() || blank {
+            self.rev_guard()
+        } else {
+            self.rev_guard_sessions(sessions.iter().map(String::as_str))
+        };
         if targets.is_empty() {
             return Ok(());
         }
         let ids: Vec<surrealdb_types::RecordId> = targets.iter().map(|t| t.id.clone()).collect();
-        let mut sessions = Vec::new();
-        for target in &targets {
-            if !target.session_id.is_empty() && !sessions.iter().any(|id| id == &target.session_id)
-            {
-                sessions.push(target.session_id.clone());
-            }
-        }
         self.db()
             .await
             .query("UPDATE personal_match SET upload_reject = '' WHERE id IN $ids")

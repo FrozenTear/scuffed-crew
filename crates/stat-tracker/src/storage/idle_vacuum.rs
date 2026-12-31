@@ -560,6 +560,8 @@ impl LocalStore {
             Some(old) => old,
             None => return Err("local store engine is closed".into()),
         };
+        // Engine closed: a later snapshot cannot trust session marks.
+        self.mark_snapshot_full();
         self.swap_in_progress.store(true, Ordering::Release);
         drop(old.db);
         self.wait_if_swap_held().await;
@@ -604,6 +606,7 @@ impl LocalStore {
         }
         drop(slot);
         self.swap_in_progress.store(false, Ordering::Release);
+        self.mark_snapshot_full();
         if self.timeline_marker().await.unwrap_or(false) {
             self.set_timeline_migrated(true);
         }

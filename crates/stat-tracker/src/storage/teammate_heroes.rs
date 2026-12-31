@@ -29,7 +29,7 @@ impl LocalStore {
         if snaps.iter().all(|row| row.teammate_heroes == heroes) {
             return Ok(false);
         }
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         self.db()
             .await
             .query("UPDATE personal_match SET teammate_heroes = $th WHERE session_id = $sid")
