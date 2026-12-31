@@ -554,18 +554,6 @@ fn assert_snapshot_eq(left: &Snapshot, right: &Snapshot) {
     let mut right = right.clone();
     strip_ids(&mut left);
     strip_ids(&mut right);
-    left.matches.sort_by(|a, b| {
-        b.played_at
-            .cmp(&a.played_at)
-            .then(a.session_id.cmp(&b.session_id))
-            .then(a.elims.cmp(&b.elims))
-    });
-    right.matches.sort_by(|a, b| {
-        b.played_at
-            .cmp(&a.played_at)
-            .then(a.session_id.cmp(&b.session_id))
-            .then(a.elims.cmp(&b.elims))
-    });
     assert_eq!(left.matches, right.matches);
     assert_eq!(
         serde_json::to_value(&left.sessions).unwrap(),

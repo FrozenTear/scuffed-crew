@@ -171,11 +171,9 @@ async fn incremental_snapshot(
             .matches
             .extend(kept_rows_for_session(store, sid).await?);
     }
-    snapshot
-        .matches
-        .sort_by_key(|m| std::cmp::Reverse(m.played_at));
     snapshot.sessions = store.get_all_sessions().await?;
     snapshot.pending_deletes = store.get_pending_tombstones().await?;
+    super::export::sort_snapshot(&mut snapshot);
     Ok(snapshot)
 }
 

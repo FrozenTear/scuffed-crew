@@ -79,28 +79,8 @@ fn rank() -> RankUpdate {
     }
 }
 
-/// Same tie rule as `tests_export.rs`: newest first, then session and elims.
-fn normalize(mut snap: Snapshot) -> Snapshot {
-    for m in &mut snap.matches {
-        m.id = None;
-    }
-    snap.matches.sort_by(|a, b| {
-        b.played_at
-            .cmp(&a.played_at)
-            .then(a.session_id.cmp(&b.session_id))
-            .then(a.elims.cmp(&b.elims))
-    });
-    snap.sessions.sort_by(|a, b| {
-        b.last_capture_at
-            .cmp(&a.last_capture_at)
-            .then(a.session_id.cmp(&b.session_id))
-    });
-    snap.pending_deletes.sort();
-    snap
-}
-
 fn json_of(snap: &Snapshot) -> String {
-    serde_json::to_string(&normalize(snap.clone())).expect("json")
+    serde_json::to_string(snap).expect("json")
 }
 
 async fn assert_same(store: &LocalStore, step: &str) {
@@ -109,19 +89,17 @@ async fn assert_same(store: &LocalStore, step: &str) {
         .compact_snapshot_paged(super::export::EXPORT_PAGE)
         .await
         .expect("full");
-    let left = normalize(incremental);
-    let right = normalize(full);
-    assert_eq!(left.matches, right.matches, "{step}: matches");
+    assert_eq!(incremental.matches, full.matches, "{step}: matches");
     assert_eq!(
-        serde_json::to_value(&left.sessions).unwrap(),
-        serde_json::to_value(&right.sessions).unwrap(),
+        serde_json::to_value(&incremental.sessions).unwrap(),
+        serde_json::to_value(&full.sessions).unwrap(),
         "{step}: sessions"
     );
     assert_eq!(
-        left.pending_deletes, right.pending_deletes,
+        incremental.pending_deletes, full.pending_deletes,
         "{step}: pending deletes"
     );
-    assert_eq!(json_of(&left), json_of(&right), "{step}: json");
+    assert_eq!(json_of(&incremental), json_of(&full), "{step}: json");
 }
 
 async fn two_sessions() -> (tempfile::TempDir, LocalStore) {
@@ -149,6 +127,71 @@ fn assert_full(store: &LocalStore) {
         SnapshotBuild::Full { .. } => {}
         other => panic!("expected full rebuild, got {other:?}"),
     }
+}
+
+fn raw_match_order(snap: &Snapshot) -> Vec<(String, u32)> {
+    snap.matches
+        .iter()
+        .map(|m| (m.session_id.clone(), m.elims))
+        .collect()
+}
+
+#[tokio::test]
+async fn incremental_and_full_keep_the_same_raw_tie_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open");
+    store
+        .insert_match(row("tie-a", 60, "Busan", 70))
+        .await
+        .unwrap();
+    store
+        .insert_match(row("tie-b", 60, "Busan", 71))
+        .await
+        .unwrap();
+    store
+        .create_session(&session_at("tie-a", 60))
+        .await
+        .unwrap();
+    store
+        .create_session(&session_at("tie-b", 60))
+        .await
+        .unwrap();
+    store
+        .queue_tombstones(&["gone-b".into(), "gone-a".into()])
+        .await
+        .unwrap();
+    store.export_snapshot(dir.path()).await.unwrap();
+
+    let full_before = store
+        .compact_snapshot_paged(super::export::EXPORT_PAGE)
+        .await
+        .unwrap();
+    let first = full_before.matches[0].session_id.clone();
+    store.set_session_map(&first, "Ilios").await.unwrap();
+    let incremental = store.compact_snapshot().await.unwrap();
+    let full = store
+        .compact_snapshot_paged(super::export::EXPORT_PAGE)
+        .await
+        .unwrap();
+    assert_eq!(
+        raw_match_order(&incremental),
+        raw_match_order(&full),
+        "raw match order must match; full before dirty {:?}",
+        raw_match_order(&full_before)
+    );
+    assert_eq!(
+        incremental
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        full.sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        "raw session order must match"
+    );
+    assert_eq!(incremental.pending_deletes, full.pending_deletes);
 }
 
 #[tokio::test]
@@ -245,10 +288,9 @@ async fn raced_write_is_not_hidden_by_publishing_the_cache() {
         .compact_snapshot_paged(super::export::EXPORT_PAGE)
         .await
         .unwrap();
-    assert_eq!(normalize(second).matches, normalize(full.clone()).matches);
+    assert_eq!(second.matches, full.matches);
     assert!(
-        normalize(full)
-            .matches
+        full.matches
             .iter()
             .any(|m| m.session_id == KEEP && m.elims == 7),
         "full rebuild sees the raced row"
