@@ -136,6 +136,20 @@ where
         .map_err(|_| "The store thread stopped before it finished".to_string())?
 }
 
+/// Wait for the engine to finish its close. Call it at the end of a store
+/// job that opened the store, on every path: dropping the store only starts
+/// the close, as a task on the job's own runtime. When that runtime ends
+/// first, this process keeps SurrealKV's `LOCK`, and the tracker cannot open
+/// the store until the app is closed.
+async fn wait_for_store_close(data_dir: &std::path::Path) {
+    let within = std::time::Duration::from_secs(10);
+    if !stat_tracker::storage::wait_for_engine_close(data_dir, within).await {
+        tracing::warn!(
+            "the store did not finish closing; restart the app if the tracker cannot start"
+        );
+    }
+}
+
 pub async fn vacuum_store(data_dir: std::path::PathBuf) -> Result<String, String> {
     on_store_thread(move || vacuum_store_here(data_dir)).await
 }
@@ -145,9 +159,13 @@ async fn vacuum_store_here(data_dir: std::path::PathBuf) -> Result<String, Strin
         return Err("Stop the tracker before compacting stored data".into());
     }
     let before = stat_tracker::storage::maintain::store_size_bytes(&data_dir);
-    let (matches, sessions, _tombstones) = stat_tracker::storage::LocalStore::vacuum(&data_dir)
-        .await
-        .map_err(|e| format!("Could not compact stored data: {e}"))?;
+    let vacuumed = stat_tracker::storage::LocalStore::vacuum(&data_dir).await;
+    // A busy store is another process's: it was not opened here.
+    if !matches!(&vacuumed, Err(e) if stat_tracker::storage::is_store_busy(e.as_ref())) {
+        wait_for_store_close(&data_dir).await;
+    }
+    let (matches, sessions, _tombstones) =
+        vacuumed.map_err(|e| format!("Could not compact stored data: {e}"))?;
     let after = stat_tracker::storage::maintain::store_size_bytes(&data_dir);
     Ok(format!(
         "Compacted {matches} games, {sessions} sessions ({:.1} → {:.1} MB)",
@@ -164,16 +182,17 @@ async fn clear_store_here(data_dir: std::path::PathBuf) -> Result<String, String
     if crate::daemon::is_daemon_running(&data_dir) {
         return Err("Tracker started while confirming. Stop it first".into());
     }
+    let opened = stat_tracker::storage::LocalStore::open(&data_dir).await;
+    if matches!(&opened, Err(e) if stat_tracker::storage::is_store_busy(e.as_ref())) {
+        return Err("Stop the tracker before deleting stored data".into());
+    }
     let result = async {
-        match stat_tracker::storage::LocalStore::open(&data_dir).await {
+        match opened {
             Ok(store) => {
                 store.clear_all_data().await.map_err(|e| e.to_string())?;
                 stat_tracker::storage::clear_match_log(&data_dir);
                 stat_tracker::storage::remove_pre_timeline_backups(&data_dir);
                 stat_tracker::storage::maintain::forget_last_vacuum_size(&data_dir);
-            }
-            Err(e) if stat_tracker::storage::is_store_busy(e.as_ref()) => {
-                return Err("Stop the tracker before deleting stored data".into());
             }
             Err(_) => {
                 stat_tracker::storage::force_clear_data_dir(&data_dir)
@@ -183,6 +202,7 @@ async fn clear_store_here(data_dir: std::path::PathBuf) -> Result<String, String
         Ok::<(), String>(())
     }
     .await;
+    wait_for_store_close(&data_dir).await;
     result?;
     // The screen-share permission goes too, so the next share asks again.
     // Same gate as the store: the daemon is stopped here. The matches are
@@ -271,6 +291,39 @@ mod tests {
         let (w, h, rgba) = thumbnail_rgba(&img);
         assert!(w <= 800 && h <= 450, "{w}x{h}");
         assert_eq!(rgba.len(), (w * h * 4) as usize);
+    }
+
+    async fn assert_store_is_free(dir: &std::path::Path, after: &str) {
+        assert!(
+            stat_tracker::storage::wait_for_engine_close(dir, std::time::Duration::ZERO).await,
+            "{after}: this process still holds the store's LOCK"
+        );
+        stat_tracker::storage::LocalStore::open(dir)
+            .await
+            .unwrap_or_else(|e| panic!("{after}: the tracker cannot open its store: {e}"));
+        let closed =
+            stat_tracker::storage::wait_for_engine_close(dir, std::time::Duration::from_secs(10));
+        assert!(closed.await);
+    }
+
+    /// The tracker starts again after a store job while the app stays open,
+    /// so a job must not leave the engine's lock behind.
+    #[tokio::test]
+    async fn store_jobs_leave_the_store_free_for_the_tracker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        clear_store(dir.path().to_path_buf()).await.expect("clear");
+        assert_store_is_free(dir.path(), "clear").await;
+        vacuum_store(dir.path().to_path_buf())
+            .await
+            .expect("vacuum");
+        assert_store_is_free(dir.path(), "vacuum").await;
+        // A dangling link where the compact copy goes: the vacuum opens the
+        // store, then fails.
+        std::os::unix::fs::symlink("/nonexistent/x", dir.path().join("vacuum.tmp")).unwrap();
+        vacuum_store(dir.path().to_path_buf())
+            .await
+            .expect_err("no place for the copy");
+        assert_store_is_free(dir.path(), "failed vacuum").await;
     }
 
     #[tokio::test]
