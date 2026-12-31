@@ -15,13 +15,42 @@ use std::path::Path;
 
 use surrealdb_types::{Datetime as SurrealDatetime, RecordId};
 
-use super::{LocalStore, PersonalMatch, Snapshot, snapshot_path};
+use super::{LocalStore, MatchSession, PersonalMatch, Snapshot, snapshot_path};
 
 /// Rows read per query. Memory holds one page plus the kept rows.
 pub(super) const EXPORT_PAGE: usize = 500;
 
 /// One export at a time: the sync task and the event loop both write.
 static EXPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Total order for compact snapshot matches: newest `played_at`, then
+/// `session_id`, then record id. Full rebuild and incremental splice both
+/// use this, so a tie does not depend on DB order or splice order.
+pub(super) fn sort_snapshot_matches(rows: &mut [PersonalMatch]) {
+    rows.sort_by(|a, b| {
+        b.played_at
+            .cmp(&a.played_at)
+            .then(a.session_id.cmp(&b.session_id))
+            .then(a.id.cmp(&b.id))
+    });
+}
+
+/// Total order for snapshot sessions: newest `last_capture_at`, then
+/// `session_id`.
+pub(super) fn sort_snapshot_sessions(sessions: &mut [MatchSession]) {
+    sessions.sort_by(|a, b| {
+        b.last_capture_at
+            .cmp(&a.last_capture_at)
+            .then(a.session_id.cmp(&b.session_id))
+    });
+}
+
+/// Apply the snapshot total orders. Pending deletes sort by session id.
+pub(super) fn sort_snapshot(snapshot: &mut Snapshot) {
+    sort_snapshot_matches(&mut snapshot.matches);
+    sort_snapshot_sessions(&mut snapshot.sessions);
+    snapshot.pending_deletes.sort();
+}
 
 /// The row `games_from_snapshot` would show for a game: the map and mode
 /// filters the GUI applies before it picks the first row of a session.
@@ -160,13 +189,6 @@ impl RowPages {
 }
 
 impl LocalStore {
-    /// The compact snapshot (see the module doc), read in pages.
-    pub async fn compact_snapshot(
-        &self,
-    ) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>> {
-        self.compact_snapshot_paged(EXPORT_PAGE).await
-    }
-
     pub(super) async fn compact_snapshot_paged(
         &self,
         page: usize,
@@ -180,11 +202,13 @@ impl LocalStore {
             }
         }
         keep.resolve_accounts();
-        Ok(Snapshot {
+        let mut snapshot = Snapshot {
             matches: keep.rows,
             sessions: self.get_all_sessions().await?,
             pending_deletes: self.get_pending_tombstones().await?,
-        })
+        };
+        sort_snapshot(&mut snapshot);
+        Ok(snapshot)
     }
 
     /// Write the compact snapshot to `live_snapshot.json` (tmp + rename).
@@ -198,7 +222,7 @@ impl LocalStore {
         let _one = EXPORT_LOCK.lock().await;
         // Record dirty generation before the rebuild. A write that lands
         // during the export bumps it, so the clear below leaves that write
-        // dirty. Output is still a full rebuild.
+        // dirty. `compact_snapshot` uses the cache when that is safe.
         let dirty = self.snapshot_dirty();
         let snapshot = self.compact_snapshot().await?;
         let tmp = data_dir.join("live_snapshot.json.tmp");
@@ -208,6 +232,7 @@ impl LocalStore {
         out.flush()?;
         drop(out);
         std::fs::rename(&tmp, snapshot_path(data_dir))?;
+        self.wait_if_export_clear_held().await;
         self.clear_snapshot_dirty_if(dirty.generation);
         Ok(())
     }

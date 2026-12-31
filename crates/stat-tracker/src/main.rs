@@ -963,10 +963,12 @@ async fn flush_snapshot_if_due(_store: &storage::LocalStore, _data_dir: &std::pa
 /// Shutdown: write a dirty snapshot whatever the GUI or the debounce, so the
 /// next GUI start shows the final state.
 async fn flush_snapshot_if_dirty(store: &storage::LocalStore, data_dir: &std::path::Path) {
+    store.force_snapshot_full_rebuild();
     if daemon::snapshot_writer::started() {
         daemon::snapshot_writer::flush_if_dirty().await;
         return;
     }
+    mark_snapshot(&SNAPSHOT_STATE, false);
     flush_snapshot_if_dirty_in(&SNAPSHOT_STATE, store, data_dir).await;
 }
 

@@ -65,6 +65,7 @@ mod queue_title;
 mod rank_update;
 mod rows;
 mod rules;
+mod snapshot_cache;
 mod snapshot_dirty;
 mod teammate_heroes;
 mod timeline;
@@ -92,6 +93,7 @@ pub use rules::{
     derive_hero_segments, latest_per_game, majority_hero, majority_map, member_hero_edit,
     resolve_upload_account,
 };
+pub use snapshot_cache::{FULL_REBUILD_AFTER as FULL_SNAPSHOT_REBUILD_AFTER, SnapshotBuild};
 
 pub use migrate_timeline::{
     PRE_TIMELINE_BACKUP_PREFIX, TimelineBackup, prepare_timeline_migration,
@@ -198,6 +200,8 @@ pub struct LocalStore {
     rev: Arc<std::sync::atomic::AtomicU64>,
     /// Sessions changed since the last snapshot export, or Full.
     snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
+    /// Last compact snapshot, never persisted.
+    snapshot_cache: Arc<snapshot_cache::SnapshotCache>,
     /// Writes that have started and not yet finished. A swap waits until
     /// this is zero while holding the engine write lock.
     writes_in_progress: Arc<std::sync::atomic::AtomicU32>,
@@ -219,6 +223,10 @@ pub struct LocalStore {
     swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
     /// Test hold: a swap waits here after the live engine is closed.
     swap_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// Test hold: a writer waits here after it marks dirty, before it commits.
+    write_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// Test hold: an export waits here after it reads, before it clears dirty.
+    export_clear_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 /// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
@@ -340,6 +348,7 @@ impl LocalStore {
             timeline_migrated: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
             snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
+            snapshot_cache: Arc::new(snapshot_cache::SnapshotCache::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -349,6 +358,8 @@ impl LocalStore {
             fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_hold: Arc::new(std::sync::Mutex::new(None)),
+            write_hold: Arc::new(std::sync::Mutex::new(None)),
+            export_clear_hold: Arc::new(std::sync::Mutex::new(None)),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -481,6 +492,50 @@ impl LocalStore {
         }
     }
 
+    /// Hold the next writer after it marks dirty, until the returned notify
+    /// is signalled. Production never arms this.
+    #[cfg(test)]
+    pub(super) fn hold_write_for_test(&self) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        *self.write_hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(notify.clone());
+        notify
+    }
+
+    pub(super) async fn wait_if_write_held(&self) {
+        let hold = self
+            .write_hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(notify) = hold {
+            notify.notify_waiters();
+            notify.notified().await;
+        }
+    }
+
+    /// Hold the next export after it reads, before it clears dirty.
+    #[cfg(test)]
+    pub(super) fn hold_export_clear_for_test(&self) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        *self
+            .export_clear_hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(notify.clone());
+        notify
+    }
+
+    pub(super) async fn wait_if_export_clear_held(&self) {
+        let hold = self
+            .export_clear_hold
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(notify) = hold {
+            notify.notify_waiters();
+            notify.notified().await;
+        }
+    }
+
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
     /// takes the write lock only for the short close-and-swap.
     pub(super) async fn db(&self) -> DbGuard<'_> {
@@ -561,10 +616,14 @@ pub(super) async fn open_engine_with_lock(
 pub(super) struct RevGuard {
     rev: Arc<std::sync::atomic::AtomicU64>,
     writes: Arc<std::sync::atomic::AtomicU32>,
+    dirty: Arc<snapshot_dirty::SnapshotDirty>,
 }
 
 impl Drop for RevGuard {
     fn drop(&mut self) {
+        // Bump generation before the in-flight count drops, so an export
+        // that recorded the mark generation cannot clear this write.
+        self.dirty.bump_generation();
         self.rev.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.writes
             .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
@@ -718,3 +777,6 @@ mod tests_idle_vacuum;
 
 #[cfg(test)]
 mod tests_snapshot_dirty;
+
+#[cfg(test)]
+mod tests_snapshot_cache;

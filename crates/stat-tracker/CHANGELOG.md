@@ -15,6 +15,10 @@ workflow copies from the matching heading through the next `##` heading,
 including `### Install`. The desktop app hides `### Install`, shows the
 summary, then the highlights, and tucks the remaining text under Details.
 
+## Unreleased
+
+- While the Overwatch stats window is open, `live_snapshot.json` updates with less CPU. The tracker still rebuilds the file from scratch every 10 minutes and when it shuts down.
+
 ## 0.8.0-alpha.2
 
 0.8.0-alpha.2 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-30. The tracker can keep newer scoreboard stats even when it is unsure which row is yours, and Report a problem is easier to fill in. Startup no longer waits to compact the local store.

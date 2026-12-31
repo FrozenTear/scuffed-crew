@@ -40,6 +40,7 @@ mod pregame_frames;
 mod real_dim_zero_cells;
 mod result_signal_wiring;
 mod run_marker_sigterm;
+mod snapshot_cache_memory;
 mod snapshot_memory;
 mod team_size_fixtures;
 mod tess_engine;

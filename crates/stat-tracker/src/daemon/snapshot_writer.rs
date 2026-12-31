@@ -216,7 +216,8 @@ impl SnapshotWriter {
                 .last_rev
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_some_and(|last| last == rev);
+                .is_some_and(|last| last == rev)
+            && !store.snapshot_full_rebuild_due();
         if unchanged {
             self.lock_policy().wrote(self.now(), generation);
             self.idle.notify_waiters();
@@ -292,8 +293,13 @@ impl SnapshotWriter {
 
     /// Shutdown: write a dirty snapshot whatever the GUI or the debounce.
     /// Skip only while a vacuum swap has the live engine closed. An aborted
-    /// compact that is still copying is waited out within `budget`.
+    /// compact that is still copying is waited out within `budget`. The
+    /// shutdown write is a full rebuild.
     pub(crate) async fn flush_dirty(&self, budget: Duration) {
+        if let Some(store) = self.store() {
+            store.force_snapshot_full_rebuild();
+        }
+        self.mark(false);
         self.wait_idle().await;
         if let Some(store) = self.store() {
             if store.compact_task_running() {
@@ -329,6 +335,13 @@ impl SnapshotWriter {
 
     async fn run_loop(self: Arc<Self>) {
         loop {
+            if self.gui_present()
+                && self
+                    .store()
+                    .is_some_and(|store| store.snapshot_full_rebuild_due())
+            {
+                self.mark(false);
+            }
             let force = self.force.load(Ordering::Acquire);
             let wrote = self.write_if_due(force).await;
             if wrote {
@@ -363,20 +376,37 @@ impl SnapshotWriter {
                 }
                 continue;
             }
-            match wait {
-                Some(Duration::ZERO) => {
+            let full_wait = if self.gui_present() {
+                Some(stat_tracker::storage::FULL_SNAPSHOT_REBUILD_AFTER)
+            } else {
+                None
+            };
+            match (wait, full_wait) {
+                (Some(Duration::ZERO), _) => {
                     tokio::select! {
                         _ = self.notify.notified() => {}
                         _ = tokio::time::sleep(Duration::from_millis(50)) => {}
                     }
                 }
-                Some(delay) => {
+                (Some(delay), Some(full)) => {
+                    tokio::select! {
+                        _ = self.notify.notified() => {}
+                        _ = tokio::time::sleep(delay.min(full)) => {}
+                    }
+                }
+                (Some(delay), None) => {
                     tokio::select! {
                         _ = self.notify.notified() => {}
                         _ = tokio::time::sleep(delay) => {}
                     }
                 }
-                None => {
+                (None, Some(full)) => {
+                    tokio::select! {
+                        _ = self.notify.notified() => {}
+                        _ = tokio::time::sleep(full) => {}
+                    }
+                }
+                (None, None) => {
                     self.notify.notified().await;
                 }
             }
