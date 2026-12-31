@@ -109,6 +109,11 @@ bare="$(systemd_exec_token "/home/user/.local/bin/scuffed-stat-tracker")"
 quoted="$(systemd_exec_token "/home/user/my prefix/bin/scuffed-stat-tracker")"
 [[ "$quoted" == '"/home/user/my prefix/bin/scuffed-stat-tracker"' ]] \
     || fail "spaced path not quoted: $quoted"
+# `%` is a specifier in ExecStart. `$` is not expanded in the program path,
+# and doubling it would name another file.
+odd="$(systemd_exec_token '/opt/50%h $HOME/bin/scuffed-stat-tracker')"
+[[ "$odd" == '"/opt/50%%h $HOME/bin/scuffed-stat-tracker"' ]] \
+    || fail "percent or dollar in the ExecStart path: $odd"
 pct="$(systemd_read_write_token "/var/lib/scuffed%stats")"
 [[ "$pct" == "-/var/lib/scuffed%%stats" ]] \
     || fail "percent was not escaped: $pct"
@@ -955,6 +960,20 @@ want_space="ExecStart=\"$PREFIX_SPACE/bin/scuffed-stat-tracker\""
 [[ "$space_exec" == "$want_space" ]] \
     || fail "spaced PREFIX ExecStart not quoted. got: ${space_exec:-<missing>} want: $want_space"
 pass "spaced PREFIX ExecStart quoted"
+
+# systemd itself finds the program when the path has `%` and `$` in it.
+if command -v systemd-analyze > /dev/null 2>&1 \
+    && printf '[Service]\nExecStart=/bin/true\n' > "$TMP/probe.service" \
+    && systemd-analyze verify "$TMP/probe.service" > /dev/null 2>&1; then
+    ODD_BIN="$TMP/50%h \$HOME/bin/scuffed-stat-tracker"
+    mkdir -p "$(dirname "$ODD_BIN")"
+    cp /bin/true "$ODD_BIN"
+    printf '[Service]\nExecStart=/bin/true\n' > "$TMP/odd.src"
+    install_systemd_unit "$TMP/odd.src" "$TMP/odd.service" "$ODD_BIN"
+    systemd-analyze verify "$TMP/odd.service" > "$ERR" 2>&1 \
+        || fail "systemd does not find a program in a folder with % and \$: $(cat "$ERR")"
+    pass "systemd starts a program from a folder with % and \$ in its name"
+fi
 
 # Relative PREFIX becomes an absolute ExecStart.
 REL_HOME="$TMP/home-rel"

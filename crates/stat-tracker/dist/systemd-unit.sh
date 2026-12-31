@@ -26,14 +26,18 @@ absolute_install_path() {
 }
 
 # systemd ExecStart token. Safe paths stay bare; anything else is quoted
-# so a PREFIX with spaces is one argument, not a split command.
+# so a PREFIX with spaces is one argument, not a split command. `%` is
+# doubled, or systemd reads it as a specifier. `$` stays as it is: systemd
+# does not expand variables in the program path, and `$$` there names a
+# folder with two dollar signs.
 systemd_exec_token() {
     local p="$1" escaped
     if [[ "$p" =~ ^[A-Za-z0-9._@/+:-]+$ ]]; then
         printf '%s' "$p"
         return 0
     fi
-    escaped="${p//\\/\\\\}"
+    escaped="${p//%/%%}"
+    escaped="${escaped//\\/\\\\}"
     escaped="${escaped//\"/\\\"}"
     printf '"%s"' "$escaped"
 }

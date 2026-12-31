@@ -474,7 +474,11 @@ maybe_reexec_tag_bootstrap() {
     # default, as before this file set the trap. A tag that has the trap
     # sets it again itself.
     trap - PIPE
-    exec bash "$dest"
+    # Open the script, then delete it: exec never comes back to clean up,
+    # and an older tag's script does not know about this file.
+    exec 9<"$dest"
+    rm -f -- "$dest"
+    exec bash /dev/fd/9
 }
 
 configured_minisign_pub() {

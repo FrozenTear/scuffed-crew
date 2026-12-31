@@ -80,7 +80,9 @@ printf 'pinned=%s tag=%s\n' "\${STAT_TRACKER_BOOTSTRAP_PINNED-}" "\${STAT_TRACKE
 SCRIPT
 EOF
 chmod +x "$TMP/fetch"
+mkdir "$TMP/reexec-tmp"
 out="$(
+    TMPDIR="$TMP/reexec-tmp" \
     STAT_TRACKER_TAG=stat-tracker-v0.4.7 \
     STAT_TRACKER_BOOTSTRAP_PINNED= \
     STAT_TRACKER_BOOTSTRAP_FETCH_CMD="$TMP/fetch" \
@@ -91,6 +93,8 @@ got="$(cat "$TMP/url")"
 [[ "$got" == "$url" ]] || fail "re-exec fetched $got"
 [[ "$got" != *"/main/"* ]] || fail "re-exec fetched main"
 pass "unpinned run re-execs the tag bootstrap"
+[[ -z "$(ls -A "$TMP/reexec-tmp")" ]] || fail "re-exec left its download behind: $(ls -A "$TMP/reexec-tmp")"
+pass "the downloaded tag bootstrap is removed"
 
 # The tag's script (an older one has no trap) must get the default SIGPIPE
 # back, the way it ran before main set the trap. A shell that began with
