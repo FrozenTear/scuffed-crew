@@ -30,7 +30,7 @@ pass() { echo "PASS: $*" >&2; }
 
 # Sandbox directives live in the templates. install.sh copies them through
 # (it only rewrites ExecStart), so the installed units must match.
-assert_common_sandbox() {
+assert_daemon_sandbox() {
     local unit="$1"
     grep -q '^NoNewPrivileges=yes$' "$unit" \
         || fail "$unit missing NoNewPrivileges=yes"
@@ -48,7 +48,7 @@ assert_common_sandbox() {
     fi
 }
 
-assert_common_sandbox "$UNIT"
+assert_daemon_sandbox "$UNIT"
 grep -q '%h/.local/share/scuffed-stat-tracker' "$UNIT" \
     || fail "daemon unit ReadWritePaths missing the data dir"
 grep -q '%h/.config/scuffed-stat-tracker' "$UNIT" \
@@ -56,12 +56,24 @@ grep -q '%h/.config/scuffed-stat-tracker' "$UNIT" \
 if grep -q '^PrivateTmp=' "$UNIT"; then
     fail "daemon unit sets PrivateTmp= (that hides /tmp/.X11-unix)"
 fi
-assert_common_sandbox "$SESSION_UNIT"
-grep -q '%h/.config/scuffed-stat-tracker' "$SESSION_UNIT" \
-    || fail "session unit ReadWritePaths missing session.env's directory"
-grep -q '^PrivateTmp=yes$' "$SESSION_UNIT" \
-    || fail "session unit missing PrivateTmp=yes"
-pass "unit templates carry the sandbox"
+pass "daemon unit template carries the sandbox"
+
+# The session oneshot reads the compositor's /proc/<pid>/environ. A user
+# manager applies nearly every sandbox option through a new user namespace,
+# where the kernel refuses that read. So this is a list of what the unit may
+# set, not of what it may not: a new option belongs here only after checking
+# that `systemd-run --user -p <option> readlink /proc/self/ns/user` prints
+# the same namespace as without it.
+assert_session_unit_has_no_namespace() {
+    local unit="$1" extra
+    extra="$(awk '/^\[/ { s = $0; next } s == "[Service]" && /^[^#;[:space:]]/' "$unit" \
+        | grep -vE '^(Type=oneshot|ExecStart=.+|NoNewPrivileges=yes)$' || true)"
+    [[ -z "$extra" ]] \
+        || fail "$unit sets options that may put it in a user namespace: $extra"
+    grep -qx 'NoNewPrivileges=yes' "$unit" || fail "$unit missing NoNewPrivileges=yes"
+}
+assert_session_unit_has_no_namespace "$SESSION_UNIT"
+pass "session unit sets nothing that makes a user namespace"
 
 # Memory cap (2026-10-15 OOM on Soot): soft limit under the hard one, both
 # above the ~1 GB daemon peak.
@@ -328,6 +340,196 @@ grep -qx 'WAYLAND_DISPLAY=wayland-3' "$ENV_FILE" \
     || fail "process environment fallback lost after the scan limit: $(cat "$ENV_FILE")"
 pass "scan limit falls back to the process environment"
 
+# ── helper: the socket a compositor serves ───────────────────────────────────
+
+# A helper run with no session variables of its own. $1 is the process
+# table, $2 the session.env; more VAR=value arguments are its environment.
+run_helper() {
+    local proc="$1" file="$2"
+    shift 2
+    rm -f "$LOG"
+    env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
+        -u KDE_SESSION_VERSION \
+        HOME="$TMP/home" \
+        XDG_RUNTIME_DIR="$TMP/run" \
+        SCUFFED_PROC_ROOT="$proc" \
+        SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        SCUFFED_SESSION_ENV_FILE="$file" \
+        "$@" bash "$HELPER" 2> "$ERR" \
+        || fail "helper exited $?: $(cat "$ERR")"
+}
+cat > "$FAKE_CTL" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$LOG"
+EOF
+chmod +x "$FAKE_CTL"
+
+# labwc started from a text console: the environment it was started with has
+# no WAYLAND_DISPLAY. /proc/locks says which socket's lock it holds.
+# wayland-1 is another compositor's, and wayland-3 is left over from a crash.
+SOCK="$TMP/sock-proc"
+mkdir -p "$SOCK/50" "$TMP/run"
+printf 'labwc\n' > "$SOCK/50/comm"
+write_environ "$SOCK/50/environ" "XDG_SESSION_TYPE=wayland"
+touch "$TMP/run/wayland-1.lock" "$TMP/run/wayland-2.lock" "$TMP/run/wayland-2-restricted.lock" \
+    "$TMP/run/wayland-3.lock"
+flock_line() { # process, lock name
+    printf '7: FLOCK  ADVISORY  WRITE %s 00:4a:%s 0 EOF\n' \
+        "$1" "$(stat -c %i "$TMP/run/$2.lock")"
+}
+{
+    echo '1: POSIX  ADVISORY  READ 50 00:23:1 128 128'
+    flock_line 9 wayland-1
+    flock_line 50 wayland-2-restricted
+    flock_line 50 wayland-2
+} > "$SOCK/locks"
+rm -f "$ENV_FILE"
+run_helper "$SOCK" "$ENV_FILE" WAYLAND_DISPLAY=wayland-1
+grep -qx 'WAYLAND_DISPLAY=wayland-2' "$ENV_FILE" \
+    || fail "the socket labwc serves was not found: $(cat "$ENV_FILE" "$ERR")"
+grep -q 'import-environment WAYLAND_DISPLAY' "$LOG" || fail "the socket was not imported: $(cat "$LOG")"
+# One that was started with a DISPLAY is a window inside an X11 session.
+write_environ "$SOCK/50/environ" "DISPLAY=:0" "XDG_SESSION_TYPE=x11"
+run_helper "$SOCK" "$ENV_FILE"
+grep -q 'WAYLAND_DISPLAY' "$ENV_FILE" && fail "a nested compositor's socket was used: $(cat "$ENV_FILE")"
+pass "WAYLAND_DISPLAY is the socket the compositor serves"
+
+# ── helper: an existing session.env, and a compositor it may not read ────────
+
+# environ is a socket: test -r says yes and open fails, as in /proc from
+# inside a user namespace.
+REFUSED="$TMP/refused-proc"
+mkdir -p "$REFUSED/60" "$REFUSED/61"
+printf 'sway\n' > "$REFUSED/60/comm"
+printf 'Xwayland\n' > "$REFUSED/61/comm"
+for n in 60 61; do
+    (cd "$REFUSED/$n" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("environ")')
+    [[ -r "$REFUSED/$n/environ" ]] || fail "test setup: environ is not readable by mode"
+done
+assert_refusal_logged() {
+    [[ "$(grep -c 'not allowed to read the environment of' "$ERR")" == 1 ]] \
+        || fail "refused environ was not logged in one line: $(cat "$ERR")"
+    if grep -v '^\[session-env\] ' "$ERR" | grep -q .; then
+        fail "raw error in the log: $(cat "$ERR")"
+    fi
+}
+OLD_ENV="$TMP/old.env"
+printf '%s\n' '# older start' 'WAYLAND_DISPLAY=wayland-1' 'DISPLAY=:0' \
+    'XDG_CURRENT_DESKTOP=sway' 'XDG_SESSION_TYPE=wayland' > "$OLD_ENV"
+
+cp "$OLD_ENV" "$ENV_FILE"
+run_helper "$REFUSED" "$ENV_FILE"
+assert_refusal_logged
+grep -q 'environment of Xwayland (pid 61), sway (pid 60)' "$ERR" \
+    || fail "refused compositors not named: $(cat "$ERR")"
+cmp -s "$OLD_ENV" "$ENV_FILE" || fail "nothing found, but session.env changed: $(cat "$ENV_FILE")"
+grep -q 'found no display; kept ' "$ERR" || fail "keeping the file was not logged: $(cat "$ERR")"
+grep -q 'wrote ' "$ERR" && fail "a kept file was logged as written: $(cat "$ERR")"
+[[ ! -e "$LOG" ]] || fail "kept values were imported as this login's: $(cat "$LOG")"
+pass "a refused environ is one log line and keeps session.env"
+
+# Its socket is still known from /proc/locks: used when nothing else names a
+# display (a compositor with a file capability), and it wins over the old file.
+flock_line 60 wayland-2 > "$REFUSED/locks"
+run_helper "$REFUSED" "$ENV_FILE"
+[[ "$(grep -v '^#' "$ENV_FILE")" == 'WAYLAND_DISPLAY=wayland-2' ]] \
+    || fail "socket of a refused compositor not used: $(cat "$ENV_FILE" "$ERR")"
+assert_refusal_logged
+run_helper "$REFUSED" "$ENV_FILE" WAYLAND_DISPLAY=wayland-1
+grep -qx 'WAYLAND_DISPLAY=wayland-1' "$ENV_FILE" \
+    || fail "a socket that may be a nested one beat the environment: $(cat "$ENV_FILE")"
+rm -f "$REFUSED/locks"
+cp "$OLD_ENV" "$ENV_FILE"
+pass "the socket of a refused compositor is the last resort"
+
+run_helper "$TMP/empty-proc" "$ENV_FILE"
+cmp -s "$OLD_ENV" "$ENV_FILE" || fail "no compositor, but session.env changed: $(cat "$ENV_FILE")"
+grep -q 'not allowed' "$ERR" && fail "refusal logged with nothing refused: $(cat "$ERR")"
+pass "no compositor keeps session.env"
+
+# A desktop name without a display does not replace a file that has one,
+# and is still imported.
+run_helper "$TMP/empty-proc" "$ENV_FILE" XDG_CURRENT_DESKTOP=labwc
+cmp -s "$OLD_ENV" "$ENV_FILE" || fail "a file with a display was replaced by one without: $(cat "$ENV_FILE")"
+grep -qx -- '--user import-environment XDG_CURRENT_DESKTOP' "$LOG" \
+    || fail "import is not just the value found now: $(cat "$LOG" 2>&1)"
+pass "session.env with a display is not replaced by one without"
+
+# X11 login after a Wayland login: nothing of the old login stays, whether
+# the display comes from the compositor or from the process environment.
+XPROC="$TMP/x-proc"
+mkdir -p "$XPROC/70"
+printf 'cinnamon\n' > "$XPROC/70/comm"
+write_environ "$XPROC/70/environ" "DISPLAY=:0" "XDG_SESSION_TYPE=x11"
+run_helper "$XPROC" "$ENV_FILE"
+[[ "$(grep -v '^#' "$ENV_FILE")" == $'DISPLAY=:0\nXDG_SESSION_TYPE=x11' ]] \
+    || fail "X11 login kept values of the Wayland login: $(cat "$ENV_FILE")"
+cp "$OLD_ENV" "$ENV_FILE"
+run_helper "$REFUSED" "$ENV_FILE" DISPLAY=:1
+[[ "$(grep -v '^#' "$ENV_FILE")" == 'DISPLAY=:1' ]] \
+    || fail "process environment was mixed with old values: $(cat "$ENV_FILE")"
+assert_refusal_logged
+# The other session type is known, its display is not.
+cp "$OLD_ENV" "$ENV_FILE"
+run_helper "$TMP/empty-proc" "$ENV_FILE" XDG_SESSION_TYPE=x11
+grep -q 'DISPLAY' "$ENV_FILE" && fail "x11 session kept a Wayland display: $(cat "$ENV_FILE")"
+pass "a new login does not keep values of the old one"
+
+# A file with nothing usable in it is not worth keeping.
+printf '%s\n' '# older start' 'WAYLAND_DISPLAY=bad value' > "$ENV_FILE"
+run_helper "$TMP/empty-proc" "$ENV_FILE"
+grep -q 'bad value' "$ENV_FILE" && fail "a file with no valid value was kept: $(cat "$ENV_FILE")"
+pass "session.env with no valid value is rewritten"
+
+# ── helper: inside a real user namespace ─────────────────────────────────────
+
+# What the oneshot's old sandbox did. A live process named labwc stands in
+# for the compositor; only it is in the process table the helper scans.
+REAL="$TMP/real-proc"
+mkdir -p "$REAL"
+mkfifo "$TMP/hold"
+# shellcheck disable=SC2016 # expanded by the inner bash
+env -i WAYLAND_DISPLAY=wayland-4 XDG_SESSION_TYPE=wayland "$BASH" -c '
+    printf labwc > /proc/self/comm
+    : > "$1.ready"
+    read -rt 60 _ <> "$1"' _ "$TMP/hold" &
+LABWC_PID=$!
+trap 'kill "$LABWC_PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+for ((n = 0; n < 100; n++)); do
+    [[ -e "$TMP/hold.ready" ]] && break
+    sleep 0.1
+done
+[[ "$(cat "/proc/$LABWC_PID/comm")" == labwc ]] || fail "test setup: no process named labwc"
+ln -s "/proc/$LABWC_PID" "$REAL/$LABWC_PID"
+
+rm -f "$ENV_FILE"
+run_helper "$REAL" "$ENV_FILE"
+grep -qx 'WAYLAND_DISPLAY=wayland-4' "$ENV_FILE" \
+    || fail "live environ not read outside a user namespace: $(cat "$ERR")"
+pass "a live compositor's environ is read"
+
+# With the same uid inside, as systemd maps it. Ubuntu 24.04 lets an
+# unprivileged user make a namespace but not write its uid map.
+USERNS=()
+if unshare --map-current-user true 2>/dev/null; then
+    USERNS=(unshare --map-current-user)
+elif unshare --user true 2>/dev/null; then
+    USERNS=(unshare --user)
+fi
+if [[ ${#USERNS[@]} -eq 0 ]]; then
+    echo "SKIP: this machine does not allow unprivileged user namespaces;" \
+        "the helper was not run inside one" >&2
+else
+    cp "$OLD_ENV" "$ENV_FILE"
+    run_helper "$REAL" "$ENV_FILE" "${USERNS[@]}"
+    assert_refusal_logged
+    grep -q "environment of labwc (pid $LABWC_PID)" "$ERR" || fail "labwc not named: $(cat "$ERR")"
+    cmp -s "$OLD_ENV" "$ENV_FILE" || fail "session.env lost in a user namespace: $(cat "$ENV_FILE")"
+    pass "inside a user namespace the refused read keeps session.env (${USERNS[*]})"
+fi
+kill "$LABWC_PID" 2>/dev/null || true
+wait "$LABWC_PID" 2>/dev/null || true
+
 # Restore a recording systemctl for the installer tests. The daemon unit
 # reads as running only when FAKE_ACTIVE=1.
 cat > "$FAKE_CTL" << EOF
@@ -415,12 +617,10 @@ MANIFEST="$PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
 grep -qx "$HELPER_INSTALLED" "$MANIFEST" || fail "helper missing from manifest"
 grep -qx "$DAEMON_UNIT" "$MANIFEST" || fail "daemon unit missing from manifest"
 grep -qx "$SESSION_INSTALLED" "$MANIFEST" || fail "session unit missing from manifest"
-assert_common_sandbox "$DAEMON_UNIT"
-assert_common_sandbox "$SESSION_INSTALLED"
+assert_daemon_sandbox "$DAEMON_UNIT"
+assert_session_unit_has_no_namespace "$SESSION_INSTALLED"
 grep -q '%h/.local/share/scuffed-stat-tracker' "$DAEMON_UNIT" \
     || fail "installed daemon unit lost the data-dir ReadWritePaths"
-grep -q '^PrivateTmp=yes$' "$SESSION_INSTALLED" \
-    || fail "installed session unit lost PrivateTmp=yes"
 if grep -q '^PrivateTmp=' "$DAEMON_UNIT"; then
     fail "installed daemon unit gained PrivateTmp="
 fi
@@ -437,8 +637,12 @@ pass "installed daemon unit sets OMP_THREAD_LIMIT=1"
 grep -q 'try-restart' "$LOG" && fail "stopped daemon was restarted: $(cat "$LOG")"
 sed -i '/OMP_THREAD_LIMIT/d' "$DAEMON_UNIT"
 grep -q 'OMP_THREAD_LIMIT' "$DAEMON_UNIT" && fail "could not stage a unit without the limit"
+# The session unit on disk is the old one, with the sandbox.
+printf '%s\n' 'ProtectSystem=strict' 'PrivateTmp=yes' >> "$SESSION_INSTALLED"
 FAKE_ACTIVE=1 run_install "$HOME_DIR" "$PREFIX"
 assert_omp_limit "$DAEMON_UNIT"
+assert_session_unit_has_no_namespace "$SESSION_INSTALLED"
+pass "upgrade replaces a session unit that had the sandbox"
 grep -qx -- '--user try-restart scuffed-stat-tracker.service' "$LOG" \
     || fail "running daemon was not restarted: $(cat "$LOG")"
 reload_at="$(grep -n -- '--user daemon-reload' "$LOG" | head -1 | cut -d: -f1)"

@@ -21,9 +21,37 @@
 #      Sway and Hyprland are preferred over Xorg/Xwayland so a nested X
 #      server cannot hide the Wayland socket. A stale value inherited from
 #      the user manager does not win when a compositor is visible.
+#      WAYLAND_DISPLAY is usually not in there: a compositor picks its
+#      socket after it started. Then it is the wayland-N socket in
+#      $XDG_RUNTIME_DIR whose lock file that process holds a lock on.
 #   2. This process's own environment, for a variable no compositor had.
 #      That is the install-from-a-graphical-terminal path, and the path
 #      used when /proc cannot be read.
+#   3. For WAYLAND_DISPLAY, when 1 and 2 gave no display: the socket of a
+#      compositor whose environ was refused. Last, because without its
+#      environ it could also be a nested one, a window in the session.
+#
+# The kernel refuses a compositor's environ in two cases, and one line in
+# the log says so. The compositor can carry a file capability (some
+# distributions give labwc cap_sys_nice). And from inside a user namespace
+# every read is refused, even for the same user, while `test -r` still says
+# yes. So the oneshot unit must not set an option that makes a namespace
+# (see its comments).
+#
+# What happens to an existing session.env. The file always describes one
+# login; old and new values are never mixed in it:
+#   - A display (WAYLAND_DISPLAY or DISPLAY) was found: the file is
+#     rewritten with only the values found now. A variable that was not
+#     found is dropped, so an X11 login does not keep the WAYLAND_DISPLAY
+#     of an earlier Wayland login.
+#   - No display was found, and the old file has one: the old file is kept
+#     as it is. It can be stale, but starting without a display records
+#     nothing for certain. It is not kept when the session type found now
+#     is x11 and the file says wayland, or the other way round.
+#   - Nothing at all was found: an old file with any value is kept.
+# Kept values are not imported into the user manager. They may belong to a
+# login that has ended, and from there the next start would read them back
+# as this login's own values. The daemon still reads them from the file.
 #
 # Values with whitespace, newlines, or shell metacharacters are dropped.
 # Nothing is written into the unit file.
@@ -107,10 +135,10 @@ valid_session_value() {
     esac
 }
 
-# Print valid KEY=VAL lines from one NUL-separated environ file.
-read_environ_file() {
+# Print valid KEY=VAL lines from a NUL-separated environ on stdin. The
+# argument is its path, for messages.
+read_environ() {
     local file="$1" kv key val
-    [[ -r "$file" ]] || return 0
     while IFS= read -r -d '' kv || [[ -n "${kv:-}" ]]; do
         [[ -n "$kv" ]] || continue
         key="${kv%%=*}"
@@ -125,12 +153,17 @@ read_environ_file() {
                 fi
                 ;;
         esac
-    done < "$file"
+    done
 }
 
 declare -A FOUND=()
 declare -A FOUND_NOTE=()
 SCANNED=0
+# Compositors whose environ could not be opened, for one log line, and the
+# socket of the most preferred one that has one.
+UNREADABLE=""
+UNREADABLE_SOCKET=""
+UNREADABLE_SOCKET_NOTE=""
 
 # Milliseconds since the epoch, without a command where bash has
 # EPOCHREALTIME (5.0 and later, Mint 21 included).
@@ -155,8 +188,34 @@ for ((i = 0; i < ${#COMPOSITOR_COMMS[@]}; i++)); do
 done
 unset i
 
+# Set SOCKET to the wayland-N socket process $1 serves, or to nothing.
+# libwayland holds a lock on the socket's .lock file for as long as the
+# compositor runs, and /proc/locks names the process and the file's inode.
+# It is readable for everyone, also where the compositor's own /proc files
+# are not.
+SOCKET=""
+socket_of_pid() {
+    local lock name inode locks=""
+    local held="FLOCK +ADVISORY +WRITE +$1 +[0-9a-f]+:[0-9a-f]+"
+    SOCKET=""
+    # Not `read -d ''`, which would read this longer file byte by byte.
+    [[ ! -r "$PROC_ROOT/locks" ]] || locks="$(< "$PROC_ROOT/locks")"
+    [[ "$locks" =~ $held ]] || return 0
+    for lock in "${XDG_RUNTIME_DIR:-/run/user/$EUID}"/wayland-*.lock; do
+        name="${lock##*/}"
+        name="${name%.lock}"
+        [[ -e "$lock" ]] || continue
+        valid_session_value WAYLAND_DISPLAY "$name" || continue
+        inode="$(stat -c %i "$lock" 2>/dev/null)" || continue
+        if [[ "$locks" =~ $held:$inode\  ]]; then
+            SOCKET="$name"
+            return 0
+        fi
+    done
+}
+
 scan_compositors() {
-    local i comm pid_dir pid got line k v rank started
+    local i comm pid_dir pid got line k v rank started environ_fd has_display
     # pids per rank, filled in one pass over the process table.
     local -a by_rank=()
     SCANNED=0
@@ -191,13 +250,36 @@ scan_compositors() {
         comm="${COMPOSITOR_COMMS[$i]}"
         for pid in ${by_rank[i]:-}; do
             pid_dir="$PROC_ROOT/$pid"
+            # Only the open tells whether the kernel allows the read.
+            if ! { exec {environ_fd}< "$pid_dir/environ"; } 2>/dev/null; then
+                # Not a process that exited since the scan.
+                [[ -e "$pid_dir/environ" ]] || continue
+                UNREADABLE+="${UNREADABLE:+, }$comm (pid $pid)"
+                socket_of_pid "$pid"
+                if [[ -n "$SOCKET" ]]; then
+                    UNREADABLE_SOCKET="$SOCKET"
+                    UNREADABLE_SOCKET_NOTE="socket of compositor pid $pid ($comm)"
+                fi
+                continue
+            fi
+            has_display=""
             while IFS= read -r line; do
                 [[ -n "$line" ]] || continue
                 k="${line%%=*}"
                 v="${line#*=}"
+                case "$k" in WAYLAND_DISPLAY|DISPLAY) has_display=1 ;; esac
                 FOUND["$k"]="$v"
                 FOUND_NOTE["$k"]="compositor pid $pid ($comm)"
-            done < <(read_environ_file "$pid_dir/environ")
+            done < <(read_environ "$pid_dir/environ" <&"$environ_fd")
+            exec {environ_fd}<&-
+            # One started with a display runs inside another session, so
+            # its own socket is not the session's.
+            [[ -z "$has_display" ]] || continue
+            socket_of_pid "$pid"
+            if [[ -n "$SOCKET" ]]; then
+                FOUND[WAYLAND_DISPLAY]="$SOCKET"
+                FOUND_NOTE[WAYLAND_DISPLAY]="socket of compositor pid $pid ($comm)"
+            fi
         done
     done
 }
@@ -219,6 +301,33 @@ fill_from_process_env() {
     done
 }
 
+have_display() {
+    [[ -n "${FOUND[WAYLAND_DISPLAY]:-}${FOUND[DISPLAY]:-}" ]]
+}
+
+# True when the existing file is worth more than what was found now. The
+# rule is in the header.
+keep_session_env_file() {
+    local file="$1" line key val display="" any=""
+    have_display && return 1
+    [[ -f "$file" && -r "$file" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        key="${line%%=*}"
+        val="${line#*=}"
+        valid_session_value "$key" "$val" || continue
+        any=1
+        case "$key" in
+            WAYLAND_DISPLAY|DISPLAY) display=1 ;;
+            XDG_SESSION_TYPE)
+                case "$val ${FOUND[$key]:-}" in
+                    "wayland x11"|"x11 wayland") return 1 ;;
+                esac
+                ;;
+        esac
+    done < "$file"
+    [[ -n "$display" ]] || [[ -n "$any" && ${#FOUND[@]} -eq 0 ]]
+}
+
 write_session_env_file() {
     local file="$1" dir tmp key
     if [[ -z "$file" || "$file" == "/.config/scuffed-stat-tracker/session.env" ]]; then
@@ -230,7 +339,7 @@ write_session_env_file() {
     tmp="$(mktemp "$dir/.session.env.XXXXXX")"
     {
         echo "# Generated by import-session-env.sh for scuffed-stat-tracker.service."
-        echo "# Rewritten on each daemon start. Do not edit."
+        echo "# Rewritten when the daemon starts. Do not edit."
         for key in "${SESSION_VARS[@]}"; do
             if [[ -n "${FOUND[$key]:-}" ]]; then
                 printf '%s=%s\n' "$key" "${FOUND[$key]}"
@@ -279,9 +388,16 @@ main() {
     t0="$(now_ms)"
     scan_compositors
     fill_from_process_env
+    if [[ -n "$UNREADABLE_SOCKET" ]] && ! have_display; then
+        FOUND[WAYLAND_DISPLAY]="$UNREADABLE_SOCKET"
+        FOUND_NOTE[WAYLAND_DISPLAY]="$UNREADABLE_SOCKET_NOTE"
+    fi
     # One line for QA: where the session came from and how long it took.
     source="${FOUND_NOTE[WAYLAND_DISPLAY]:-${FOUND_NOTE[DISPLAY]:-none}}"
     log "session source: $source; scanned $SCANNED processes in $(($(now_ms) - t0)) ms"
+    if [[ -n "$UNREADABLE" ]]; then
+        log "not allowed to read the environment of $UNREADABLE: it has extra rights, or this runs in a sandbox"
+    fi
     for key in "${SESSION_VARS[@]}"; do
         if [[ -n "${FOUND[$key]:-}" ]]; then
             log "$key=${FOUND[$key]} (${FOUND_NOTE[$key]})"
@@ -292,8 +408,12 @@ main() {
     if [[ ${#missing[@]} -gt 0 ]]; then
         log "not found: ${missing[*]}"
     fi
-    write_session_env_file "$SESSION_ENV_FILE"
-    log "wrote $SESSION_ENV_FILE"
+    if keep_session_env_file "$SESSION_ENV_FILE"; then
+        log "found no display; kept $SESSION_ENV_FILE from an earlier start"
+    else
+        write_session_env_file "$SESSION_ENV_FILE"
+        log "wrote $SESSION_ENV_FILE"
+    fi
     import_into_user_manager
 }
 
