@@ -129,7 +129,7 @@ What the GUI actually has:
 - Game open: `game_running` is true when the process session key is set (Overwatch is running, menus included). `live_game_session` / `game_file_in_progress` mark an actual match in progress. Header Capturing, CapturingAnyWindow, Paused and FocusUnknown all require `daemon_running && game_running` (`tracker_status.rs:74`).
 - Waiting / Ready: daemon up, Overwatch not open (or demo, which always shows Waiting).
 - Down / Stopped: daemon not running.
-- Token rejected: 401 for the saved pair. Takes over the top bar colour and words. The Settings strip still says whether the tracker runs, and turns the mark amber (`settings_page.rs:108`). A 403 (a suspended member, a firewall) leaves the top bar alone: the health line and the Website account card give the site's reason.
+- Token rejected: 401 for the saved pair. Takes over the top bar colour and words. The Settings strip still says whether the tracker runs, and turns the mark amber (`settings_page.rs:108`). A 403 (a suspended member, a firewall) leaves the top bar alone: Overview (under the title, or in Tracker health on the classic layout) and the Website account card give the site's reason.
 - Focus variants only apply while capturing: any-window, paused (grey ring, no time), unreadable (amber pill that opens Settings).
 - Test capture (`Check the picture`) does not drive the 0.6 bar. Errors stay under that row.
 

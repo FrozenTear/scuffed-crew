@@ -231,6 +231,9 @@ fn top_tabs_parts(
     {
         content = content.push(widgets::warn_line(notice));
     }
+    if let Some(line) = top_tabs_uploads_refused(app) {
+        content = content.push(widgets::warn_line(line));
+    }
     content = with_vision_notice(app, content);
     // Settings has none; Overview, Games, Heroes, Maps and Seasons draw
     // the spec's filter chips themselves.
@@ -268,6 +271,14 @@ fn top_tabs_parts(
 fn top_tabs_input_notice(app: &TrackerApp) -> Option<&str> {
     (app.nav_style == NavStyle::TopTabs)
         .then_some(app.ocr_switch.input_notice.as_deref())
+        .flatten()
+}
+
+/// Why the website refuses uploads for now (403), under the Overview title
+/// of the top tabs layout. The classic layout has it in Tracker health.
+fn top_tabs_uploads_refused(app: &TrackerApp) -> Option<&str> {
+    (app.nav_style == NavStyle::TopTabs && app.screen == Screen::Overview)
+        .then_some(app.page_state.uploads_refused.as_deref())
         .flatten()
 }
 
