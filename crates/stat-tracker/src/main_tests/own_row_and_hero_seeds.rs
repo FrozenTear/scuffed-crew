@@ -527,12 +527,14 @@ fn the_own_row_goes_through_the_reader_switch() {
         "the suspect bit comes only from the original own-row read"
     );
     assert!(!hc_body.contains("reread_own_row_after_split"));
-    assert_eq!(hc_body.matches("plan_from_board(").count(), 1);
+    assert_eq!(hc_body.matches("plan_with_member_fixes(").count(), 1);
     assert!(hc_body.contains("suspect_row: own_row_suspect,"));
     assert!(
         hc_body.contains("let stats_suspect = own_row_suspect || (split && continuity_only_sure);")
     );
-    let plan_at = hc_body.find("plan_from_board(").expect("plan_from_board");
+    let plan_at = hc_body
+        .find("plan_with_member_fixes(")
+        .expect("plan_with_member_fixes");
     let lower_at = hc_body
         .find("let stats_suspect = own_row_suspect || (split && continuity_only_sure);")
         .expect("split may lower trust");

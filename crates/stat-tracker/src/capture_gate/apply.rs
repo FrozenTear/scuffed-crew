@@ -581,6 +581,7 @@ pub fn apply_gate_seeded(
             high_shown: [0; GATE_COLS],
             fallback_shown: None,
             boundary_anchor,
+            member_fix: state.member_fix,
         },
         holds,
         unlatches,

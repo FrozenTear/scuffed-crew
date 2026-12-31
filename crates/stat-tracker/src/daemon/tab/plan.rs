@@ -553,13 +553,18 @@ pub(crate) async fn apply_capture_report(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
     sid: &str,
-    result: Result<CaptureReport, String>,
+    mut result: Result<CaptureReport, String>,
     now: Instant,
 ) -> bool {
     // The press of this report's Tab (one capture runs at a time). A caller
     // that made no request through `tab_capture_request` has none: then the
     // report time stands in.
     let pressed = st.tab_press.take().unwrap_or(now);
+    if let (Ok(report), Some(g)) = (&mut result, &st.active_game)
+        && g.session_id == sid
+    {
+        keep_edits_during_tab(g, report);
+    }
     match result {
         Err(e) => {
             tracing::error!(target: "scuffed_stat_tracker", error = %e, "capture cycle failed");

@@ -585,7 +585,7 @@ pub(crate) async fn handle_capture(
         }),
     };
     match scoreboard_read {
-        Ok((mut parsed, trusted_cells, held_cols)) => {
+        Ok((mut parsed, trusted_cells, mut held_cols)) => {
             // The own-row name reader for this Tab: "ocr-v1" also when the
             // highlighted row's own read named a saved name. Absent when no
             // name named the row (a highlight alone, a seed, or the career
@@ -850,7 +850,7 @@ pub(crate) async fn handle_capture(
             {
                 return Ok(report);
             }
-            let plan = plan_from_board(&req, &facts);
+            let plan = plan_with_member_fixes(&req, &mut facts, &mut held_cols);
             if plan.skip_store {
                 if plan.defer {
                     tracing::info!(

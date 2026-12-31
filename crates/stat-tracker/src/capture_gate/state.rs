@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::member_fix::MemberFix;
+
 /// Number of cumulative counters gated per capture: E, A, D, DMG, HLG, MIT.
 pub const GATE_COLS: usize = 6;
 
@@ -221,6 +223,10 @@ pub struct GateState {
     /// forward. Missing means the accepted counters are the anchor.
     #[serde(default)]
     pub boundary_anchor: Option<Counters>,
+    /// The member's own number per column ([`GateState::apply_member_fix`]).
+    /// The gate carries it as it is. Missing on an older save means none.
+    #[serde(default)]
+    pub member_fix: [Option<MemberFix>; GATE_COLS],
 }
 
 impl GateState {

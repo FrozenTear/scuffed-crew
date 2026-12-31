@@ -120,6 +120,7 @@
 //! - `limits`: the rate model and its limits.
 //! - `apply`: [`apply_gate`] and its other entry points.
 //! - `fields`: `suspect_fields` names for a capture.
+//! - `member_fix`: a member's edit of the open game.
 //!
 //! Every public item is re-exported here, so `capture_gate::X` paths are
 //! unchanged.
@@ -131,6 +132,7 @@
 mod apply;
 mod fields;
 mod limits;
+mod member_fix;
 mod state;
 
 pub use apply::{apply_gate, apply_gate_held, apply_gate_seeded, apply_gate_with_trust};
@@ -139,6 +141,7 @@ pub(crate) use limits::{
     KILL_RATE_DIVISOR_SECS, KILL_RATE_SLACK, WIDE_RATE_PER_SEC, WIDE_RATE_SLACK,
 };
 pub use limits::{plausible_from_shown, raw_dropped};
+pub use member_fix::MemberFix;
 pub use state::{COL_FIELD, Counters, GATE_COLS, GateOutcome, GateState, Hold, HoldKind, Unlatch};
 
 // Names the test files saw through `use super::*` before the split: the old
@@ -153,6 +156,9 @@ mod tests;
 
 #[cfg(test)]
 mod tests_holds;
+
+#[cfg(test)]
+mod tests_member_fix;
 
 #[cfg(test)]
 mod tests_replay;

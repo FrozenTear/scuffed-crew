@@ -64,6 +64,10 @@ fn probe_mature(prev: &Counters, known: &[bool; GATE_COLS]) -> bool {
 ///   column back near zero, so it fails this on several columns at once;
 /// * no growth above the rate ceiling for `elapsed`.
 ///
+/// A column the member edited is compared with the member's number, or with
+/// the misread the edit replaced when this Tab shows that misread again
+/// ([`GateState::as_before_member_fix`]).
+///
 /// A board that moved on in two or more columns is
 /// [`FinishedGameTab::StillPlaying`] only when the board it is compared with
 /// was accepted after the result. Compared with a board from before the
@@ -95,6 +99,7 @@ pub fn finished_game_tab(
     let known: [bool; GATE_COLS] = std::array::from_fn(|col| {
         !held[col] && !suspect[col] && !prev.unread[col] && !prev.unconfirmed[col]
     });
+    let prev = &prev.as_before_member_fix(cur);
     if !probe_mature(&prev.accepted, &known) {
         return FinishedGameTab::NewGame;
     }
