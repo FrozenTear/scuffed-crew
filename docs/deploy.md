@@ -79,7 +79,7 @@ cd /path/to/scuffed-crew
 # = git pull --ff-only + harden secrets.env (if needed) + podman pull + recreate site-server
 ```
 
-`update.sh` **appends** missing production keys to an existing `data/secrets.env` (same as re-running `install.sh`): `PRODUCTION`, `SURREALDB_AUTH_MODE`, `SURREALDB_APP_USER`, `SURREALDB_APP_PASSWORD`. It never overwrites existing values and never regenerates `ENCRYPTION_KEY`. If the update script itself changes on pull, it re-execs once so the new logic runs immediately.
+`update.sh` **appends** missing production keys to an existing `data/secrets.env` (same as re-running `install.sh`): `PRODUCTION`, `SURREALDB_AUTH_MODE`, `SURREALDB_APP_USER`, `SURREALDB_APP_PASSWORD`, `NOSTR_CHALLENGE_SECRET`, `ALLOWED_ORIGINS`, `SITE_SERVER_IMAGE`, and `TRUSTED_PROXIES` (through `scripts/ensure-trusted-proxies.sh`, which also fills an empty value). It never overwrites a non-empty value and never regenerates `ENCRYPTION_KEY`. If the update script itself changes on pull, it re-execs once so the new logic runs immediately.
 
 Before compose runs, `scripts/lib/compose-env.sh` fills a blank `ALLOWED_ORIGINS` from `REDIRECT_BASE_URL` and a blank `SURREALDB_APP_PASSWORD` from `SURREALDB_PASSWORD`. `compose.yml` uses one substitution level for those. podman-compose 1.5 turns a nested default into the outer value plus a stray `}`, or into literal text when the outer name is unset. A missing app-password key is still generated distinct from the root password. Production still refuses to boot when the two passwords match.
 
@@ -125,6 +125,15 @@ Optional names passed through as blank when unset. For each one the server treat
 
 Before these names were forwarded (up to rc.5), they were ignored even when present in `secrets.env`. If one of them is already in your `secrets.env`, it takes effect on the next `update.sh`. Check them first: [Phase A](#phase-a-app-update-database-unchanged).
 
+### Rotating `ENCRYPTION_KEY`
+
+1. Take a backup, and keep the old key in the password manager. Older backups still need it.
+2. In `data/secrets.env` set the new `ENCRYPTION_KEY`, raise `ENCRYPTION_KEY_VERSION` (for example from 1 to 2) and set `ENCRYPTION_KEY_PREVIOUS=1:<old key>`. Recreate the app: `podman compose --env-file data/secrets.env up -d --force-recreate --no-deps site-server`.
+3. Re-encrypt the stored rows with `scuffed-rewrap`. The image does not hold that tool, so use a checkout of the deployed commit on a machine that can reach the database. The database is not published on a host port; with rootful podman the host can use the container's IP. Load `data/secrets.env`, set `SURREALDB_URL=ws://<database container IP>:8000` and `SURREALDB_BOOTSTRAP=0` (so it runs no migrations), then run `cargo run --release -p scuffed-db --bin scuffed-rewrap`.
+4. It stops at the first error. When it exits 0, run it again: `rewrapped=0` means every row uses the new key. Then clear `ENCRYPTION_KEY_PREVIOUS`, recreate the app the same way and take a new backup.
+
+### Pinning the image
+
 Override image pin in `data/secrets.env` if needed:
 
 ```bash
@@ -159,7 +168,7 @@ This `up -d` creates the database container on the image `compose.yml` names. If
 
 ### SurrealDB: `is unhealthy` but logs show “Started web server”
 
-The database is fine; an old probe had a 5 s timeout, shorter than the time the `surreal` CLI waits before it exits. Current `compose.yml` has a Surreal healthcheck: `/surreal is-ready --endpoint http://127.0.0.1:8000` every 30 s, with a 20 s timeout, 3 retries and a 20 s start period. `site-server` still only waits for the database container to start, not for it to be healthy. The probe belongs to the database container, so a fix only takes effect when that container is recreated, and `./scripts/update.sh` never does that. If `compose.yml` names the image the container already runs (`podman inspect <surreal container> --format '{{.ImageName}}'`), stop site-server, then `podman compose --env-file data/secrets.env up -d --no-deps surrealdb` recreates it on the same image and volume, then `./scripts/update.sh`. If the images differ, that is a database upgrade: follow [Upgrading the SurrealDB server](#upgrading-the-surrealdb-server).
+The database is fine; an old probe had a 5 s timeout, shorter than the time the `surreal` CLI waits before it exits. Current `compose.yml` has a Surreal healthcheck: `/surreal is-ready --endpoint ws://127.0.0.1:8000` every 30 s, with a 20 s timeout, 3 retries and a 20 s start period. `site-server` still only waits for the database container to start, not for it to be healthy. The probe belongs to the database container, so a fix only takes effect when that container is recreated, and `./scripts/update.sh` never does that. If `compose.yml` names the image the container already runs (`podman inspect <surreal container> --format '{{.ImageName}}'`), stop site-server, then `podman compose --env-file data/secrets.env up -d --no-deps surrealdb` recreates it on the same image and volume, then `./scripts/update.sh`. If the images differ, that is a database upgrade: follow [Upgrading the SurrealDB server](#upgrading-the-surrealdb-server).
 
 ### SurrealDB: duplicate container (`_` vs `-`) and site-server stuck Created / public 502
 
@@ -212,7 +221,7 @@ What install does:
    - Random **encryption key**
    - Free **`HOST_PORT`** (tries 3000, 8080, … then a high random port)
    - Optional prompt for public site URL → `REDIRECT_BASE_URL`
-2. Runs `podman compose --env-file data/secrets.env up --build -d` on a new host. On a host that already has a database container it starts only `site-server`, with `--no-deps`, and stops if that container runs another image than `compose.yml` names
+2. On a new host, pulls the prebuilt image and runs `podman compose --env-file data/secrets.env up -d`. It builds from source (`up --build -d`) only with `BUILD_FROM_SOURCE=1` or when the pull fails. On a host that already has a database container it starts only `site-server`, with `--no-deps`, and stops if that container runs another image than `compose.yml` names
 3. Prints the bound address: `127.0.0.1:$HOST_PORT`
 
 Then:
@@ -300,9 +309,9 @@ Template also lives in repo: `deploy/Caddyfile`.
 <script id="sc-settings" type="application/json">{"id":"…","org_name":"…"}</script>
 ```
 
-That object is the body of anonymous `GET /api/settings` (`load_anonymous_settings` mapped with `to_api_settings`, then `serde_json` — the same serializer as the JSON response). `<`, `>`, `&`, U+2028, and U+2029 are escaped as `\u003c`, `\u003e`, `\u0026`, `\u2028`, and `\u2029`, so a settings string cannot close the script element. The script block is cached with the blob. The rewritten head prefix is computed once for that blob and reused. The shell response stays `Cache-Control: no-cache`. `type="application/json"` is not executed (`script_type_is_executable` skips it), so it does not change the CSP script hashes.
+That object is the body of anonymous `GET /api/settings` (`load_anonymous_settings` mapped with `to_api_settings`, then `serde_json` — the same serializer as the JSON response). The embedded copy has one extra field, `public_base_url`, when `REDIRECT_BASE_URL` is a public http(s) origin. `GET /api/settings` does not return it. `<`, `>`, `&`, U+2028, and U+2029 are escaped as `\u003c`, `\u003e`, `\u0026`, `\u2028`, and `\u2029`, so a settings string cannot close the script element. The script block is cached with the blob. The rewritten head prefix is computed once for that blob and reused. The shell response stays `Cache-Control: no-cache`. `type="application/json"` is not executed (`script_type_is_executable` skips it), so it does not change the CSP script hashes.
 
-The same rewrite fills `<title>`, `og:title`, and `og:site_name` from `org_name`, and the description / `og:description` meta tags from `site_description`, when those tags are already in `index.html`. Inserted values are trimmed, then HTML-escaped. A blank `org_name` or `site_description` (empty after trimming) leaves that field's template text in place; the other field is still rewritten. If settings are unavailable the template text is left as built.
+The same rewrite fills `<title>`, `og:title`, and `og:site_name` from `org_name`, and the description / `og:description` meta tags from `site_description`, when those tags are already in `index.html`. Inserted values are trimmed, then HTML-escaped. A blank `org_name` or `site_description` (empty after trimming) leaves that field's template text in place; the other field is still rewritten. If settings are unavailable the template text is left as built. With a public `REDIRECT_BASE_URL` every shell response, including one without settings, also gets an absolute `og:image`, `og:url` and canonical link. Private paths get none of the three. Without a public base `og:url` is removed, and on public paths the built `og:image` and canonical stay as they are.
 
 `index.html` is read when the process starts and kept in memory. After rebuilding `dist/`, restart site-server so the new shell is what gets served. A running process keeps the previous file until then.
 
@@ -441,21 +450,21 @@ Each stored entry stays fresh for `TTL` times a factor chosen once in the inclus
 
 At most `LEADERBOARD_CACHE_MAX_SCANS` scans run at once (default 2, clamped to 1..=8). Background refreshes may use at most one fewer slot than that cap, and always at least one. They try once and do not wait. If no refresh slot is free, the key joins a queue ordered by board age, bounded by the key cap. When a scan finishes, that slot is handed to the oldest key still waiting, so refreshes run back to back while a slot is free. A request does not sit on the 10 TTL cap while a refresh slot is idle and a stale key is queued. If nothing hands the key a slot, the next request-driven try waits a jittered backoff between 0.25 and 1 times the TTL, so skipped keys do not all retry on the same millisecond. Cold keys and boards older than 10 TTLs may use any free slot, including the one a refresh cannot take, so they are not queued behind background refreshes. A blocking read whose refresh is already running joins that one scan.
 
-One scan covers a whole season. The query groups `personal_match` by member and hero once. Every hero, every metric (winrate, kd, games), and every limit is a sort and a truncate of that result. The public page's hero filter lists `HEROES`. That list's length is the derived `HERO_PACK_ICON_HERO_COUNT` (`HERO_NAMES` minus `HERO_PACK_ICON_DEFERRED_STEMS`), so those filters share one cache entry per season instead of one scan per name. With the default cap of 2, filling 54 separate hero keys in that harness at about 1.4 seconds per pair took about 40 seconds, and the last cold reader waited about 19 seconds. After this change that wait is one grouped scan of the same table. A single-hero scan in that harness was about 1.4 seconds. The grouped query does the same pass with a wider `GROUP BY`. Even at a few times that cost the wait stays under 19 seconds, and the aim is one scan (about 5 seconds or less).
+One scan covers a whole season. The query groups `personal_match` by member and hero once. Every hero, every metric (winrate, kd, games), and every limit is a sort and a truncate of that result. The public page's hero filter lists `HEROES`. That list's length is the derived `HERO_PACK_ICON_HERO_COUNT` (`HERO_NAMES` minus `HERO_PACK_ICON_DEFERRED_STEMS`), so those filters share one cache entry per season and audience instead of one scan per name. With the default cap of 2, filling 54 separate hero keys in that harness at about 1.4 seconds per pair took about 40 seconds, and the last cold reader waited about 19 seconds. After this change that wait is one grouped scan of the same table. A single-hero scan in that harness was about 1.4 seconds. The grouped query does the same pass with a wider `GROUP BY`. Even at a few times that cost the wait stays under 19 seconds, and the aim is one scan (about 5 seconds or less).
 
 Steady state for one hot season is about one TTL plus that scan. A quiet rerun of the previous commit measured a 135 second median and a 234 second p99 (4 to 10 times a 30 second TTL) because every skipped key retried on the same half-TTL tick, one won, and the rest waited another 15 seconds. Only 11 scans ran in 90 seconds while Surreal sat at 30% CPU. The handoff removes that idle gap. If many seasons are hot at once, age grows with how long the refresh slots take to walk the queue. `LEADERBOARD_CACHE_MAX_SCANS` and `LEADERBOARD_CACHE_TTL_SECS` are still the knobs. The 10 TTL cap still forces a wait, so a board is not served older than that.
 
-`limit`, `metric`, and `hero` are applied in memory from the season snapshot. The JSON `rows` array is cut to the limit the caller asked for (clamped to 1..=100). Two limits, two heroes, or two metrics on the same season share one `cached_at`. An unusual limit does not add another database scan.
+`limit`, `metric`, and `hero` are applied in memory from the season snapshot. The JSON `rows` array is cut to the limit the caller asked for (clamped to 1..=100). Two limits, two heroes, or two metrics on the same season and audience share one `cached_at`. An unusual limit does not add another database scan.
 
 Freshness is that TTL only. A stats upload, an edit, or a deleted session does not clear the cache. Clearing on every upload dropped boards that were still loading once uploads arrived faster than the scan, so a busy process never stored a result. A member's new game shows up after the fresh window, on the refresh that follows it. A failed database read is not stored. If a previous board for the same query is still in memory, the handler may serve it instead of a 500.
 
-The JSON body is an object. `rows` has the same member fields as the old array (`member_id`, `display_name`, `games`, `winrate`, `kd`). `cached_at` is RFC 3339 UTC, the time this process started the query that produced `rows`. The site uses it to show how long ago the board was computed, and refreshes that label while the page is open. A cache hit, and a stale board served during refresh, both repeat that timestamp. A response with no `cached_at` still renders the rows; the site hides the label.
+The JSON body is an object. `rows` has the same member fields as the old array (`member_id`, `display_name`, `games`, `winrate`, `kd`), plus `wins`, `losses` and `draws`. `cached_at` is RFC 3339 UTC, the time this process started the query that produced `rows`. The site uses it to show how long ago the board was computed, and refreshes that label while the page is open. A cache hit, and a stale board served during refresh, both repeat that timestamp. A response with no `cached_at` still renders the rows; the site hides the label.
 
-The cache key for this route is the season id and a public audience tag. Metric, limit, and hero are projections of the snapshot stored under that key. This route does not take a role or game-mode filter. Anonymous and logged-in callers see the same rows, and inactive members stay off the board. The audience tag is there so a crew-only board cannot be stored in a slot an anonymous caller reads.
+The cache key for this route is the season id and an audience tag. Active signed-in members read the crew board; everyone else reads the public board. A member whose stats visibility is `members` appears only on the crew board, and one whose visibility is `private` appears on neither. Metric, limit, and hero are projections of the snapshot stored under that key. This route does not take a role or game-mode filter. Inactive members stay off both boards. The audience tag keeps the crew board out of the slot an anonymous caller reads.
 
 ## Power-user path
 
-Copy `.env.example` → `data/secrets.env` (or `.env`), set values yourself, then (first install only; later, use `update.sh` or `up -d --no-deps site-server`):
+Copy `.env.example` → `data/secrets.env` and set values yourself. Required: `PRODUCTION=1`, `SURREALDB_PASSWORD`, a different `SURREALDB_APP_PASSWORD`, `ENCRYPTION_KEY` and `NOSTR_CHALLENGE_SECRET` (`openssl rand -base64 32` for each of the last two). The server does not start without them. Leave `SURREALDB_AUTH_MODE` at `scoped`, the default, and set `REDIRECT_BASE_URL` to your public URL. Then (first install only; later, use `update.sh` or `up -d --no-deps site-server`):
 
 ```bash
 podman compose --env-file data/secrets.env up --build -d
@@ -519,6 +528,10 @@ reloads too. A rejected write for an unknown author, an unknown group, or a
 pubkey outside that group's writer set schedules the same reload, debounced
 to at least 2 seconds, as a backup. `RELAY_POLICY_REFRESH_SECS` (default 60)
 is the slow backup if LIVE is down.
+`compose.yml` does not pass `RELAY_POLICY_REFRESH_SECS`,
+`RELAY_POLICY_RATE_LIMIT` (default 30) or `RELAY_POLICY_RATE_WINDOW`
+(default 60) to the container, so a line in `data/secrets.env` has no effect.
+Add them to the `strfry` service's `environment:` first.
 
 Kind 1059 is not one rate bucket per recipient. The plugin keys
 `gift:{sender}:{recipient}`. The sender is strfry's authenticated pubkey
@@ -577,7 +590,10 @@ lists.
 strfry only sees the gate's address (`127.0.0.1`), so a per-IP limit in
 strfry does not apply to browsers. The gate limits concurrent connections
 (default 32), new connections (default 60 per 60 seconds), and client messages
-(default 240 per 60 seconds) per client IP. It trusts `X-Forwarded-For` only
+(default 240 per 60 seconds) per client IP. Change them in `data/secrets.env`
+with `RELAY_GATE_MAX_CONN_PER_IP`, `RELAY_GATE_CONN_RATE`,
+`RELAY_GATE_MSG_RATE` and `RELAY_GATE_RATE_WINDOW_SECS`, then run
+`./scripts/relay-up.sh`. It trusts `X-Forwarded-For` only
 when the TCP peer is loopback or listed in `RELAY_GATE_TRUSTED_PROXIES`.
 
 Compose sets that variable with one substitution, `${TRUSTED_PROXIES:-}`.
@@ -708,7 +724,9 @@ three independent locks so nothing reaches a relay by accident:
 1. **Admin session** — the route uses the admin extractor.
 2. **`NIP05_REPUBLISH_ENABLED=1`** — off by default; only the exact string `1`
    arms it. Restart the server with it set, and unset it afterwards.
-3. **`{"confirm": true}`** — any other body, or none, is a **dry run**.
+3. **`{"confirm": true}`**: this publishes. No body, `{}`, or
+   `{"confirm": false}` is a **dry run**. A body that does not parse returns
+   400 and publishes nothing.
 
 It also refuses outright if `NIP05_DOMAIN` is invalid or `NOSTR_RELAY_URL` is
 unset, rather than reporting a success that published nothing.
@@ -899,8 +917,8 @@ deleted edge is logged at info. Later boots see the index and skip the pass.
 
 Two servers that boot against one database at the same moment can hit
 `Transaction conflict: Resource busy ... can be retried` in a startup
-migration. Each fatal migration step retries that error up to 4 times with
-a short backoff (about 2 s in total) before it gives up. A failed step names
+migration. Each fatal migration step is tried up to 4 times in total with a
+short backoff (about 2 s in total) before it gives up. A failed step names
 itself in the startup panic, for example
 `SurrealDB startup migration failed: DB7 roster dedupe/unique index failed after 1 attempt(s): ...`.
 A panic that starts with `Failed to connect to SurrealDB` is a connection or
@@ -1094,7 +1112,9 @@ podman compose --env-file data/secrets.env up -d --no-deps surrealdb
 podman ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' | grep surrealdb   # exactly one, the new tag
 DB=<the name printed above>
 podman exec "$DB" /surreal version
-podman exec "$DB" /surreal is-ready --endpoint http://127.0.0.1:8000 && echo ready
+# `surreal is-ready` over HTTP returns "Method not allowed" on 3.2.3.
+ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$DB" | awk '{print $1}')
+curl -fsS --max-time 20 "http://${ip}:8000/version" && echo ready
 podman logs "$DB" 2>&1 | grep -iE 'error|panic' | head
 ```
 
@@ -1128,6 +1148,12 @@ container to show `healthy` in `podman ps`. Then:
 systemctl start scuffed-backup.timer
 ./scripts/backup.sh                   # first snapshot on the new version
 ```
+
+On this branch `scripts/backup.sh` still uses the `surreal export` CLI, which
+SurrealDB 3.2.3 refuses over HTTP with `Method not allowed`, so expect it to
+fail here. `main` has the version that uses `GET /export` (#1172). For a
+logical export before that is merged, run `./scripts/update.sh --backup`. It
+also updates and restarts the site.
 
 Keep the `.tar`, the `.surql` export, `/root/scuffed-surrealdb-old-image.txt`
 and the old image for at least a week.
@@ -1205,6 +1231,8 @@ RESTIC_PASSWORD_FILE=/etc/scuffed-crew/restic-password
 
 `RESTIC_PASSWORD_FILE` is one line, the password, nothing else. Interactive restores can export `RESTIC_PASSWORD` instead of the file. Set only one of them.
 
+Old snapshots are pruned to 7 daily, 4 weekly, 6 monthly and 1 yearly. Optional: `HEALTHCHECKS_URL=https://hc-ping.com/<id>` in the same file (no trailing slash). `backup.sh` pings it with `/start` and again when it is done.
+
 ### Enable the daily backup
 
 The repo ships `deploy/scuffed-backup.service` and `deploy/scuffed-backup.timer` (daily, 03:00, with a short random delay). They do nothing until they are installed and restic is pointed at an off-host repository. Pick any restic backend; the URL below is a placeholder.
@@ -1281,6 +1309,13 @@ Non-interactive install of the backup's secrets file:
 ```bash
 SCUFFED_RESTORE_INSTALL_SECRETS=1 ./scripts/restore.sh latest
 ```
+
+`restore.sh` restores the secrets and offers the database import. It does not
+put the data volumes back. Before you start the app and the relay, copy the
+contents of `uploads-data`, `reports-data` and `strfry-data` from the restore
+directory it prints into the matching Podman volumes. restic keeps full paths,
+so look for `.../scuffed-crew_uploads-data/_data` and so on inside that
+directory.
 
 Check an already restored tree yourself:
 

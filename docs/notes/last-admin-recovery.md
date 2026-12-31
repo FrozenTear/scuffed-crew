@@ -20,7 +20,7 @@ An **actionable admin** is a member that is simultaneously:
 - **not** currently under an active suspension or ban.
 
 This is the exact rule the server enforces
-(`crates/db/src/queries/members.rs::count_actionable_admins`, lines 664–688):
+(`count_actionable_admins` in `crates/db/src/queries/members.rs`):
 
 ```surql
 SELECT count() FROM member
@@ -39,16 +39,19 @@ Note the two id shapes: `member.id` is a RecordId (`member:<key>`) while
 on the member side. You will need the same distinction below.
 
 The policy invariants live in
-`crates/site-server/src/membership_policy.rs` (`can_change_role` line 146,
-`can_set_is_active` line 178, `can_suspend_or_ban_admin` line 233); all guard
+`crates/site-server/src/membership_policy.rs` (`can_change_role`,
+`can_set_is_active`, `can_suspend_or_ban_admin`); all guard
 `actionable_admin_count <= 1`.
 
 ## Symptoms of lockout
 
 - `/api/auth/setup-status` returns `{"needs_setup": false, ...}` (setup is done)
   but nobody can reach `/admin/`.
-- Every role/activation change returns **409** with
-  `"Would leave org without an actionable admin"`.
+- Role, activation and ban changes on the last admin return **403**
+  (`"Cannot demote the last active admin"`,
+  `"Cannot deactivate the last active admin"`,
+  `"Cannot suspend or ban the last active admin"`). Two changes that race
+  return **409** `"Would leave org without an actionable admin"`.
 - The one admin account is deactivated, demoted, suspended/banned, or its
   credentials are lost.
 
@@ -111,7 +114,7 @@ AND (expires_at IS NONE OR expires_at > time::now());
 ### 4. Re-activate and promote the chosen member
 
 `org_role` must be one of `'admin' | 'officer' | 'member' | 'recruit'`
-(`migrations.rs` line 53); `is_active` is a bool (line 65).
+(both are defined on `member` in `migrations.rs`); `is_active` is a bool.
 
 ```surql
 UPDATE member

@@ -1,7 +1,7 @@
 # audit_log operations — GDPR / right-to-erasure prune
 
 `audit_log` is **append-only** in production (DR1-DB-007). Two layers enforce it
-(`crates/db/src/migrations.rs`, lines 227–240):
+(`crates/db/src/migrations.rs`, search for `audit_log_append_only`):
 
 ```surql
 DEFINE TABLE OVERWRITE audit_log SCHEMAFULL
@@ -48,13 +48,28 @@ podman compose --env-file data/secrets.env exec surrealdb \
     --namespace scuffed_crew --database main --pretty
 ```
 
-### 1. (Optional) Preview exactly what you will delete
+### 1. Preview exactly what you will delete
+
+Look up the member id first:
 
 ```surql
-SELECT meta::id(id) AS id, actor_id, action, target_type, target_id, created_at
-FROM audit_log
-WHERE actor_id = '<user_id>' OR target_id = '<user_id>';
+SELECT meta::id(id) AS member_id FROM member WHERE user_id = '<user_id>';
 ```
+
+Then filter on both ids. Audit rows carry the member id, except for an
+applicant with no member row, who is logged by user id. Moderation rows have
+the member id only in `details`:
+
+```surql
+SELECT meta::id(id) AS id, actor_id, action, target_type, target_id, details, created_at
+FROM audit_log
+WHERE actor_id IN ['<member_id>', '<user_id>']
+   OR target_id IN ['<member_id>', '<user_id>']
+   OR string::contains(details ?? '', '<member_id>');
+```
+
+If the lookup returns no row, use the user id only and leave out the
+`string::contains` line: an empty string would match every row.
 
 ### 2. Drop the append-only event (starts the mutable window)
 
@@ -65,19 +80,25 @@ REMOVE EVENT audit_log_append_only ON TABLE audit_log;
 ### 3. Targeted delete
 
 Erase only the rows you must. For right-to-erasure of one user (they may appear
-as either the actor or the target):
+as the actor, as the target or in `details`):
 
 ```surql
-DELETE audit_log WHERE actor_id = '<user_id>' OR target_id = '<user_id>';
+DELETE audit_log
+WHERE actor_id IN ['<member_id>', '<user_id>']
+   OR target_id IN ['<member_id>', '<user_id>']
+   OR string::contains(details ?? '', '<member_id>');
 ```
+
+Use the exact filter you previewed in step 1. Never run it with an empty
+`<member_id>`: `string::contains` with an empty string matches every row.
 
 (For a retention prune instead, filter by `created_at < <cutoff>` — e.g.
 `DELETE audit_log WHERE created_at < time::now() - 2y;`.)
 
 ### 4. Re-create the event EXACTLY as defined in migrations
 
-Copy this verbatim from `migrations.rs` lines 238–240 — do not paraphrase, or a
-future migration re-`OVERWRITE` may diverge from your hand-typed version:
+Copy this verbatim from the `audit_log_append_only` event in `migrations.rs`;
+do not paraphrase, or a future migration re-`OVERWRITE` may diverge from your hand-typed version:
 
 ```surql
 DEFINE EVENT OVERWRITE audit_log_append_only ON TABLE audit_log
@@ -94,8 +115,11 @@ The mutable window is now closed.
 INFO FOR TABLE audit_log;
 
 -- A delete must now be refused with the THROW message:
-DELETE audit_log LIMIT 1;
--- expect: an error "audit_log is append-only (DR1-DB-007)" and NO row removed
+DELETE (SELECT VALUE id FROM audit_log LIMIT 1);
+-- expect: an error "audit_log is append-only (DR1-DB-007)" and NO row removed.
+-- A parse error or an empty result proves nothing. The table needs at least
+-- one row, or no event fires. If a row is removed, the event is not back:
+-- repeat step 4.
 ```
 
 ## Warnings
