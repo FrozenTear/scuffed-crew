@@ -20,6 +20,7 @@ use scuffed_types::api::training_crops::{
 use crate::config::{SyncConfig, validate_sync_server_url};
 
 use super::client::{SyncClient, retry_after_from_response, send_error_text};
+use super::errors::shown_reason;
 use super::training::{QueuedCrop, UploadKind, multipart_body};
 use super::training_store::new_boundary;
 
@@ -66,8 +67,12 @@ impl TrainingCallError {
     pub fn plain_text(&self) -> String {
         match self {
             TrainingCallError::Transport(_) => "Could not reach the website.".to_string(),
-            TrainingCallError::Status { status, .. } => match status {
-                401 | 403 => "The website refused the sync token.".to_string(),
+            TrainingCallError::Status { status, code, .. } => match status {
+                401 => "The website refused the sync token.".to_string(),
+                403 => match code.as_deref().and_then(shown_reason) {
+                    Some(reason) => format!("The website refused it: {reason}."),
+                    None => "The website refused the request (HTTP 403).".to_string(),
+                },
                 429 => "The website asked the tracker to wait. Try again in a minute.".to_string(),
                 503 => "The website is not taking training crops right now.".to_string(),
                 500..=599 => format!("The website had a problem (HTTP {status})."),

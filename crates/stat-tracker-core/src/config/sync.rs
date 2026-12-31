@@ -11,6 +11,27 @@ pub struct SyncConfig {
     pub token: String,
 }
 
+impl SyncConfig {
+    /// A pair with `server_url` as [`normalize_server_url`] gives it. Loading
+    /// `config.toml` and every save go through here, so the URL is always
+    /// safe to put a `/api/...` path behind.
+    pub fn new(server_url: &str, token: impl Into<String>) -> Self {
+        Self {
+            server_url: normalize_server_url(server_url),
+            token: token.into(),
+        }
+    }
+}
+
+/// `raw` without the spaces around it and without the slashes at its end.
+/// Every request path starts with `/`, and the site does not take
+/// `https://site//api/stats/upload` as an API path.
+pub fn normalize_server_url(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches(|c: char| c == '/' || c.is_whitespace())
+        .to_string()
+}
+
 /// `[sync]` as written in config.toml, before the "no token means off" rule.
 /// `expecting` names the table in errors instead of this type.
 #[derive(Deserialize)]
@@ -27,6 +48,9 @@ struct StoredSync {
 ///
 /// A table that has a token but no `server_url` is still an error: reading it
 /// as off would let a later full save drop the token.
+///
+/// The URL is normalised here ([`SyncConfig::new`]). The file itself stays as
+/// the member wrote it.
 pub(super) fn deserialize_sync<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<SyncConfig>, D::Error> {
@@ -39,7 +63,7 @@ pub(super) fn deserialize_sync<'de, D: Deserializer<'de>>(
     let server_url = stored
         .server_url
         .ok_or_else(|| D::Error::missing_field("server_url"))?;
-    Ok(Some(SyncConfig { server_url, token }))
+    Ok(Some(SyncConfig::new(&server_url, token)))
 }
 
 /// Settings copy and the daemon log share this sentence. Plain `http` to a

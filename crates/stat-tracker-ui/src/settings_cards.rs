@@ -218,12 +218,13 @@ fn rejected_token_line(token_from_env: bool) -> &'static str {
 pub(crate) fn website_account(app: &TrackerApp) -> Element<'_, Message> {
     let sync_on = app.sync_on();
     let rejected = crate::tracker_status::sync_token_rejected(app);
+    let refused = app.page_state.uploads_refused.as_deref();
     let env_vars = crate::settings_env::sync_env(app.env_overlay());
     let mut connection = column![].spacing(4);
     match app.saved_config.sync.as_ref() {
         Some(sync) if sync_on => {
-            // The check only while the website takes the token.
-            let mark: Element<'_, Message> = if rejected {
+            // The check only while the website takes the uploads.
+            let mark: Element<'_, Message> = if rejected || refused.is_some() {
                 image(crate::icons::handle(crate::icons::Icon::Warn))
                     .width(14)
                     .height(14)
@@ -257,6 +258,14 @@ pub(crate) fn website_account(app: &TrackerApp) -> Element<'_, Message> {
     if rejected {
         connection = connection.push(
             text(rejected_token_line(env_vars.is_some()))
+                .size(SIZE_LABEL)
+                .font(FONT_MEDIUM)
+                .color(theme::WARN),
+        );
+    }
+    if let Some(line) = refused {
+        connection = connection.push(
+            text(line)
                 .size(SIZE_LABEL)
                 .font(FONT_MEDIUM)
                 .color(theme::WARN),

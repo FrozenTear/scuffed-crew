@@ -12,7 +12,9 @@ use scuffed_types::api::{DaemonConfigResponse, StatsUploadResponse};
 
 use super::backoff::parse_retry_after;
 use super::batching::{BatchCaps, RefusedRows};
-use super::errors::{SyncUploadError, parse_upload_error_body, server_error_text};
+use super::errors::{
+    SyncUploadError, forbidden_reason, parse_upload_error_body, server_error_text,
+};
 use super::visibility::{
     MAX_BODY_BYTES, StatsVisibility, parse_hero_icon_consent, parse_stats_visibility,
 };
@@ -37,6 +39,15 @@ pub struct SyncClient {
     /// `stats_delete_scheduled_at` from the latest 409 `stats_delete_pending`.
     /// Kept off [`SyncUploadError`] so that error stays small. Shared by clones.
     delete_scheduled_at: Arc<Mutex<Option<String>>>,
+    /// The site's reason from the latest 403, safe to show. Kept here like
+    /// `delete_scheduled_at`.
+    forbidden_reason: Arc<Mutex<Option<String>>>,
+}
+
+/// What an error body says besides [`SyncUploadError`].
+struct ErrorNotes {
+    delete_scheduled_at: Option<String>,
+    forbidden_reason: Option<String>,
 }
 
 impl SyncClient {
@@ -59,6 +70,7 @@ impl SyncClient {
             batch_caps: Arc::new(Mutex::new(BatchCaps::default())),
             refused_rows: Arc::new(Mutex::new(RefusedRows::default())),
             delete_scheduled_at: Arc::new(Mutex::new(None)),
+            forbidden_reason: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -75,6 +87,21 @@ impl SyncClient {
             .delete_scheduled_at
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = scheduled_at;
+    }
+
+    /// Take the site's reason from the latest 403, if the body gave one.
+    pub fn take_forbidden_reason(&self) -> Option<String> {
+        self.forbidden_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn remember_forbidden_reason(&self, reason: Option<String>) {
+        *self
+            .forbidden_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = reason;
     }
 
     /// Chunk sizes for the next upload. Lowered caps stick for this process.
@@ -163,9 +190,11 @@ impl SyncClient {
 
     /// Fetch daemon configuration from the server (player_name, etc.).
     /// Called on startup when local config has no player_name.
-    /// 401 and 403 are [`SyncAttempt::AuthRejected`], same as upload.
+    /// 401 is [`SyncAttempt::AuthRejected`] and 403 [`SyncAttempt::Forbidden`],
+    /// same as upload.
     ///
     /// [`SyncAttempt::AuthRejected`]: super::SyncAttempt::AuthRejected
+    /// [`SyncAttempt::Forbidden`]: super::SyncAttempt::Forbidden
     pub async fn fetch_daemon_config(&self) -> Result<DaemonConfigResponse, SyncUploadError> {
         self.refuse_unsafe_transport()
             .map_err(|e| SyncUploadError::plain(e.to_string()))?;
@@ -180,7 +209,9 @@ impl SyncClient {
             .map_err(|e| SyncUploadError::plain(send_error_text(&e)))?;
 
         if !resp.status().is_success() {
-            return Err(error_from_response(resp, "daemon-config fetch").await.0);
+            let (err, notes) = error_from_response(resp, "daemon-config fetch").await;
+            self.remember_forbidden_reason(notes.forbidden_reason);
+            return Err(err);
         }
 
         resp.json::<DaemonConfigResponse>()
@@ -275,10 +306,11 @@ impl SyncClient {
             .map_err(|e| SyncUploadError::plain(send_error_text(&e)))?;
 
         if !resp.status().is_success() {
-            let (err, scheduled_at) = error_from_response(resp, "Upload").await;
+            let (err, notes) = error_from_response(resp, "Upload").await;
             if err.is_stats_delete_pending() {
-                self.remember_delete_scheduled_at(scheduled_at);
+                self.remember_delete_scheduled_at(notes.delete_scheduled_at);
             }
+            self.remember_forbidden_reason(notes.forbidden_reason);
             return Err(err);
         }
 
@@ -317,25 +349,36 @@ pub(super) async fn read_body_capped(mut resp: reqwest::Response, max: usize) ->
 
 /// Honor `Retry-After` only on 429 and 503, the statuses the API uses for
 /// rate limits and "try later". Other errors keep the plain exponential clock.
-async fn error_from_response(
-    resp: reqwest::Response,
-    what: &str,
-) -> (SyncUploadError, Option<String>) {
+/// A 403 body goes into the message only as [`forbidden_reason`] gives it: a
+/// firewall's page is HTML.
+async fn error_from_response(resp: reqwest::Response, what: &str) -> (SyncUploadError, ErrorNotes) {
     let status = resp.status();
     let retry_after = retry_after_from_response(&resp);
     let body = resp.text().await.unwrap_or_default();
     let parsed = parse_upload_error_body(&body);
-    let scheduled_at = parsed.stats_delete_scheduled_at;
+    let (message, reason) = if status.as_u16() == 403 {
+        let reason = forbidden_reason(&body);
+        let text = reason.clone();
+        (
+            text.unwrap_or_else(|| server_error_text(what, 403, "")),
+            reason,
+        )
+    } else {
+        (server_error_text(what, status.as_u16(), &body), None)
+    };
     (
         SyncUploadError {
-            message: server_error_text(what, status.as_u16(), &body),
+            message,
             status: Some(status.as_u16()),
             retry_after,
             code: parsed.code,
             max_matches: parsed.max_matches,
             max_deleted_sessions: parsed.max_deleted_sessions,
         },
-        scheduled_at,
+        ErrorNotes {
+            delete_scheduled_at: parsed.stats_delete_scheduled_at,
+            forbidden_reason: reason,
+        },
     )
 }
 

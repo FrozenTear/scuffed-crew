@@ -68,6 +68,9 @@ pub fn capture_failed_with(detail: &str) -> String {
 }
 pub const REACH_SITE: &str = "Could not reach the site. Check the address and try again.";
 pub const TOKEN_REJECTED: &str = "That token wasn't accepted. Check it and try again.";
+pub use token::{
+    TOKEN_MISSING, TOKEN_NOT_SAVED, TokenCheckResult, map_token_check, token_check_message,
+};
 pub const TOKEN_UNCHECKED: &str =
     "The token is saved. This server doesn't support a token check yet.";
 pub const LINK_UNSUPPORTED: &str =
@@ -106,6 +109,9 @@ It is saved with the hero templates. You can finish without it.";
 pub use stat_tracker::packs::PACK_SAVED;
 pub const DEVICE_LABEL: &str = "Scuffed Tracker";
 
+#[path = "setup_guide_token.rs"]
+mod token;
+
 const USER_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /// Show the guide on launch when no config file exists, or setup is not done.
@@ -136,6 +142,8 @@ pub fn user_facing_copy() -> &'static [&'static str] {
         stat_tracker::sync::REDIRECT_OFF_SITE,
         TOKEN_REJECTED,
         TOKEN_UNCHECKED,
+        TOKEN_NOT_SAVED,
+        TOKEN_MISSING,
         CAPTURE_CONTINUE_WARN,
         OW_SKIP_WARN,
         PACK_TOO_BIG,
@@ -777,55 +785,9 @@ pub fn parse_poll_body(body: &str) -> Result<PollOutcome, String> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenCheckResult {
-    Connected {
-        display_name: String,
-    },
-    Rejected,
-    Wait {
-        seconds: u64,
-    },
-    /// HTTP 404: the route is not on this server yet.
-    Unchecked,
-}
-
-pub fn map_token_check(status: u16, body: &str, retry_after_secs: Option<u64>) -> TokenCheckResult {
-    if status == 429 {
-        // The body is ignored on purpose. A 429 may be plain text or JSON.
-        return TokenCheckResult::Wait {
-            seconds: rate_limit_seconds(retry_after_secs),
-        };
-    }
-    if status == 404 {
-        return TokenCheckResult::Unchecked;
-    }
-    if status == 200
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
-        && let Some(name) = value.get("display_name").and_then(|item| item.as_str())
-    {
-        let name = name.trim();
-        if !name.is_empty() {
-            return TokenCheckResult::Connected {
-                display_name: name.to_string(),
-            };
-        }
-    }
-    TokenCheckResult::Rejected
-}
-
-pub fn token_check_message(result: &TokenCheckResult) -> String {
-    match result {
-        TokenCheckResult::Connected { display_name } => connected_as(display_name),
-        TokenCheckResult::Rejected => TOKEN_REJECTED.to_string(),
-        TokenCheckResult::Wait { seconds } => rate_limit_message(*seconds),
-        TokenCheckResult::Unchecked => TOKEN_UNCHECKED.to_string(),
-    }
-}
-
 pub fn normalize_base(url: &str) -> Result<String, String> {
     stat_tracker::config::validate_sync_server_url(url).map_err(|err| err.message().to_string())?;
-    Ok(url.trim().trim_end_matches('/').to_string())
+    Ok(stat_tracker::config::normalize_server_url(url))
 }
 
 pub fn site_link_url(server_url: &str) -> Result<String, String> {
@@ -1076,7 +1038,10 @@ pub struct GuideUi {
     pack_busy: bool,
     pack_message: Option<String>,
     app_version: String,
-    saved_token: bool,
+    /// The website and token in config.toml, as last saved.
+    saved: Option<(String, String)>,
+    /// Continue was pressed with a token that is not saved ([`token`]).
+    unsaved_note: bool,
 }
 
 impl GuideUi {
@@ -1114,10 +1079,8 @@ impl GuideUi {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
-            saved_token: config
-                .sync
-                .as_ref()
-                .is_some_and(|sync| !sync.token.is_empty()),
+            saved: token::saved_pair(config),
+            unsaved_note: false,
         }
     }
 
@@ -1140,7 +1103,7 @@ impl GuideUi {
 
     /// `Some` when the guide finished and should persist `setup_completed`.
     pub fn continue_step(&mut self) -> Option<SetupDiskPatch> {
-        if !self.can_continue() {
+        if !self.can_continue() || self.stopped_by_unsaved_token() {
             return None;
         }
         match self.flow.advance() {
@@ -1168,13 +1131,14 @@ impl GuideUi {
         }
     }
 
-    /// Advance Capture or Overwatch without a successful check.
+    /// Advance without a successful check. On the sign-in step this leaves a
+    /// pasted token that was not saved behind.
     pub fn skip_step(&mut self) -> Option<SetupDiskPatch> {
         match self.flow.current() {
             GuideStep::Capture if self.capture_busy => return None,
             GuideStep::Overwatch if self.tab_busy => return None,
-            GuideStep::Sync | GuideStep::ReaderPack => return self.continue_step(),
-            GuideStep::Capture | GuideStep::Overwatch => {}
+            GuideStep::Sync | GuideStep::ReaderPack if !self.can_continue() => return None,
+            _ => {}
         }
         match self.flow.advance() {
             Advance::Finished => {
@@ -1380,7 +1344,9 @@ impl GuideUi {
                                 let token = machine.saved_token()?.to_string();
                                 let server_url = machine.server_url().to_string();
                                 self.link_message = Some(SIGNED_IN.to_string());
-                                self.saved_token = true;
+                                self.saved = Some((server_url.clone(), token.clone()));
+                                // The sign-in took its place.
+                                self.paste_token.clear();
                                 Some(SetupDiskPatch {
                                     setup_completed: None,
                                     sync: Some(SyncConfig { server_url, token }),
@@ -1392,68 +1358,6 @@ impl GuideUi {
                 }
             }
         }
-    }
-
-    /// One check per successful call. A second call while one is running
-    /// returns `None` and does not schedule another request.
-    pub fn begin_check(&mut self) -> Option<(String, String)> {
-        if self.check_inflight {
-            return None;
-        }
-        let base = match normalize_base(&self.sync_url) {
-            Ok(base) => base,
-            Err(message) => {
-                self.token_message = Some(message);
-                return None;
-            }
-        };
-        let token = self.paste_token.trim().to_string();
-        if token.is_empty() {
-            self.token_message = Some("Paste a token first.".to_string());
-            return None;
-        }
-        self.check_inflight = true;
-        self.token_message = None;
-        Some((base, token))
-    }
-
-    pub fn token_checked(
-        &mut self,
-        result: Result<TokenCheckResult, String>,
-    ) -> Option<SetupDiskPatch> {
-        self.check_inflight = false;
-        match result {
-            Err(message) => {
-                self.token_message = Some(message);
-                None
-            }
-            Ok(result) => {
-                self.token_message = Some(token_check_message(&result));
-                match result {
-                    TokenCheckResult::Connected { .. } | TokenCheckResult::Unchecked => {
-                        self.save_pasted_token()
-                    }
-                    TokenCheckResult::Rejected | TokenCheckResult::Wait { .. } => None,
-                }
-            }
-        }
-    }
-
-    fn save_pasted_token(&mut self) -> Option<SetupDiskPatch> {
-        let server_url = normalize_base(&self.sync_url).ok()?;
-        let token = self.paste_token.trim().to_string();
-        if token.is_empty() {
-            return None;
-        }
-        if let Some(machine) = self.link.as_mut() {
-            machine.mark_approved(token.clone());
-        }
-        self.next_poll_at = None;
-        self.saved_token = true;
-        Some(SetupDiskPatch {
-            setup_completed: None,
-            sync: Some(SyncConfig { server_url, token }),
-        })
     }
 
     /// The sign-in code to copy, if one is showing. Clears the last copy note.
@@ -1553,11 +1457,13 @@ pub fn view(guide: &GuideUi) -> Element<'_, Message> {
         false,
         Some(Message::Setup(SetupMessage::Skip)),
     ));
-    if matches!(step, GuideStep::Capture | GuideStep::Overwatch) {
+    if matches!(step, GuideStep::Capture | GuideStep::Overwatch)
+        || (step == GuideStep::Sync && guide.unsaved_token())
+    {
         let busy = match step {
             GuideStep::Capture => guide.capture_busy,
             GuideStep::Overwatch => guide.tab_busy,
-            _ => false,
+            _ => !guide.can_continue(),
         };
         footer = footer.push(guide_button(
             "Skip this step",
@@ -1689,6 +1595,8 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
             .color(TEXT_2),
         text_input("https://your-site.com", &guide.sync_url)
             .on_input(|value| Message::Setup(SetupMessage::SyncUrl(value)))
+            // Also keeps Enter from reaching the guide as "next step".
+            .on_submit(Message::Setup(SetupMessage::CheckToken))
             .padding(Padding::from([8, 10]))
             .size(SIZE_BODY)
             .width(Fill)
@@ -1696,7 +1604,7 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
     ]
     .spacing(8)
     .width(Fill);
-    if guide.saved_token {
+    if guide.saved.is_some() {
         col = col.push(body_text("A token is already saved. You can replace it."));
     }
     if sign_in_offered(guide) {
@@ -1740,6 +1648,7 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
         col = col.push(
             text_input("paste the token from the website", &guide.paste_token)
                 .on_input(|value| Message::Setup(SetupMessage::PasteToken(value)))
+                .on_submit(Message::Setup(SetupMessage::CheckToken))
                 .secure(true)
                 .padding(Padding::from([8, 10]))
                 .size(SIZE_BODY)
@@ -1750,12 +1659,14 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
         col = col.push(guide_button("Check token", true, check));
     }
     if let Some(message) = &guide.token_message {
-        let warn = message == TOKEN_REJECTED;
-        if warn {
+        if token::is_refusal(message) {
             col = col.push(error_text(message));
         } else {
             col = col.push(body_text(message));
         }
+    }
+    if guide.unsaved_note && guide.unsaved_token() {
+        col = col.push(warn_text(TOKEN_NOT_SAVED));
     }
     col.into()
 }
@@ -2203,7 +2114,6 @@ mod tests {
         );
         for (status, body) in [
             (401, r#"{"error":"Unauthorized"}"#),
-            (403, r#"{"error":"Unauthorized"}"#),
             (500, "nope"),
             (200, r#"{"error":"Unauthorized"}"#),
             (200, r#"{"display_name":"  "}"#),

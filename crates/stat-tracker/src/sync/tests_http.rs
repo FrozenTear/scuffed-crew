@@ -187,31 +187,29 @@ async fn upload_rejected(status: u16, retry_after: &str) -> SyncUploadError {
 }
 
 #[tokio::test]
-async fn upload_401_and_403_pause_without_growing_the_failure_streak() {
+async fn upload_401_pauses_without_growing_the_failure_streak() {
     let t0 = std::time::Instant::now();
-    for status in [401_u16, 403] {
-        let err = upload_rejected(status, "30").await;
-        assert_eq!(err.status, Some(status));
-        assert!(
-            err.retry_after.is_none(),
-            "401/403 must ignore Retry-After, got {:?}",
-            err.retry_after
-        );
-        assert!(matches!(err.attempt(), SyncAttempt::AuthRejected));
-        let mut backoff = SyncBackoff::default();
-        backoff.observe(err.attempt(), t0);
-        assert!(backoff.auth_rejected());
-        assert_eq!(
-            backoff.failures(),
-            0,
-            "auth rejection is not a server-error streak"
-        );
-        assert!(!backoff.should_attempt(t0));
-        assert!(
-            !backoff.should_attempt(t0 + SYNC_BACKOFF_CAP + std::time::Duration::from_secs(1)),
-            "a rejected token must not become due again on the backoff clock"
-        );
-    }
+    let err = upload_rejected(401, "30").await;
+    assert_eq!(err.status, Some(401));
+    assert!(
+        err.retry_after.is_none(),
+        "401 must ignore Retry-After, got {:?}",
+        err.retry_after
+    );
+    assert!(matches!(err.attempt(), SyncAttempt::AuthRejected));
+    let mut backoff = SyncBackoff::default();
+    backoff.observe(err.attempt(), t0);
+    assert!(backoff.auth_rejected());
+    assert_eq!(
+        backoff.failures(),
+        0,
+        "auth rejection is not a server-error streak"
+    );
+    assert!(!backoff.should_attempt(t0));
+    assert!(
+        !backoff.should_attempt(t0 + SYNC_BACKOFF_CAP + std::time::Duration::from_secs(1)),
+        "a rejected token must not become due again on the backoff clock"
+    );
 }
 
 #[tokio::test]

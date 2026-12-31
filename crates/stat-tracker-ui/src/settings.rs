@@ -906,10 +906,7 @@ pub fn sync_from_fields(url: &str, token: &str) -> Option<SyncConfig> {
     if server_url.is_empty() || token.is_empty() || sync_url_problem(server_url).is_some() {
         None
     } else {
-        Some(SyncConfig {
-            server_url: server_url.to_string(),
-            token: token.to_string(),
-        })
+        Some(SyncConfig::new(server_url, token))
     }
 }
 
@@ -1947,6 +1944,9 @@ mod tests {
         let s = sync_from_fields(" https://x ", " tok ").unwrap();
         assert_eq!(s.server_url, "https://x");
         assert_eq!(s.token, "tok");
+        // A slash at the end never reaches the file.
+        let s = sync_from_fields("https://x/ ", "tok").unwrap();
+        assert_eq!(s.server_url, "https://x");
     }
 
     #[test]

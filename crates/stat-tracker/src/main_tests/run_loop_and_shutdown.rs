@@ -34,7 +34,11 @@ fn startup_takes_the_pid_guard_before_the_site_and_always_starts_the_pack_keeper
     // adds one.
     const RUN_LOOP: &str = "let result = run_loop(";
     let guard = at("acquire_pid_guard(&config.data_dir)?");
+    // Before anything reads the pause: an old 403 would stop uploads for good.
+    let drop_old = at("sync::drop_unnamed_auth_pause(&config.data_dir);");
+    assert!(drop_old < at("open_sync_client(") && drop_old < at("sync::auth_pause_reason("));
     for later in [
+        "sync::drop_unnamed_auth_pause(",
         "open_sync_client(",
         "auth_pause_status(",
         "fetch_player_name_if_needed(",

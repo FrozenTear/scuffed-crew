@@ -165,6 +165,8 @@ pub struct PageState {
     /// Whether the website refused the saved token, as last read
     /// ([`crate::tracker_status::sync_token_rejected`]).
     pub(crate) token_rejected: bool,
+    /// Why the website refuses uploads for now, read with the above.
+    pub(crate) uploads_refused: Option<String>,
     /// The focus gate as the top bar shows it, debounced
     /// ([`crate::focus_status::FocusDisplay`]).
     pub(crate) focus: crate::focus_status::FocusDisplay,
@@ -207,6 +209,7 @@ impl PageState {
             update_checking: false,
             config_path: None,
             token_rejected: false,
+            uploads_refused: None,
             focus: crate::focus_status::FocusDisplay::default(),
             focus_row_until: None,
             bans_picks_row: crate::bans_picks_setting::RowMark::default(),

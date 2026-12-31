@@ -98,35 +98,10 @@ pub(crate) async fn run_loop(
     // `sync_backoff` (exponential, capped, reset on success). Shutdown does
     // not consult that clock, it still joins the in-flight task, then uploads
     // once. `sync_rev` compare-and-swap stays inside `try_sync_with`.
-    let sync_backoff = Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
-    if let Some(client) = sync_client {
-        let creds = client.credentials();
-        match sync::auth_pause_reason(data_dir, &creds.server_url, &creds.token) {
-            Some(sync::AuthPauseReason::DeletePending) => {
-                sync_backoff
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .record_delete_pending();
-                tracing::error!(
-                    target: "scuffed_stat_tracker",
-                    "{}. Sync resumes when a new token is saved.",
-                    sync::SYNC_STATS_DELETE_PENDING_STATUS
-                );
-            }
-            Some(sync::AuthPauseReason::Rejected | sync::AuthPauseReason::Expired) => {
-                sync_backoff
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .record_auth_rejected();
-                if let Some(status) =
-                    sync::auth_pause_status(data_dir, &creds.server_url, &creds.token)
-                {
-                    tracing::error!(target: "scuffed_stat_tracker", "{status}. Sync resumes when the URL or token changes.");
-                }
-            }
-            None => {}
-        }
-    }
+    let sync_backoff = Arc::new(std::sync::Mutex::new(startup_backoff(
+        sync_client,
+        data_dir,
+    )));
 
     // Startup drops a stale skeleton and schedules the upload on `sync_task`.
     // It does not await HTTP. `last_game_open` still comes from
@@ -1154,7 +1129,13 @@ pub(crate) async fn run_loop(
                     sync_client,
                     data_dir,
                 );
-                maybe_resume_sync_after_settings_change(sync_client, &sync_backoff, data_dir);
+                maybe_resume_sync_after_settings_change(
+                    sync_task,
+                    &sync_backoff,
+                    store,
+                    sync_client,
+                    data_dir,
+                );
                 // Suspend detection (m4): after a sleep, every Instant-based
                 // window believes no time passed. Treat resume like a daemon
                 // restart, drop the volatile windows and re-admit the active

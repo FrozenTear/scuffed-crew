@@ -49,6 +49,9 @@ impl Config {
         existing: Option<&str>,
         next: &Self,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let mut next = next.clone();
+        next.sync = next.sync.map(|s| SyncConfig::new(&s.server_url, s.token));
+        let next = &next;
         let Some(existing) = existing else {
             return Ok(toml::to_string_pretty(next)?);
         };
@@ -408,14 +411,16 @@ impl Config {
         existing: Option<&str>,
         patch: &SetupDiskPatch,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let sync = patch
+            .sync
+            .as_ref()
+            .map(|s| SyncConfig::new(&s.server_url, s.token.as_str()));
         let Some(existing) = existing else {
             let mut fresh = Self::default();
             if let Some(done) = patch.setup_completed {
                 fresh.setup_completed = done;
             }
-            if let Some(sync) = &patch.sync {
-                fresh.sync = Some(sync.clone());
-            }
+            fresh.sync = sync;
             return Ok(toml::to_string_pretty(&fresh)?);
         };
         let _loaded = toml::from_str::<Self>(existing).map_err(|err| not_parsed(existing, &err))?;
@@ -423,7 +428,7 @@ impl Config {
         if let Some(done) = patch.setup_completed {
             text = patch_root_bool(&text, "setup_completed", done)?;
         }
-        if let Some(sync) = &patch.sync {
+        if let Some(sync) = &sync {
             text = patch_sync_keys(&text, sync)?;
         }
         let _check = toml::from_str::<Self>(&text).map_err(|err| not_patched(&text, &err))?;

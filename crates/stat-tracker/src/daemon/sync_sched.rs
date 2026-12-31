@@ -75,14 +75,18 @@ pub(crate) async fn try_sync(
             tracing::warn!(target: "scuffed_stat_tracker", error = %e, "could not record the stats-delete pause");
         }
     }
+    if outcome == sync::SyncAttempt::Forbidden {
+        record_forbidden(client, data_dir);
+    }
     let pause = match outcome {
         sync::SyncAttempt::AuthRejected => Some(sync::AuthPauseReason::Rejected),
         sync::SyncAttempt::TokenExpired => Some(sync::AuthPauseReason::Expired),
         sync::SyncAttempt::StatsDeletePending => None,
         sync::SyncAttempt::Uploaded => {
-            if sync::auth_pause_reason(data_dir, &creds.server_url, &creds.token)
-                == Some(sync::AuthPauseReason::DeletePending)
-            {
+            if matches!(
+                sync::auth_pause_reason(data_dir, &creds.server_url, &creds.token),
+                Some(sync::AuthPauseReason::DeletePending | sync::AuthPauseReason::Forbidden)
+            ) {
                 sync::clear_auth_pause(data_dir);
             }
             None
@@ -96,6 +100,17 @@ pub(crate) async fn try_sync(
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "could not record sync auth pause");
     }
     outcome
+}
+
+/// Keep the site's reason for a 403 where the app reads it. Uploads go on by
+/// themselves after [`sync::SYNC_FORBIDDEN_RETRY`].
+pub(crate) fn record_forbidden(client: &sync::SyncClient, data_dir: &std::path::Path) {
+    let creds = client.credentials();
+    let why = client.take_forbidden_reason();
+    if let Err(e) = sync::write_forbidden(data_dir, &creds.server_url, &creds.token, why.as_deref())
+    {
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, "could not record why the site refused sync");
+    }
 }
 
 /// True when this capture should start a periodic sync task.
@@ -227,6 +242,13 @@ pub(crate) fn apply_sync_backoff(
         sync::SyncAttempt::TokenExpired => {
             tracing::error!(target: "scuffed_stat_tracker", "sync token expired: pausing until it is relinked in Settings");
         }
+        sync::SyncAttempt::Forbidden => {
+            tracing::warn!(
+                target: "scuffed_stat_tracker",
+                retry_in_secs = clock.retry_after(now).as_secs(),
+                "the site refused sync (HTTP 403): waiting before the next upload"
+            );
+        }
         sync::SyncAttempt::BatchTooLarge => {
             tracing::warn!(
                 target: "scuffed_stat_tracker",
@@ -245,6 +267,39 @@ pub(crate) fn apply_sync_backoff(
     }
 }
 
+/// The backoff clock at start, with the pause `sync_auth.json` still holds
+/// for the saved pair. A 403 does not delay the first upload.
+pub(crate) fn startup_backoff(
+    client: Option<&sync::SyncClient>,
+    data_dir: &std::path::Path,
+) -> sync::SyncBackoff {
+    let mut clock = sync::SyncBackoff::default();
+    let Some(client) = client else {
+        return clock;
+    };
+    let creds = client.credentials();
+    match sync::auth_pause_reason(data_dir, &creds.server_url, &creds.token) {
+        Some(sync::AuthPauseReason::DeletePending) => {
+            clock.record_delete_pending();
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "{}. Sync resumes when a new token is saved.",
+                sync::SYNC_STATS_DELETE_PENDING_STATUS
+            );
+        }
+        Some(sync::AuthPauseReason::Rejected | sync::AuthPauseReason::Expired) => {
+            clock.record_auth_rejected();
+            if let Some(status) = sync::auth_pause_status(data_dir, &creds.server_url, &creds.token)
+            {
+                tracing::error!(target: "scuffed_stat_tracker", "{status}. Sync resumes when the URL or token changes.");
+            }
+        }
+        Some(sync::AuthPauseReason::Forbidden) => clock.mark_forbidden(),
+        None => {}
+    }
+    clock
+}
+
 pub(crate) fn sync_credentials_rejected(
     data_dir: &std::path::Path,
     client: Option<&sync::SyncClient>,
@@ -259,35 +314,66 @@ pub(crate) fn sync_credentials_rejected(
     )
 }
 
-/// While sync is paused on a rejected token or a stats-delete hold, re-read
-/// Settings. A rejected token clears when the URL or token changes. A
-/// stats-delete hold clears only when the saved token changes, because
-/// undoing the delete does not restore the old token. The rest of the
-/// config is left alone.
+/// While sync is paused on a rejected token or a stats-delete hold, or waits
+/// after a 403, re-read Settings. A rejected token and the wait after a 403
+/// clear when the URL or token changes. A stats-delete hold clears only when
+/// the saved token changes, because undoing the delete does not restore the
+/// old token. The rest of the config is left alone. When sync resumes, the
+/// games that waited go up at once, not on the next idle check.
 pub(crate) fn maybe_resume_sync_after_settings_change(
+    sync_task: &mut Option<tokio::task::JoinHandle<()>>,
+    backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
+    store: &storage::LocalStore,
     client: Option<&sync::SyncClient>,
-    backoff: &std::sync::Mutex<sync::SyncBackoff>,
     data_dir: &std::path::Path,
 ) {
-    let paused = {
-        let clock = backoff.lock().unwrap_or_else(|e| e.into_inner());
-        clock.auth_rejected() || clock.delete_pending()
-    };
-    if !paused {
-        return;
+    let saved_pair = || config::Config::load().ok()?.sync;
+    resume_sync_and_upload(saved_pair, sync_task, backoff, store, client, data_dir);
+}
+
+/// [`maybe_resume_sync_after_settings_change`], with `saved_pair` reading
+/// Settings.
+pub(crate) fn resume_sync_and_upload(
+    saved_pair: impl FnOnce() -> Option<config::SyncConfig>,
+    sync_task: &mut Option<tokio::task::JoinHandle<()>>,
+    backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
+    store: &storage::LocalStore,
+    client: Option<&sync::SyncClient>,
+    data_dir: &std::path::Path,
+) {
+    if client.is_some_and(|c| resume_sync_with(saved_pair, c, backoff, data_dir)) {
+        schedule_store_sync(sync_task, backoff, store, client, data_dir, None);
     }
-    let Ok(cfg) = config::Config::load() else {
-        return;
+}
+
+/// Take over a changed URL or token and end the wait. True when it did.
+/// `saved_pair` reads Settings and is called only while sync waits.
+pub(crate) fn resume_sync_with(
+    saved_pair: impl FnOnce() -> Option<config::SyncConfig>,
+    client: &sync::SyncClient,
+    backoff: &std::sync::Mutex<sync::SyncBackoff>,
+    data_dir: &std::path::Path,
+) -> bool {
+    let (waiting, forbidden) = {
+        let clock = backoff.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            clock.auth_rejected() || clock.delete_pending() || clock.forbidden(),
+            clock.forbidden(),
+        )
     };
-    let Some(sync_cfg) = cfg.sync else {
-        return;
+    if !waiting {
+        return false;
+    }
+    let Some(sync_cfg) = saved_pair() else {
+        return false;
     };
     if sync::auth_pause_matches(data_dir, &sync_cfg.server_url, &sync_cfg.token) {
-        return;
+        return false;
     }
-    let Some(client) = client else {
-        return;
-    };
+    // A 403 is not such a pause, so the pair itself tells whether it changed.
+    if forbidden && client.credentials() == sync_cfg {
+        return false;
+    }
     match sync::SyncClient::try_new(sync_cfg) {
         Ok(fresh) => {
             client.replace_credentials(fresh.credentials());
@@ -297,6 +383,7 @@ pub(crate) fn maybe_resume_sync_after_settings_change(
                 .unwrap_or_else(|e| e.into_inner())
                 .clear_auth_rejected();
             tracing::info!(target: "scuffed_stat_tracker", "sync resumed: server URL or token changed");
+            true
         }
         Err(e) => {
             tracing::warn!(
@@ -304,6 +391,7 @@ pub(crate) fn maybe_resume_sync_after_settings_change(
                 error = %e,
                 "sync stays paused: the saved server URL is not safe for the token"
             );
+            false
         }
     }
 }
@@ -459,6 +547,13 @@ pub(crate) fn sync_attempt_from_error(err: &sync::SyncUploadError) -> sync::Sync
                 target: "scuffed_stat_tracker",
                 error = %err,
                 "sync token expired, will not retry until it is relinked in Settings"
+            );
+        }
+        sync::SyncAttempt::Forbidden => {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                error = %err,
+                "the site refused sync (HTTP 403), will try again in about an hour"
             );
         }
         sync::SyncAttempt::BatchTooLarge => {

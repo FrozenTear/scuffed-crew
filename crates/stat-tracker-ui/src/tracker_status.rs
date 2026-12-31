@@ -35,7 +35,7 @@ pub enum HeaderStatus {
     CantReadGames,
     /// The tracker service is not running.
     Down,
-    /// The website answered 401 or 403 for the sync token.
+    /// The website answered 401 for the sync token.
     TokenRejected,
     /// A Start runs and has not answered yet ([`crate::status_pill`]).
     Starting,
@@ -286,7 +286,7 @@ pub fn sync_on_for(config: &stat_tracker::config::Config) -> bool {
         .is_some_and(|s| !s.server_url.trim().is_empty() && !s.token.trim().is_empty())
 }
 
-/// The website answered 401 or 403 for the saved token. The top bar and
+/// The website answered 401 for the saved token. The top bar and
 /// the Website account card read this. It is the value [`TrackerApp::refresh_token_rejected`] last read, so a frame does
 /// not read `auth_pause.json`.
 pub(crate) fn sync_token_rejected(app: &TrackerApp) -> bool {
@@ -300,11 +300,27 @@ fn read_token_rejected(app: &TrackerApp) -> bool {
     })
 }
 
+/// Why the website refuses uploads for now (403), in the health line's
+/// words. The token is fine then, so [`sync_token_rejected`] is false.
+fn read_uploads_refused(app: &TrackerApp) -> Option<String> {
+    use stat_tracker::sync::{AuthPauseReason, auth_pause_reason, auth_pause_status};
+    let sync = app.saved_config.sync.as_ref()?;
+    let (url, token) = (sync.server_url.as_str(), sync.token.as_str());
+    (auth_pause_reason(&app.data_dir, url, token) == Some(AuthPauseReason::Forbidden))
+        .then(|| auth_pause_status(&app.data_dir, url, token))?
+}
+
 impl TrackerApp {
-    /// Re-read whether the website refused the saved token: at start, once
-    /// a tick and whenever the health line is rebuilt.
+    /// Re-read whether the website refused the saved token or the uploads:
+    /// at start, once a tick and whenever the health line is rebuilt. The
+    /// health line follows a refusal that came or went since.
     pub(crate) fn refresh_token_rejected(&mut self) {
         self.page_state.token_rejected = read_token_rejected(self);
+        let refused = read_uploads_refused(self);
+        if refused != self.page_state.uploads_refused {
+            self.page_state.uploads_refused = refused;
+            self.health_status = self.health_now();
+        }
     }
 
     /// Rebuild the health line and the token state after something they

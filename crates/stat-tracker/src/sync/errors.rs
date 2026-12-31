@@ -33,8 +33,9 @@ impl SyncUploadError {
         }
     }
 
-    /// 401 `token_expired` pauses sync with the relink copy. Other 401 and
-    /// 403 responses pause with the rejected-token copy. 409
+    /// 401 `token_expired` pauses sync with the relink copy. Other 401
+    /// responses pause with the rejected-token copy. 403 waits
+    /// [`SYNC_FORBIDDEN_RETRY`](super::SYNC_FORBIDDEN_RETRY). 409
     /// `stats_delete_pending` stops the pass until a new token is saved. 429 is
     /// rate-limit backoff and does not grow the failure streak. A 413
     /// `batch_too_large` that names a smaller cap is shrunk and resent inside
@@ -63,7 +64,8 @@ impl SyncUploadError {
             return SyncAttempt::StatsDeletePending;
         }
         match self.status {
-            Some(401) | Some(403) => SyncAttempt::AuthRejected,
+            Some(401) => SyncAttempt::AuthRejected,
+            Some(403) => SyncAttempt::Forbidden,
             Some(429) => SyncAttempt::RateLimited {
                 retry_after: self.retry_after,
             },
@@ -199,6 +201,42 @@ pub fn server_error_text(what: &str, status: u16, body: &str) -> String {
     } else {
         clip_text(body)
     }
+}
+
+/// The site's own reason in a 403 body, safe to show. The site sends
+/// `{"error":"Member is suspended or banned"}`; any other body (a firewall's
+/// HTML page) has none.
+pub fn forbidden_reason(body: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    shown_reason(value.get("error")?.as_str()?)
+}
+
+/// `raw`, text from a server, as one short line for the app: no control or
+/// direction-changing characters, at most 160 characters, no full stop at the
+/// end. `None` for markup and for a single word, which is a machine code.
+pub(super) fn shown_reason(raw: &str) -> Option<String> {
+    const MAX: usize = 160;
+    if raw.contains('<') {
+        return None;
+    }
+    let plain: String = raw
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        })
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let line = words.join(" ");
+    let line = line.trim_end_matches('.');
+    if line.chars().count() <= MAX {
+        return Some(line.to_string());
+    }
+    let cut: String = line.chars().take(MAX).collect();
+    Some(format!("{}...", cut.trim_end()))
 }
 
 fn clip_text(text: &str) -> String {

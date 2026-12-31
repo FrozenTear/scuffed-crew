@@ -141,7 +141,7 @@ impl Config {
             .or_else(|| file_sync.map(|sync| sync.server_url))
             .or(stored_url)
             .unwrap_or_default();
-        Some(SyncConfig { server_url, token })
+        Some(SyncConfig::new(&server_url, token))
     }
 
     /// `Some` when `path` has a `[sync]` table, holding its `server_url` if
