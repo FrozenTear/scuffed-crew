@@ -42,14 +42,18 @@
 | B9 | Upload trust Content-Type / 2MB body | **fixed** — magic-byte sniff; DefaultBodyLimit 6MB |
 | B6 partial | WS idle ghosts | **fixed** — 120s idle timeout on strategy WS |
 
+### Later
+| # | Issue | Status |
+|---|--------|--------|
+| B2 | Member stats visibility | **fixed**: each member picks `stats_visibility`, see `docs/api/stats-privacy.md` |
+| A12 | relay-policy gift-wrap allowlist | **fixed**: gift wraps to a non-member are rejected |
+
 ## Still open
 
 | ID | Issue | Needs |
 |----|--------|--------|
-| B2 | Member stats visibility | Product: intentional transparency assumed |
 | B6 remainder | Await DB persist before collab ack | Larger design |
 | B8 | Non-atomic bracket gen | Surreal transaction story |
-| A12 | relay-policy gift-wrap allowlist | Before relay deploy |
 
 ---
 
@@ -59,4 +63,4 @@
 - **Forum min_role (B10):** Enforce on **read and write**; hide restricted boards from tree when below role.
 - **Multi-tab (B4):** Connection-id keys; multi-tab OK.
 - **nostr_pubkey (B3):** Challenge/verify only — no admin override on PUT members.
-- **Stats (B2):** Left as member-visible (review noted may be intentional).
+- **Stats (B2):** Was left member-visible in this review (review noted may be intentional); members now choose.

@@ -117,6 +117,7 @@ Priorities: **P0** ship this week · **P1** next product pass · **P2** design-s
 
 ### P2-1. Finish migrating public pages onto `components/ui`
 **Problem:** Library exists (`Button`, `Card`, `EmptyState`, `PageShell`, …) but most pages still inject one-off `const PAGE_CSS` (**27** blocks as of 2026-07-25). The original list's "~71" mixed other `*_CSS` consts (~76 of those now — the broader metric **grew**); home remains the heaviest single `PAGE_CSS`.  
+**Status (2027-01-01):** the public pages listed below use `PageShell`, except the member profile (`member_profile.rs`). 31 files still define their own `const PAGE_CSS`; `home` no longer does (its styles are in `pages/home/css.rs`).  
 **Batches (from design revamp plan):**
 - [ ] Content/public: home, members, profile, news, blog, community, apply, events, polls, wiki, forum, tournaments, scrims, stats, dm, identity
 - [ ] Admin pages
@@ -141,6 +142,7 @@ Priorities: **P0** ship this week · **P1** next product pass · **P2** design-s
 
 ### P2-3. Brand settings (design SP2)
 **Problem:** `BrandConfig` is hardcoded; white-label/settings-driven accent not wired.  
+**Status:** accent and display font come from site settings (`/admin/brand`). Density is a member's own choice on the Appearance page, not an organisation setting. There is still no organisation logo setting.  
 **Work (future sub-project):**
 - [ ] Admin brand: accent, logo, fonts density
 - [ ] Wire `theme::brand::current()` (or async brand) from `/api/settings`
@@ -171,6 +173,7 @@ USER-gated.
 
 ### P2-5. Deduplicate security headers
 **Problem:** `referrer-policy`, `x-frame-options`, `x-content-type-options` appear twice (app + Caddy). Harmless but noisy.  
+**Status: done.** `scuffed-server` sets these headers on every response it serves. `deploy/Caddyfile` sets them only for `/relay*`, which the relay answers. A live host Caddyfile that still has site-wide copies must be cleaned by hand, see `docs/deploy.md`.  
 **Work:** Set headers in one place (prefer Caddy edge **or** Axum, not both).
 
 **Done when:** Response has a single copy of each security header.
@@ -243,8 +246,8 @@ Later (P2)
 | P1-8 | | done |
 | P2-1 | | open |
 | P2-2 | | done |
-| P2-3 | | open |
+| P2-3 | | done for accent and display font (`/admin/brand`); no organisation logo |
 | P2-4 | | open |
-| P2-5 | | open |
+| P2-5 | | done |
 
 Mark status `in_progress` / `done` as work lands; tick boxes under each item when verifying.

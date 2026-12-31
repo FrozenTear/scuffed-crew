@@ -8,7 +8,8 @@
 
 use dioxus::prelude::*;
 
-/// Content width of a page body (`ux-spec/layouts.md`, content width table).
+/// Content width of a page body (0.6 redesign spec, `ux-spec/layouts.md`,
+/// content width table; not in this repo).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageWidth {
     /// 720: long reads (articles, patch notes, forms).

@@ -5,7 +5,8 @@
 //! `busy` its buttons are `aria-disabled` and ignore clicks: a natively
 //! disabled button is blurred, which drops focus to the page body. The
 //! caller owns the "is the strip open" state and the trigger button, which
-//! must carry the id `{id}-trigger`. See `0.6/redesign/ux-spec/games-delete.md`.
+//! must carry the id `{id}-trigger`. See the 0.6 redesign spec,
+//! `ux-spec/games-delete.md` (not in this repo).
 
 use dioxus::prelude::*;
 
