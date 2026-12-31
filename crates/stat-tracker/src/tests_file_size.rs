@@ -28,7 +28,7 @@ const CAPS: &[(&str, usize)] = &[
     ("stat-tracker-ui/src/instance.rs", 1690),
     ("stat-tracker-ui/src/notes.rs", 1589),
     ("stat-tracker-ui/src/settings.rs", 3778),
-    ("stat-tracker-ui/src/setup_guide.rs", 3063),
+    ("stat-tracker-ui/src/setup_guide.rs", 3023),
     ("stat-tracker-ui/src/update.rs", 3324),
     ("stat-tracker/src/capture/stream/pw/mod.rs", 2611),
     ("stat-tracker/src/detect/hero_portrait.rs", 1509),
