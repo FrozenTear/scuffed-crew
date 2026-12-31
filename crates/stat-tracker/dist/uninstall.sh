@@ -495,20 +495,35 @@ if [[ $PURGE -eq 0 && $ASSUME_YES -eq 0 && -t 0 && -t 2 ]]; then
 fi
 
 # Direct children the tracker writes. Other names in the folder stay.
+# The same names as DATA_FILES in crates/stat-tracker-core/src/data_files.rs;
+# a test in the desktop app fails when the two lists differ.
 # templates and templates-kept are deliberately not listed: templates-kept
 # holds pack folders the member placed or edited by hand, which pack sync
 # moved aside instead of deleting. Do not add either name here.
 tracker_data_name() {
     case "$1" in
-        stats.surrealkv|vacuum.tmp|vacuum.last-size|vacuum.swap|stats.owner|live_snapshot.json|live_snapshot.json.tmp|\
-        matches.jsonl|commands|daemon.pid|daemon.log|daemon.log.1|debug|shadow|\
-        tessdata|active_game.json|companion_hud_hero.json|companion_lock_session.json|sync_auth.json|portraits|ui_state.json|\
-        report-kit|run.marker|last_crash.marker|ocr_switch.json|ocr_switch.json.tmp|\
+        stats.surrealkv|vacuum.tmp|vacuum.last-size|vacuum.swap|stats.owner|\
+        live_snapshot.json|live_snapshot.json.tmp|matches.jsonl|matches.jsonl.tmp|\
+        commands|active_game.json|active_game.json.tmp|stat_reads.json|stat_reads.json.tmp|\
+        pregame_open_game.json|pregame_open_game.json.tmp|\
+        queue_title_held.json|queue_title_held.json.tmp|\
+        pregame-summary.log|pregame-summary.log.tmp|\
+        report-kit|debug|shadow|mouse-summaries|mouse_status.json|\
+        daemon.log|daemon.log.1|training_crops|\
         companion_game.json|companion_game.json.tmp|\
-        update-install.log|tracker.sock|training_crops|mouse-summaries|\
-        mouse_status.json)
-            return 0
-            ;;
+        companion_hud_hero.json|companion_hud_hero.json.tmp|\
+        companion_lock_session.json|companion_lock_session.json.tmp|\
+        companion_page.json|companion_page.json.*|companion.pid|companion_toggle|\
+        companion_next|companion_prev|companion_safe|\
+        ui_state.json|seasons.json|show_window|quit_window|\
+        scuffed-stat-tracker-gui.lock|update-install.log|\
+        daemon.pid|tracker.sock|run.marker|run.marker.tmp|last_crash.marker|\
+        perf.log|perf.log.1|ocr_switch.json|ocr_switch.json.tmp|\
+        sync_auth.json|sync_auth.json.tmp|kwin_focus.js|.write-probe|\
+        screencast-restore-token|screencast-restore-token.tmp|\
+        screencast-restore-token-window|screencast-restore-token-window.tmp|\
+        portraits|tessdata|vision-size-asks.json|\
+        vision-size-asks.json.unreadable-*|.vision-size-asks.json.*|\
         stats.surrealkv.pre-*)
             return 0
             ;;

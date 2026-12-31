@@ -500,6 +500,14 @@ for broad in ".config" "Documents" "Games"; do
     printf 'games\n' > "$DATA/stats.surrealkv/db"
     mkdir -p "$DATA/stats.surrealkv.pre-timeline-20261029_101500"
     printf 'games\n' > "$DATA/stats.surrealkv.pre-timeline-20261029_101500/db"
+    # The saved permission to record the screen, and small files (S5).
+    small=(screencast-restore-token screencast-restore-token-window.tmp perf.log.1
+        pregame-summary.log stat_reads.json seasons.json kwin_focus.js .write-probe
+        companion_page.json companion_page.json.4711.0.tmp companion_toggle)
+    for name in "${small[@]}"; do
+        printf 'x\n' > "$DATA/$name"
+    done
+    mkdir -p "$DATA/templates-kept/hero-v2"
     printf 'stay\n' > "$DATA/keep-me.txt"
     printf 'other\n' > "$DATA/other-app/file"
     printf 'default\n' > "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv/db"
@@ -513,6 +521,10 @@ for broad in ".config" "Documents" "Games"; do
     [[ ! -e "$DATA/stats.surrealkv" ]] || fail "$broad tracker database was left"
     [[ ! -e "$DATA/stats.surrealkv.pre-timeline-20261029_101500" ]] \
         || fail "$broad hero-timeline backup was left"
+    for name in "${small[@]}"; do
+        [[ ! -e "$DATA/$name" ]] || fail "$broad $name was left"
+    done
+    [[ -d "$DATA/templates-kept/hero-v2" ]] || fail "$broad kept reader pack was removed"
     [[ "$(cat "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv/db")" == "default" ]] \
         || fail "default saved games were removed while purging $broad"
     [[ -d "$PREFIX" ]] || fail "install folder was removed while purging $broad"

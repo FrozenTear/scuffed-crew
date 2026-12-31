@@ -120,14 +120,6 @@ pub fn delete_mouse_summary(data_dir: &Path, session_id: &str) {
     let _ = std::fs::remove_file(summary_path(data_dir, session_id));
 }
 
-/// Drop every stored mouse summary.
-pub fn clear_mouse_summaries(data_dir: &Path) {
-    let dir = summaries_dir(data_dir);
-    if dir.is_dir() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 pub fn save_mouse_status(data_dir: &Path, status: &MouseStatus) {
     let path = data_dir.join(STATUS_FILE);
     if let Ok(bytes) = serde_json::to_vec_pretty(status) {
@@ -139,8 +131,4 @@ pub fn save_mouse_status(data_dir: &Path, status: &MouseStatus) {
 pub fn load_mouse_status(data_dir: &Path) -> Option<MouseStatus> {
     let bytes = std::fs::read(data_dir.join(STATUS_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
-}
-
-pub fn clear_mouse_status(data_dir: &Path) {
-    let _ = std::fs::remove_file(data_dir.join(STATUS_FILE));
 }

@@ -123,7 +123,10 @@ pub(super) fn rewrite_match_log_session(
         return;
     }
     let tmp = path.with_extension("jsonl.tmp");
-    if std::fs::write(&tmp, out).is_err() || std::fs::rename(&tmp, &path).is_err() {
+    let written = std::fs::write(&tmp, out);
+    // The app writes this too, without the tracker's umask.
+    crate::fs_mode::tighten_private_file(&tmp);
+    if written.is_err() || std::fs::rename(&tmp, &path).is_err() {
         tracing::debug!(session_id, "failed to rewrite match log");
     }
 }
@@ -141,32 +144,6 @@ pub fn append_match_log(data_dir: &Path, m: &PersonalMatch) {
     if let Ok(json) = serde_json::to_string(m) {
         let _ = writeln!(f, "{json}");
     }
-}
-
-/// Remove the on-disk exports (append-only log + live snapshot). Called by
-/// every clear path — a stale snapshot would resurrect cleared data in the
-/// GUI's locked-store view.
-pub fn clear_match_log(data_dir: &Path) {
-    for path in [match_log_path(data_dir), snapshot_path(data_dir)] {
-        if path.exists() {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
-pub fn force_clear_data_dir(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let db_path = data_dir.join("stats.surrealkv");
-    if db_path.exists() {
-        std::fs::remove_dir_all(&db_path)?;
-    }
-    clear_match_log(data_dir);
-    super::clear_mouse_summaries(data_dir);
-    super::clear_mouse_status(data_dir);
-    super::remove_pre_timeline_backups(data_dir);
-    super::maintain::forget_last_vacuum_size(data_dir);
-    super::idle_vacuum::clear_vacuum_leftovers(data_dir);
-    tracing::info!("force-cleared data directory");
-    Ok(())
 }
 
 pub fn read_match_log(data_dir: &Path) -> Vec<PersonalMatch> {

@@ -34,11 +34,11 @@ pub fn tighten_private_file(path: &Path) {
     }
 }
 
-/// `tighten_private_dir` on `root` and every real subdirectory, and
-/// `tighten_private_file` on every regular file. Symlinks are left alone
-/// so a link cannot point chmod at a path outside the tree.
+/// Take the group and other bits off `root` and everything in it. The
+/// owner's bits stay, so a program in there still starts. Symlinks are left
+/// alone so a link cannot point chmod at a path outside the tree.
 pub fn tighten_private_tree(root: &Path) {
-    tighten_private_dir(root);
+    drop_group_and_other(root);
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -46,15 +46,30 @@ pub fn tighten_private_tree(root: &Path) {
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
         if ft.is_dir() {
-            tighten_private_tree(&path);
+            tighten_private_tree(&entry.path());
         } else if ft.is_file() {
-            tighten_private_file(&path);
+            drop_group_and_other(&entry.path());
         }
+    }
+}
+
+fn drop_group_and_other(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            let private = std::fs::Permissions::from_mode(mode & 0o7700);
+            let _ = std::fs::set_permissions(path, private);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
 }
 

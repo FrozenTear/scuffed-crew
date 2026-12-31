@@ -119,7 +119,7 @@ pub fn queue_command(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = commands_dir(data_dir);
     std::fs::create_dir_all(&dir)?;
-    crate::fs_mode::tighten_private_dir(data_dir);
+    crate::data_files::tighten_data_dir_root(data_dir);
     crate::fs_mode::tighten_private_dir(&dir);
     let name = format!(
         "cmd_{}_{}.json",

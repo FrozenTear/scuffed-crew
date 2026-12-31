@@ -19,7 +19,7 @@ use crate::theme::{
     SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 
-pub(crate) use crate::uninstall_names::is_tracker_data_name;
+pub(crate) use stat_tracker::data_files::is_tracker_data_name;
 
 #[path = "uninstall_leftovers.rs"]
 mod leftovers;
