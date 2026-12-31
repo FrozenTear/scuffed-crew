@@ -15,7 +15,11 @@ impl LocalStore {
         &self,
         mut match_data: PersonalMatch,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
+        let _rev = if match_data.session_id.is_empty() {
+            self.rev_guard()
+        } else {
+            self.rev_guard_session(&match_data.session_id)
+        };
         if !match_data.session_id.is_empty() {
             // A capture that was in flight when its game was deleted must not
             // bring the game back. The caller already logged the row to
@@ -235,6 +239,11 @@ impl LocalStore {
         &self,
         session: &MatchSession,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _rev = if session.session_id.is_empty() {
+            self.rev_guard()
+        } else {
+            self.rev_guard_session(&session.session_id)
+        };
         self.write_session(session, false).await
     }
 
@@ -244,6 +253,7 @@ impl LocalStore {
         &self,
         session: &MatchSession,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _rev = self.rev_guard();
         self.write_session(session, true).await
     }
 
@@ -252,7 +262,6 @@ impl LocalStore {
         session: &MatchSession,
         keep_unsourced: bool,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
         // A capture that was in flight when its game was deleted must not
         // bring the session row back.
         if self.deleted_here(&session.session_id) {
@@ -301,7 +310,11 @@ impl LocalStore {
         outcome: &str,
         source: Option<&str>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
+        let _rev = if session_id.is_empty() {
+            self.rev_guard()
+        } else {
+            self.rev_guard_session(session_id)
+        };
         // A carried board is written after the current row and carries an
         // older timestamp. Do not move last_capture_at backwards. Sessions
         // are listed by that stamp.

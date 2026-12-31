@@ -23,7 +23,7 @@ impl LocalStore {
         role: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         // Write through to the capture rows like set_session_map/outcome do:
         // the GUI and the sync path read personal_match, not match_session, so
         // a session-only update is invisible to both (the 07-18 "Tracer" game).
@@ -79,7 +79,7 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         let snaps = self.get_session_snapshots(session_id).await?;
         if snaps.is_empty() {
             return Ok(());
@@ -196,7 +196,7 @@ impl LocalStore {
         action: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         let snaps = self.get_session_snapshots(session_id).await?;
         if snaps.is_empty() {
             return Ok(());
@@ -251,7 +251,7 @@ impl LocalStore {
         map: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         let mode = crate::parse::stored_game_mode(map);
         self.db()
             .await
@@ -298,7 +298,7 @@ impl LocalStore {
         map: &str,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         let snaps = self.get_session_snapshots(session_id).await?;
         let kept = snaps.iter().filter(|m| m.has_member_map_edit()).count();
         if kept == 0 {
@@ -372,7 +372,7 @@ impl LocalStore {
         source: Option<&str>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         let stored = crate::model::stored_outcome(outcome, source);
         self.db()
             .await
@@ -441,7 +441,7 @@ impl LocalStore {
         edit: &MatchEdit,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         let now = SurrealDatetime::from(chrono::Utc::now());
         let snaps = self.get_session_snapshots(session_id).await?;
         for mut m in snaps {

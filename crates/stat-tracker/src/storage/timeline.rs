@@ -115,7 +115,7 @@ impl LocalStore {
         if session_id.is_empty() {
             return Ok(());
         }
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         self.db()
             .await
             .query(

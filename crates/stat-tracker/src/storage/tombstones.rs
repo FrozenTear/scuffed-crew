@@ -21,7 +21,7 @@ impl LocalStore {
         session_id: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
-        let _rev = self.rev_guard();
+        let _rev = self.rev_guard_session(session_id);
         // Marked before the delete, so a capture insert cannot land between
         // the delete and the mark. A failed delete (the query or any checked
         // statement) unmarks it, or every later row of that game would be

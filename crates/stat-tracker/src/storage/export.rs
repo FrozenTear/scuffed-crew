@@ -196,6 +196,10 @@ impl LocalStore {
         data_dir: &Path,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _one = EXPORT_LOCK.lock().await;
+        // Record dirty generation before the rebuild. A write that lands
+        // during the export bumps it, so the clear below leaves that write
+        // dirty. Output is still a full rebuild.
+        let dirty = self.snapshot_dirty();
         let snapshot = self.compact_snapshot().await?;
         let tmp = data_dir.join("live_snapshot.json.tmp");
         let file = std::fs::File::create(&tmp)?;
@@ -204,6 +208,7 @@ impl LocalStore {
         out.flush()?;
         drop(out);
         std::fs::rename(&tmp, snapshot_path(data_dir))?;
+        self.clear_snapshot_dirty_if(dirty.generation);
         Ok(())
     }
 }

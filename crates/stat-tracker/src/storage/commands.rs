@@ -53,12 +53,12 @@ impl LocalStore {
         &self,
         cmd: &StoreCommand,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
         match cmd {
             StoreCommand::SetOutcome {
                 session_id,
                 outcome,
             } => {
+                let _rev = self.rev_guard_session(session_id);
                 // The raw outcome makes the row eligible for the next sync.
                 // The overlay marks it edited so the upload carries edited=true.
                 self.set_session_outcome(
@@ -76,18 +76,32 @@ impl LocalStore {
                 )
                 .await
             }
-            StoreCommand::DeleteSession { session_id } => self.delete_session(session_id).await,
-            StoreCommand::EditMatch { session_id, edit } => self.edit_match(session_id, edit).await,
+            StoreCommand::DeleteSession { session_id } => {
+                let _rev = self.rev_guard_session(session_id);
+                self.delete_session(session_id).await
+            }
+            StoreCommand::EditMatch { session_id, edit } => {
+                let _rev = self.rev_guard_session(session_id);
+                self.edit_match(session_id, edit).await
+            }
             StoreCommand::ResolveSegment {
                 session_id,
                 segment,
                 action,
             } => {
+                let _rev = self.rev_guard_session(session_id);
                 self.resolve_hero_segment(session_id, *segment, action)
                     .await
             }
-            StoreCommand::RetryUpload { session_id } => self.clear_upload_reject(session_id).await,
-            StoreCommand::RetryRejectedUploads => self.clear_rejected_uploads().await,
+            StoreCommand::RetryUpload { session_id } => {
+                let _rev = self.rev_guard_session(session_id);
+                self.clear_upload_reject(session_id).await
+            }
+            // The inner writer names the sessions it touches.
+            StoreCommand::RetryRejectedUploads => {
+                let _rev = self.rev_guard_dispatch();
+                self.clear_rejected_uploads().await
+            }
         }
     }
 }

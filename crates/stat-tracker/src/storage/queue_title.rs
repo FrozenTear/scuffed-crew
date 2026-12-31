@@ -29,7 +29,11 @@ impl LocalStore {
         session_id: &str,
         title: &QueueTitle,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
+        let _rev = if session_id.is_empty() {
+            self.rev_guard()
+        } else {
+            self.rev_guard_session(session_id)
+        };
         let snaps = self.get_session_snapshots(session_id).await?;
         if snaps.is_empty() || snaps.iter().any(|m| m.queue_title.is_some()) {
             return Ok(false);
