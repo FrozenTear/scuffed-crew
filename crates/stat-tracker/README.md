@@ -637,7 +637,9 @@ To check what a process got:
 ### Where the daemon writes
 
 The user unit sets `ProtectSystem=strict`. When that sandbox is applied,
-only these paths are writable:
+only these paths are writable (the small unit that runs before it and finds
+the display has no sandbox, because it could not read the compositor from
+inside one):
 
 | Path | What lands there |
 |---|---|
@@ -813,7 +815,10 @@ Install does three things:
    before every daemon start. The oneshot reads those variables from the
    compositor's `/proc/<pid>/environ` (sway and Hyprland first, then other
    known compositors, then Xorg/Xwayland) and writes
-   `~/.config/scuffed-stat-tracker/session.env`. The daemon unit loads that
+   `~/.config/scuffed-stat-tracker/session.env`. A compositor usually sets
+   `WAYLAND_DISPLAY` after it started, which that file does not show. Then
+   the oneshot takes the `wayland-N` socket the compositor holds the lock of
+   (`/proc/locks`). The daemon unit loads that
    file, so a later login still has a display socket even though the
    manager import from step 2 is gone.
 
@@ -826,7 +831,17 @@ Caveats:
 - SSH, or install before the compositor is up, with none of those variables
   in the environment: the manager import is skipped and `session.env` is
   empty until a later start while a recognized compositor is running.
-  Start the daemon again after you log in; the oneshot retries.
+  Start the daemon again after you log in; the oneshot retries. A
+  `session.env` that already names a display is kept, not emptied, unless
+  it is from a Wayland login and you are now on X11, or the other way round.
+- `not allowed to read the environment of ...` in
+  `journalctl --user -u scuffed-stat-tracker-session`: harmless when a
+  `WAYLAND_DISPLAY=` or `DISPLAY=` line follows it. The compositor has a
+  file capability (`getcap "$(command -v labwc)"` prints one), and the
+  display then comes from its `wayland-N` socket or from Xwayland. With no
+  display found, the helper may run in a sandbox. Older versions of its
+  unit set one: update or reinstall, and remove a drop-in for that unit
+  that adds sandbox options.
 - No user bus (`systemctl --user` fails): the unit and `session.env` are
   still written. The manager import is retried, with a 5 second timeout,
   each time the daemon starts.
