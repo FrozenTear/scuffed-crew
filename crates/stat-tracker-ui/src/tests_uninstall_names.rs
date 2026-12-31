@@ -1,19 +1,76 @@
-//! The tracker data names "Remove saved games" deletes (`uninstall.rs`).
+//! The tracker data names "Remove saved games" deletes: the app takes them
+//! from `stat_tracker::data_files`, `dist/uninstall.sh` keeps its own list.
+
+use std::collections::BTreeSet;
 
 use crate::uninstall::is_tracker_data_name;
+use stat_tracker::data_files::DATA_FILES;
+
+const UNINSTALL_SH: &str = include_str!("../../stat-tracker/dist/uninstall.sh");
+
+/// The `case` patterns of `tracker_data_name` in `dist/uninstall.sh`.
+fn shell_names() -> BTreeSet<String> {
+    let start = UNINSTALL_SH
+        .find("tracker_data_name() {")
+        .expect("the shell list");
+    let list = &UNINSTALL_SH[start..];
+    let list = &list[..list.find("\n}\n").expect("end of the shell list")];
+    let (_, list) = list.split_once("case \"$1\" in").expect("one case");
+    let (list, rest) = list.split_once(')').expect("the patterns end");
+    assert_eq!(
+        rest.split_whitespace().collect::<Vec<_>>().join(" "),
+        "return 0 ;; esac return 1",
+        "one pattern list, so this test reads all of it"
+    );
+    list.split(['|', '\\', '\n', ' '])
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
 
 #[test]
-fn store_backups_are_tracker_data() {
+fn both_uninstallers_remove_the_same_names() {
+    let table: BTreeSet<String> = DATA_FILES
+        .iter()
+        .filter(|entry| entry.purge)
+        .map(|entry| format!("{}{}", entry.name, if entry.prefix { "*" } else { "" }))
+        .collect();
+    let shell = shell_names();
+    assert_eq!(
+        shell.difference(&table).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "in dist/uninstall.sh only"
+    );
+    assert_eq!(
+        table.difference(&shell).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "in stat-tracker-core/src/data_files.rs only"
+    );
+}
+
+/// S5: names both uninstallers used to leave behind.
+#[test]
+fn the_screen_share_permission_and_the_small_files_go_too() {
     for name in [
         "stats.surrealkv",
         "stats.surrealkv.pre-vacuum-20261028_223456",
-        "stats.surrealkv.pre-timeline-20261029_101500",
         "stats.surrealkv.pre-timeline-20261029_101500.partial",
-        "stats.surrealkv.pre-timeline-20261029_101500.pending",
-        "matches.jsonl",
-        "live_snapshot.json",
-        "tracker.sock",
-        "companion_game.json",
+        "screencast-restore-token",
+        "screencast-restore-token.tmp",
+        "screencast-restore-token-window",
+        "perf.log",
+        "perf.log.1",
+        "pregame-summary.log",
+        "stat_reads.json",
+        "pregame_open_game.json",
+        "queue_title_held.json",
+        "seasons.json",
+        "kwin_focus.js",
+        "companion_page.json",
+        "companion_page.json.4711.0.tmp",
+        "companion.pid",
+        "companion_toggle",
+        "companion_next",
     ] {
         assert!(is_tracker_data_name(name), "{name}");
     }
@@ -22,89 +79,31 @@ fn store_backups_are_tracker_data() {
     }
 }
 
-/// The size the last vacuum left (`vacuum.last-size`, the auto-vacuum's
-/// regrowth check) goes with the saved games, in both uninstallers.
+/// The shell prompt names the training crops, which are pictures, and the
+/// saved permission to record the screen.
 #[test]
-fn both_uninstallers_remove_the_last_vacuum_size() {
-    assert_eq!(
-        stat_tracker::storage::maintain::LAST_VACUUM_SIZE_FILE,
-        "vacuum.last-size"
-    );
-    assert!(is_tracker_data_name("vacuum.last-size"));
-    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
-    assert!(sh.contains("|vacuum.last-size|"), "dist/uninstall.sh");
-}
-
-/// The store owner lock and the vacuum swap marker go with the saved games,
-/// in both uninstallers.
-#[test]
-fn both_uninstallers_remove_the_store_owner_and_swap_marker() {
-    assert_eq!(stat_tracker::storage::STORE_OWNER_LOCK, "stats.owner");
-    assert_eq!(
-        stat_tracker::storage::idle_vacuum::SWAP_MARKER_FILE,
-        "vacuum.swap"
-    );
-    assert!(is_tracker_data_name("stats.owner"));
-    assert!(is_tracker_data_name("vacuum.swap"));
-    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
-    assert!(sh.contains("|stats.owner|"), "dist/uninstall.sh");
-    assert!(sh.contains("|vacuum.swap|"), "dist/uninstall.sh");
-}
-
-/// The shell uninstaller keeps the same list (dist/uninstall.sh).
-#[test]
-fn the_shell_uninstaller_removes_the_timeline_backups_too() {
-    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
-    // Both match every `stats.surrealkv.pre-*` backup (vacuum, hero
-    // timeline, a half-done `.partial` copy and its `.pending` note).
-    assert!(sh.contains("        stats.surrealkv.pre-*)\n"));
-}
-
-/// The training crop folder (`<data_dir>/training_crops/`: waiting crops,
-/// game tokens, owner, consent, status and the delete marker) goes with
-/// the saved games, in both uninstallers, and the shell prompt names it.
-#[test]
-fn both_uninstallers_remove_the_training_crops() {
-    assert!(is_tracker_data_name("training_crops"));
-    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
-    let start = sh.find("tracker_data_name() {").expect("the shell list");
-    let end = start + sh[start..].find("\n}\n").expect("end of the shell list");
-    let list = &sh[start..end];
-    let names: Vec<&str> = list
-        .split(['|', ')', '\\', '\n', ' '])
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .collect();
-    assert!(names.contains(&"training_crops"), "{list}");
-    let prompt = sh
+fn the_shell_prompt_names_the_crops_and_the_screen_share_permission() {
+    let prompt = UNINSTALL_SH
         .lines()
         .find(|line| line.contains("Also delete local data"))
         .expect("the purge prompt");
     assert!(prompt.contains("training crops"), "{prompt}");
+    assert!(prompt.contains("screen-share permission"), "{prompt}");
 }
 
 /// Neither uninstaller deletes the reader packs (`templates`) or the
 /// folders sync kept aside (`templates-kept`); the member deletes those.
 #[test]
 fn both_uninstallers_skip_the_reader_packs_and_the_kept_folders() {
-    let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
-    let start = sh.find("tracker_data_name() {").expect("the shell list");
-    let end = start + sh[start..].find("\n}\n").expect("end of the shell list");
-    let list = &sh[start..end];
-    let names: Vec<&str> = list
-        .split(['|', ')', '\\', '\n', ' '])
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .collect();
+    let shell = shell_names();
     for name in ["templates", "templates-kept"] {
         assert!(!is_tracker_data_name(name), "{name}");
-        assert!(!names.contains(&name), "{name} in {list}");
         assert!(
-            !names
-                .iter()
-                .any(|pattern| pattern.ends_with('*')
-                    && name.starts_with(pattern.trim_end_matches('*'))),
-            "{name} in {list}"
+            !shell.iter().any(|pattern| pattern == name
+                || pattern
+                    .strip_suffix('*')
+                    .is_some_and(|start| name.starts_with(start))),
+            "{name}"
         );
     }
 }

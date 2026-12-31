@@ -1188,3 +1188,41 @@ fn symlink_parent_is_reported_as_still_there() {
     assert!(!err.contains("Uninstall complete"), "{err}");
     assert!(real_bin.join("stat-tracker-gui").is_file());
 }
+
+/// A link under a tracker name is named at the end, and the rest still goes.
+#[test]
+fn a_link_in_the_data_folder_does_not_stop_the_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let prefix = home.join(".local");
+    fs::create_dir_all(&home).unwrap();
+    layout(&home, &prefix);
+    let outside = dir.path().join("outside.log");
+    write(&outside, "not ours\n");
+    let data = home.join("saved");
+    write(&data.join("stats.surrealkv/db"), "games\n");
+    write(&data.join("screencast-restore-token"), "token\n");
+    for link in ["perf.log", "debug"] {
+        std::os::unix::fs::symlink(&outside, data.join(link)).unwrap();
+    }
+    let config = spec_path(&home, &prefix, PathClass::Config).join("config.toml");
+    write(&config, "sync_token = \"secret\"\n");
+    let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
+    let mut req = request(&home, &prefix, true, origin);
+    req.data_dir = data.clone();
+    let err = apply(&req).unwrap_err();
+    for link in ["perf.log", "debug"] {
+        assert!(
+            err.contains(&data.join(link).display().to_string()),
+            "{err}"
+        );
+    }
+    let mut left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["debug", "perf.log"]);
+    assert!(!config.exists());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "not ours\n");
+}

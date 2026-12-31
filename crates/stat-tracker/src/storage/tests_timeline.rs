@@ -381,8 +381,11 @@ async fn delete_all_removes_the_timeline_backups() {
     let last_size = dir.path().join(maintain::LAST_VACUUM_SIZE_FILE);
     std::fs::write(last_size, "33200000").unwrap();
     force_clear_data_dir(dir.path()).unwrap();
-    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
-    assert!(left.is_empty(), "{left:?}");
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [STORE_OWNER_LOCK]);
 }
 
 /// Item 2 (M7): the record copies the list the game shows (its newest

@@ -500,6 +500,14 @@ for broad in ".config" "Documents" "Games"; do
     printf 'games\n' > "$DATA/stats.surrealkv/db"
     mkdir -p "$DATA/stats.surrealkv.pre-timeline-20261029_101500"
     printf 'games\n' > "$DATA/stats.surrealkv.pre-timeline-20261029_101500/db"
+    # The saved permission to record the screen, and small files (S5).
+    small=(screencast-restore-token screencast-restore-token-window.tmp perf.log.1
+        pregame-summary.log stat_reads.json seasons.json kwin_focus.js .write-probe
+        companion_page.json companion_page.json.4711.0.tmp companion_toggle)
+    for name in "${small[@]}"; do
+        printf 'x\n' > "$DATA/$name"
+    done
+    mkdir -p "$DATA/templates-kept/hero-v2"
     printf 'stay\n' > "$DATA/keep-me.txt"
     printf 'other\n' > "$DATA/other-app/file"
     printf 'default\n' > "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv/db"
@@ -513,11 +521,39 @@ for broad in ".config" "Documents" "Games"; do
     [[ ! -e "$DATA/stats.surrealkv" ]] || fail "$broad tracker database was left"
     [[ ! -e "$DATA/stats.surrealkv.pre-timeline-20261029_101500" ]] \
         || fail "$broad hero-timeline backup was left"
+    for name in "${small[@]}"; do
+        [[ ! -e "$DATA/$name" ]] || fail "$broad $name was left"
+    done
+    [[ -d "$DATA/templates-kept/hero-v2" ]] || fail "$broad kept reader pack was removed"
     [[ "$(cat "$HOME_DIR/.local/share/scuffed-stat-tracker/stats.surrealkv/db")" == "default" ]] \
         || fail "default saved games were removed while purging $broad"
     [[ -d "$PREFIX" ]] || fail "install folder was removed while purging $broad"
 done
 pass "purge uses data-dir.conf and leaves other files in broad folders"
+
+# A link under a tracker name is not followed and does not stop the purge:
+# the games and the settings go, and the link is named.
+run_install "$HOME_DIR" "$PREFIX"
+plant_canaries "$HOME_DIR" "$PREFIX"
+rm -rf "$HOME_DIR/.config/systemd/user/scuffed-stat-tracker.service.d"
+DATA="$HOME_DIR/.local/share/scuffed-stat-tracker"
+printf 'not ours\n' > "$TMP/linked-log"
+ln -s "$TMP/linked-log" "$DATA/perf.log"
+set +e
+env HOME="$HOME_DIR" PREFIX="$PREFIX" \
+    SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+    bash "$UNINSTALL" --purge --yes >/dev/null 2>"$TMP/purge-link.err"
+link_code=$?
+set -e
+[[ "$link_code" -ne 0 ]] || fail "a purge that left a link exited 0"
+grep -q "Still there: $DATA/perf.log\." "$TMP/purge-link.err" \
+    || fail "the link was not named: $(cat "$TMP/purge-link.err")"
+[[ ! -e "$DATA/stats.surrealkv" ]] || fail "a link stopped the purge of the games"
+[[ ! -e "$HOME_DIR/.config/scuffed-stat-tracker/config.toml" ]] \
+    || fail "a link stopped the purge of the settings"
+[[ "$(cat "$TMP/linked-log")" == "not ours" ]] || fail "purge followed a link"
+rm -f "$DATA/perf.log"
+pass "a link in the data folder does not stop the purge"
 
 # Private learned folders (private/own-name and private/hud-own-hero) go on
 # every uninstall, with the saved games kept. A neighbor in private/ stays,

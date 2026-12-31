@@ -159,7 +159,7 @@ pub enum Message {
     DismissOcrRefusal,
     Vacuum,
     VacuumReady(Result<String, String>),
-    ConfirmClear,
+    ConfirmClear(Option<bool>),
     ClearData,
     ClearReady(Result<String, String>),
     UpdateChecked(Option<UpdateInfo>),
@@ -393,7 +393,7 @@ pub struct TrackerApp {
     /// Resolved once at startup so Settings can pin a tag without spawning
     /// the daemon on every frame.
     pub installed_version: Option<String>,
-    pub confirm_clear: bool,
+    pub confirm_clear: Option<bool>,
     pub tessdata_busy: bool,
     pub tessdata_installed: bool,
     /// Pack state, a refused toggle's reason, and the tracker's notice for
@@ -635,7 +635,7 @@ impl TrackerApp {
             uninstall_dialog: None,
             uninstall_busy: false,
             report: None,
-            confirm_clear: false,
+            confirm_clear: None,
             tessdata_busy: false,
             tessdata_installed: cli.fixture.is_some() || capture::tessdata_installed(),
             ocr_switch: settings::OcrSwitchView::default(),
@@ -844,7 +844,7 @@ impl TrackerApp {
                     crate::games_table::leave(self);
                 }
                 if screen != Screen::Settings {
-                    self.confirm_clear = false;
+                    self.confirm_clear = None;
                     self.page_state.left_page();
                 }
                 if screen == Screen::Settings {
@@ -1228,17 +1228,17 @@ impl TrackerApp {
                 });
                 crate::settings_open::resize(self)
             }
-            Message::ConfirmClear => {
-                self.confirm_clear = !self.confirm_clear;
+            Message::ConfirmClear(open) => {
+                self.confirm_clear = open;
                 Task::none()
             }
             Message::ClearData => {
                 if self.fixture.is_some() {
                     return Task::none();
                 }
-                self.confirm_clear = false;
+                let learned = self.confirm_clear.take() == Some(true);
                 Task::perform(
-                    capture::clear_store(self.data_dir.clone()),
+                    capture::clear_store(self.data_dir.clone(), learned),
                     Message::ClearReady,
                 )
             }
