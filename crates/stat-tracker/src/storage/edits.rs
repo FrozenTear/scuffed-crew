@@ -228,10 +228,9 @@ impl LocalStore {
     /// the same index replaces it, and an unrecognized action clears it,
     /// except that Undo of a Dismiss over a hand confirm restores the
     /// confirm: [`apply_segment_action`]) on
-    /// EVERY snapshot row — uniform, like `heroes_played` — then re-derives the
-    /// timeline via [`Self::refresh_session_hero_timeline`] so the flags and
-    /// the effective primary update (and any resulting hero change re-queues
-    /// for sync). Handles the 1-snapshot flap (e.g. Lijiang "Wuyang"/"Mizuki"):
+    /// EVERY snapshot row (uniform, like `heroes_played`), re-derives the
+    /// timeline so the flags and the effective primary update, and queues the
+    /// rows whose uploaded hero changes, all in one write. Handles the 1-snapshot flap (e.g. Lijiang "Wuyang"/"Mizuki"):
     /// confirm keeps it as a real swap, dismiss drops it from display+majority.
     pub async fn resolve_hero_segment(
         &self,

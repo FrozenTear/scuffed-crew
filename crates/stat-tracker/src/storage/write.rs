@@ -1,11 +1,14 @@
-//! The one way to write to the store: [`LocalStore::write`].
+//! How SurrealQL writes to the store: [`LocalStore::write`].
 //!
 //! `db.query(..).await?` succeeds even when a statement in it failed; the
 //! error only sits in the response until `.check()` or `.take()` looks at it.
 //! A write that forgot to look counted as saved: the edit was gone and the
 //! caller deleted its command file. [`Write`] always looks, and always runs
 //! its statements in one transaction, so they all land or none does.
-//! `tests_writes.rs` fails on a write that goes around it.
+//! `tests_writes.rs` fails on a `.query(` that writes without it.
+//!
+//! `insert_match` does not use it: the SDK's `.create()` stores one new row
+//! and returns its own error. The guard does not look at such SDK calls.
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;

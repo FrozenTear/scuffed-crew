@@ -87,7 +87,7 @@ fn every_write_goes_through_the_checked_helper() {
         }
         let text = std::fs::read_to_string(&file).unwrap();
         for (at, _) in text.match_indices(".query(") {
-            let statement = &text[at..at + text[at..].find(';').unwrap_or(text.len() - at)];
+            let statement = rust_statement(&text[at..]);
             if statement.starts_with(".query(&[") {
                 continue; // reqwest's query string
             }
@@ -103,6 +103,21 @@ fn every_write_goes_through_the_checked_helper() {
         problems.is_empty(),
         "use LocalStore::write, a plain query hides statement errors: {problems:?}"
     );
+}
+
+/// `text` up to the `;` that ends the Rust statement, not one in a string.
+fn rust_statement(text: &str) -> &str {
+    let (mut in_string, mut escaped) = (false, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => in_string = !in_string,
+            ';' if !in_string => return &text[..at],
+            _ => {}
+        }
+    }
+    text
 }
 
 fn unchecked_write(statement: &str) -> bool {
@@ -121,6 +136,9 @@ fn the_guard_sees_a_write_and_an_unknown_query() {
     assert!(unchecked_write(".query(sql).await?"));
     assert!(!unchecked_write(".query(schema).await?.check()?"));
     assert!(!unchecked_write(".query(\"SELECT * FROM t\").await?"));
+    let two = "db.query(\"SELECT * FROM t; UPDATE t SET a = 1\").await?";
+    assert_eq!(rust_statement(&format!("{two}; next();")), two);
+    assert!(unchecked_write(two));
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
