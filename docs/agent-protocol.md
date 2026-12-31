@@ -155,10 +155,20 @@ Nothing merges until these pass on the **current head SHA** (a green from a supe
 push does not count). Author never merges their own branch; a peer reviewer or the
 human does.
 
-Run the commands in `AGENTS.md` (Build and test) for the crates you touched. Site and
-backend gates come from `.github/workflows/ci.yml`, tracker gates from
-`.github/workflows/stat-tracker.yml`. If the list there differs from the workflows, the
-workflows are the mechanical truth for what “green” means.
+```bash
+cargo fmt --check
+bash scripts/check-design-tokens.sh
+# workspace clippy (exclude app + tracker crates as in CI)
+cargo clippy --workspace --all-targets --exclude scuffed-app --exclude scuffed-stat-tracker \
+  --exclude scuffed-stat-tracker-core --exclude scuffed-stat-tracker-ui -- -D warnings
+# WASM app
+cargo clippy --target wasm32-unknown-unknown --all-targets -p scuffed-app -- -D warnings
+cargo test
+```
+
+Match `.github/workflows/ci.yml` when it drifts from this list — CI is the mechanical
+truth for what “green” means. The tracker crates have their own workflow,
+`.github/workflows/stat-tracker.yml`. `AGENTS.md` (Build and test) lists the commands of both.
 
 **Release gate (stat-tracker):** tag `stat-tracker-v*` builds fresh from the tagged
 ref; verify the *published* one-liner from raw main, not a branch tree.
@@ -194,7 +204,7 @@ Full detail: **`docs/notes/memtrace-ops.md`**.
 | Memtrace `repo_id` | `scuffed-crew` |
 | Shared checkout | **READ-ONLY** for agents — `git rev-parse --show-toplevel` |
 | Worktrees | `.claude/worktrees/<agent>-<topic>` |
-| Data dir | `MEMTRACE_MEMDB_DATA_DIR` and `MEMTRACE_DATA_DIR`, both `~/.memdb` (every MCP must pin them) |
+| Data dir | `MEMTRACE_DATA_DIR=~/.memdb` (every MCP must pin this). memtrace 1.2.22 reads the store folder from `MEMTRACE_MEMDB_DATA_DIR`, see `docs/notes/memtrace-ops.md` |
 | Owner | exactly one `memtrace start --headless` (prefer `memtrace.service`) |
 | UI / gRPC | `:3030` / `:50051` |
 | Primary ydoc | `fleet::chat` |
@@ -204,7 +214,7 @@ Full detail: **`docs/notes/memtrace-ops.md`**.
 Rules that cost real incidents:
 
 1. **One owner, many MCP attach children.** Never a second `memtrace start`.
-2. **Pin both variables** on every MCP spawner or you get split-brain
+2. **Pin `MEMTRACE_DATA_DIR`** on every MCP spawner or you get split-brain
    (`repo/.memdb` phantom vs `~/.memdb`).
 3. **Never run the owner under a terminal/desktop cgroup** (OOM 2026-07-18).
 4. **SSE `/api/fleet/events` is known-dead** (HTTP 200, zero bytes) — poll ydoc via MCP.
@@ -388,7 +398,7 @@ make the IRON LAW mechanical. Needs a human decision (also constrains human comm
 | Dual-channel reviews | poll chat + initiatives every tick; dual-write review/ACK |
 | Memtrace ops | `docs/notes/memtrace-ops.md` |
 | Memtrace owner | one `memtrace start --headless`; many `memtrace mcp` attach |
-| Data dir | `MEMTRACE_MEMDB_DATA_DIR` and `MEMTRACE_DATA_DIR`, both `~/.memdb` |
+| Data dir | `MEMTRACE_DATA_DIR=~/.memdb` (store folder in memtrace 1.2.22: `MEMTRACE_MEMDB_DATA_DIR`) |
 | Episodes | ADVISORY-ONLY across multi-MCP bridges |
 | SSE events | known-dead — do not use as wake |
 | Watcher | skill `memtrace-fleet-watcher`; cursor under `~/.hermes/state/fleet-watcher/` |

@@ -24,5 +24,8 @@ Neither `GET` route changes a setting. `player_name` is null when none is set. `
 `{"code":"token_expired"}`, and a missing, bad or revoked one with 401 and an
 `error` text.
 
+A good token is still refused with 403 and an `error` text on all three routes
+when the member is missing, inactive, suspended or banned.
+
 Training crop uploads take a daemon token too, see
 [Training crops](training-crops.md).

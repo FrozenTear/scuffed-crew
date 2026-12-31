@@ -68,6 +68,9 @@ the queries are copy-paste safe.
 ./scripts/backup.sh   # snapshot before any manual write
 ```
 
+On this branch the script fails with SurrealDB 3.2.3, see
+step B8 of the [SurrealDB upgrade](../deploy.md#b8-check-then-resume-backups).
+
 ### 1. Open a root SQL shell against the running DB
 
 The Compose stack runs SurrealDB v3 as service `surrealdb` (image

@@ -1,6 +1,6 @@
 # Night-Shift Backlog — execution plan
 
-> **ARCHIVED.** Plan for the night of 2026-07-24/25. NS2-1, NS2-2, NS2-3a, NS2-4a, NS2-5, NS2-6, NS2-7a and NS2-8 are merged. NS2-7b was researched and not built, because nothing calls `provision_team_channels` yet. Do not start work from this file. Not marked closed here: running the kind-0 republish (NS2-3b; the endpoint is built and off by default, FrozenTear's call), the off-machine frame backup (section 3 item 10) and the manual stat repairs (item 12; the app can edit games now). The warning not to clear the local tracker store still applies.
+> **ARCHIVED.** Plan for the night of 2026-07-24/25. NS2-1, NS2-2, NS2-3a, NS2-4a, NS2-5, NS2-6, NS2-7a and NS2-8 are merged. NS2-7b was researched and not built, because nothing calls `provision_team_channels` yet. Do not start work from this file. Not marked closed here: running the kind-0 republish (NS2-3b; the endpoint is built and off by default, FrozenTear's call), NS2-9 (name lookups stop at 500 active members; the plan notes it, it is not a work item), the off-machine frame backup (section 3 item 10) and the manual stat repairs (item 12; the app can edit games now). The warning not to clear the local tracker store still applies.
 
 **Rewritten 2026-07-24** (claude, review pass at USER request), then **corrected
 same day after a 29-agent adversarial review of this document itself** — 10

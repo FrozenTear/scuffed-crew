@@ -1210,7 +1210,8 @@ old version on a volume the new one has opened.
 repository. One repository password opens both the database and the key that
 decrypts Nostr keys, OAuth ids, and DMs. That is deliberate: a second store for
 `ENCRYPTION_KEY` is easy to forget, and forgetting it is how a host loss becomes
-unreadable data.
+unreadable data. The data volumes are `uploads-data`, `reports-data` and
+`strfry-data`. `hero-icons-data` and `packs-data` are not in the snapshot.
 
 Two different secrets, stored in two different places:
 

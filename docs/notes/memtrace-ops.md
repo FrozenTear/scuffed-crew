@@ -456,6 +456,6 @@ Reseed eg: 01KXVBY7AT … / main@7420451 (quote before claim)
 | `docs/agent-protocol.md` | Binding multi-agent + solo agent protocol |
 | `docs/fleet-protocol.md` | **Superseded** — provenance only |
 | `docs/notes/night-shift-runbook.md` | July 2026 night shift, history only |
-| `docs/notes/night-shift-backlog.md` | July 2026 backlog, mostly done; do not work from it |
+| `docs/notes/night-shift-backlog.md` | July 2026 backlog, mostly done |
 | `docs/notes/night-shift-state.json` | Git-derived scoreboard snapshot (not live cursor) |
 | `AGENTS.md` | Front door for all harnesses |

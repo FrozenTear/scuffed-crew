@@ -17,8 +17,10 @@ DEFINE EVENT OVERWRITE audit_log_append_only ON TABLE audit_log
 The **event** is the layer that actually stops deletes: it runs inside the write
 transaction for **every** writer regardless of role — including the scoped
 EDITOR app user **and root** — so a `DELETE` is rolled back by the `THROW` even
-when table PERMISSIONS would otherwise allow it. (Table PERMISSIONS `delete
-NONE` blocks the scoped app user; root bypasses PERMISSIONS but not the event.)
+when table PERMISSIONS would otherwise allow it. Table PERMISSIONS do not stop
+the app user or root: both are SurrealDB system users, and those bypass table
+permissions. `delete NONE` only covers record users, which the site does not use
+today.
 
 Because of this, a legitimate GDPR / right-to-erasure prune cannot be done with
 a plain `DELETE`. An operator must temporarily **remove the event**, delete the
@@ -33,9 +35,11 @@ is the only time the table is mutable, so keep it as short as possible.
 ./scripts/backup.sh
 ```
 
+On this branch the script fails with SurrealDB 3.2.3, see
+step B8 of the [SurrealDB upgrade](../deploy.md#b8-check-then-resume-backups). Do not go on without a backup.
+
 `REMOVE EVENT` / `DEFINE EVENT` are schema operations — you must be **root**, not
-the scoped `scuffed_app` EDITOR user (which cannot redefine schema and is blocked
-by both layers anyway). Open a root SQL shell against the running DB (SurrealDB
+the scoped `scuffed_app` EDITOR user, whose deletes the event refuses. Open a root SQL shell against the running DB (SurrealDB
 v3, service `surrealdb`, ns `scuffed_crew`, db `main` — see `compose.yml`; root
 creds are `SURREALDB_USER`/`SURREALDB_PASSWORD` in `data/secrets.env`):
 
