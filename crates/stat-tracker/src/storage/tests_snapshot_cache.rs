@@ -257,6 +257,44 @@ async fn raced_write_is_not_hidden_by_publishing_the_cache() {
 }
 
 #[tokio::test]
+async fn cache_publish_does_not_hide_a_write_that_commits_after_the_read() {
+    let (dir, store) = two_sessions().await;
+    let write_hold = store.hold_write_for_test();
+    let store_w = store.clone();
+    let write = tokio::spawn(async move { store_w.insert_match(row(EDIT, 8, "Busan", 11)).await });
+    write_hold.notified().await;
+
+    let clear_hold = store.hold_export_clear_for_test();
+    let store_e = store.clone();
+    let dir_e = dir.path().to_path_buf();
+    let export = tokio::spawn(async move { store_e.export_snapshot(&dir_e).await });
+    clear_hold.notified().await;
+
+    write_hold.notify_waiters();
+    write.await.unwrap().unwrap();
+    clear_hold.notify_waiters();
+    export.await.unwrap().unwrap();
+
+    match store.snapshot_dirty().state {
+        DirtyState::Sessions(ids) => {
+            assert!(
+                ids.contains(EDIT),
+                "cache publish must leave {EDIT} dirty: {ids:?}"
+            );
+        }
+        DirtyState::Full => {}
+    }
+    let cached = store.compact_snapshot().await.unwrap();
+    assert!(
+        cached
+            .matches
+            .iter()
+            .any(|m| m.session_id == EDIT && m.elims == 11),
+        "cache publish must not hide a write that committed after the read"
+    );
+}
+
+#[tokio::test]
 async fn swap_drops_the_cache_and_next_snapshot_is_full() {
     let (_dir, store) = two_sessions().await;
     store.compact_snapshot().await.unwrap();

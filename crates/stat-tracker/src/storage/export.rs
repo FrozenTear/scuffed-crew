@@ -201,6 +201,7 @@ impl LocalStore {
         out.flush()?;
         drop(out);
         std::fs::rename(&tmp, snapshot_path(data_dir))?;
+        self.wait_if_export_clear_held().await;
         self.clear_snapshot_dirty_if(dirty.generation);
         Ok(())
     }

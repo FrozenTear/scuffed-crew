@@ -543,6 +543,37 @@ async fn clear_does_not_drop_a_write_that_raced_the_export() {
     }
 }
 
+fn strip_ids(snap: &mut Snapshot) {
+    for m in &mut snap.matches {
+        m.id = None;
+    }
+}
+
+fn assert_snapshot_eq(left: &Snapshot, right: &Snapshot) {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    strip_ids(&mut left);
+    strip_ids(&mut right);
+    left.matches.sort_by(|a, b| {
+        b.played_at
+            .cmp(&a.played_at)
+            .then(a.session_id.cmp(&b.session_id))
+            .then(a.elims.cmp(&b.elims))
+    });
+    right.matches.sort_by(|a, b| {
+        b.played_at
+            .cmp(&a.played_at)
+            .then(a.session_id.cmp(&b.session_id))
+            .then(a.elims.cmp(&b.elims))
+    });
+    assert_eq!(left.matches, right.matches);
+    assert_eq!(
+        serde_json::to_value(&left.sessions).unwrap(),
+        serde_json::to_value(&right.sessions).unwrap()
+    );
+    assert_eq!(left.pending_deletes, right.pending_deletes);
+}
+
 #[tokio::test]
 async fn export_snapshot_output_is_still_a_full_rebuild() {
     let (dir, store) = two_sessions().await;
@@ -550,7 +581,48 @@ async fn export_snapshot_output_is_still_a_full_rebuild() {
     store.export_snapshot(dir.path()).await.unwrap();
     let written = read_snapshot(dir.path()).expect("read snapshot");
     let rebuilt = store.compact_snapshot().await.unwrap();
-    assert_eq!(written.sessions.len(), rebuilt.sessions.len());
-    assert_eq!(written.matches.len(), rebuilt.matches.len());
-    assert_eq!(written.pending_deletes, rebuilt.pending_deletes);
+    assert_snapshot_eq(&written, &rebuilt);
+}
+
+#[tokio::test]
+async fn in_flight_write_stays_dirty_when_export_reads_before_commit() {
+    let (dir, store) = two_sessions().await;
+    let write_hold = store.hold_write_for_test();
+    let store_w = store.clone();
+    let write = tokio::spawn(async move { store_w.insert_match(snap(EDIT, 9)).await });
+    write_hold.notified().await;
+
+    let clear_hold = store.hold_export_clear_for_test();
+    let store_e = store.clone();
+    let dir_e = dir.path().to_path_buf();
+    let export = tokio::spawn(async move { store_e.export_snapshot(&dir_e).await });
+    clear_hold.notified().await;
+
+    write_hold.notify_waiters();
+    write.await.unwrap().unwrap();
+
+    clear_hold.notify_waiters();
+    export.await.unwrap().unwrap();
+
+    match dirty_ids(&store) {
+        DirtyState::Sessions(ids) => {
+            assert!(
+                ids.contains(EDIT),
+                "session {EDIT} must stay dirty after an export that read before the commit: {ids:?}"
+            );
+        }
+        DirtyState::Full => {}
+    }
+
+    store.export_snapshot(dir.path()).await.unwrap();
+    let written = read_snapshot(dir.path()).expect("read snapshot");
+    assert!(
+        written
+            .matches
+            .iter()
+            .any(|m| m.session_id == EDIT && m.elims == 9),
+        "the next export must include the committed write"
+    );
+    let rebuilt = store.compact_snapshot().await.unwrap();
+    assert_snapshot_eq(&written, &rebuilt);
 }

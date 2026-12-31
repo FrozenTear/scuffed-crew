@@ -3,8 +3,10 @@
 //! tracking cannot name a small session set.
 //!
 //! A rewrite records the dirty generation it started from and publishes
-//! the cache under that generation. A write that races the rewrite bumps
-//! the generation, so the next rewrite still sees the raced sessions.
+//! the cache under that generation only when no write is in flight and
+//! the generation is unchanged. A write that races the rewrite bumps the
+//! generation when it marks and again when it commits, so the next
+//! rewrite still sees the raced sessions.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -253,7 +255,7 @@ impl LocalStore {
     }
 
     fn cache_hit(&self, dirty: &DirtySnapshot, rev: u64) -> Option<Snapshot> {
-        if self.snapshot_cache.full_due() {
+        if !self.snapshot_writes_quiet() || self.snapshot_cache.full_due() {
             return None;
         }
         let inner = self.snapshot_cache.lock();
@@ -272,6 +274,15 @@ impl LocalStore {
     }
 
     fn publish_cache(&self, snapshot: Snapshot, rev: u64, generation: u64, full: bool) {
+        // Same rule as dirty clear: a write still in flight, or one that
+        // committed after this rebuild started, must not publish a cache
+        // that looks current.
+        if !self.snapshot_writes_quiet() {
+            return;
+        }
+        if self.snapshot_dirty().generation != generation {
+            return;
+        }
         let mut inner = self.snapshot_cache.lock();
         inner.cached = Some(Cached {
             snapshot,

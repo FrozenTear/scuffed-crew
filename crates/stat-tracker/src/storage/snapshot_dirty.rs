@@ -5,10 +5,10 @@
 //! a writer is safe: the next snapshot rebuilds everything. Marking the
 //! wrong session is not.
 //!
-//! A generation counter moves on every mark and on a successful clear.
-//! An export records the generation it started from and clears only when
-//! that generation is unchanged, so a write that races the export stays
-//! dirty.
+//! A generation counter moves on every mark, when a write guard drops,
+//! and on a successful clear. An export records the generation it started
+//! from and clears only when that generation is unchanged and no write is
+//! still in flight, so a write that races the export stays dirty.
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard};
@@ -102,11 +102,26 @@ impl SnapshotDirty {
         }
     }
 
-    /// Drop the dirty mark only when `generation` still matches. A write
-    /// that landed after the snapshot bumped the generation, so the clear
-    /// is refused and that write stays dirty.
-    pub(super) fn clear_if_generation(&self, generation: u64) -> bool {
+    /// Bump the generation without changing which sessions are dirty.
+    /// Called when a write guard drops, after the write has committed.
+    pub(super) fn bump_generation(&self) {
         let mut inner = self.lock();
+        Self::bump(&mut inner);
+    }
+
+    /// Drop the dirty mark only when `generation` still matches and no
+    /// write is in flight. A write that marked before the export started
+    /// still bumps the generation when it commits, so the clear is refused
+    /// and that write stays dirty.
+    pub(super) fn clear_if_generation(
+        &self,
+        generation: u64,
+        writes_in_progress: &std::sync::atomic::AtomicU32,
+    ) -> bool {
+        let mut inner = self.lock();
+        if writes_in_progress.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            return false;
+        }
         if inner.generation != generation {
             return false;
         }
@@ -142,8 +157,9 @@ impl LocalStore {
     /// Bump rev without changing dirty state. Only for a dispatcher whose
     /// callees mark dirty themselves (`apply_command` on
     /// `RetryRejectedUploads`). A callee that forgets to mark leaves rev
-    /// moved with an empty or stale set; a later rebuild treats a moved
-    /// rev with an empty set as Full.
+    /// moved with an empty or stale set. `compact_snapshot` treats a moved
+    /// rev with an empty session set as Full, so the missed mark still
+    /// rebuilds everything.
     pub(super) fn rev_guard_dispatch(&self) -> super::RevGuard {
         self.begin_write()
     }
@@ -155,6 +171,7 @@ impl LocalStore {
         super::RevGuard {
             rev: self.rev.clone(),
             writes: self.writes_in_progress.clone(),
+            dirty: self.snapshot_dirty.clone(),
         }
     }
 
@@ -170,9 +187,16 @@ impl LocalStore {
         self.snapshot_dirty.snapshot()
     }
 
-    /// Clear dirty state only if no write marked it since `generation`.
+    /// Clear dirty state only if no write marked it since `generation`
+    /// and no write is still in flight.
     pub(super) fn clear_snapshot_dirty_if(&self, generation: u64) -> bool {
-        self.snapshot_dirty.clear_if_generation(generation)
+        self.snapshot_dirty
+            .clear_if_generation(generation, &self.writes_in_progress)
+    }
+
+    /// True when a compact snapshot may publish or reuse the cache.
+    pub(super) fn snapshot_writes_quiet(&self) -> bool {
+        self.writes_in_progress() == 0
     }
 }
 

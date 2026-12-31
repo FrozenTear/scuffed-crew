@@ -20,6 +20,7 @@ impl LocalStore {
         } else {
             self.rev_guard_session(&match_data.session_id)
         };
+        self.wait_if_write_held().await;
         if !match_data.session_id.is_empty() {
             // A capture that was in flight when its game was deleted must not
             // bring the game back. The caller already logged the row to
