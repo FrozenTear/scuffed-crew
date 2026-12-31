@@ -124,12 +124,11 @@ pub struct GateState {
     ///
     /// The gap of every capture that held the column ([`HoldKind::Unread`])
     /// is added, and so is the gap of every gate hold that follows until a
-    /// read is accepted. The rate checks of the column's next read measure
+    /// read is accepted. A [`HoldKind::DigitInject`] hold starts the count
+    /// too. The rate checks of the column's next read measure
     /// from its last accepted read, not from the last capture: the accepted
     /// value is that much older. Zero for a column that was read and
-    /// accepted on the last capture, and always zero under ocr-v1, which has
-    /// a number for every column on every capture. Missing on an older save
-    /// means zero.
+    /// accepted on the last capture. Missing on an older save means zero.
     #[serde(default)]
     pub held_secs: [u32; GATE_COLS],
     /// A first read of this still-unread column was seen and not taken,

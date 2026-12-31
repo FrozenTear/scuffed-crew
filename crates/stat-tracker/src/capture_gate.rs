@@ -68,6 +68,9 @@
 //!   ≥ accepted) holds as `HoldKind::DigitInject`. Belt for `1681→22994`-style
 //!   cases; does **not** cover `2782→22994` alone (prefix < accepted) — that
 //!   needs B1 + Lane A geometry.
+//!   The hold counts the time since the last accepted read. Without that, a
+//!   first read that lost its last digit (12345 as 1234) would hold every
+//!   right read for the rest of the game.
 //!
 //! ## Low-trust latch
 //!
