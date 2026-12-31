@@ -190,15 +190,33 @@ LIST_DEST="$(_path_or_die list install-paths.sh)"
 # bundled libs at $ORIGIN/../lib from the real folder, and the uninstaller
 # looks for install-paths.sh there too, so install into the real folder and
 # the lib folder next to it.
+# The app takes its install folder from the real path, the terminal tools use
+# PREFIX. MANIFEST_TWIN is the manifest the other one reads: both files get
+# the same lines, so either can remove everything.
 BIN_LINK="$BIN_DIR"
+MANIFEST_TWIN=""
 if [[ -L "$BIN_DIR" ]]; then
     if ! BIN_DIR="$(cd -P -- "$BIN_LINK" 2>/dev/null && pwd)"; then
         error "$BIN_LINK is a link to a folder that cannot be opened. Create that folder or remove the link, then run this again."
         exit 1
     fi
-    LIB_DIR="${SCUFFED_LIB_DIR:-${BIN_DIR%/*}/lib}"
-    LIST_DEST="${BIN_DIR%/*}/lib/scuffed-stat-tracker/install-paths.sh"
+    REAL_PREFIX="${BIN_DIR%/*}"
+    if mkdir -p -- "$REAL_PREFIX/lib" 2>/dev/null && [[ -w "$REAL_PREFIX/lib" ]]; then
+        LIB_DIR="${SCUFFED_LIB_DIR:-$REAL_PREFIX/lib}"
+        LIST_DEST="$REAL_PREFIX/lib/scuffed-stat-tracker/install-paths.sh"
+    else
+        # Still fine when the system has the libraries. The load check on the
+        # installed copy decides.
+        warn "Cannot write to $REAL_PREFIX/lib, where the tracker looks for its own libraries. It has to use the system's."
+    fi
+    if [[ "${BIN_DIR##*/}" == bin ]]; then
+        MANIFEST_TWIN="$(install_path_named "$HOME" "$REAL_PREFIX" manifest install-manifest.txt)"
+    fi
     info "$BIN_LINK is a link: installing into $BIN_DIR and $LIB_DIR"
+elif [[ -L "$HOME/.local/bin" && "$HOME/.local/bin" -ef "$BIN_DIR" ]]; then
+    # An update from the app: PREFIX is already the real folder.
+    BIN_LINK="$HOME/.local/bin"
+    MANIFEST_TWIN="$(install_path_named "$HOME" "$HOME/.local" manifest install-manifest.txt)"
 fi
 
 # >>> atomic_install
@@ -760,7 +778,9 @@ else
     )
     if [[ -n "${DATA_DIR_DROPIN:-}" && -f "$DATA_DIR_DROPIN" ]]; then
         MANIFEST_ENTRIES+=("$DATA_DIR_DROPIN")
-        info "Custom data_dir is outside the unit sandbox: $DATA_DIR_DROPIN lets the tracker write there"
+        if [[ "$DATA_DIR_DROPIN_WRITTEN" -eq 1 ]]; then
+            info "Custom data_dir is outside the unit sandbox: wrote $DATA_DIR_DROPIN"
+        fi
     fi
     SYSTEMCTL_BIN="${SCUFFED_SYSTEMCTL:-systemctl}"
     if [[ -x "$SYSTEMCTL_BIN" ]] || command -v "$SYSTEMCTL_BIN" &>/dev/null; then
@@ -791,18 +811,38 @@ fi
 
 MANIFEST_ENTRIES+=("$MANIFEST")
 mkdir -p "$MANIFEST_DIR"
-{
-    if [[ -f "$MANIFEST" ]]; then
-        if [[ ${#REMOVED_ENTRIES[@]} -gt 0 ]]; then
-            grep -Fvx -f <(printf '%s\n' "${REMOVED_ENTRIES[@]}") "$MANIFEST" || true
-        else
-            cat "$MANIFEST"
-        fi
+if [[ -n "$MANIFEST_TWIN" ]]; then
+    if mkdir -p -- "${MANIFEST_TWIN%/*}" 2>/dev/null && [[ -w "${MANIFEST_TWIN%/*}" ]]; then
+        MANIFEST_ENTRIES+=("$MANIFEST_TWIN")
+    else
+        MANIFEST_TWIN=""
     fi
+fi
+# An older install recorded the programs under the link. The uninstaller
+# stops at a path through a link, and the real paths are recorded now.
+if [[ "$BIN_LINK" != "$BIN_DIR" ]]; then
+    for name in scuffed-stat-tracker stat-tracker-gui scuffed-stat-tracker-uninstall; do
+        REMOVED_ENTRIES+=("$BIN_LINK/$name")
+    done
+fi
+{
+    for old in "$MANIFEST" "$MANIFEST_TWIN"; do
+        [[ -f "$old" ]] || continue
+        if [[ ${#REMOVED_ENTRIES[@]} -gt 0 ]]; then
+            grep -Fvx -f <(printf '%s\n' "${REMOVED_ENTRIES[@]}") "$old" || true
+        else
+            cat "$old"
+        fi
+    done
     printf '%s\n' "${MANIFEST_ENTRIES[@]}"
 } | sort -u > "$MANIFEST.tmp"
 mv "$MANIFEST.tmp" "$MANIFEST"
 info "Wrote install manifest → $MANIFEST"
+if [[ -n "$MANIFEST_TWIN" ]]; then
+    cp -f -- "$MANIFEST" "$MANIFEST_TWIN.tmp"
+    mv -f -- "$MANIFEST_TWIN.tmp" "$MANIFEST_TWIN"
+    info "The same manifest is at $MANIFEST_TWIN"
+fi
 
 # ── Smoke check ───────────────────────────────────────────────────────────────
 # The package copy was checked before anything was replaced, and the

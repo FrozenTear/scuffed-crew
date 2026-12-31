@@ -1060,19 +1060,41 @@ assert_drop_kept() {
 mkdir -p "$TMP/no-tomllib"
 echo 'raise ImportError("no tomllib")' > "$TMP/no-tomllib/tomllib.py"
 rm -f "$DROP_MANIFEST"
-INSTALL_ENV="PYTHONPATH=$TMP/no-tomllib" run_install "$DROP_HOME" "$DROP_PREFIX" 2> "$ERR"
+OLD_PYTHON="PYTHONPATH=$TMP/no-tomllib"
+INSTALL_ENV="$OLD_PYTHON" run_install "$DROP_HOME" "$DROP_PREFIX"
 assert_drop_kept "python3 without tomllib"
-grep -q "could not read data_dir from $DROP_CFG" "$ERR" || fail "kept drop-in not explained: $(cat "$ERR")"
 printf '%s\n' 'data_dir = "/var/lib/scuffed-outside' > "$DROP_CFG"
-run_install "$DROP_HOME" "$DROP_PREFIX"
-assert_drop_kept "config that does not parse"
+for py in "" "$OLD_PYTHON"; do
+    rm -f "$DROP_MANIFEST"
+    INSTALL_ENV="$py" run_install "$DROP_HOME" "$DROP_PREFIX" 2> "$ERR"
+    assert_drop_kept "config that does not parse"
+    grep -q "could not read data_dir from $DROP_CFG" "$ERR" || fail "kept drop-in not explained: $(cat "$ERR")"
+    grep -q 'Custom data_dir is outside' "$ERR" && fail "install claims it wrote a drop-in it only kept"
+done
+# With no drop-in to keep, the member still hears about it.
+mv "$DROP" "$TMP/drop.saved"
+run_install "$DROP_HOME" "$DROP_PREFIX" 2> "$ERR"
+grep -q "could not read data_dir from $DROP_CFG" "$ERR" || fail "unread config not named: $(cat "$ERR")"
+[[ ! -e "$DROP" ]] || fail "a drop-in was written from a config that was not read"
+mkdir -p "$(dirname "$DROP")"
+mv "$TMP/drop.saved" "$DROP"
 # The config the tracker reads is the one in XDG_CONFIG_HOME.
 printf '%s\n' 'capture_mode = "auto"' > "$DROP_CFG"
 mkdir -p "$TMP/xdg/scuffed-stat-tracker"
 printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
 INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
 assert_drop_kept "config in XDG_CONFIG_HOME"
+# Or this shell has the variable and the service does not.
+printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$DROP_CFG"
+printf '%s\n' 'capture_mode = "auto"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
+INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "config in ~/.config with XDG_CONFIG_HOME set"
+printf '%s\n' 'data_dir = "/var/lib/scuffed-xdg"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
+INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "a folder in both configs"
+grep -qx 'ReadWritePaths=-/var/lib/scuffed-xdg' "$DROP" || fail "the XDG_CONFIG_HOME folder is missing: $(cat "$DROP")"
 pass "a data_dir drop-in is kept when the config cannot be read"
+printf '%s\n' 'capture_mode = "auto"' > "$DROP_CFG"
 # A config that was read and uses the default folder removes it.
 run_install "$DROP_HOME" "$DROP_PREFIX"
 [[ ! -e "$DROP" ]] || fail "back on the default folder, but the drop-in stayed"
@@ -1086,7 +1108,31 @@ rm -f "$DROP_CFG"
 run_install "$DROP_HOME" "$DROP_PREFIX"
 [[ ! -e "$DROP" ]] || fail "no config means the default folder, but the drop-in stayed"
 write_drop
+printf 'data_dir = "%s/.local/share/scuffed-stat-tracker"\n' "$DROP_HOME" > "$DROP_CFG"
+INSTALL_ENV="$OLD_PYTHON" run_install "$DROP_HOME" "$DROP_PREFIX"
+[[ ! -e "$DROP" ]] || fail "back on the default folder with an old python3, but the drop-in stayed"
+write_drop
 pass "a config that uses the default folder, or no config, removes the drop-in"
+
+# Without tomllib the line is read as text. Each case: config, then the
+# answer ("none", "unread" or a path).
+text_case() {
+    local got status=0
+    printf '%b' "$1" > "$TMP/text.toml"
+    got="$(data_dir_from_config_text "$TMP/text.toml")" || status=$?
+    case "$status" in 2) got=unread ;; 3) got=none ;; esac
+    [[ "$got" == "$2" ]] || fail "read as text, expected $2, got $got: $1"
+}
+text_case 'data_dir = "/a b/#c/" # note\n[sync]\n' '/a b/#c'
+text_case "  data_dir='/a'\\r\\n" /a
+text_case 'data_dir = "rel/a"\n' none
+text_case '# data_dir = "/a"\nreader = "new"\n' none
+text_case '' none
+text_case 'data_dir = "/a\\\\b"\n' unread
+text_case '"data_dir" = "/a"\n' unread
+text_case 'data_dir = """/a"""\n' unread
+text_case 'x = [\n["a"],\n]\ndata_dir = "/a"\n' unread
+pass "data_dir is read without tomllib, or reported as not readable"
 env -u WAYLAND_DISPLAY \
     HOME="$DROP_HOME" \
     PREFIX="$DROP_PREFIX" \
