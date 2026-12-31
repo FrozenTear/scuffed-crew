@@ -96,6 +96,7 @@ fn request(
         delete_data,
         origin,
         systemctl,
+        settings_dirs: purge::settings_dirs(home, prefix, None),
     }
 }
 
@@ -970,7 +971,7 @@ fn permission_denied_from_systemctl_removes_nothing() {
 }
 
 #[test]
-fn missing_systemctl_with_no_unit_file_still_removes_files() {
+fn missing_systemctl_still_removes_files() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let prefix = home.join(".local");
@@ -983,13 +984,13 @@ fn missing_systemctl_with_no_unit_file_still_removes_files() {
         decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
     );
     fs::remove_file(&req.systemctl).unwrap();
-    fs::remove_file(user_unit_file(&home)).unwrap();
     apply(&req).unwrap();
     assert!(!prefix.join("bin/stat-tracker-gui").exists());
 }
 
+/// Q85: without systemd only the process check can see a running tracker.
 #[test]
-fn missing_systemctl_with_a_unit_file_removes_nothing() {
+fn missing_systemctl_with_a_live_tracker_removes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let prefix = home.join(".local");
@@ -1002,10 +1003,9 @@ fn missing_systemctl_with_a_unit_file_removes_nothing() {
         decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
     );
     fs::remove_file(&req.systemctl).unwrap();
-    let err = apply(&req).unwrap_err();
-    assert!(err.contains("Could not stop the tracker"), "{err}");
+    let err = apply_with_tracker_check(&req, tracker_is_alive).unwrap_err();
+    assert_eq!(err, STILL_RUNNING);
     assert!(prefix.join("bin/stat-tracker-gui").is_file());
-    assert!(user_unit_file(&home).is_file());
 }
 
 #[test]
@@ -1108,6 +1108,7 @@ fn unusable_home_deletes_nothing() {
                 prefix: prefix.clone(),
             },
             systemctl: dir.path().join("systemctl"),
+            settings_dirs: Vec::new(),
         })
         .unwrap_err();
         assert!(err.contains("home folder"), "{err}");

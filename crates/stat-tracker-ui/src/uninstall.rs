@@ -19,10 +19,12 @@ use crate::theme::{
     SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
 
-pub(crate) use stat_tracker::data_files::is_tracker_data_name;
-
 #[path = "uninstall_leftovers.rs"]
 mod leftovers;
+
+#[path = "uninstall_purge.rs"]
+mod purge;
+use purge::{purge_saved_games, purge_settings, settings_dirs_now};
 
 #[path = "uninstall_private.rs"]
 mod private;
@@ -125,6 +127,38 @@ pub struct UninstallRequest {
     pub delete_data: bool,
     pub origin: InstallOrigin,
     pub systemctl: PathBuf,
+    /// The folders that can hold `config.toml` and `session.env`.
+    pub settings_dirs: Vec<PathBuf>,
+}
+
+impl UninstallRequest {
+    /// What the member confirmed in the dialog. `None` for a dialog that
+    /// removes nothing.
+    pub fn from_dialog(dialog: &UninstallDialog) -> Option<Self> {
+        let UninstallDialog::Confirm {
+            home,
+            prefix,
+            delete_data,
+            data_dir,
+            appimage,
+            ..
+        } = dialog
+        else {
+            return None;
+        };
+        Some(Self {
+            home: home.clone(),
+            prefix: prefix.clone(),
+            data_dir: data_dir.clone(),
+            appimage: appimage.clone(),
+            delete_data: *delete_data,
+            origin: InstallOrigin::Bootstrap {
+                prefix: prefix.clone(),
+            },
+            systemctl: PathBuf::from("systemctl"),
+            settings_dirs: settings_dirs_now(home, prefix),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -443,50 +477,66 @@ pub struct RemovalPlan {
     pub fallback: bool,
     /// Exact files. Directories and `config.toml` are not included.
     pub files: Vec<PathBuf>,
+    /// Installed files that stay, because a folder on the way to them is a
+    /// link. The dialog and the end of the uninstall name them.
+    pub behind_link: Vec<PathBuf>,
 }
 
 /// Manifest entries when that file exists. Otherwise the fixed install list.
 /// Never expands a directory or a glob. `extra` is the AppImage file, if any.
 pub fn removal_plan(home: &Path, prefix: &Path, extra: Option<&Path>) -> RemovalPlan {
     let manifest = spec_path(home, prefix, PathClass::Manifest);
-    let mut plan = if manifest.is_file() {
-        let files = manifest_lines(home, prefix)
-            .into_iter()
-            .filter(|path| keep_exact_file(path, home, prefix))
-            .collect();
-        RemovalPlan {
-            fallback: false,
-            files,
-        }
+    let fallback = !manifest.is_file();
+    let mut paths = if fallback {
+        fixed_install_files(home, prefix)
     } else {
-        let mut files: Vec<PathBuf> = expanded_specs(home, prefix)
-            .into_iter()
-            .filter(|(spec, path)| {
-                spec.when == When::Always
-                    && !is_directory_class(spec.class)
-                    && keep_exact_file(path, home, prefix)
-            })
-            .map(|(_, path)| path)
-            .collect();
-        if let Some(root) = license_dir(home, prefix) {
-            for path in files_under(&root) {
-                if keep_exact_file(&path, home, prefix) && !files.iter().any(|have| have == &path) {
-                    files.push(path);
-                }
-            }
-        }
-        RemovalPlan {
-            fallback: true,
-            files,
-        }
+        raw_manifest_lines(&manifest)
     };
     if let Some(extra) = extra
-        && keep_exact_file(extra, home, prefix)
-        && !plan.files.iter().any(|path| path == extra)
+        && !paths.iter().any(|path| path == extra)
     {
-        plan.files.push(extra.to_path_buf());
+        paths.push(extra.to_path_buf());
     }
-    plan
+    let (behind_link, files): (Vec<_>, Vec<_>) = paths
+        .into_iter()
+        .partition(|path| is_behind_link(path, home, prefix));
+    RemovalPlan {
+        fallback,
+        files: files
+            .into_iter()
+            .filter(|path| keep_exact_file(path, home, prefix))
+            .collect(),
+        behind_link,
+    }
+}
+
+/// True for an installed file that is there, but not in the folder its path
+/// says: its parent is a link, or a link higher up leads out of the home and
+/// install folders.
+fn is_behind_link(path: &Path, home: &Path, prefix: &Path) -> bool {
+    path_exists(path)
+        && !contains_dotdot(path)
+        && !path_has_pattern(path)
+        && !is_config_toml(path)
+        && (strictly_inside(path, home) || strictly_inside(path, prefix))
+        && (parent_is_symlink(path) || !confined_path(path, home, prefix))
+}
+
+/// The files of an install that has no manifest.
+fn fixed_install_files(home: &Path, prefix: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = expanded_specs(home, prefix)
+        .into_iter()
+        .filter(|(spec, _)| spec.when == When::Always && !is_directory_class(spec.class))
+        .map(|(_, path)| path)
+        .collect();
+    if let Some(root) = license_dir(home, prefix) {
+        for path in files_under(&root) {
+            if !paths.iter().any(|have| have == &path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
 }
 
 /// Paths to show when this app will not delete anything.
@@ -495,19 +545,7 @@ fn display_paths(home: &Path, prefix: &Path) -> Vec<PathBuf> {
     let candidates = if manifest.is_file() {
         raw_manifest_lines(&manifest)
     } else {
-        let mut paths: Vec<PathBuf> = expanded_specs(home, prefix)
-            .into_iter()
-            .filter(|(spec, _)| spec.when == When::Always && !is_directory_class(spec.class))
-            .map(|(_, path)| path)
-            .collect();
-        if let Some(root) = license_dir(home, prefix) {
-            for path in files_under(&root) {
-                if !paths.iter().any(|have| have == &path) {
-                    paths.push(path);
-                }
-            }
-        }
-        paths
+        fixed_install_files(home, prefix)
     };
     candidates
         .into_iter()
@@ -626,6 +664,13 @@ pub fn preview(
             paths: vec![],
         },
     ];
+    if !plan.behind_link.is_empty() {
+        groups.push(PreviewGroup {
+            heading: "Files that stay",
+            note: "A folder on the way to these files is a link. Delete them by hand if you do not need them.",
+            paths: plan.behind_link.clone(),
+        });
+    }
     if plan
         .files
         .iter()
@@ -664,8 +709,8 @@ pub fn preview(
         });
         groups.push(PreviewGroup {
             heading: "Settings",
-            note: "Settings, including the sync token.",
-            paths: vec![spec_path(home, prefix, PathClass::Config)],
+            note: "Settings, including the sync token. A folder outside your home folder is left in place.",
+            paths: settings_dirs_now(home, prefix),
         });
     }
     groups
@@ -679,14 +724,6 @@ fn raw_manifest_lines(path: &Path) -> Vec<PathBuf> {
         .map(str::trim)
         .filter(|line| line.starts_with('/'))
         .map(PathBuf::from)
-        .collect()
-}
-
-fn manifest_lines(home: &Path, prefix: &Path) -> Vec<PathBuf> {
-    let path = spec_path(home, prefix, PathClass::Manifest);
-    raw_manifest_lines(&path)
-        .into_iter()
-        .filter(|line| confined_path(line, home, prefix))
         .collect()
 }
 
@@ -718,7 +755,7 @@ fn apply_with_tracker_check(
     }
 
     // Stop the service and any timer before any file is unlinked.
-    stop_units(&req.systemctl, &req.home)?;
+    stop_units(&req.systemctl)?;
     // `disable --now` does not stop a tracker the GUI spawned outside the
     // unit. Leave every file in place while that process is still alive.
     if tracker_alive(&req.data_dir) {
@@ -728,7 +765,7 @@ fn apply_with_tracker_check(
     let plan = removal_plan(&req.home, &req.prefix, req.appimage.as_deref());
     let mut removed: Vec<PathBuf> = Vec::new();
     let mut left: Vec<PathBuf> = plan.files.clone();
-    let mut skipped: Vec<PathBuf> = Vec::new();
+    let mut skipped: Vec<PathBuf> = plan.behind_link;
     while !left.is_empty() {
         let path = left[0].clone();
         match remove_exact_file(&path, &req.home, &req.prefix) {
@@ -746,13 +783,10 @@ fn apply_with_tracker_check(
             }
         }
     }
-    if !skipped.is_empty() {
-        return Err(partial_message(&removed, &skipped));
-    }
-    if let Err(still) = leftovers::remove_updater_leftovers(&req.home, &req.prefix) {
-        left.push(still);
-        return Err(partial_message(&removed, &left));
-    }
+    // The steps below still run when a file is left: the uninstaller is
+    // gone, so there is no second try. The end names what stays.
+    left.append(&mut skipped);
+    left.extend(leftovers::remove_updater_leftovers(&req.home, &req.prefix).err());
     if let Some(lib_dir) = lib_dir(&req.home, &req.prefix) {
         rmdir_empty_tree(&lib_dir);
     }
@@ -772,15 +806,14 @@ fn apply_with_tracker_check(
     remove_private_pictures(&req.data_dir, &req.home, &req.prefix);
 
     if req.delete_data {
-        let config = spec_path(&req.home, &req.prefix, PathClass::Config);
-        left.extend(purge_saved_games(&req.data_dir, &req.home, &req.prefix));
-        left.extend(purge_settings(&config, &req.home, &req.prefix).err());
-        if !left.is_empty() {
-            return Err(format!(
-                "Uninstalled, but some of the tracker's data could not be deleted. Still there: {}.",
-                plain_list(&left)
-            ));
-        }
+        left.extend(purge_saved_games(req));
+        left.extend(purge_settings(req));
+    }
+    if !left.is_empty() {
+        return Err(format!(
+            "The uninstall could not delete everything. Still there: {}.",
+            plain_list(&left)
+        ));
     }
 
     Ok(UninstallReport {
@@ -816,7 +849,7 @@ fn plain_list(paths: &[PathBuf]) -> String {
 
 const STOP_FAILED: &str = "Could not stop the tracker. Nothing was removed.";
 const STILL_RUNNING: &str = "The tracker is still running. Nothing was removed.";
-/// Internal only. `stop_units` turns this into success when no unit file exists.
+/// Internal only. `stop_units` turns this into success.
 const STOP_NOT_INSTALLED: &str = "systemctl-not-installed";
 
 /// Spawn glitches and a unit that is briefly still active. `disable --now`
@@ -825,35 +858,17 @@ const STOP_NOT_INSTALLED: &str = "systemctl-not-installed";
 const STOP_ATTEMPTS: u32 = 6;
 const STOP_PAUSE: Duration = Duration::from_millis(40);
 
-fn stop_units(systemctl: &Path, home: &Path) -> Result<(), String> {
+fn stop_units(systemctl: &Path) -> Result<(), String> {
     for unit in units_to_disable() {
         match stop_one_unit(systemctl, &unit) {
             Ok(()) => {}
-            Err(err) if err == STOP_NOT_INSTALLED => {
-                // No systemctl binary. A confirmed-absent unit file means
-                // nothing is installed to stop. Any other stat result (the
-                // file is there, or the stat itself failed) refuses removal.
-                if unit_file_is_absent(&user_unit_file(home)) {
-                    return Ok(());
-                }
-                return Err(STOP_FAILED.into());
-            }
+            // No systemctl, so no service runs, although the installer wrote
+            // the unit file. The caller still looks for a live tracker.
+            Err(err) if err == STOP_NOT_INSTALLED => return Ok(()),
             Err(err) => return Err(err),
         }
     }
     Ok(())
-}
-
-fn user_unit_file(home: &Path) -> PathBuf {
-    home.join(".config/systemd/user/scuffed-stat-tracker.service")
-}
-
-/// True only when the path is confirmed missing. A stat error is not absence.
-fn unit_file_is_absent(path: &Path) -> bool {
-    matches!(
-        fs::symlink_metadata(path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    )
 }
 
 fn stop_one_unit(systemctl: &Path, unit: &str) -> Result<(), String> {
@@ -1057,32 +1072,6 @@ fn remove_exact_file(path: &Path, home: &Path, prefix: &Path) -> Result<RemoveOu
     }
 }
 
-fn is_broad_saved_folder(dir: &Path, home: &Path) -> bool {
-    if dir == home || dir == Path::new("/") {
-        return true;
-    }
-    matches!(
-        dir.file_name().and_then(|name| name.to_str()),
-        Some(
-            "Documents"
-                | "Games"
-                | "Desktop"
-                | "Downloads"
-                | "Music"
-                | "Pictures"
-                | "Videos"
-                | "Public"
-                | "Templates"
-                | "config"
-        )
-    )
-}
-
-/// True when `child` is `dir` or sits inside it.
-fn dir_contains(dir: &Path, child: &Path) -> bool {
-    child == dir || child.starts_with(dir)
-}
-
 fn removal_target(path: &Path) -> PathBuf {
     let Some(parent) = path.parent() else {
         return path.to_path_buf();
@@ -1099,91 +1088,6 @@ fn parent_is_symlink(path: &Path) -> bool {
     path.parent().is_some_and(|parent| {
         fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink())
     })
-}
-
-/// Delete only the tracker's own files inside `dir`. Never the folder when
-/// it contains the install folder, the settings folder, or other files.
-/// A symlink is not followed. Goes on after a failure and returns the paths
-/// that are still present.
-fn purge_saved_games(dir: &Path, home: &Path, prefix: &Path) -> Vec<PathBuf> {
-    if !confined_path(dir, home, prefix) {
-        return Vec::new();
-    }
-    let meta = match fs::symlink_metadata(dir) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(_) => return vec![dir.to_path_buf()],
-    };
-    if meta.file_type().is_symlink() {
-        return vec![dir.to_path_buf()];
-    }
-    if !meta.is_dir() {
-        return Vec::new();
-    }
-    let config = spec_path(home, prefix, PathClass::Config);
-    let protected = dir_contains(dir, prefix) || dir_contains(dir, &config);
-    let Ok(entries) = fs::read_dir(dir) else {
-        return vec![dir.to_path_buf()];
-    };
-    let mut left = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !is_tracker_data_name(name) {
-            continue;
-        }
-        let child = entry.path();
-        let deleted = match fs::symlink_metadata(&child) {
-            Ok(meta) if meta.file_type().is_symlink() => false,
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&child).is_ok(),
-            Ok(_) => fs::remove_file(&child).is_ok(),
-            Err(_) => false,
-        };
-        if !deleted {
-            left.push(child);
-        }
-    }
-    if !protected && !is_broad_saved_folder(dir, home) {
-        let _ = fs::remove_dir(dir);
-    }
-    left
-}
-
-fn purge_settings(dir: &Path, home: &Path, prefix: &Path) -> Result<(), PathBuf> {
-    if !confined_path(dir, home, prefix) {
-        return Ok(());
-    }
-    if dir_contains(dir, prefix) {
-        return Ok(());
-    }
-    let meta = match fs::symlink_metadata(dir) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(dir.to_path_buf()),
-    };
-    if meta.file_type().is_symlink() {
-        return Err(dir.to_path_buf());
-    }
-    if !meta.is_dir() {
-        return Ok(());
-    }
-    for name in ["config.toml", "session.env"] {
-        let file = dir.join(name);
-        if !path_exists(&file) {
-            continue;
-        }
-        let meta = fs::symlink_metadata(&file).map_err(|_| file.clone())?;
-        if meta.file_type().is_symlink() {
-            return Err(file);
-        }
-        if fs::remove_file(&file).is_err() {
-            return Err(file);
-        }
-    }
-    let _ = fs::remove_dir(dir);
-    Ok(())
 }
 
 fn rmdir_empty_tree(dir: &Path) {
@@ -1299,7 +1203,7 @@ fn confirm_card<'a>(
         body = body.push(group_block(&group));
     }
 
-    let config = spec_path(home, prefix, PathClass::Config);
+    let settings = plain_list(&settings_dirs_now(home, prefix));
     body = body.push(
         checkbox(delete_data)
             .label("Also delete saved games and settings")
@@ -1313,7 +1217,7 @@ fn confirm_card<'a>(
         wrap_text(format!(
             "{}\nSaved games, debug images, logs, and the screen-share permission.\n{}\nSettings, including the sync token.",
             data_dir.display(),
-            config.display()
+            settings
         ))
         .size(SIZE_LABEL)
         .font(FONT_MEDIUM)
@@ -1455,3 +1359,7 @@ pub(crate) fn checkbox_style(
 #[cfg(test)]
 #[path = "uninstall_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests_uninstall_paths.rs"]
+mod tests_paths;

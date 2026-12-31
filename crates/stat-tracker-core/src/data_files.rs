@@ -118,6 +118,43 @@ const DEBUG_CHILDREN: &[&str] = &[
     "04_morphological_close.png",
 ];
 
+/// What the app queues in `commands/`.
+const COMMAND_CHILDREN: &[&str] = &["cmd_*.json", "cmd_*.json.tmp"];
+
+/// What the extra readers write in `shadow/`.
+const SHADOW_CHILDREN: &[&str] = &[
+    "digits.jsonl",
+    "digits.jsonl.1",
+    "heroes.jsonl",
+    "heroes.jsonl.1",
+];
+
+/// Folders in [`DATA_FILES`] with a common name, and the children that are
+/// surely the tracker's. In a saved-games folder shared with other things an
+/// uninstall removes only these (S14). `portraits` can hold pictures that
+/// are not ours, and `tessdata` is ours only in the default folder. The shell
+/// uninstaller keeps the same lists in `common_folder_children`.
+pub const COMMON_FOLDERS: &[(&str, &[&str])] = &[
+    ("commands", COMMAND_CHILDREN),
+    ("debug", DEBUG_CHILDREN),
+    ("shadow", SHADOW_CHILDREN),
+    ("portraits", &[".seed-geometry"]),
+    ("tessdata", &[]),
+];
+
+/// The children an uninstall removes from the folder `name` in `data_dir`.
+/// `None`: the whole folder goes, for a name only the tracker uses, and for
+/// every name in a `data_dir` that is called after the tracker.
+pub fn shared_folder_children(data_dir: &Path, name: &str) -> Option<&'static [&'static str]> {
+    if data_dir.ends_with("scuffed-stat-tracker") {
+        return None;
+    }
+    COMMON_FOLDERS
+        .iter()
+        .find(|(folder, _)| *folder == name)
+        .map(|(_, children)| *children)
+}
+
 /// The folder of what the tracker learned about the member.
 pub const PRIVATE_DIR: &str = "private";
 
@@ -139,10 +176,7 @@ pub const DATA_FILES: &[DataFile] = &[
     games("matches.jsonl"),
     games("matches.jsonl.tmp"),
     // Queued edits and deletes from the app.
-    file(
-        "commands",
-        Holds::GamesIn(&["cmd_*.json", "cmd_*.json.tmp"]),
-    ),
+    file("commands", Holds::GamesIn(COMMAND_CHILDREN)),
     // The game being recorded.
     games("active_game.json"),
     games("active_game.json.tmp"),
@@ -157,15 +191,7 @@ pub const DATA_FILES: &[DataFile] = &[
     // Pictures, reads and logs of games. `daemon.log` has a stat line per Tab.
     games("report-kit"),
     file("debug", Holds::GamesIn(DEBUG_CHILDREN)),
-    file(
-        "shadow",
-        Holds::GamesIn(&[
-            "digits.jsonl",
-            "digits.jsonl.1",
-            "heroes.jsonl",
-            "heroes.jsonl.1",
-        ]),
-    ),
+    file("shadow", Holds::GamesIn(SHADOW_CHILDREN)),
     games("mouse-summaries"),
     games("mouse_status.json"),
     games("daemon.log"),

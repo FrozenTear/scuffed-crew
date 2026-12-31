@@ -15,10 +15,14 @@
 # except leftover libtesseract.so.4, the load-check stage under lib/,
 # and the hidden previous binaries an interrupted update can leave.
 # A recorded path with `..`, or one that does not resolve under your home
-# folder or the install folder, is left alone. An older install with no
-# record shows the original files and asks first. Settings stay unless
-# --purge. The file list is shown, and removal waits for a yes, unless
-# --yes is set.
+# folder or the install folder, is left alone. A path behind a link is left
+# too: the rest still goes, and the end names what is left. An older install
+# with no record shows the original files and asks first. Settings stay
+# unless --purge. The file list is shown, and removal waits for a yes,
+# unless --yes is set.
+#
+# Another install the tracker service starts keeps its service, its menu
+# entry, the reading models and the saved pictures.
 #
 # If a system package owns this copy, the remove command is printed and
 # nothing is deleted.
@@ -27,6 +31,7 @@
 #   PREFIX        default ~/.local
 #   HOME
 #   SCUFFED_SYSTEMCTL   stand-in for systemctl
+#   SCUFFED_PROC_ROOT, SCUFFED_SYSTEM_UNIT_DIRS   stand-ins for tests
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,6 +50,7 @@ source "$PATHS_FILE"
 
 PREFIX="${PREFIX:-${STAT_TRACKER_PREFIX:-$HOME/.local}}"
 SYSTEMCTL_BIN="${SCUFFED_SYSTEMCTL:-systemctl}"
+PROC_ROOT="${SCUFFED_PROC_ROOT:-/proc}"
 
 RED='\033[0;31m'
 YLW='\033[1;33m'
@@ -65,10 +71,17 @@ require_path() {
 }
 
 GUI_BIN="$(require_path "GUI binary" bin stat-tracker-gui)"
+DAEMON_BIN="$(require_path "tracker binary" bin scuffed-stat-tracker)"
 LIB_DIR="$(require_path "library directory" libdir scuffed-stat-tracker)"
 LICENSE_DIR="$(require_path "license texts" licenses scuffed-stat-tracker)"
 DATA_DIR="$(require_path "data directory" data scuffed-stat-tracker)"
-CONFIG_DIR="$(require_path "config directory" config scuffed-stat-tracker)"
+MODEL_DIR="$DATA_DIR/tessdata"
+declare -a SETTINGS_DIRS=()
+while IFS= read -r dir; do
+    SETTINGS_DIRS+=("$dir")
+done < <(settings_dirs "$HOME" "$PREFIX")
+# The settings folder the tracker reads in this environment.
+CONFIG_DIR="${SETTINGS_DIRS[0]}"
 MANIFEST="$(require_path "install manifest" manifest install-manifest.txt)"
 
 PURGE=0
@@ -78,7 +91,7 @@ for arg in "$@"; do
         --purge) PURGE=1 ;;
         --yes|-y) ASSUME_YES=1 ;;
         -h|--help)
-            sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+            sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
             exit 0
             ;;
         *)
@@ -118,9 +131,65 @@ data_dir_from_dropin() {
     printf '%s\n' "$value"
 }
 
+# `data_dir` from the root table of config.toml, the folder the tracker uses.
+# Returns 1 when the file does not set it, and 2 when it is set in a way
+# this script cannot read: a guess could name the wrong folder.
+data_dir_from_settings() {
+    local cfg="$1" line raw="" value mark=$'\001' rest='[[:space:]]*(#.*)?$'
+    local key_re='^[[:space:]]*("data_dir"|'"'data_dir'"'|data_dir)[[:space:]]*=[[:space:]]*(.*)$'
+    [[ -e "$cfg" ]] || return 1
+    [[ -f "$cfg" && -r "$cfg" ]] || return 2
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*\[ ]] && break
+        if [[ "$line" =~ $key_re ]]; then
+            raw="${BASH_REMATCH[2]}"
+            break
+        fi
+    done < "$cfg"
+    [[ -n "$raw" ]] || return 1
+    local literal_re="^'([^']*)'$rest"
+    local basic_re='^"(([^"\\]|\\["\\])*)"'"$rest"
+    if [[ "$raw" =~ $literal_re ]]; then
+        value="${BASH_REMATCH[1]}"
+    elif [[ "$raw" =~ $basic_re ]]; then
+        value="${BASH_REMATCH[1]}"
+        value="${value//\\\\/"$mark"}"
+        value="${value//\\\"/\"}"
+        value="${value//"$mark"/\\}"
+    else
+        return 2
+    fi
+    while [[ "$value" == */ && "$value" != / ]]; do
+        value="${value%/}"
+    done
+    [[ "$value" == /* ]] || return 2
+    printf '%s\n' "$value"
+}
+
+# The saved-games folder: config.toml first, then the drop-in, then the
+# default. Read here, before --purge can delete the settings.
 DROPIN="$(require_path "data dir drop-in" dropin data-dir.conf)"
 if custom="$(data_dir_from_dropin "$DROPIN")"; then
     DATA_DIR="$custom"
+fi
+# Set to the settings file when its data_dir cannot be read.
+UNREAD_SETTINGS=""
+for dir in "${SETTINGS_DIRS[@]}"; do
+    status=0
+    custom="$(data_dir_from_settings "$dir/config.toml")" || status=$?
+    case "$status" in
+        0) DATA_DIR="$custom"; break ;;
+        2) UNREAD_SETTINGS="$dir/config.toml"; break ;;
+    esac
+done
+
+# Another tracker install a user service names. It uses the same saved games
+# and settings, so files the two share stay.
+OTHER_INSTALL="$(other_install_program "$HOME" "$DAEMON_BIN")" || OTHER_INSTALL=""
+# 1 when the user service in use starts that other install.
+SERVICE_IS_OTHERS=0
+if program="$(service_program "$HOME")" && is_another_program "$program" "$DAEMON_BIN"; then
+    SERVICE_IS_OTHERS=1
 fi
 
 # A parent symlink would make a listed path point somewhere else.
@@ -154,9 +223,14 @@ stop_failure_is_harmless() {
 # Stop and disable the user service, its timer, and the session unit
 # before any file is removed. A restart must not rewrite a unit we delete.
 disable_user_units() {
+    if [[ $SERVICE_IS_OTHERS -eq 1 ]]; then
+        info "The tracker service starts $OTHER_INSTALL, so it stays as it is."
+        return 0
+    fi
+    # No systemd: no service to stop. refuse_while_running looks for a
+    # tracker the app started.
     if [[ ! -x "$SYSTEMCTL_BIN" ]] && ! command -v "$SYSTEMCTL_BIN" >/dev/null 2>&1; then
-        error "Could not stop the tracker. Nothing was removed."
-        exit 1
+        return 0
     fi
     local unit err state
     while read -r unit; do
@@ -179,6 +253,56 @@ disable_user_units() {
             esac
         fi
     done < <(systemd_units_to_disable)
+}
+
+# The program of the live tracker that daemon.pid names, the way the app
+# checks it (proc_id.rs): the process runs the tracker program, and it
+# started when the file says. Fails when no tracker runs.
+running_tracker() {
+    local file="$DATA_DIR/daemon.pid" pid="" started="" proc program="" stat="" comm=""
+    local -a fields=()
+    [[ -f "$file" && -r "$file" ]] || return 1
+    {
+        IFS= read -r pid || true
+        IFS= read -r started || true
+    } < "$file"
+    pid="${pid//[[:space:]]/}"
+    started="${started//[[:space:]]/}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    proc="$PROC_ROOT/$pid"
+    [[ -d "$proc" ]] || return 1
+    # After the last ")": the state, and the start time 19 fields on.
+    stat="$(cat "$proc/stat" 2>/dev/null)" || return 1
+    read -r -a fields <<< "${stat##*)}"
+    [[ "${fields[0]:-}" != Z ]] || return 1
+    if [[ "$started" =~ ^[0-9]+$ && "${fields[19]:-}" != "$started" ]]; then
+        return 1
+    fi
+    program="$(readlink -- "$proc/exe" 2>/dev/null)" || program=""
+    program="${program% (deleted)}"
+    if [[ -z "$program" ]]; then
+        IFS= read -r -d '' program 2>/dev/null < "$proc/cmdline" || true
+    fi
+    if [[ -n "$program" ]]; then
+        [[ "${program##*/}" == scuffed-stat-tracker ]] || return 1
+    else
+        comm="$(cat "$proc/comm" 2>/dev/null)" || return 1
+        [[ "$comm" == scuffed-stat-tr ]] || return 1
+    fi
+    printf '%s\n' "$program"
+}
+
+# A tracker the app started is not stopped by the service. Remove nothing
+# under it. Another install's own tracker may run on: its files stay.
+refuse_while_running() {
+    local program
+    program="$(running_tracker)" || return 0
+    if [[ $PURGE -eq 0 && -n "$OTHER_INSTALL" ]] && is_another_program "$program" "$DAEMON_BIN"; then
+        return 0
+    fi
+    error "Open the app, stop the tracker there, and run this again."
+    error "The tracker is still running. Nothing was removed."
+    exit 1
 }
 
 # True when $1 is a child of $2, not $2 itself.
@@ -224,23 +348,52 @@ confine_file() {
 # Exact absolute paths only. A glob character is not expanded.
 # Each path must resolve under the home folder or the install folder.
 declare -a REMOVE_FILES=()
-declare -a SKIPPED_FILES=()
+# Files and folders that stay although they are the tracker's: behind a
+# link, or not deletable. The uninstall goes on and the end names them.
+declare -a LEFT=()
+declare -a SHARED_FILES=()
+
+# True when $1 belongs to the other install, or is used by it.
+is_for_other_install() {
+    local path="$1" program
+    [[ -n "$OTHER_INSTALL" ]] || return 1
+    case "$path" in
+        "$MODEL_DIR"/*) return 0 ;;
+        "$HOME/.config/systemd/user"/*) [[ $SERVICE_IS_OTHERS -eq 1 ]]; return ;;
+        */scuffed-stat-tracker.desktop)
+            program="$(program_in_file "$path" Exec "$HOME")" || return 1
+            is_another_program "$program" "$GUI_BIN"
+            return
+            ;;
+    esac
+    return 1
+}
+
+# Sort one installed path into the lists above.
+plan_removal() {
+    local path="$1" resolved=""
+    if is_for_other_install "$path"; then
+        if [[ -e "$path" || -L "$path" ]]; then
+            SHARED_FILES+=("$path")
+        fi
+    elif resolved="$(confine_file "$path")"; then
+        REMOVE_FILES+=("$resolved")
+    elif parents_are_real "$path"; then
+        # A folder on the way that is gone holds nothing to remove.
+        if [[ -e "$path" || -L "$path" ]]; then
+            warn "not removing $path (outside your home folder and the install folder)"
+        fi
+    elif [[ -e "$path" || -L "$path" ]]; then
+        LEFT+=("$path")
+    fi
+}
 if [[ -f "$MANIFEST" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -n "$line" ]] || continue
         [[ "$line" == /* ]] || continue
-        resolved=""
-        if ! resolved="$(confine_file "$line")"; then
-            if [[ -e "$line" || -L "$line" ]] && ! parents_are_real "$line"; then
-                SKIPPED_FILES+=("$line")
-            else
-                warn "not removing $line (outside your home folder and the install folder)"
-            fi
-            continue
-        fi
-        REMOVE_FILES+=("$resolved")
+        plan_removal "$line"
     done < "$MANIFEST"
 else
     while read -r cat when path; do
@@ -251,25 +404,31 @@ else
                 # the sweep does not skip the directory and leave the tree.
                 if [[ -d "$path" && ! -L "$path" ]]; then
                     while IFS= read -r -d '' lic_file; do
-                        resolved=""
-                        if resolved="$(confine_file "$lic_file")"; then
-                            REMOVE_FILES+=("$resolved")
-                        fi
+                        plan_removal "$lic_file"
                     done < <(find -P "$path" \( -type f -o -type l \) -print0)
                 fi
                 continue
                 ;;
         esac
         [[ "$when" == "always" ]] || continue
-        resolved=""
-        if resolved="$(confine_file "$path")"; then
-            REMOVE_FILES+=("$resolved")
-        fi
+        plan_removal "$path"
     done < <(expanded_install_paths "$HOME" "$PREFIX" always)
     info "No install manifest at $MANIFEST."
     info "These are the files from the original install."
 fi
 
+if [[ ${#LEFT[@]} -gt 0 ]]; then
+    warn "These files stay, because a folder on the way to them is a link:"
+    printf '  %s\n' "${LEFT[@]}" >&2
+fi
+if [[ -n "$OTHER_INSTALL" ]]; then
+    warn "Another install of the tracker is on this computer: $OTHER_INSTALL"
+    warn "It uses the same saved games and settings."
+    if [[ ${#SHARED_FILES[@]} -gt 0 ]]; then
+        warn "These files stay for it:"
+        printf '  %s\n' "${SHARED_FILES[@]}" >&2
+    fi
+fi
 if [[ ${#REMOVE_FILES[@]} -eq 0 ]]; then
     info "No installed files to remove."
 else
@@ -292,6 +451,7 @@ else
 fi
 
 disable_user_units
+refuse_while_running
 
 removed=0
 declare -a REMOVED_PATHS=()
@@ -301,7 +461,7 @@ for idx in "${!REMOVE_FILES[@]}"; do
         continue
     fi
     if ! parents_are_real "$f"; then
-        SKIPPED_FILES+=("$f")
+        LEFT+=("$f")
         continue
     fi
     # Settings stay unless --purge removes the settings folder later.
@@ -360,6 +520,16 @@ join_paths() {
     printf '%s' "$text"
 }
 
+# Delete $1 and say $2, or keep its name for the end. A link is unlinked.
+# A folder goes only with -r as $3.
+remove_or_keep() {
+    if rm -f ${3:+"$3"} -- "$1"; then
+        info "$2"
+    else
+        LEFT+=("$1")
+    fi
+}
+
 # An update that bundled libtesseract.so.5 deletes libtesseract.so.4.
 # If that file is still here and the manifest no longer lists it, remove
 # it anyway so uninstall does not leave the old library in the OCR dir.
@@ -374,22 +544,11 @@ remove_leftover_tesseract4() {
             warn "not removing $old (outside your home folder and the install folder)"
             continue
         fi
-        rm -f -- "$resolved"
-        info "Removed leftover Tesseract 4 library $resolved"
+        remove_or_keep "$resolved" "Removed leftover Tesseract 4 library $resolved"
     done
     shopt -u nullglob
 }
 
-if [[ ${#SKIPPED_FILES[@]} -gt 0 ]]; then
-    left_text="$(join_paths "${SKIPPED_FILES[@]}")"
-    if [[ ${#REMOVED_PATHS[@]} -eq 0 ]]; then
-        error "Uninstall stopped. Nothing was removed. Still there: $left_text."
-    else
-        removed_text="$(join_paths "${REMOVED_PATHS[@]}")"
-        error "Uninstall stopped. Removed $removed_text. Still there: $left_text."
-    fi
-    exit 1
-fi
 info "Removed $removed installed file(s)."
 remove_leftover_tesseract4
 
@@ -405,12 +564,7 @@ remove_updater_leftovers() {
     if [[ -e "$stage" || -L "$stage" ]]; then
         resolved=""
         if resolved="$(confine_file "$stage")" && [[ -n "$resolved" ]]; then
-            if [[ -L "$resolved" ]]; then
-                rm -f -- "$resolved"
-            else
-                rm -rf -- "$resolved"
-            fi
-            info "Removed leftover load-check stage $resolved"
+            remove_or_keep "$resolved" "Removed leftover load-check stage $resolved" -r
         else
             warn "not removing $stage (outside your home folder and the install folder)"
         fi
@@ -427,8 +581,7 @@ remove_updater_leftovers() {
             warn "not removing $resolved (a directory, not a saved binary)"
             continue
         fi
-        rm -f -- "$resolved"
-        info "Removed leftover previous binary $resolved"
+        remove_or_keep "$resolved" "Removed leftover previous binary $resolved"
     done
 }
 remove_updater_leftovers
@@ -457,8 +610,9 @@ fi
 
 # The crops of your own in-game name (`reader = "new"` keeps them to find
 # your row) and the hero portrait pictures the HUD hero reader learns never
-# outlive the program: they go with or without --purge. A link on the way
-# is not followed. Other files in private/ stay.
+# outlive the program: they go with or without --purge. Another install
+# still uses them, so then only --purge takes them. A link on the way is not
+# followed. Other files in private/ stay.
 # Usage: remove_private_folder DATA_DIR NAME DONE_MESSAGE
 remove_private_folder() {
     local d="$1" name="$2" done_msg="$3" private seed resolved
@@ -482,12 +636,20 @@ remove_private_folder() {
     rmdir -- "$(dirname "$resolved")" 2>/dev/null || true
     info "$done_msg"
 }
-remove_private_folder "$DATA_DIR" own-name "Removed the saved crops of your own name."
-remove_private_folder "$DATA_DIR" hud-own-hero "Removed the saved hero portrait pictures."
+remove_private_folders() {
+    remove_private_folder "$DATA_DIR" own-name "Removed the saved crops of your own name."
+    remove_private_folder "$DATA_DIR" hud-own-hero "Removed the saved hero portrait pictures."
+}
+if [[ -n "$UNREAD_SETTINGS" ]]; then
+    warn "Could not read data_dir in $UNREAD_SETTINGS."
+    warn "If your saved-games folder has private/own-name or private/hud-own-hero, delete them by hand."
+elif [[ -z "$OTHER_INSTALL" ]]; then
+    remove_private_folders
+fi
 
 if [[ $PURGE -eq 0 && $ASSUME_YES -eq 0 && -t 0 && -t 2 ]]; then
     reply=""
-    printf '%b' "${YLW}[uninstall]${NC} Also delete local data ($DATA_DIR: games database, debug crops, training crops waiting to be sent, logs, screen-share permission) and config ($CONFIG_DIR, including the sync token)? [y/N] " >&2
+    printf '%b' "${YLW}[uninstall]${NC} Also delete local data ($DATA_DIR: games database, debug crops, training crops waiting to be sent, logs, screen-share permission) and config ($(join_paths "${SETTINGS_DIRS[@]}"), including the sync token)? [y/N] " >&2
     IFS= read -r reply || reply=""
     case "$reply" in
         [yY]*) PURGE=1 ;;
@@ -531,6 +693,29 @@ tracker_data_name() {
     return 1
 }
 
+# Folders above with a common name, and what the tracker writes in them.
+# In a saved-games folder shared with other things only these go. The same
+# lists as COMMON_FOLDERS in data_files.rs; the same test compares them.
+common_folder_children() {
+    case "$1" in
+        commands) printf '%s\n' 'cmd_*.json' 'cmd_*.json.tmp' ;;
+        debug)
+            printf '%s\n' 'accepted' 'rejected' 'mapmiss' 'mapcrops' 'poll' \
+                'pregame' 'portal-compare' 'unrecorded_games.jsonl' \
+                'removed_kits.jsonl' 'crop.png' 'preprocessed.png' 'row_*.png' \
+                '00_original.png' '01_hsv_masked.png' '02_grayscale.png' \
+                '03_sauvola_binary.png' '04_final.png' '01_grayscale.png' \
+                '02_contrast_enhanced.png' '04_morphological_close.png'
+            ;;
+        shadow)
+            printf '%s\n' 'digits.jsonl' 'digits.jsonl.1' 'heroes.jsonl' 'heroes.jsonl.1'
+            ;;
+        portraits) printf '%s\n' '.seed-geometry' ;;
+        tessdata) ;;
+        *) return 1 ;;
+    esac
+}
+
 broad_saved_folder() {
     local base
     base="$(basename "$1")"
@@ -547,30 +732,67 @@ dir_contains() {
     [[ -n "$1" && ( "$2" == "$1" || "$2" == "$1"/* ) ]]
 }
 
-# What --purge could not delete. A link is not followed, so it stays too.
-# The purge goes on, and the end names these.
-declare -a PURGE_LEFT=()
+# Delete one entry of the saved-games folder. A link is not followed.
+purge_entry() {
+    if [[ -L "$1" ]] || ! rm -rf -- "$1"; then
+        LEFT+=("$1")
+    else
+        purged=$((purged + 1))
+    fi
+}
 
-# Remove tracker files inside $1. Leave the folder when it holds the install
-# folder, the settings folder, or any other files.
+# Delete the tracker's files in $1, a folder whose name is a common one.
+purge_common_folder() {
+    local folder="$1" patterns="$2" pattern file
+    while IFS= read -r pattern; do
+        [[ -n "$pattern" ]] || continue
+        # shellcheck disable=SC2231 # the pattern is one of the list above
+        for file in "$folder"/$pattern; do
+            if [[ -e "$file" || -L "$file" ]]; then
+                purge_entry "$file"
+            fi
+        done
+    done <<< "$patterns"
+    if ! rmdir -- "$folder" 2>/dev/null; then
+        info "Kept $folder: it holds files that may not be the tracker's."
+    fi
+}
+
+# True when one of the settings folders is $1 or in it.
+holds_settings() {
+    local dir
+    for dir in "${SETTINGS_DIRS[@]}"; do
+        if dir_contains "$1" "$dir"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Remove tracker files inside $1, and say what was done. Leave the folder
+# when it holds the install folder, the settings folder, or any other files.
 purge_saved_games() {
-    local d="$1" child name
+    local d="$1" child name patterns resolved="" purged=0
     case "$d" in
         /|""|"$HOME")
-            warn "not deleting $d"
+            warn "Kept the saved games: $d is not a folder of its own."
             return 0
             ;;
     esac
     if [[ -L "$d" ]]; then
-        PURGE_LEFT+=("$d")
+        LEFT+=("$d")
         return 0
     fi
     if [[ ! -d "$d" ]]; then
+        info "No saved games to delete: there is no folder $d."
         return 0
     fi
-    resolved=""
     if ! resolved="$(confine_file "$d")"; then
-        warn "not deleting $d (outside your home folder and the install folder)"
+        if parents_are_real "$d"; then
+            warn "Kept the saved games in $d (outside your home folder and the install folder)."
+        else
+            LEFT+=("$d")
+        fi
         return 0
     fi
     d="$resolved"
@@ -579,53 +801,72 @@ purge_saved_games() {
         name="$(basename "$child")"
         [[ "$name" == "." || "$name" == ".." ]] && continue
         tracker_data_name "$name" || continue
-        if [[ -L "$child" ]] || ! rm -rf -- "$child"; then
-            PURGE_LEFT+=("$child")
+        # A folder named after the tracker is not shared with other things.
+        if [[ ! -L "$child" && -d "$child" && "$(basename "$d")" != "scuffed-stat-tracker" ]] \
+            && patterns="$(common_folder_children "$name")"; then
+            purge_common_folder "$child" "$patterns"
+        else
+            purge_entry "$child"
         fi
     done
     shopt -u nullglob dotglob
-    if dir_contains "$d" "$PREFIX" || dir_contains "$d" "$CONFIG_DIR" || broad_saved_folder "$d"; then
+    if [[ $purged -gt 0 ]]; then
+        info "Deleted the tracker's saved games in $d."
+    else
+        info "Found no saved games to delete in $d."
+    fi
+    if dir_contains "$d" "$PREFIX" || holds_settings "$d" || broad_saved_folder "$d"; then
         return 0
     fi
     rmdir "$d" 2>/dev/null || true
 }
 
+# Remove config.toml (with the sync token) and session.env in $1.
 purge_settings() {
-    local d="$1"
-    if [[ -L "$d" ]]; then
-        PURGE_LEFT+=("$d")
-        return 0
-    fi
-    if [[ ! -d "$d" ]]; then
-        return 0
-    fi
-    resolved=""
-    if ! resolved="$(confine_file "$d")"; then
-        warn "not deleting $d (outside your home folder and the install folder)"
-        return 0
-    fi
-    d="$resolved"
-    local name
+    local d="$1" name file resolved="" gone=0
+    [[ -d "$d" || -L "$d" ]] || return 0
+    resolved="$(confine_file "$d")" || resolved=""
     for name in config.toml session.env; do
-        if [[ -f "$d/$name" && ! -L "$d/$name" ]]; then
-            rm -f -- "$d/$name"
+        file="$d/$name"
+        [[ -e "$file" || -L "$file" ]] || continue
+        if [[ -L "$d" || -L "$file" || -z "$resolved" ]] || ! rm -f -- "$file"; then
+            LEFT+=("$file")
+        else
+            gone=1
         fi
     done
-    rmdir "$d" 2>/dev/null || true
+    if [[ $gone -eq 1 ]]; then
+        info "Deleted the settings in $d."
+    fi
+    if [[ -n "$resolved" && ! -L "$d" ]]; then
+        rmdir "$d" 2>/dev/null || true
+    fi
 }
 
 if [[ $PURGE -eq 1 ]]; then
-    purge_saved_games "$DATA_DIR"
-    if [[ "$CONFIG_DIR" != "$DATA_DIR" ]]; then
-        purge_settings "$CONFIG_DIR"
+    if [[ -n "$UNREAD_SETTINGS" ]]; then
+        # The settings name the folder, so they stay with the games.
+        LEFT+=("your saved games and settings (data_dir in $UNREAD_SETTINGS could not be read)")
+    elif running_tracker >/dev/null; then
+        # Only here when the question above turned --purge on.
+        LEFT+=("your saved games and settings (a tracker is running)")
+    else
+        remove_private_folders
+        purge_saved_games "$DATA_DIR"
+        for dir in "${SETTINGS_DIRS[@]}"; do
+            purge_settings "$dir"
+        done
     fi
-    if [[ ${#PURGE_LEFT[@]} -gt 0 ]]; then
-        error "Uninstalled, but some of the tracker's data could not be deleted. Still there: $(join_paths "${PURGE_LEFT[@]}")."
-        exit 1
-    fi
-    info "Deleted the tracker's saved games and settings."
 else
-    info "Kept local data ($DATA_DIR) and config ($CONFIG_DIR)."
+    info "Kept local data ($DATA_DIR) and config ($(join_paths "${SETTINGS_DIRS[@]}"))."
 fi
 
+if [[ -n "$OTHER_INSTALL" && $SERVICE_IS_OTHERS -eq 0 ]]; then
+    warn "$OTHER_INSTALL is still installed. To start it on login:"
+    warn "  systemctl --user enable --now scuffed-stat-tracker.service"
+fi
+if [[ ${#LEFT[@]} -gt 0 ]]; then
+    error "The uninstall could not delete everything. Still there: $(join_paths "${LEFT[@]}")."
+    exit 1
+fi
 info "Uninstall complete."

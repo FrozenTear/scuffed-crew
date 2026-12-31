@@ -1408,14 +1408,10 @@ impl TrackerApp {
                     self.uninstall_dialog = None;
                     return Task::none();
                 }
-                let Some(crate::uninstall::UninstallDialog::Confirm {
-                    home,
-                    prefix,
-                    delete_data,
-                    data_dir,
-                    appimage,
-                    ..
-                }) = self.uninstall_dialog.clone()
+                let Some(req) = self
+                    .uninstall_dialog
+                    .as_ref()
+                    .and_then(crate::uninstall::UninstallRequest::from_dialog)
                 else {
                     return Task::none();
                 };
@@ -1423,15 +1419,6 @@ impl TrackerApp {
                     return Task::none();
                 }
                 self.uninstall_busy = true;
-                let req = crate::uninstall::UninstallRequest {
-                    home: home.clone(),
-                    prefix: prefix.clone(),
-                    data_dir,
-                    appimage,
-                    delete_data,
-                    origin: crate::uninstall::InstallOrigin::Bootstrap { prefix },
-                    systemctl: PathBuf::from("systemctl"),
-                };
                 Task::perform(uninstall_from_app(req), Message::UninstallFinished)
             }
             Message::UninstallFinished(result) => {

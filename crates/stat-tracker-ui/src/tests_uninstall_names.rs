@@ -3,8 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::uninstall::is_tracker_data_name;
-use stat_tracker::data_files::DATA_FILES;
+use stat_tracker::data_files::{COMMON_FOLDERS, DATA_FILES, is_tracker_data_name};
 
 const UNINSTALL_SH: &str = include_str!("../../stat-tracker/dist/uninstall.sh");
 
@@ -46,6 +45,38 @@ fn both_uninstallers_remove_the_same_names() {
         Vec::<&String>::new(),
         "in stat-tracker-core/src/data_files.rs only"
     );
+}
+
+/// S14: the folders with a common name, and what goes from a shared one.
+#[test]
+fn both_uninstallers_remove_the_same_children_of_common_folders() {
+    let (_, list) = UNINSTALL_SH
+        .split_once("common_folder_children() {")
+        .expect("the shell list");
+    let (_, list) = list.split_once("case \"$1\" in").expect("one case");
+    let (list, _) = list.split_once("*) return 1").expect("the last branch");
+    let shell: Vec<(String, Vec<String>)> = list
+        .split(";;")
+        .filter_map(|branch| branch.split_once(')'))
+        .map(|(folder, body)| {
+            let children = body
+                .split('\'')
+                .skip(1)
+                .step_by(2)
+                .filter(|text| *text != "%s\\n")
+                .map(str::to_string)
+                .collect();
+            (folder.trim().to_string(), children)
+        })
+        .collect();
+    let table: Vec<(String, Vec<String>)> = COMMON_FOLDERS
+        .iter()
+        .map(|(folder, children)| {
+            let children = children.iter().map(|child| child.to_string()).collect();
+            (folder.to_string(), children)
+        })
+        .collect();
+    assert_eq!(shell, table);
 }
 
 /// S5: names both uninstallers used to leave behind.

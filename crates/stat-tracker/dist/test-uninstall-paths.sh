@@ -9,6 +9,9 @@ set -euo pipefail
 # unset, a local run would stop and disable the developer's own tracker.
 # Checks that need a recording stand-in pass their own on the command.
 export SCUFFED_SYSTEMCTL=/bin/true
+# Nor see a tracker package or settings of this machine.
+export SCUFFED_SYSTEM_UNIT_DIRS=/nonexistent
+unset XDG_CONFIG_HOME
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
@@ -661,6 +664,256 @@ for spec in "own-name:seeds.json" "hud-own-hero:cache.json"; do
     rm -f "$LINKED" "$HOME_DIR/.config/systemd/user/scuffed-stat-tracker.service.d/data-dir.conf"
 done
 pass "private folders outside home or behind a link are left, with a hint"
+
+# ── more cases, each with its own home folder ────────────────────────────────
+
+CASE_CTL="$TMP/bin/systemctl-case"
+cat > "$CASE_CTL" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$LOG"
+EOF
+chmod +x "$CASE_CTL"
+CASE_N=0
+# A fresh install in a fresh home. Sets CHOME, CPREFIX, CDATA and CSETTINGS.
+new_case() {
+    CASE_N=$((CASE_N + 1))
+    CHOME="$TMP/case-$CASE_N"
+    CPREFIX="$CHOME/.local"
+    CDATA="$CHOME/.local/share/scuffed-stat-tracker"
+    CSETTINGS="$CHOME/.config/scuffed-stat-tracker"
+    mkdir -p "$CHOME"
+    run_install "$CHOME" "$CPREFIX" 2>/dev/null
+    mkdir -p "$CDATA/stats.surrealkv" "$CSETTINGS"
+    printf 'games\n' > "$CDATA/stats.surrealkv/db"
+}
+# Run uninstall.sh in the case. Extra NAME=value words go before `--`.
+# Sets CODE and leaves the messages in $TMP/case.err.
+run_case() {
+    local -a vars=()
+    while [[ "$1" != -- ]]; do
+        vars+=("$1")
+        shift
+    done
+    shift
+    : > "$LOG"
+    CODE=0
+    env HOME="$CHOME" PREFIX="$CPREFIX" SCUFFED_SYSTEMCTL="$CASE_CTL" "${vars[@]}" \
+        bash "$UNINSTALL" "$@" >/dev/null 2>"$TMP/case.err" < /dev/null || CODE=$?
+}
+said() { grep -qF -- "$1" "$TMP/case.err"; }
+case_fail() { fail "$1. messages: $(cat "$TMP/case.err")"; }
+
+# config.toml names the saved-games folder when there is no drop-in, and
+# wins over an old one.
+for quoted in '"%s"' "'%s' # games" '"%s/"'; do
+    new_case
+    GAMES="$CHOME/my games"
+    mkdir -p "$GAMES/stats.surrealkv" "$GAMES/private/own-name"
+    printf 'games\n' > "$GAMES/stats.surrealkv/db"
+    # shellcheck disable=SC2059 # the quoting is what this loop changes
+    printf "# mine\ndata_dir = $quoted\n[sync]\ntoken = \"secret\"\n" "$GAMES" \
+        > "$CSETTINGS/config.toml"
+    write_dropin "$CHOME" "$CHOME/old-games"
+    run_case -- --purge --yes
+    [[ $CODE -eq 0 ]] || case_fail "purge of a data_dir from config.toml exited $CODE"
+    [[ ! -e "$GAMES" ]] || case_fail "purge missed data_dir from config.toml ($quoted)"
+    [[ -e "$CDATA/stats.surrealkv/db" ]] || case_fail "purge took the default folder instead"
+    said "Deleted the tracker's saved games in $GAMES." || case_fail "the deleted folder was not named"
+    [[ ! -e "$CSETTINGS" ]] || case_fail "the settings were left"
+done
+pass "purge reads data_dir from config.toml and names the folder"
+
+# A data_dir this script cannot read: say so, and keep games and settings.
+new_case
+printf 'data_dir = "/games/\\u00e5"\n' > "$CSETTINGS/config.toml"
+run_case -- --purge --yes
+[[ $CODE -ne 0 ]] || case_fail "an unreadable data_dir exited 0"
+said "data_dir in $CSETTINGS/config.toml could not be read" || case_fail "unreadable data_dir not named"
+[[ -f "$CDATA/stats.surrealkv/db" && -f "$CSETTINGS/config.toml" ]] \
+    || case_fail "something was deleted with an unreadable data_dir"
+[[ ! -e "$CPREFIX/bin/stat-tracker-gui" ]] || case_fail "the program was left"
+
+# Nothing is reported as deleted when the folder is not there, or outside home.
+new_case
+printf 'data_dir = "%s/gone"\n' "$CHOME" > "$CSETTINGS/config.toml"
+run_case -- --purge --yes
+if said "Deleted the tracker's saved games"; then
+    case_fail "a missing folder was reported as deleted"
+fi
+new_case
+mkdir -p "$TMP/other-disk/stats.surrealkv"
+printf 'data_dir = "%s/other-disk"\n' "$TMP" > "$CSETTINGS/config.toml"
+run_case -- --purge --yes
+[[ -d "$TMP/other-disk/stats.surrealkv" ]] || case_fail "games outside home were deleted"
+if said "Deleted the tracker's saved games" || ! said "Kept the saved games in $TMP/other-disk"; then
+    case_fail "games outside home were not reported as kept"
+fi
+pass "purge only reports what it deleted"
+
+# A linked systemd folder (dotfile managers) is named, and the rest goes.
+new_case
+mkdir -p "$CDATA/private/own-name" "$CHOME/dotfiles"
+printf 'token = "secret"\n' > "$CSETTINGS/config.toml"
+mv "$CHOME/.config/systemd/user" "$CHOME/dotfiles/user"
+ln -s "$CHOME/dotfiles/user" "$CHOME/.config/systemd/user"
+UNIT_FILE="$CHOME/.config/systemd/user/scuffed-stat-tracker.service"
+run_case -- --yes
+[[ $CODE -ne 0 ]] || case_fail "a linked systemd folder exited 0"
+said "Still there: " && said "$UNIT_FILE" || case_fail "the linked unit was not named"
+[[ -f "$CHOME/dotfiles/user/scuffed-stat-tracker.service" ]] || case_fail "a link was followed"
+[[ ! -e "$CPREFIX/bin/stat-tracker-gui" && ! -e "$CPREFIX/lib/scuffed-stat-tracker" ]] \
+    || case_fail "a linked systemd folder left the program"
+[[ ! -e "$CDATA/private" ]] || case_fail "a linked systemd folder left the private pictures"
+[[ -f "$CSETTINGS/config.toml" ]] || case_fail "keep-data removed the settings"
+run_install "$CHOME" "$CPREFIX" 2>/dev/null
+run_case -- --purge --yes
+[[ $CODE -ne 0 && ! -e "$CDATA" && ! -e "$CSETTINGS" ]] \
+    || case_fail "a linked systemd folder stopped the purge"
+pass "a linked systemd folder does not stop the uninstall"
+
+# A shared saved-games folder keeps other people's debug, shadow, commands,
+# portraits and tessdata.
+new_case
+GAMES="$CHOME/Games"
+mkdir -p "$GAMES"/{stats.surrealkv,debug/rejected,shadow,commands,portraits,tessdata}
+printf 'data_dir = "%s"\n' "$GAMES" > "$CSETTINGS/config.toml"
+ours=(debug/rejected/x.png debug/row_3.png shadow/digits.jsonl
+    commands/cmd_1_2.json portraits/.seed-geometry)
+theirs=(debug/run.sh shadow/map.txt commands/list.txt portraits/family.png
+    tessdata/eng.traineddata)
+for name in "${ours[@]}" "${theirs[@]}"; do
+    printf 'x\n' > "$GAMES/$name"
+done
+run_case -- --purge --yes
+[[ $CODE -eq 0 ]] || case_fail "purge of a shared folder exited $CODE"
+for name in "${ours[@]}"; do
+    [[ ! -e "$GAMES/$name" ]] || case_fail "purge left $name"
+done
+for name in "${theirs[@]}"; do
+    [[ -e "$GAMES/$name" ]] || case_fail "purge deleted $name, which is not the tracker's"
+done
+said "Kept $GAMES/portraits" || case_fail "the kept folder was not named"
+# In the tracker's own folder they go whole.
+new_case
+mkdir -p "$CDATA/debug" "$CDATA/portraits"
+printf 'x\n' > "$CDATA/debug/from-an-older-version.png"
+printf 'x\n' > "$CDATA/portraits/ana.png"
+run_case -- --purge --yes
+[[ ! -e "$CDATA" ]] || case_fail "purge left files in the tracker's own folder"
+pass "purge leaves other files in debug, shadow, commands, portraits and tessdata"
+
+# XDG_CONFIG_HOME: config.toml is there, session.env in ~/.config.
+new_case
+mkdir -p "$CHOME/conf/scuffed-stat-tracker" "$CHOME/xdg-games/stats.surrealkv"
+printf 'data_dir = "%s/xdg-games"\n[sync]\ntoken = "secret"\n' "$CHOME" \
+    > "$CHOME/conf/scuffed-stat-tracker/config.toml"
+printf 'DISPLAY=:0\n' > "$CSETTINGS/session.env"
+run_case XDG_CONFIG_HOME="$CHOME/conf" -- --purge --yes
+[[ $CODE -eq 0 ]] || case_fail "purge with XDG_CONFIG_HOME exited $CODE"
+[[ ! -e "$CHOME/conf/scuffed-stat-tracker" ]] || case_fail "purge left the sync token in XDG_CONFIG_HOME"
+[[ ! -e "$CSETTINGS" ]] || case_fail "purge left ~/.config/scuffed-stat-tracker"
+[[ ! -e "$CHOME/xdg-games" ]] || case_fail "purge missed data_dir in XDG_CONFIG_HOME"
+# A linked config.toml, or one outside home, stays and is named.
+new_case
+mkdir -p "$TMP/far/scuffed-stat-tracker" "$CHOME/dotfiles"
+printf 'token = "far"\n' > "$TMP/far/scuffed-stat-tracker/config.toml"
+printf 'token = "secret"\n' > "$CHOME/dotfiles/config.toml"
+rm -f "$CSETTINGS/config.toml"
+ln -s "$CHOME/dotfiles/config.toml" "$CSETTINGS/config.toml"
+run_case XDG_CONFIG_HOME="$TMP/far" -- --purge --yes
+[[ $CODE -ne 0 && -f "$CHOME/dotfiles/config.toml" && -f "$TMP/far/scuffed-stat-tracker/config.toml" ]] \
+    || case_fail "settings behind a link or outside home were not kept with an error"
+said "$CSETTINGS/config.toml" && said "$TMP/far/scuffed-stat-tracker/config.toml" \
+    || case_fail "a sync token that stays was not named"
+pass "purge finds the settings with XDG_CONFIG_HOME, and names a token it leaves"
+
+# A tracker the app started: only daemon.pid knows it.
+# Usage: fake_tracker PROGRAM START_TICKS  (as process 4242 in $TMP/proc)
+fake_tracker() {
+    rm -rf "$TMP/proc"
+    mkdir -p "$TMP/proc/4242"
+    ln -s "$1" "$TMP/proc/4242/exe"
+    printf '4242 (scuffed (x) tr) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 1 2\n' "$2" \
+        > "$TMP/proc/4242/stat"
+}
+NO_BUS="$TMP/bin/systemctl-no-bus"
+cat > "$NO_BUS" << 'EOF'
+#!/bin/sh
+echo 'Failed to connect to bus: No medium found' >&2
+exit 1
+EOF
+chmod +x "$NO_BUS"
+for ctl in "$NO_BUS" "$TMP/no-such-systemctl"; do
+    new_case
+    printf '4242\n999\n' > "$CDATA/daemon.pid"
+    fake_tracker "$CPREFIX/bin/scuffed-stat-tracker (deleted)" 999
+    run_case SCUFFED_SYSTEMCTL="$ctl" SCUFFED_PROC_ROOT="$TMP/proc" -- --purge --yes
+    [[ $CODE -ne 0 ]] || case_fail "a live tracker did not stop the uninstall ($ctl)"
+    said "still running" || case_fail "still-running message missing ($ctl)"
+    [[ -x "$CPREFIX/bin/stat-tracker-gui" && -f "$CDATA/stats.surrealkv/db" ]] \
+        || case_fail "files were deleted under a running tracker ($ctl)"
+    # The same process id, but not that tracker any more.
+    fake_tracker "$CPREFIX/bin/scuffed-stat-tracker" 1000
+    run_case SCUFFED_SYSTEMCTL="$ctl" SCUFFED_PROC_ROOT="$TMP/proc" -- --yes
+    [[ $CODE -eq 0 && ! -e "$CPREFIX/bin/stat-tracker-gui" ]] \
+        || case_fail "a stale daemon.pid blocked the uninstall ($ctl)"
+done
+new_case
+printf '4242\n' > "$CDATA/daemon.pid"
+fake_tracker /usr/bin/scuffed-station 999
+run_case SCUFFED_PROC_ROOT="$TMP/proc" -- --yes
+[[ $CODE -eq 0 ]] || case_fail "another program with the old process id blocked the uninstall"
+pass "a tracker the app started blocks the uninstall, with and without systemd"
+
+# A second install in another prefix, which never took over the service.
+new_case
+mkdir -p "$CDATA/private/own-name" "$CDATA/tessdata"
+printf 'model\n' > "$CDATA/tessdata/eng.traineddata"
+MAIN_PREFIX="$CPREFIX"
+CPREFIX="$CHOME/second"
+env HOME="$CHOME" PREFIX="$CPREFIX" SKIP_INTEGRATION=1 bash "$PKG/install.sh" 2>/dev/null
+SECOND_MANIFEST="$CPREFIX/share/scuffed-stat-tracker/install-manifest.txt"
+# What a full second install records, after the first one was updated.
+{
+    printf '%s\n' "$CHOME/.config/systemd/user/scuffed-stat-tracker.service"
+    printf '%s\n' "$CHOME/.local/share/applications/scuffed-stat-tracker.desktop"
+    printf '%s\n' "$CDATA/tessdata/eng.traineddata"
+} >> "$SECOND_MANIFEST"
+printf '4242\n' > "$CDATA/daemon.pid"
+fake_tracker "$MAIN_PREFIX/bin/scuffed-stat-tracker" 999
+run_case SCUFFED_PROC_ROOT="$TMP/proc" -- --yes
+[[ $CODE -eq 0 ]] || case_fail "removing a second install exited $CODE"
+[[ ! -e "$CPREFIX/bin/stat-tracker-gui" ]] || case_fail "the second install was left"
+if grep -q disable "$LOG"; then
+    case_fail "removing a second install switched off the main one"
+fi
+for path in "$MAIN_PREFIX/bin/scuffed-stat-tracker" "$CDATA/private/own-name" \
+    "$CDATA/tessdata/eng.traineddata" "$CHOME/.config/systemd/user/scuffed-stat-tracker.service" \
+    "$CHOME/.local/share/applications/scuffed-stat-tracker.desktop"; do
+    [[ -e "$path" ]] || case_fail "removing a second install deleted $path"
+done
+said "Another install of the tracker is on this computer: $MAIN_PREFIX/bin/scuffed-stat-tracker" \
+    || case_fail "the main install was not named"
+
+# A home install next to a system package: install.sh and uninstall.sh say so.
+new_case
+mkdir -p "$TMP/pkg-units" "$TMP/pkg-root/bin"
+printf 'package\n' > "$TMP/pkg-root/bin/scuffed-stat-tracker"
+printf '[Service]\nExecStart=%s/pkg-root/bin/scuffed-stat-tracker\n' "$TMP" \
+    > "$TMP/pkg-units/scuffed-stat-tracker.service"
+SCUFFED_SYSTEM_UNIT_DIRS="$TMP/pkg-units" run_install "$CHOME" "$CPREFIX" 2>"$TMP/case.err"
+said "Another install of the tracker is on this computer: $TMP/pkg-root/bin/scuffed-stat-tracker" \
+    || case_fail "install.sh did not warn about the package"
+run_case SCUFFED_SYSTEM_UNIT_DIRS="$TMP/pkg-units" -- --yes
+[[ $CODE -eq 0 ]] || case_fail "removing the home install exited $CODE"
+grep -q 'disable --now scuffed-stat-tracker.service' "$LOG" \
+    || case_fail "the home install's own service was not switched off"
+said "systemctl --user enable --now" || case_fail "no hint how to start the package's service"
+run_install "$CHOME" "$CPREFIX" 2>"$TMP/case.err"
+if said "Another install"; then
+    case_fail "install.sh warned about itself"
+fi
+pass "a second install leaves the main one working, and both scripts name it"
 
 # install.sh and bootstrap.sh ignore SIGPIPE, so a lookup that stopped
 # reading at its match would leave the list writer on a closed pipe and

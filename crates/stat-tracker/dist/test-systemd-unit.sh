@@ -11,6 +11,9 @@ set -euo pipefail
 # unset, a local run would stop and disable the developer's own tracker.
 # Checks that need a recording stand-in pass their own on the command.
 export SCUFFED_SYSTEMCTL=/bin/true
+# Nor see a tracker package or settings of this machine.
+export SCUFFED_SYSTEM_UNIT_DIRS=/nonexistent
+unset XDG_CONFIG_HOME
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
