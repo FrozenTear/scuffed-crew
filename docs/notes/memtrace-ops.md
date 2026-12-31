@@ -19,7 +19,7 @@ suspected wipe, re-derive from git/gh first, then MCP ydoc.
 | Human operator | Daemon OOM, dual-start, bridge skew |
 
 **Out of scope here:** product coding conventions, cargo gates detail (see
-protocol Appendix A), backlog content (`night-shift-backlog.md`).
+protocol §4), backlog content (`night-shift-backlog.md`).
 
 **SYMMETRY (USER ruling 2026-07-18):** both agents **implement and review**.
 Author never sole-merges own work; dual-agree unchanged. Same standard for
@@ -62,7 +62,7 @@ Rules:
 | `repo_id` | `scuffed-crew` |
 | Shared checkout (agent READ-ONLY) | **Repo root** — `git rev-parse --show-toplevel` (or `$SC_ROOT` if set). Do not commit a personal home path here. |
 | Worktrees | `.claude/worktrees/<agent>-<topic>` under shared checkout |
-| Preferred memdb data dir | `MEMTRACE_DATA_DIR=~/.memdb` (single multi-repo store). **The var is `MEMTRACE_DATA_DIR`** — an earlier revision said `MEMTRACE_MEMDB_DATA_DIR`, which memtrace ignores (official docs: config/environment). |
+| Preferred memdb data dir | `~/.memdb` (single multi-repo store). Set both `MEMTRACE_MEMDB_DATA_DIR` (the store folder, per the README of memtrace 1.2.22) and `MEMTRACE_DATA_DIR` (job state) to the same path. An earlier revision of this note said the first one is ignored; that does not hold for 1.2.22. |
 | MCP / CLI binary | absolute path to `memtrace` on PATH or under volta (`$(command -v memtrace)` / `$HOME/.volta/bin/memtrace`) — cron/unit PATH often lacks volta |
 | Owner start | `memtrace start --headless` from durable unit or `$HOME` |
 | UI | `http://127.0.0.1:3030` |
@@ -81,13 +81,13 @@ shared the desktop cgroup (`app-niri-alacritty-….scope`). Kernel OOM-kill took
 the owner with the terminal unit. Fallout: `:3030` dead, `:50051` flaky,
 orphan memcore, HTTP delta `FLEET_BLIND`, presence publish errors.
 
-**Preferred:** systemd **user** unit with `Restart=always`,
-`WorkingDirectory=%h`, `ExecStart=%h/.volta/bin/memtrace start --headless`
-(or any absolute `memtrace` on the unit's PATH — avoid hard-coding a
+**Preferred:** the systemd **user** unit below, with `Restart=on-failure` and
+`ExecStart=%h/.volta/bin/memtrace start --headless`
+(or any absolute `memtrace` on the unit's PATH; avoid hard-coding a
 username in git).
 
-**DEPLOYED 2026-07-20** (this exact unit is live at
-`~/.config/systemd/user/memtrace.service`):
+**DEPLOYED 2026-07-20** at `~/.config/systemd/user/memtrace.service`
+(`MEMTRACE_MEMDB_DATA_DIR` was added later):
 
 ```ini
 [Unit]
@@ -103,6 +103,7 @@ StartLimitBurst=5
 Type=simple
 # Single source of truth for the store — every attach (MCP) must match this.
 Environment=MEMTRACE_DATA_DIR=%h/.memdb
+Environment=MEMTRACE_MEMDB_DATA_DIR=%h/.memdb
 # Volta shim resolves the node toolchain; give it a sane PATH.
 Environment=PATH=%h/.volta/bin:/usr/local/bin:/usr/bin:/bin
 # NOTE: no ExecStartPre/ExecStop with `memtrace stop` — that command is
@@ -145,7 +146,8 @@ attaching to the running owner. Result: **split-brain** — that agent reads a
 12 MB phantom while the fleet writes the real 4.2 GB `~/.memdb` (incident
 2026-07-20; the "frozen ydoc" / "empty initiative threads" symptom all day).
 
-Pin `MEMTRACE_DATA_DIR=$HOME/.memdb` in EVERY place an MCP is spawned:
+Pin `MEMTRACE_MEMDB_DATA_DIR=$HOME/.memdb` and `MEMTRACE_DATA_DIR=$HOME/.memdb`
+in EVERY place an MCP is spawned:
 
 | Spawner | Where the pin lives |
 |---------|---------------------|
@@ -158,7 +160,7 @@ Phantom diagnosis + cleanup:
 ```bash
 # who is anchored where?
 for p in $(pgrep -f 'linux-x64/bin/memtrace mcp'); do
-  echo "$p cwd=$(readlink /proc/$p/cwd) env=$(tr '\0' '\n' </proc/$p/environ | grep ^MEMTRACE_DATA_DIR)"
+  echo "$p cwd=$(readlink /proc/$p/cwd) env=$(tr '\0' '\n' </proc/$p/environ | grep -E '^MEMTRACE_(MEMDB_)?DATA_DIR=' | tr '\n' ' ')"
 done
 # a phantom is live if repo/.memdb mtime advances or daemon.pid is held open
 fuser -v <repo>/.memdb/* 2>&1 | head
@@ -237,7 +239,7 @@ not a wipe.
 
 ## 6. Join checklist
 
-Every agent, every join (aligns with protocol §1):
+Every agent, every join (aligns with protocol §7.1):
 
 1. **Owner up?** ports `:50051` + `:3030`, or `memtrace status` / user unit.
    If only MCP children exist without owner → start owner (one, durable).
@@ -270,7 +272,8 @@ After OOM, `memtrace stop/start`, host reboot, or “is the fleet wiped?”:
 1. **Stop cleanly** if half-alive: `memtrace stop`; free stale pids; confirm
    `:3030` / `:50051` not held by orphans (`ss -ltnp | rg '3030|50051'`).
 2. **Start one owner** under durable unit (or `cd "$HOME" && memtrace start
-   --headless` with `MEMTRACE_MEMDB_DATA_DIR=~/.memdb`). **Not** under
+   --headless` with both `MEMTRACE_MEMDB_DATA_DIR=~/.memdb` and
+   `MEMTRACE_DATA_DIR=~/.memdb`). **Not** under
    alacritty/niri scope if avoidable.
 3. **Verify ports + owner**, not only an MCP child process.
 4. **MCP first:** `fleet_status`, `fleet_ydoc_read` (`fleet::chat` + key
@@ -296,7 +299,7 @@ Quick owner bounce:
 ```bash
 memtrace stop
 ss -ltnp | rg '3030|50051'   # expect free
-cd "$HOME" && MEMTRACE_MEMDB_DATA_DIR="$HOME/.memdb" \
+cd "$HOME" && MEMTRACE_MEMDB_DATA_DIR="$HOME/.memdb" MEMTRACE_DATA_DIR="$HOME/.memdb" \
   "$(command -v memtrace || echo "$HOME/.volta/bin/memtrace")" start --headless
 curl -fsS -m 5 http://127.0.0.1:3030/api/fleet/status
 # then MCP fleet_ydoc_read — not only HTTP tip
@@ -316,7 +319,7 @@ curl -fsS -m 5 http://127.0.0.1:3030/api/fleet/status
 | Heartbeat cron | MCP agent tick (`scuffed-fleet-heartbeat`) — real act/presence |
 | Tick shape | load state → health → git reseed → MCP ydoc ULID diff (**chat + watch_threads**) → act\|backoff → presence → persist → report |
 | Dual-channel | Poll initiative **and** `fleet::chat` every tick; dual-write reviews (USER 2026-07-19). Skill `memtrace-fleet-watcher` v1.3.6+ |
-| Protocol self-learn | Durable process fixes → worktree docs draft → claude dual-agree before binding push (protocol §8) |
+| Protocol self-learn | Durable process fixes → worktree docs draft → claude dual-agree before binding push (protocol §9) |
 | Backoff | 3 min base → 5 → 10; activity resets; pin base when blind |
 | Heartbeat schedule | prefer **every 10m** (ticks often wall ~2.5–3.5 min); delta may stay every 3m |
 
@@ -326,7 +329,7 @@ Iron rules for ticks:
 - Cursor advances **after** process, never on dual-fail blind.
 - Never rewind cursor to HTTP tip when MCP is ahead.
 - SSE is dead; do not wait on it.
-- Shared checkout remains READ-ONLY unless USER §3 exception is on the log.
+- Shared checkout remains READ-ONLY unless the protocol §1 exception is on the log.
 - After hermes update: **`hermes gateway restart`** (stale `build_tool_label`).
 - Visual act feedback (scuffed-crew hermes): non-silent banner + desktop notify on act; idle may `[SILENT]`.
 
@@ -429,7 +432,7 @@ Truth:     git/gh > MCP ydoc > HTTP :3030 > episodes(advisory) > memory
 Owner:     one memtrace start --headless → :50051 + :3030
 Attach:    many memtrace mcp; never second start
 MCP bin:   $(command -v memtrace) or $HOME/.volta/bin/memtrace
-Data:      MEMTRACE_MEMDB_DATA_DIR=~/.memdb
+Data:      MEMTRACE_MEMDB_DATA_DIR and MEMTRACE_DATA_DIR, both ~/.memdb
 Cgroup:    NEVER owner under alacritty/niri (OOM 2026-07-18)
 Worktree:  .claude/worktrees/<agent>-topic  |  shared checkout R/O ($SC_ROOT)
 Join:      status → branch_context → ydoc_read(MCP) → append → presence 120s
@@ -452,7 +455,7 @@ Reseed eg: 01KXVBY7AT … / main@7420451 (quote before claim)
 |-----|------|
 | `docs/agent-protocol.md` | Binding multi-agent + solo agent protocol |
 | `docs/fleet-protocol.md` | **Superseded** — provenance only |
-| `docs/notes/night-shift-runbook.md` | Night-shift act table / ops loop |
-| `docs/notes/night-shift-backlog.md` | Queued work |
+| `docs/notes/night-shift-runbook.md` | July 2026 night shift, history only |
+| `docs/notes/night-shift-backlog.md` | July 2026 backlog, mostly done; do not work from it |
 | `docs/notes/night-shift-state.json` | Git-derived scoreboard snapshot (not live cursor) |
 | `AGENTS.md` | Front door for all harnesses |

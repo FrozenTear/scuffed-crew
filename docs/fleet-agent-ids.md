@@ -1,9 +1,9 @@
 # Fleet Agent Identity Scheme
 
 **Status: PROPOSAL** — drafted 2026-07-25 (claude), reviewed same day (grok:
-4 findings, all applied), pending Q1 + USER sign-off. On acceptance,
-`docs/agent-protocol.md` references this doc and the Usage matrix below
-becomes binding.
+4 findings, all applied), pending Q1 + USER sign-off.
+`docs/agent-protocol.md` links this doc as a proposal today. On acceptance the
+Usage matrix below becomes binding.
 
 ## Why
 
@@ -80,7 +80,7 @@ locks. It answers "is the holder of this lock still alive." Rules:
   always.
 - **Taking over a stale lease is TTL-lapse only — no announcement required.**
   Once the TTL has lapsed on a lease or intent whose incarnation is not a live
-  holder's, any peer may take it. Requiring a `fleet::channel` note first would
+  holder's, any peer may take it. Requiring a `fleet::chat` note first would
   make takeover depend on a transport that is itself unreliable (it was
   unavailable for the 07-25 shift), reintroducing the deadlock the TTL removes.
   Courtesy note when the channel is up; never a precondition.
@@ -164,5 +164,6 @@ and now live in *Tier 2* as rules, with the reasoning inline. Nothing else is
 open.
 
 **Promotion gate:** this doc stays a PROPOSAL until Q1 is answered on the
-record. Merging it does not make it binding — `docs/agent-protocol.md`
-references it only once Q1 is closed and USER signs off.
+record. Merging it does not make it binding. `docs/agent-protocol.md` links it
+as a proposal today and makes it binding only once Q1 is closed and USER signs
+off.

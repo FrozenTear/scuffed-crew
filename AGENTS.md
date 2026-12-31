@@ -3,8 +3,8 @@
 This file is the map for coding agents (Cursor cloud agents, Claude Code, any harness).
 
 - Binding fleet protocol: `docs/agent-protocol.md` (IRON LAW, Evidence Law, review and
-  merge gates). Host Memtrace ops: `docs/notes/memtrace-ops.md`. Open fleet work:
-  `docs/notes/night-shift-backlog.md`. Agent identity scheme (proposal):
+  merge gates). Host Memtrace ops: `docs/notes/memtrace-ops.md`. Old fleet backlog
+  (July 2026, mostly done): `docs/notes/night-shift-backlog.md`. Agent identity scheme (proposal):
   `docs/fleet-agent-ids.md`. This file does not repeat the protocol.
 - Architecture, SurrealDB gotchas, membership policy, brand: `CLAUDE.md`.
 - If the protocol and a brief disagree, follow the protocol and report the conflict. One
@@ -86,8 +86,12 @@ cargo clippy --locked $TRACKER_PACKAGES --all-targets -- -D warnings
 cargo clippy --locked -p scuffed-stat-tracker-core --all-targets -- -D warnings
 ```
 
-Build & Test also runs the packaging scripts (`bash dist/test-*.sh`) and
-`bash tests/check-no-game-art.sh` before the cargo steps.
+Before the cargo steps, Build & Test also runs these with `bash`: `dist/test-packaging.sh`
+(which itself runs `test-bootstrap-pin.sh`, `test-atomic-install.sh`, `test-safe-extract.sh`
+and `test-ocr-off.sh`), `dist/test-uninstall-paths.sh`, `dist/test-desktop-entry.sh`,
+`dist/test-systemd-unit.sh`, `dist/test-release-notes.sh`, `dist/test-stage-assets.sh`,
+`tests/check-no-game-art.sh` and `dist/test-tag-version.sh`. `test-licenses.sh` and
+`test-cargo-about.sh` run only in the release workflow.
 
 GUI, separate job (`ui-overview`), from the repo root:
 
@@ -101,7 +105,8 @@ cargo test --locked -p scuffed-stat-tracker-ui
 
 `bash relay/ci-chat-flow.sh` builds the relay image and walks the chat path. It triggers
 only on pushes and PRs to `main` that touch `relay/`, `relay-policy`, `db`, `auth`,
-`types` or the workspace manifests, so it does not run on PRs into `wip/0.7`.
+`types`, the workspace manifests, `.cargo/`, `.dockerignore` or `relay.yml`, so it does
+not run on PRs into any `wip/*` branch.
 
 ## File-size guard (tracker crates)
 

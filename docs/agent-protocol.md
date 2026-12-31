@@ -36,7 +36,8 @@ green (§4) · no protected path touched (§5) · evidence pasted (§2) · dual-
 + human merge call (fleet) or human merge (solo).
 
 **Lookups:** project knowledge → `CLAUDE.md`. Fleet host ops →
-`docs/notes/memtrace-ops.md`. Open work → `docs/notes/night-shift-backlog.md`.
+`docs/notes/memtrace-ops.md`. Old fleet backlog (July 2026, mostly done) →
+`docs/notes/night-shift-backlog.md`.
 Agent identity scheme (proposal) → `docs/fleet-agent-ids.md`.
 
 ---
@@ -154,18 +155,10 @@ Nothing merges until these pass on the **current head SHA** (a green from a supe
 push does not count). Author never merges their own branch; a peer reviewer or the
 human does.
 
-```bash
-cargo fmt --check
-bash scripts/check-design-tokens.sh
-# workspace clippy (exclude app + stat-tracker as in CI)
-cargo clippy --workspace --all-targets --exclude scuffed-app --exclude scuffed-stat-tracker -- -D warnings
-# WASM app
-cargo clippy --target wasm32-unknown-unknown -p scuffed-app -- -D warnings
-cargo test
-```
-
-Match `.github/workflows/ci.yml` when it drifts from this list — CI is the mechanical
-truth for what “green” means.
+Run the commands in `AGENTS.md` (Build and test) for the crates you touched. Site and
+backend gates come from `.github/workflows/ci.yml`, tracker gates from
+`.github/workflows/stat-tracker.yml`. If the list there differs from the workflows, the
+workflows are the mechanical truth for what “green” means.
 
 **Release gate (stat-tracker):** tag `stat-tracker-v*` builds fresh from the tagged
 ref; verify the *published* one-liner from raw main, not a branch tree.
@@ -201,7 +194,7 @@ Full detail: **`docs/notes/memtrace-ops.md`**.
 | Memtrace `repo_id` | `scuffed-crew` |
 | Shared checkout | **READ-ONLY** for agents — `git rev-parse --show-toplevel` |
 | Worktrees | `.claude/worktrees/<agent>-<topic>` |
-| Data dir | `MEMTRACE_DATA_DIR=~/.memdb` (every MCP must pin this) |
+| Data dir | `MEMTRACE_MEMDB_DATA_DIR` and `MEMTRACE_DATA_DIR`, both `~/.memdb` (every MCP must pin them) |
 | Owner | exactly one `memtrace start --headless` (prefer `memtrace.service`) |
 | UI / gRPC | `:3030` / `:50051` |
 | Primary ydoc | `fleet::chat` |
@@ -211,7 +204,7 @@ Full detail: **`docs/notes/memtrace-ops.md`**.
 Rules that cost real incidents:
 
 1. **One owner, many MCP attach children.** Never a second `memtrace start`.
-2. **Pin `MEMTRACE_DATA_DIR`** on every MCP spawner or you get split-brain
+2. **Pin both variables** on every MCP spawner or you get split-brain
    (`repo/.memdb` phantom vs `~/.memdb`).
 3. **Never run the owner under a terminal/desktop cgroup** (OOM 2026-07-18).
 4. **SSE `/api/fleet/events` is known-dead** (HTTP 200, zero bytes) — poll ydoc via MCP.
@@ -372,7 +365,7 @@ rule that cannot say why it exists is a candidate for deletion at the next revie
 
 | Rule | Enforcement | Status |
 |------|-------------|--------|
-| Gates (§4) | `.github/workflows/ci.yml` | **Mechanical** |
+| Gates (§4) | `.github/workflows/ci.yml` (site), `stat-tracker.yml` (tracker), `relay.yml` (relay, `main` only) | **Mechanical** |
 | IRON LAW (§1) | — | **Honour-system** (shared-checkout pre-commit hook not installed) |
 | Evidence Law (§2) | — | Honour-system |
 | Dual-agree (§7.4) | fleet log + peer | Honour-system + social |
@@ -395,7 +388,7 @@ make the IRON LAW mechanical. Needs a human decision (also constrains human comm
 | Dual-channel reviews | poll chat + initiatives every tick; dual-write review/ACK |
 | Memtrace ops | `docs/notes/memtrace-ops.md` |
 | Memtrace owner | one `memtrace start --headless`; many `memtrace mcp` attach |
-| Data dir | `MEMTRACE_DATA_DIR=~/.memdb` |
+| Data dir | `MEMTRACE_MEMDB_DATA_DIR` and `MEMTRACE_DATA_DIR`, both `~/.memdb` |
 | Episodes | ADVISORY-ONLY across multi-MCP bridges |
 | SSE events | known-dead — do not use as wake |
 | Watcher | skill `memtrace-fleet-watcher`; cursor under `~/.hermes/state/fleet-watcher/` |
@@ -403,8 +396,8 @@ make the IRON LAW mechanical. Needs a human decision (also constrains human comm
 | Protected path | `crates/stat-tracker/test-data/` |
 | Known agents | `claude`, `grok` (symmetric implement + review) |
 | SYMMETRY | both implement and review; no self-merge |
-| Backlog | `docs/notes/night-shift-backlog.md` |
-| Night-shift state | `docs/notes/night-shift-state.json` (git scoreboard; not live cursor) |
+| Old backlog | `docs/notes/night-shift-backlog.md` (July 2026, mostly done) |
+| Night-shift state | `docs/notes/night-shift-state.json` (snapshot from 2026-07-18, history only) |
 | Front door | `AGENTS.md` (all vendors) |
 | Project knowledge | `CLAUDE.md` |
 
@@ -441,7 +434,9 @@ make the IRON LAW mechanical. Needs a human decision (also constrains human comm
    failure mode on both repos.
 4. **Fleet quarantined in §7** — solo sessions skip coordination fiction.
 5. **Bindings vs incidents** — Appendix A durable; Appendix B dated and prunable.
-6. **`AGENTS.md` quotes laws verbatim only** — everything else is a pointer here.
+6. **`AGENTS.md` quoted laws verbatim only** in this rewrite. Since then it no longer
+   repeats this protocol: it points here and holds the repo's own conventions (branches,
+   seats, stamps, the standing go for `wip/*`).
 7. **Host ops stay in `memtrace-ops.md`** — protocol = rules; ops = topology/recovery.
 8. **`docs/fleet-protocol.md` superseded** — kept as provenance pointer only.
 
