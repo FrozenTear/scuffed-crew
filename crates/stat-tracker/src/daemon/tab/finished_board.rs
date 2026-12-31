@@ -79,12 +79,17 @@ fn row_counters(row: &storage::PersonalMatch) -> Counters {
 }
 
 /// The stat columns `row` stored as unsure (its `suspect_fields`, flat
-/// names or the older `rN.field` ones).
+/// names or the older `rN.field` ones), or that a member edited: the edit may
+/// be from earlier in the game than the board.
 fn row_unsure(row: &storage::PersonalMatch) -> [bool; capture_gate::GATE_COLS] {
     std::array::from_fn(|col| {
         row.suspect_fields
             .iter()
             .any(|f| suspect::flat_suspect_name(f) == Some(STATS[col]))
+            || row
+                .edited_fields
+                .iter()
+                .any(|f| suspect::suspect_names_for_edit(f).contains(&STATS[col]))
     })
 }
 

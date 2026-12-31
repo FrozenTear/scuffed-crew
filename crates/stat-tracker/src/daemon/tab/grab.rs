@@ -1206,11 +1206,6 @@ pub(crate) async fn handle_capture(
                         *cell = stored[col];
                     }
                 }
-                // A member's own hero pick on this game is never overridden
-                // by a later Tab's read (O8): this row carries the pick too.
-                if !split && target_session == session_id {
-                    carry_session_hero_edit(store, session_id, &mut parsed).await;
-                }
             } else {
                 note_gate_suspects(
                     &mut parsed,
