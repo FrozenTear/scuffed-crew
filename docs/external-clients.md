@@ -36,11 +36,13 @@ Best mobile Nostr client with full NIP-29 group support, push notifications, and
 
 If you already have a Nostr identity, link it to your clan account.
 
+**Before you switch:** the clan site cannot sign or decrypt with your own key. Once it is linked, team chat, officer chat and direct messages do not work on the site, and you cannot publish Nostr posts or reactions from it. Use an external client for team chat. To keep these on the site, stay on the server-managed key and export a backup instead (see below).
+
 Most members start with a server-managed key, and `/identity` offers **Link and verify** only when no key is linked and a NIP-07 extension is installed. So with a server-managed key, unlink it first:
 
 1. Install a NIP-07 browser extension (nos2x, Alby, or similar)
 2. Go to `/identity` on the clan site
-3. If **Key mode** shows **Server-managed**, back the key up first if you want to keep it (see below). Then open **Advanced**, click **Unlink key** and confirm. Chat and direct messages stop working until a key is linked again
+3. If **Key mode** shows **Server-managed**, back the key up first if you want to keep it (see below). Then open **Advanced**, click **Unlink key** and confirm. Go straight on to step 4: opening team chat while no key is linked creates a new server-managed key
 4. Under **Link a key**, click **Detect from extension** to read your public key from the extension (or paste it)
 5. Click **Link and verify** and approve the signing request in your extension
 6. Your Nostr pubkey is now linked, and you're the same identity everywhere
@@ -66,7 +68,11 @@ To use the key in an external client, import the `ncryptsec` there if the client
 - **URL:** the relay this instance advertises. Fetch
   <https://ow.scuffedcrew.no/.well-known/nostr.json?name=YOURNAME> and read the
   `relays` entry for your pubkey — that is the authoritative value, and it
-  follows the deploy's `NOSTR_RELAY_URL` setting. Ask an officer if unsure.
+  follows the deploy's `NOSTR_RELAY_URL` setting. `YOURNAME` is your display
+  name in lower case with only `a-z`, `0-9` and `_` kept ("Frozen Tear!"
+  becomes `frozentear`). You need a linked key, otherwise the answer is empty.
+  If `relays` is empty, this instance has no relay configured. Ask an officer
+  if unsure.
   (Earlier revisions of this guide named `wss://relay.scuffed.gg`, a domain the
   org does **not** control — do not use it.)
 - **Auth:** NIP-42 (your key must be registered with the clan)

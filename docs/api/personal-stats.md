@@ -6,9 +6,10 @@ Handlers are in `crates/site-server/src/routes/stats.rs`, queries in
 `crates/db/src/queries/personal_stats.rs`, and the response types in
 `crates/db/src/types.rs` and `crates/types/src/api/stats.rs`.
 
-All seven routes are `GET` and read only. Games get there through
-`POST /api/stats/upload` from the stat tracker (daemon token, not covered
-here).
+The eight `GET` routes are read only. The `PATCH` and `POST` account routes
+change the caller's own accounts (see [Owner accounts](#owner-accounts)).
+Games get there through `POST /api/stats/upload` from the stat tracker. The
+tracker's own routes are in [Daemon token routes](daemon-token.md).
 
 ## Endpoints
 
@@ -43,10 +44,11 @@ by the leaderboards (`resolve_season_window`).
 
 ## Queue filter
 
-`queue` is optional on every stats read except
-`GET /api/stats/me/matches/{id}` and
-`GET /api/stats/member/{id}/matches/{match_id}`. Those two match-by-id
-routes take no `queue` parameter. A bad value is 400. Surrounding spaces
+`queue` is optional on every stats read except the two match-by-id routes
+(`GET /api/stats/me/matches/{id}` and
+`GET /api/stats/member/{id}/matches/{match_id}`) and the two account lists
+(`GET /api/stats/me/accounts` and `GET /api/stats/member/{id}/accounts`).
+Those four take no `queue` parameter. A bad value is 400. Surrounding spaces
 are ignored. The match is case sensitive.
 
 Omitted `queue` keeps the route default:
@@ -98,7 +100,11 @@ Every error body is `{"error":"..."}`.
 | 400 | `group_by must be queue,role, queue, or role` | `/me/breakdown` only, `group_by` is not one of those three |
 | 400 | `queue must be competitive, role_5v5, open_5v5, role_6v6, open_6v6, quick_play_role_5v5, quick_play_open_5v5, quick_play_role_6v6, quick_play_open_6v6, quick_play, stadium_comp, stadium_qp, stadium, unknown, or none` | Any stats read that takes `queue` |
 | 400 | `role must be Tank, Damage, or Support` | `/me/matches` only |
+| 400 | `invalid account update` | `PATCH /me/accounts/{id}` with `{}`, a body that is not an object, an unknown key or a value that is not a boolean |
+| 400 | `is_main can only be set to true; make another account main instead` | `PATCH /me/accounts/{id}` with `is_main` false |
+| 400 | `into is required` | `POST /me/accounts/{id}/merge` with `into` missing, not a string or equal to `{id}` |
 | 404 | `Season not found` | `season` names no season |
+| 404 | `Account not found` | `account` names no account the caller may see, or an account route is called with an id that is unknown, not the caller's or already merged away |
 | 404 | `Match not found` | `/me/matches/{id}` only, see below |
 | 500 | `Internal error` | A database or lookup failure |
 
@@ -107,7 +113,9 @@ Every error body is `{"error":"..."}`.
 The upload stores only games whose `outcome` is `victory`, `defeat` or
 `draw`, and skips the rest. `wins`, `losses` and
 `draws` count those values. `total_matches` and `matches` count every stored
-game in the window.
+game that the season, queue and account filters keep (see
+[Queue filter](#queue-filter) and [Account filter](#account-filter) for what
+is left out when they are omitted).
 
 ## GET /api/stats/me
 
@@ -150,7 +158,7 @@ an empty-role game stored as `Soldier 76` or `wrecking_ball` matches
 `?role=Damage` or `?role=Tank`. A hero that is not on the hero list does not
 match a role filter unless its stored role is already one of those three.
 
-`PersonalMatch` fields. Every field is always in the JSON.
+`PersonalMatch` fields. Every field except `account` is always in the JSON.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -282,7 +290,13 @@ Season and queue are parsed first and keep their current errors. Then:
 
 Owner routes include hidden accounts. Crew routes exclude them. An unknown
 id, another member's id, or any other value is 404 `{"error":"Account not found"}`.
-On a crew route, a hidden account id uses that same 404.
+On a crew route, a hidden account id uses that same 404. A member with no
+accounts never answers 404 here: any `account` value is ignored and every
+game counts.
+
+On crew routes untagged games follow the main account. When the main account
+is hidden, an omitted `account` answers with no games, and `all` leaves
+untagged games out.
 
 ## Owner accounts
 

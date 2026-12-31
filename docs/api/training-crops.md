@@ -129,8 +129,8 @@ file at its byte limit, is: `hero_icon` 500 x 64 KiB (about 31 MiB),
 `stat_digits` 1000 x 64 KiB (about 62 MiB), `map_name` 200 x 256 KiB
 (50 MiB), `rank` 1000 x 384 KiB (375 MiB); about 519 MiB for a member who
 consents to every kind. `rank` is the largest by far. Real crops are
-smaller (the measured `rank` maximums average about 95 KiB across the five
-regions). Before this bound, a re-encode kept 16-bit samples and used fast
+smaller (the measured `rank` maximums are 298 KiB for the tier, 197 KiB for
+the bar and 22 KiB for the role). Before this bound, a re-encode kept 16-bit samples and used fast
 compression, so a small upload could be stored many times larger (QA saw
 an 89,866-byte 16-bit `rank` upload stored as 8,848,823 bytes).
 
@@ -412,7 +412,7 @@ Example request (curl):
 curl -X POST "$SITE/api/training-crops?kind=stat_digits" \
   -H "Authorization: Bearer $SYNC_TOKEN" \
   -H "User-Agent: scuffed-stat-tracker/0.6.0-alpha.3" \
-  -F 'meta={"screen":"scoreboard","slot_type":"ally","slot_index":2,"game_token":"4f2a9c1e7b0d3e5f6a7b8c9d0e1f2a3b","score":0.93,"runner_up":0.41,"margin":0.52,"screen_width":1920,"screen_height":1080};type=application/json' \
+  -F 'meta={"screen":"tab","slot_type":"elims","game_token":"4f2a9c1e7b0d3e5f6a7b8c9d0e1f2a3b","screen_width":1920,"screen_height":1080};type=application/json' \
   -F 'crop=@digits.png;type=image/png'
 ```
 
@@ -431,9 +431,9 @@ curl -X POST "$SITE/api/training-crops?kind=stat_digits" \
       "uploaded_at": "2026-11-10T18:04:05.123456Z",
       "tracker_version": "0.6.0-alpha.3",
       "meta": {
-        "screen": "scoreboard", "slot_type": "ally", "slot_index": 2,
-        "game_token": "4f2a9c1e7b0d3e5f6a7b8c9d0e1f2a3b", "score": 0.93, "runner_up": 0.41,
-        "margin": 0.52, "screen_width": 1920, "screen_height": 1080
+        "screen": "tab", "slot_type": "elims",
+        "game_token": "4f2a9c1e7b0d3e5f6a7b8c9d0e1f2a3b",
+        "screen_width": 1920, "screen_height": 1080
       },
       "thumbnail_url": "/api/training-crops/3f2a9c0e6b1d4e8f9a7c5b3d1e0f2a4c/image"
     }

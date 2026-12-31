@@ -101,8 +101,10 @@ The rate limit is a per-member token bucket kept in server memory, so a restart
 resets it. It counts every upload request that reaches the handler, including
 refused ones. Once the limiter holds more than 1024 buckets, buckets that have
 refilled completely are dropped on the next upload. A full bucket acts like a
-new one, so this changes no answer. Keys are member ids, so what remains is
-bounded by the members who uploaded within the last ten minutes.
+new one, so this changes no answer. The limiter is shared with
+`POST /api/training-crops`: `hero_icon` uploads there spend this same bucket,
+and every other crop kind has its own bucket per member. What remains is
+bounded by the members and kinds that uploaded within the last ten minutes.
 
 ## Validation
 
@@ -147,7 +149,9 @@ request.
 The hero comes from the `hero` query parameter and must be a known hero from
 `scuffed_types::HERO_NAMES`. Keys and display names are both accepted, accents
 and punctuation are ignored (`ana`, `lucio`, `Lúcio`, `soldier-76`). The stored
-and returned value is the display name, for example `"Lúcio"`.
+and returned value is the display name, for example `"Lúcio"`. Icons listed
+here can also have `hero` `""`: an unlabeled `career_panel` crop the tracker
+sent through `POST /api/training-crops?kind=hero_icon`.
 
 ## Errors
 
@@ -465,6 +469,10 @@ these.
 | `viewed_hero_icons` | member id | `"<n> icons"` | `GET /api/hero-icons/members/{member_id}` |
 | `deleted_hero_icon` | owner member id | `"icon <id>"` | `DELETE /api/hero-icons/{id}` |
 | `deleted_all_hero_icons` | member id | `"<n> icons"`, or `"<n> icons, partial"` when a later icon failed | `DELETE /api/hero-icons/members/{member_id}`, when n > 0, also when the answer is a 500 |
+
+The training crop routes write `viewed_hero_icons` and `deleted_hero_icon` for
+`hero_icon` crops too, with details `"<n> training crops, hero_icon"` and
+`"crop <id> kind hero_icon"` (see `docs/api/training-crops.md`).
 
 Thumbnail fetches and the per-member counts are not audited.
 

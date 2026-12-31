@@ -14,12 +14,12 @@ Each member picks who can see their tracker stats. The setting is
 
 A member always reads their own stats and games on the `/api/stats/me` routes
 (`/api/stats/me`, `/me/matches`, `/me/matches/{id}`, `/me/heroes`, `/me/roles`,
-`/me/maps`), whatever the setting.
+`/me/breakdown`, `/me/maps`, `/me/accounts`), whatever the setting.
 
 ## Aggregate member routes (unchanged)
 
-`GET /api/stats/member/{id}`, `/heroes`, `/roles` and `/maps` need an active
-signed-in member. They use `StatsVisibility::denial`:
+`GET /api/stats/member/{id}`, `/heroes`, `/roles`, `/maps` and `/accounts`
+need an active signed-in member. They use `StatsVisibility::denial`:
 
 - `public` and `members`: any active member.
 - `private`: the member and officers. Anyone else gets 403
@@ -27,15 +27,20 @@ signed-in member. They use `StatsVisibility::denial`:
 - 401 `Authentication required` when signed out, 403 `Membership inactive`
   for inactive callers.
 
-These routes return totals and per-hero, per-role and per-map aggregates only.
-They never return individual games.
+These routes return totals and per-hero, per-role and per-map aggregates only,
+plus the member's visible Overwatch accounts on `/accounts`. Hidden accounts
+are left out. They never return individual games.
 
 ## Officer match routes
 
 Officers can read a member's individual games:
 
 - `GET /api/stats/member/{id}/matches`: list. Takes `cursor`, `limit`
-  (default 25, 1 to 100) and `season` like `/api/stats/me/matches`. Answers
+  (default 25, 1 to 100), `season`, `queue` and `account` like
+  `/api/stats/me/matches`, but not `role`. Omitted `account` means the main
+  account plus untagged games, or no games when the main account is hidden
+  (see [Account filter](personal-stats.md#account-filter)). Games on hidden
+  accounts are never listed, not even for the officer's own id. Answers
   `{"data": [PersonalMatch, ...], "next_cursor": "..."}`. `next_cursor` is
   absent on the last page.
 - `GET /api/stats/member/{id}/matches/{match_id}`: one game. Answers a single
@@ -68,8 +73,10 @@ The member check does not look at `is_active`, so officers can read a
 deactivated member's games when that member's setting allows it. A
 deactivated `private` member still answers 403 `hidden_by_member`.
 
-On the single-match route, a key that does not exist, a malformed key and a
-game that belongs to another member are all 404 `{"error":"Match not found"}`.
+On the single-match route, a key that does not exist, a malformed key, a game
+that belongs to another member and a game on a hidden account (or an untagged
+game when the main account is hidden) are all 404
+`{"error":"Match not found"}`.
 
 ### Audit log
 
@@ -98,11 +105,9 @@ Decided by `StatsVisibility::officer_match_denial`:
 **Decision (2026-11-03, FrozenTear).** For a `private` member, officers keep
 seeing the totals on the aggregate member routes above, but not the
 individual matches: the match routes answer 403 `hidden_by_member`. The
-Settings copy for `private` will read:
+Settings copy for `private` reads:
 
 > Only you can see your single matches. Officers can see your totals.
-
-The app text changes in its own PR.
 
 ### Blocked body
 
