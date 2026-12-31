@@ -206,7 +206,7 @@ pub fn server_error_text(what: &str, status: u16, body: &str) -> String {
 /// The site's own reason in a 403 body, safe to show. The site sends
 /// `{"error":"Member is suspended or banned"}`; any other body (a firewall's
 /// HTML page) has none.
-pub(super) fn forbidden_reason(body: &str) -> Option<String> {
+pub fn forbidden_reason(body: &str) -> Option<String> {
     let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
     shown_reason(value.get("error")?.as_str()?)
 }

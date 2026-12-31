@@ -23,6 +23,19 @@ fn at_sign_in(token: &str) -> GuideUi {
     guide
 }
 
+/// A site sign-in that waits for its approval.
+fn approvable() -> LinkStartOutcome {
+    LinkStartOutcome::Ready(LinkStart {
+        machine: LinkMachine::start(
+            "device".into(),
+            "ABCD-EFGH".into(),
+            "https://crew.example".into(),
+            5,
+            600,
+        ),
+    })
+}
+
 struct FocusNth(usize, usize);
 
 impl Operation for FocusNth {
@@ -196,15 +209,7 @@ fn enter_in_the_url_field_without_a_token_says_what_to_do() {
 #[test]
 fn a_finished_sign_in_replaces_a_pasted_token() {
     let mut guide = at_sign_in("half-pas");
-    guide.link_started(Ok(LinkStartOutcome::Ready(LinkStart {
-        machine: LinkMachine::start(
-            "device".into(),
-            "ABCD-EFGH".into(),
-            "https://crew.example".into(),
-            5,
-            600,
-        ),
-    })));
+    guide.link_started(Ok(approvable()));
     guide
         .poll_ready(Ok(PollUpdate::Outcome(PollOutcome::Approved {
             token: "from-site".into(),
@@ -213,4 +218,62 @@ fn a_finished_sign_in_replaces_a_pasted_token() {
     assert!(!guide.unsaved_token());
     guide.continue_step();
     assert_eq!(guide.flow.current(), GuideStep::ReaderPack);
+}
+
+#[test]
+fn a_403_gives_the_websites_reason_and_not_the_token() {
+    let mut guide = at_sign_in("tok");
+    for (body, message) in [
+        (
+            r#"{"error":"Member is suspended or banned"}"#,
+            "The website said: Member is suspended or banned. The token was not saved.",
+        ),
+        (
+            "<html><body>Sorry, you have been blocked</body></html>",
+            "The website refused the check and gave no reason. The token was not saved.",
+        ),
+    ] {
+        guide.begin_check().expect("one check");
+        let result = map_token_check(403, body, None);
+        assert!(guide.token_checked(Ok(result)).is_none(), "not saved");
+        let texts = crate::chrome::texts_of(view(&guide));
+        assert!(texts.iter().any(|t| t == message), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == TOKEN_REJECTED), "{texts:?}");
+        assert!(is_refusal(message));
+        guide.continue_step();
+        assert_eq!(guide.flow.current(), GuideStep::Sync);
+    }
+}
+
+/// A checked token and a finished sign-in, each with a config.toml that
+/// cannot be written.
+#[test]
+fn a_token_that_could_not_be_written_keeps_the_guide_on_the_step() {
+    let checked = SetupMessage::TokenChecked(Ok(TokenCheckResult::Connected {
+        display_name: "FrozenTear".into(),
+    }));
+    let signed_in = SetupMessage::PollReady(Ok(PollUpdate::Outcome(PollOutcome::Approved {
+        token: "from-site".into(),
+    })));
+    for (message, token) in [(checked, "tok"), (signed_in, "from-site")] {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        // A demo app saves nothing. The unreadable file stops this one's save.
+        app.fixture = None;
+        app.config_unreadable = true;
+        app.setup = at_sign_in("tok");
+        app.setup.link_started(Ok(approvable()));
+        let _ = app.update(Message::Setup(message));
+        assert!(app.toast.is_some());
+        assert_eq!(app.setup.paste_token, token);
+        let _ = app.update(Message::Setup(SetupMessage::Next));
+        assert_eq!(app.setup.flow.current(), GuideStep::Sync, "{token}");
+        let texts = crate::chrome::texts_of(view(&app.setup));
+        assert!(texts.iter().any(|t| t == TOKEN_NOT_SAVED), "{texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("already saved") || t.starts_with("Connected as")),
+            "{texts:?}"
+        );
+    }
 }

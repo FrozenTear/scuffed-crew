@@ -2031,15 +2031,14 @@ impl TrackerApp {
             return;
         }
         if self.config_unreadable {
+            self.setup.not_saved(&patch, &self.saved_config);
             self.show_refused_toast();
             return;
         }
-        let path = match Config::config_path() {
-            Ok(path) => path,
-            Err(_) => {
-                self.replace_toast(crate::setup_guide::SAVE_FAILED.to_string());
-                return;
-            }
+        let Ok(path) = Config::config_path() else {
+            self.setup.not_saved(&patch, &self.saved_config);
+            self.replace_toast(crate::setup_guide::SAVE_FAILED.to_string());
+            return;
         };
         match Config::apply_setup_patch(&path, &patch) {
             Ok(fresh) => {
@@ -2059,6 +2058,7 @@ impl TrackerApp {
                 }
             }
             Err(_) => {
+                self.setup.not_saved(&patch, &self.saved_config);
                 self.replace_toast(crate::setup_guide::SAVE_FAILED.to_string());
             }
         }

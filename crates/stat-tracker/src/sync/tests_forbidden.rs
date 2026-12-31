@@ -1,7 +1,7 @@
 //! HTTP 403: a long wait instead of a pause for good, and the site's own
 //! reason made safe to show.
 
-use super::errors::{forbidden_reason, shown_reason};
+use super::errors::shown_reason;
 use super::*;
 
 const URL: &str = "https://crew.example";

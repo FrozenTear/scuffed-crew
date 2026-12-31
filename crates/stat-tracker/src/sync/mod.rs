@@ -51,7 +51,7 @@ pub use client::{
     REDIRECT_OFF_SITE, REDIRECT_OFF_SITE_ABOVE, SyncClient, WebsiteUrlField, is_off_site_redirect,
     off_site_redirect_message, token_safe_redirects,
 };
-pub use errors::{SyncUploadError, server_error_text};
+pub use errors::{SyncUploadError, forbidden_reason, server_error_text};
 pub use training::{
     CropRefusal, HERO_ICON_SLOT, QueuedCrop, RANK_SCREEN, RANK_SLOTS, RANK_SPOT_VERSION,
     STAT_DIGIT_COLUMNS, UploadKind, batch_len, check_crop, game_token_ok, hero_field,

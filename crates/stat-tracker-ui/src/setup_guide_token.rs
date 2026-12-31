@@ -2,8 +2,8 @@
 //! stop before a token that is not saved is left behind.
 
 use super::{
-    GuideStep, GuideUi, SetupDiskPatch, SyncConfig, TokenCheckResult, normalize_base,
-    token_check_message,
+    Config, GuideStep, GuideUi, SetupDiskPatch, SyncConfig, TOKEN_REJECTED, TOKEN_UNCHECKED,
+    connected_as, normalize_base, rate_limit_message, rate_limit_seconds,
 };
 
 /// Shown when Continue is pressed with a pasted token that is not saved.
@@ -11,7 +11,100 @@ pub const TOKEN_NOT_SAVED: &str = "This token is not saved yet. Press Check toke
 /// Shown for Enter in the Website URL field while no token field is open.
 pub const TOKEN_MISSING: &str = "Sign in with the site, or paste a token instead.";
 
+/// Ends the message for a check the website refused with a 403.
+const NOT_SAVED: &str = " The token was not saved.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenCheckResult {
+    Connected {
+        display_name: String,
+    },
+    Rejected,
+    /// HTTP 403: the site knows the token and refuses the member, or a
+    /// firewall answered. `reason` is the site's own, safe to show.
+    Forbidden {
+        reason: Option<String>,
+    },
+    Wait {
+        seconds: u64,
+    },
+    /// HTTP 404: the route is not on this server yet.
+    Unchecked,
+}
+
+pub fn map_token_check(status: u16, body: &str, retry_after_secs: Option<u64>) -> TokenCheckResult {
+    if status == 429 {
+        // The body is ignored on purpose. A 429 may be plain text or JSON.
+        return TokenCheckResult::Wait {
+            seconds: rate_limit_seconds(retry_after_secs),
+        };
+    }
+    if status == 404 {
+        return TokenCheckResult::Unchecked;
+    }
+    if status == 403 {
+        return TokenCheckResult::Forbidden {
+            reason: stat_tracker::sync::forbidden_reason(body),
+        };
+    }
+    if status == 200
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(name) = value.get("display_name").and_then(|item| item.as_str())
+    {
+        let name = name.trim();
+        if !name.is_empty() {
+            return TokenCheckResult::Connected {
+                display_name: name.to_string(),
+            };
+        }
+    }
+    TokenCheckResult::Rejected
+}
+
+pub fn token_check_message(result: &TokenCheckResult) -> String {
+    match result {
+        TokenCheckResult::Connected { display_name } => connected_as(display_name),
+        TokenCheckResult::Rejected => TOKEN_REJECTED.to_string(),
+        TokenCheckResult::Forbidden { reason: Some(why) } => {
+            format!("The website said: {why}.{NOT_SAVED}")
+        }
+        TokenCheckResult::Forbidden { reason: None } => {
+            format!("The website refused the check and gave no reason.{NOT_SAVED}")
+        }
+        TokenCheckResult::Wait { seconds } => rate_limit_message(*seconds),
+        TokenCheckResult::Unchecked => TOKEN_UNCHECKED.to_string(),
+    }
+}
+
+/// The check was refused, so its message is shown as an error.
+pub(super) fn is_refusal(message: &str) -> bool {
+    message == TOKEN_REJECTED || message.ends_with(NOT_SAVED)
+}
+
+/// The website and token in config.toml, if it has a token.
+pub(super) fn saved_pair(config: &Config) -> Option<(String, String)> {
+    let sync = config.sync.as_ref().filter(|sync| !sync.token.is_empty())?;
+    Some((sync.server_url.clone(), sync.token.clone()))
+}
+
 impl GuideUi {
+    /// `patch` could not be written; `config` is what is saved. Its website
+    /// and token go back in the fields, unsaved, so Continue stays here and
+    /// Check token can try again.
+    pub(crate) fn not_saved(&mut self, patch: &SetupDiskPatch, config: &Config) {
+        let Some(sync) = &patch.sync else {
+            return;
+        };
+        self.saved = saved_pair(config);
+        self.sync_url = sync.server_url.clone();
+        self.paste_token = sync.token.clone();
+        self.paste_open = true;
+        self.unsaved_note = true;
+        // Both may say that the token is in use.
+        self.token_message = None;
+        self.link_message = None;
+    }
+
     /// The fields hold a token that config.toml does not have for this
     /// website.
     pub(super) fn unsaved_token(&self) -> bool {
@@ -80,7 +173,9 @@ impl GuideUi {
                     TokenCheckResult::Connected { .. } | TokenCheckResult::Unchecked => {
                         self.save_pasted_token()
                     }
-                    TokenCheckResult::Rejected | TokenCheckResult::Wait { .. } => None,
+                    TokenCheckResult::Rejected
+                    | TokenCheckResult::Forbidden { .. }
+                    | TokenCheckResult::Wait { .. } => None,
                 }
             }
         }

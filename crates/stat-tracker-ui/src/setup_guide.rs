@@ -68,7 +68,9 @@ pub fn capture_failed_with(detail: &str) -> String {
 }
 pub const REACH_SITE: &str = "Could not reach the site. Check the address and try again.";
 pub const TOKEN_REJECTED: &str = "That token wasn't accepted. Check it and try again.";
-pub use token::{TOKEN_MISSING, TOKEN_NOT_SAVED};
+pub use token::{
+    TOKEN_MISSING, TOKEN_NOT_SAVED, TokenCheckResult, map_token_check, token_check_message,
+};
 pub const TOKEN_UNCHECKED: &str =
     "The token is saved. This server doesn't support a token check yet.";
 pub const LINK_UNSUPPORTED: &str =
@@ -783,52 +785,6 @@ pub fn parse_poll_body(body: &str) -> Result<PollOutcome, String> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenCheckResult {
-    Connected {
-        display_name: String,
-    },
-    Rejected,
-    Wait {
-        seconds: u64,
-    },
-    /// HTTP 404: the route is not on this server yet.
-    Unchecked,
-}
-
-pub fn map_token_check(status: u16, body: &str, retry_after_secs: Option<u64>) -> TokenCheckResult {
-    if status == 429 {
-        // The body is ignored on purpose. A 429 may be plain text or JSON.
-        return TokenCheckResult::Wait {
-            seconds: rate_limit_seconds(retry_after_secs),
-        };
-    }
-    if status == 404 {
-        return TokenCheckResult::Unchecked;
-    }
-    if status == 200
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
-        && let Some(name) = value.get("display_name").and_then(|item| item.as_str())
-    {
-        let name = name.trim();
-        if !name.is_empty() {
-            return TokenCheckResult::Connected {
-                display_name: name.to_string(),
-            };
-        }
-    }
-    TokenCheckResult::Rejected
-}
-
-pub fn token_check_message(result: &TokenCheckResult) -> String {
-    match result {
-        TokenCheckResult::Connected { display_name } => connected_as(display_name),
-        TokenCheckResult::Rejected => TOKEN_REJECTED.to_string(),
-        TokenCheckResult::Wait { seconds } => rate_limit_message(*seconds),
-        TokenCheckResult::Unchecked => TOKEN_UNCHECKED.to_string(),
-    }
-}
-
 pub fn normalize_base(url: &str) -> Result<String, String> {
     stat_tracker::config::validate_sync_server_url(url).map_err(|err| err.message().to_string())?;
     Ok(stat_tracker::config::normalize_server_url(url))
@@ -1123,11 +1079,7 @@ impl GuideUi {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
-            saved: config
-                .sync
-                .as_ref()
-                .filter(|sync| !sync.token.is_empty())
-                .map(|sync| (sync.server_url.clone(), sync.token.clone())),
+            saved: token::saved_pair(config),
             unsaved_note: false,
         }
     }
@@ -1707,8 +1659,7 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
         col = col.push(guide_button("Check token", true, check));
     }
     if let Some(message) = &guide.token_message {
-        let warn = message == TOKEN_REJECTED;
-        if warn {
+        if token::is_refusal(message) {
             col = col.push(error_text(message));
         } else {
             col = col.push(body_text(message));
@@ -2163,7 +2114,6 @@ mod tests {
         );
         for (status, body) in [
             (401, r#"{"error":"Unauthorized"}"#),
-            (403, r#"{"error":"Unauthorized"}"#),
             (500, "nope"),
             (200, r#"{"error":"Unauthorized"}"#),
             (200, r#"{"display_name":"  "}"#),
