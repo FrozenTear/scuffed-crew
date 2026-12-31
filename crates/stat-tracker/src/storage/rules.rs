@@ -46,8 +46,9 @@ fn mark_edited(fields: &mut Vec<String>, name: &str) {
 /// `stored` are the game's rows, oldest first. An edit is a fix for that
 /// moment, not a lock: a stat or hero that a board captured after the edit
 /// read for sure wins. The edit stays when the read is suspect or missing, or
-/// is the read the member corrected. The map and the result do not change
-/// during a game, so they stay, and so does a role edited without a hero.
+/// is the read the member corrected. (With ocr-v1 only a cell the capture
+/// gate held is marked suspect.) The map and the result do not change during
+/// a game, so they stay, and so does a role edited without a hero.
 /// Returns whether `row` got an edit.
 pub(super) fn carry_member_edits(stored: &[PersonalMatch], row: &mut PersonalMatch) -> bool {
     let Some(edited) = stored.iter().rev().find(|m| m.is_edited()) else {
@@ -250,7 +251,9 @@ pub fn collect_segment_resolutions(snapshots: &[PersonalMatch]) -> Vec<SegmentRe
 /// the segment a misread.
 ///
 /// When the newest row has no hero pick but older ones do, the member picked
-/// a hero and swapped later: the picked rows count as the picked hero.
+/// a hero and swapped later: the picked rows count as the picked hero, and so
+/// does a later read of the misread the pick fixed. Runs still split on the
+/// read hero, so a stored decision keeps its segment index.
 pub fn derive_hero_segments(
     snapshots: &[PersonalMatch],
     resolutions: &[SegmentResolution],
@@ -261,36 +264,55 @@ pub fn derive_hero_segments(
         dt
     });
     let swapped = ordered.last().is_some_and(|m| m.corrected_hero.is_none());
+    let picked = ordered.iter().rev().find(|m| m.corrected_hero.is_some());
+    // The newest pick, its role, and the read it fixed.
+    let pick = picked.filter(|_| swapped).and_then(|p| {
+        let hero = p.corrected_hero.as_deref()?;
+        let guess = || crate::parse::guess_role_public(hero);
+        let role = p.corrected_role.clone().unwrap_or_else(guess);
+        Some((hero, role, p.hero.as_str()))
+    });
     let mut segments: Vec<HeroSegment> = Vec::new();
+    // The hero read in the last segment. None: picked rows with no read yet.
+    let mut run: Option<&str> = None;
     for m in ordered {
-        let (hero, role) = match m.corrected_hero.as_ref().filter(|_| swapped) {
-            Some(pick) => {
-                let guess = || crate::parse::guess_role_public(pick);
-                (pick, m.corrected_role.clone().unwrap_or_else(guess))
-            }
-            None => (&m.hero, m.role.clone()),
-        };
-        if hero.is_empty() || hero == "Unknown" {
+        let read = Some(m.hero.as_str()).filter(|h| !h.is_empty() && *h != "Unknown");
+        let as_pick = pick.as_ref().filter(|(_, _, misread)| {
+            m.corrected_hero.is_some() || read.is_some_and(|h| h == *misread)
+        });
+        if read.is_none() && as_pick.is_none() {
             continue;
         }
+        let same_run = read.is_none() || read == run || (run.is_none() && as_pick.is_some());
+        run = read.or(run);
         match segments.last_mut() {
-            Some(seg) if seg.hero == *hero => {
+            Some(seg) if same_run => {
                 seg.last_seen = m.played_at;
                 seg.snapshots += 1;
             }
-            _ => segments.push(HeroSegment {
-                hero: hero.clone(),
-                role,
-                first_seen: m.played_at,
-                last_seen: m.played_at,
-                snapshots: 1,
-                confirmed: false,
-                resolution: None,
-            }),
+            _ => {
+                let (hero, role) = match as_pick {
+                    Some((hero, role, _)) => (hero.to_string(), role.clone()),
+                    None => (m.hero.clone(), m.role.clone()),
+                };
+                segments.push(HeroSegment {
+                    hero,
+                    role,
+                    first_seen: m.played_at,
+                    last_seen: m.played_at,
+                    snapshots: 1,
+                    confirmed: false,
+                    resolution: None,
+                });
+            }
         }
     }
+    // The pick can be split over runs of several reads: count them together.
+    let is_pick = |s: &HeroSegment| pick.as_ref().is_some_and(|(hero, ..)| s.hero == *hero);
+    let picks = segments.iter().filter(|s| is_pick(s));
+    let picks: u32 = picks.map(|s| s.snapshots).sum();
     for seg in &mut segments {
-        seg.confirmed = seg.snapshots >= 2;
+        seg.confirmed = seg.snapshots >= 2 || (is_pick(seg) && picks >= 2);
     }
     for r in resolutions {
         if let Some(seg) = segments.get_mut(r.segment as usize) {

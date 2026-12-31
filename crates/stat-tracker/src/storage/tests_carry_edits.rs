@@ -158,6 +158,70 @@ async fn a_hero_swap_after_a_pick_shows_both_heroes() {
     }
 }
 
+/// "Hero xN" of each run on the newest row, with "!" on a dismissed one.
+async fn runs(store: &LocalStore) -> Vec<String> {
+    let row = newest(store).await;
+    let runs = row.heroes_played.iter().map(|s| {
+        let mark = if s.is_dismissed() { "!" } else { "" };
+        format!("{} x{}{mark}", s.hero, s.snapshots)
+    });
+    runs.collect()
+}
+
+/// A stored decision is by run number. A pick and a swap after it do not
+/// move the runs, so a misread dismissed earlier never dismisses the swap.
+#[tokio::test]
+async fn a_run_dismissed_before_a_pick_does_not_dismiss_the_swap() {
+    let (_dir, store) = open().await;
+    for (secs, read) in [(-90, "Zarya"), (-80, "Zarya"), (-70, "Sigma")] {
+        add(&store, board(secs, read, 100)).await;
+    }
+    let dismiss = SEGMENT_DISMISS;
+    store.resolve_hero_segment("s1", 1, dismiss).await.unwrap();
+    store.edit_match("s1", &hero("Junker Queen")).await.unwrap();
+    for secs in [60, 120, 180] {
+        add(&store, board(secs, "Wrecking Ball", 200)).await;
+    }
+    assert_eq!(
+        runs(&store).await,
+        ["Junker Queen x2", "Junker Queen x1!", "Wrecking Ball x3"]
+    );
+    assert_eq!(uploaded(&store).await.hero, "Wrecking Ball");
+}
+
+/// Two misreads picked over are the same hero, so they count as one.
+#[tokio::test]
+async fn a_pick_over_two_misreads_is_not_an_unconfirmed_hero() {
+    let (_dir, store) = open().await;
+    add(&store, board(-60, "Zarya", 100)).await;
+    add(&store, board(-50, "Sigma", 100)).await;
+    store.edit_match("s1", &hero("Junker Queen")).await.unwrap();
+    add(&store, board(60, "Wrecking Ball", 200)).await;
+    let row = newest(&store).await;
+    let confirmed: Vec<_> = row.heroes_played.iter().map(|s| s.confirmed).collect();
+    assert_eq!(confirmed, [true, true, false]);
+    assert_eq!(uploaded(&store).await.hero, "Junker Queen");
+}
+
+/// One sure read of another hero (the spectated one, or a real swap and
+/// back) does not bring back the misread the member fixed.
+#[tokio::test]
+async fn the_corrected_misread_after_a_swap_counts_as_the_pick() {
+    let (_dir, store) = open().await;
+    add(&store, board(-60, "Ana", 100)).await;
+    store.edit_match("s1", &hero("Reinhardt")).await.unwrap();
+    add(&store, board(60, "Mercy", 200)).await;
+    for secs in [120, 180, 240] {
+        add(&store, board(secs, "Ana", 300)).await;
+    }
+    assert_eq!(
+        runs(&store).await,
+        ["Reinhardt x1", "Mercy x1", "Reinhardt x3"]
+    );
+    let sent = uploaded(&store).await;
+    assert_eq!((&*sent.hero, &*sent.role), ("Reinhardt", "Tank"));
+}
+
 #[tokio::test]
 async fn a_hero_pick_stays_until_another_hero_is_read_for_sure() {
     let (_dir, store) = open().await;
