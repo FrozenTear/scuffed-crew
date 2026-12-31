@@ -162,6 +162,8 @@ mod tests_fake_tracker;
 #[cfg(test)]
 mod tests_settings_to_config;
 #[cfg(test)]
+mod tests_site_urls;
+#[cfg(test)]
 mod tests_uninstall_names;
 
 pub use aggregate::{Aggregates, SeasonWindow, aggregate};

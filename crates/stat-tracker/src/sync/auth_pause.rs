@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use crate::config::normalize_server_url;
+
 /// Overview health copy when the server refused the bearer token.
 /// The GUI shows this string; the hint is the Settings path.
 pub const SYNC_TOKEN_REJECTED_STATUS: &str = "Sync token rejected: update the token in Settings";
@@ -161,7 +163,8 @@ pub fn auth_pause_reason(
     let bytes = std::fs::read(auth_pause_path(data_dir)).ok()?;
     let file = serde_json::from_slice::<AuthPauseFile>(&bytes).ok()?;
     let token_ok = file.token_fingerprint == token_fingerprint(token);
-    let url_ok = file.server_url == server_url;
+    // A file from before URLs were normalised may hold the slash at the end.
+    let url_ok = normalize_server_url(&file.server_url) == normalize_server_url(server_url);
     let reason = match file.reason.as_deref() {
         Some("expired") => AuthPauseReason::Expired,
         Some(STATS_DELETE_PENDING_CODE) => AuthPauseReason::DeletePending,

@@ -305,7 +305,8 @@ pub async fn fetch_seasons(url: String) -> Result<Vec<Season>, String> {
 }
 
 pub fn seasons_url_from_server(server_url: &str) -> String {
-    format!("{}/api/public/seasons", server_url.trim_end_matches('/'))
+    let base = stat_tracker::config::normalize_server_url(server_url);
+    format!("{base}/api/public/seasons")
 }
 
 /// Fixtures never hit the network, production `[]` would wipe the sample list.

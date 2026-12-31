@@ -825,7 +825,7 @@ pub fn token_check_message(result: &TokenCheckResult) -> String {
 
 pub fn normalize_base(url: &str) -> Result<String, String> {
     stat_tracker::config::validate_sync_server_url(url).map_err(|err| err.message().to_string())?;
-    Ok(url.trim().trim_end_matches('/').to_string())
+    Ok(stat_tracker::config::normalize_server_url(url))
 }
 
 pub fn site_link_url(server_url: &str) -> Result<String, String> {

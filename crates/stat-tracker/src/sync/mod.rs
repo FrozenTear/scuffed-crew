@@ -128,3 +128,6 @@ mod tests_training_http;
 
 #[cfg(test)]
 mod tests_consent_fetch;
+
+#[cfg(test)]
+mod tests_url_slash;
