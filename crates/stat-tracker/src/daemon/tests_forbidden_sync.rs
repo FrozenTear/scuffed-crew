@@ -149,32 +149,72 @@ fn a_new_token_ends_the_wait_and_the_same_one_does_not() {
     let due = || backoff.lock().unwrap().should_attempt(Instant::now());
 
     // Also with no file to compare with: it would try every few seconds.
-    resume_sync_with(
+    assert!(!resume_sync_with(
         || Some(config::SyncConfig::new(url, "old")),
         &client,
         &backoff,
         dir.path(),
-    );
+    ));
     assert!(!due());
     sync::write_forbidden(dir.path(), url, "old", None).unwrap();
-    resume_sync_with(
+    assert!(!resume_sync_with(
         || Some(config::SyncConfig::new(url, "old")),
         &client,
         &backoff,
         dir.path(),
-    );
+    ));
     assert!(!due());
 
-    resume_sync_with(
+    assert!(resume_sync_with(
         || Some(config::SyncConfig::new(url, "new")),
         &client,
         &backoff,
         dir.path(),
-    );
+    ));
     assert!(due());
     assert_eq!(client.credentials().token, "new");
     // Sync goes on, so Settings is not read again.
-    resume_sync_with(|| panic!("nothing waits"), &client, &backoff, dir.path());
+    assert!(!resume_sync_with(
+        || panic!("nothing waits"),
+        &client,
+        &backoff,
+        dir.path()
+    ));
+}
+
+/// The games that waited go up on the tick that sees the new token, not on
+/// the idle check up to a minute later. The same token starts nothing.
+#[tokio::test]
+async fn a_new_token_uploads_the_waiting_games_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    store
+        .insert_match(test_match("s1", "victory"))
+        .await
+        .unwrap();
+    let (url, server) = site(vec![answer(SUSPENDED), accepted()]);
+    let client = client_for(&url, "old");
+    let backoff = Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
+    let first = upload_once(Some(&client), &backoff, &store, dir.path(), None).await;
+    apply_sync_backoff(&backoff, first);
+    assert_eq!(first, sync::SyncAttempt::Forbidden);
+
+    let mut sync_task = None;
+    for (token, uploads) in [("old", false), ("new", true)] {
+        resume_sync_and_upload(
+            || Some(config::SyncConfig::new(&url, token)),
+            &mut sync_task,
+            &backoff,
+            &store,
+            Some(&client),
+            dir.path(),
+        );
+        assert_eq!(sync_task.is_some(), uploads, "{token}");
+    }
+    sync_task.take().unwrap().await.unwrap();
+    assert!(store.get_unsynced().await.unwrap().is_empty());
+    assert_eq!(sync::auth_pause_status(dir.path(), &url, "new"), None);
+    assert_eq!(server.join().unwrap(), 2);
 }
 
 #[tokio::test]
@@ -198,12 +238,12 @@ async fn a_403_on_the_startup_name_fetch_does_not_pause_sync() {
     // The first upload does not wait, and a token saved before it is used.
     let backoff = std::sync::Mutex::new(startup_backoff(Some(&client), dir.path()));
     assert!(backoff.lock().unwrap().should_attempt(Instant::now()));
-    resume_sync_with(
+    assert!(resume_sync_with(
         || Some(config::SyncConfig::new(&url, "new")),
         &client,
         &backoff,
         dir.path(),
-    );
+    ));
     assert_eq!(client.credentials().token, "new");
 }
 

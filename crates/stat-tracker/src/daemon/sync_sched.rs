@@ -318,31 +318,42 @@ pub(crate) fn sync_credentials_rejected(
 /// after a 403, re-read Settings. A rejected token and the wait after a 403
 /// clear when the URL or token changes. A stats-delete hold clears only when
 /// the saved token changes, because undoing the delete does not restore the
-/// old token. The rest of the config is left alone.
+/// old token. The rest of the config is left alone. When sync resumes, the
+/// games that waited go up at once, not on the next idle check.
 pub(crate) fn maybe_resume_sync_after_settings_change(
+    sync_task: &mut Option<tokio::task::JoinHandle<()>>,
+    backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
+    store: &storage::LocalStore,
     client: Option<&sync::SyncClient>,
-    backoff: &std::sync::Mutex<sync::SyncBackoff>,
     data_dir: &std::path::Path,
 ) {
-    let Some(client) = client else {
-        return;
-    };
-    resume_sync_with(
-        || config::Config::load().ok()?.sync,
-        client,
-        backoff,
-        data_dir,
-    );
+    let saved_pair = || config::Config::load().ok()?.sync;
+    resume_sync_and_upload(saved_pair, sync_task, backoff, store, client, data_dir);
 }
 
 /// [`maybe_resume_sync_after_settings_change`], with `saved_pair` reading
-/// Settings. It is called only while sync waits.
+/// Settings.
+pub(crate) fn resume_sync_and_upload(
+    saved_pair: impl FnOnce() -> Option<config::SyncConfig>,
+    sync_task: &mut Option<tokio::task::JoinHandle<()>>,
+    backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
+    store: &storage::LocalStore,
+    client: Option<&sync::SyncClient>,
+    data_dir: &std::path::Path,
+) {
+    if client.is_some_and(|c| resume_sync_with(saved_pair, c, backoff, data_dir)) {
+        schedule_store_sync(sync_task, backoff, store, client, data_dir, None);
+    }
+}
+
+/// Take over a changed URL or token and end the wait. True when it did.
+/// `saved_pair` reads Settings and is called only while sync waits.
 pub(crate) fn resume_sync_with(
     saved_pair: impl FnOnce() -> Option<config::SyncConfig>,
     client: &sync::SyncClient,
     backoff: &std::sync::Mutex<sync::SyncBackoff>,
     data_dir: &std::path::Path,
-) {
+) -> bool {
     let (waiting, forbidden) = {
         let clock = backoff.lock().unwrap_or_else(|e| e.into_inner());
         (
@@ -351,17 +362,17 @@ pub(crate) fn resume_sync_with(
         )
     };
     if !waiting {
-        return;
+        return false;
     }
     let Some(sync_cfg) = saved_pair() else {
-        return;
+        return false;
     };
     if sync::auth_pause_matches(data_dir, &sync_cfg.server_url, &sync_cfg.token) {
-        return;
+        return false;
     }
     // A 403 is not such a pause, so the pair itself tells whether it changed.
     if forbidden && client.credentials() == sync_cfg {
-        return;
+        return false;
     }
     match sync::SyncClient::try_new(sync_cfg) {
         Ok(fresh) => {
@@ -372,6 +383,7 @@ pub(crate) fn resume_sync_with(
                 .unwrap_or_else(|e| e.into_inner())
                 .clear_auth_rejected();
             tracing::info!(target: "scuffed_stat_tracker", "sync resumed: server URL or token changed");
+            true
         }
         Err(e) => {
             tracing::warn!(
@@ -379,6 +391,7 @@ pub(crate) fn resume_sync_with(
                 error = %e,
                 "sync stays paused: the saved server URL is not safe for the token"
             );
+            false
         }
     }
 }

@@ -1129,7 +1129,13 @@ pub(crate) async fn run_loop(
                     sync_client,
                     data_dir,
                 );
-                maybe_resume_sync_after_settings_change(sync_client, &sync_backoff, data_dir);
+                maybe_resume_sync_after_settings_change(
+                    sync_task,
+                    &sync_backoff,
+                    store,
+                    sync_client,
+                    data_dir,
+                );
                 // Suspend detection (m4): after a sleep, every Instant-based
                 // window believes no time passed. Treat resume like a daemon
                 // restart, drop the volatile windows and re-admit the active
