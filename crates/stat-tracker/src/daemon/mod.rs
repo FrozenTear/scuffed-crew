@@ -48,6 +48,8 @@ mod tests_focus_pause;
 #[cfg(test)]
 mod tests_focus_sources;
 #[cfg(test)]
+mod tests_forbidden_sync;
+#[cfg(test)]
 mod tests_frame_copies;
 #[cfg(test)]
 mod tests_gui_presence;
@@ -61,8 +63,6 @@ mod training_sched;
 pub(crate) mod vision_size;
 // The loading stand-ins shared with `detect/loading_screen.rs`'s tests;
 // the lib's test-only module is not built for the bin's tests.
-#[cfg(test)]
-mod tests_forbidden_sync;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../detect/tests_loading_stand_ins.rs"]

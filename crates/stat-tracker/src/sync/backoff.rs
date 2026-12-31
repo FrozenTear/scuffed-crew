@@ -148,6 +148,13 @@ impl SyncBackoff {
         self.forbidden
     }
 
+    /// A 403 from before this start, or from a request that was no upload: a
+    /// saved credential change is looked for, and the next upload does not
+    /// wait.
+    pub fn mark_forbidden(&mut self) {
+        self.forbidden = true;
+    }
+
     /// HTTP 403. Wait [`SYNC_FORBIDDEN_RETRY`], then try again. Does not grow
     /// the failure streak.
     pub fn record_forbidden(&mut self, now: std::time::Instant) {

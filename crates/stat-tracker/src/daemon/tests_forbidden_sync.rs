@@ -1,6 +1,6 @@
-//! A site that answers 403: uploads wait and go on by themselves, a manual
-//! retry and a new token do not wait, and the site's reason is kept for the
-//! app.
+//! A site that answers 403: uploads wait and go on by themselves, an upload
+//! asked for by hand and a new token do not wait, and the site's reason is
+//! kept for the app.
 
 use crate::{main_tests::*, *};
 
@@ -68,7 +68,7 @@ fn client_for(url: &str, token: &str) -> sync::SyncClient {
 }
 
 #[tokio::test]
-async fn a_403_waits_shows_the_reason_and_a_manual_retry_goes_at_once() {
+async fn a_403_waits_shows_the_reason_and_a_scheduled_upload_goes_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = storage::LocalStore::open(dir.path()).await.unwrap();
     store
@@ -101,7 +101,8 @@ async fn a_403_waits_shows_the_reason_and_a_manual_retry_goes_at_once() {
     assert!(!sync_credentials_rejected(dir.path(), Some(&client)));
     assert!(pack_credentials(dir.path(), &client).is_some());
 
-    // Retry, an edit and a delete in the app all come here.
+    // A finished game, and a result set or a game deleted in the app, come
+    // here without asking the clock. Other edits wait with the rest.
     let again = upload_once(Some(&client), &backoff, &store, dir.path(), None).await;
     apply_sync_backoff(&backoff, again);
     assert_eq!(again, sync::SyncAttempt::Uploaded);
@@ -149,7 +150,7 @@ fn a_new_token_ends_the_wait_and_the_same_one_does_not() {
 
     // Also with no file to compare with: it would try every few seconds.
     resume_sync_with(
-        config::SyncConfig::new(url, "old"),
+        || Some(config::SyncConfig::new(url, "old")),
         &client,
         &backoff,
         dir.path(),
@@ -157,7 +158,7 @@ fn a_new_token_ends_the_wait_and_the_same_one_does_not() {
     assert!(!due());
     sync::write_forbidden(dir.path(), url, "old", None).unwrap();
     resume_sync_with(
-        config::SyncConfig::new(url, "old"),
+        || Some(config::SyncConfig::new(url, "old")),
         &client,
         &backoff,
         dir.path(),
@@ -165,13 +166,15 @@ fn a_new_token_ends_the_wait_and_the_same_one_does_not() {
     assert!(!due());
 
     resume_sync_with(
-        config::SyncConfig::new(url, "new"),
+        || Some(config::SyncConfig::new(url, "new")),
         &client,
         &backoff,
         dir.path(),
     );
     assert!(due());
     assert_eq!(client.credentials().token, "new");
+    // Sync goes on, so Settings is not read again.
+    resume_sync_with(|| panic!("nothing waits"), &client, &backoff, dir.path());
 }
 
 #[tokio::test]
@@ -191,4 +194,28 @@ async fn a_403_on_the_startup_name_fetch_does_not_pause_sync() {
         Some(sync::AuthPauseReason::Forbidden)
     );
     assert!(!sync_credentials_rejected(dir.path(), Some(&client)));
+
+    // The first upload does not wait, and a token saved before it is used.
+    let backoff = std::sync::Mutex::new(startup_backoff(Some(&client), dir.path()));
+    assert!(backoff.lock().unwrap().should_attempt(Instant::now()));
+    resume_sync_with(
+        || Some(config::SyncConfig::new(&url, "new")),
+        &client,
+        &backoff,
+        dir.path(),
+    );
+    assert_eq!(client.credentials().token, "new");
+}
+
+#[test]
+fn a_refused_token_still_holds_uploads_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = "https://crew.example";
+    let client = client_for(url, "tok");
+    let clock = || startup_backoff(Some(&client), dir.path());
+    assert!(clock().should_attempt(Instant::now()));
+    sync::write_auth_pause(dir.path(), url, "tok").unwrap();
+    assert!(clock().auth_rejected());
+    sync::write_delete_pending_pause(dir.path(), url, "tok", None).unwrap();
+    assert!(clock().delete_pending());
 }

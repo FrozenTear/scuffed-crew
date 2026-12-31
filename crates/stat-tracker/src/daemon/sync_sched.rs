@@ -267,6 +267,39 @@ pub(crate) fn apply_sync_backoff(
     }
 }
 
+/// The backoff clock at start, with the pause `sync_auth.json` still holds
+/// for the saved pair. A 403 does not delay the first upload.
+pub(crate) fn startup_backoff(
+    client: Option<&sync::SyncClient>,
+    data_dir: &std::path::Path,
+) -> sync::SyncBackoff {
+    let mut clock = sync::SyncBackoff::default();
+    let Some(client) = client else {
+        return clock;
+    };
+    let creds = client.credentials();
+    match sync::auth_pause_reason(data_dir, &creds.server_url, &creds.token) {
+        Some(sync::AuthPauseReason::DeletePending) => {
+            clock.record_delete_pending();
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "{}. Sync resumes when a new token is saved.",
+                sync::SYNC_STATS_DELETE_PENDING_STATUS
+            );
+        }
+        Some(sync::AuthPauseReason::Rejected | sync::AuthPauseReason::Expired) => {
+            clock.record_auth_rejected();
+            if let Some(status) = sync::auth_pause_status(data_dir, &creds.server_url, &creds.token)
+            {
+                tracing::error!(target: "scuffed_stat_tracker", "{status}. Sync resumes when the URL or token changes.");
+            }
+        }
+        Some(sync::AuthPauseReason::Forbidden) => clock.mark_forbidden(),
+        None => {}
+    }
+    clock
+}
+
 pub(crate) fn sync_credentials_rejected(
     data_dir: &std::path::Path,
     client: Option<&sync::SyncClient>,
@@ -283,49 +316,50 @@ pub(crate) fn sync_credentials_rejected(
 
 /// While sync is paused on a rejected token or a stats-delete hold, or waits
 /// after a 403, re-read Settings. A rejected token and the wait after a 403
-/// clear when the URL or token changes. A
-/// stats-delete hold clears only when the saved token changes, because
-/// undoing the delete does not restore the old token. The rest of the
-/// config is left alone.
+/// clear when the URL or token changes. A stats-delete hold clears only when
+/// the saved token changes, because undoing the delete does not restore the
+/// old token. The rest of the config is left alone.
 pub(crate) fn maybe_resume_sync_after_settings_change(
     client: Option<&sync::SyncClient>,
     backoff: &std::sync::Mutex<sync::SyncBackoff>,
     data_dir: &std::path::Path,
 ) {
-    let waiting = {
-        let clock = backoff.lock().unwrap_or_else(|e| e.into_inner());
-        clock.auth_rejected() || clock.delete_pending() || clock.forbidden()
-    };
-    if !waiting {
-        return;
-    }
-    let Ok(cfg) = config::Config::load() else {
-        return;
-    };
-    let Some(sync_cfg) = cfg.sync else {
-        return;
-    };
     let Some(client) = client else {
         return;
     };
-    resume_sync_with(sync_cfg, client, backoff, data_dir);
+    resume_sync_with(
+        || config::Config::load().ok()?.sync,
+        client,
+        backoff,
+        data_dir,
+    );
 }
 
-/// [`maybe_resume_sync_after_settings_change`] with the saved pair as read.
+/// [`maybe_resume_sync_after_settings_change`], with `saved_pair` reading
+/// Settings. It is called only while sync waits.
 pub(crate) fn resume_sync_with(
-    sync_cfg: config::SyncConfig,
+    saved_pair: impl FnOnce() -> Option<config::SyncConfig>,
     client: &sync::SyncClient,
     backoff: &std::sync::Mutex<sync::SyncBackoff>,
     data_dir: &std::path::Path,
 ) {
+    let (waiting, forbidden) = {
+        let clock = backoff.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            clock.auth_rejected() || clock.delete_pending() || clock.forbidden(),
+            clock.forbidden(),
+        )
+    };
+    if !waiting {
+        return;
+    }
+    let Some(sync_cfg) = saved_pair() else {
+        return;
+    };
     if sync::auth_pause_matches(data_dir, &sync_cfg.server_url, &sync_cfg.token) {
         return;
     }
     // A 403 is not such a pause, so the pair itself tells whether it changed.
-    let forbidden = backoff
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .forbidden();
     if forbidden && client.credentials() == sync_cfg {
         return;
     }
