@@ -13,8 +13,8 @@ PREFIX="${PREFIX:-$HOME/.local}"
 _named() {
     install_path_named "$HOME" "$PREFIX" "$1" "$2"
 }
-BIN_DIR="${BIN_DIR:-$(dirname "$(_named bin scuffed-stat-tracker)")}"
-LIB_DIR="${LIB_DIR:-$(dirname "$(_named libdir scuffed-stat-tracker)")}"
+BIN_DIR="${SCUFFED_BIN_DIR:-$(dirname "$(_named bin scuffed-stat-tracker)")}"
+LIB_DIR="${SCUFFED_LIB_DIR:-$(dirname "$(_named libdir scuffed-stat-tracker)")}"
 DESKTOP_DIR="$(dirname "$(_named desktop scuffed-stat-tracker.desktop)")"
 SYSTEMD_DIR="$(dirname "$(_named unit scuffed-stat-tracker.service)")"
 MANIFEST="$(_named manifest install-manifest.txt)"
