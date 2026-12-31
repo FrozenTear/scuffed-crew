@@ -65,6 +65,7 @@ mod queue_title;
 mod rank_update;
 mod rows;
 mod rules;
+mod snapshot_cache;
 mod snapshot_dirty;
 mod teammate_heroes;
 mod timeline;
@@ -92,6 +93,7 @@ pub use rules::{
     derive_hero_segments, latest_per_game, majority_hero, majority_map, member_hero_edit,
     resolve_upload_account,
 };
+pub use snapshot_cache::{FULL_REBUILD_AFTER as FULL_SNAPSHOT_REBUILD_AFTER, SnapshotBuild};
 
 pub use migrate_timeline::{
     PRE_TIMELINE_BACKUP_PREFIX, TimelineBackup, prepare_timeline_migration,
@@ -198,6 +200,8 @@ pub struct LocalStore {
     rev: Arc<std::sync::atomic::AtomicU64>,
     /// Sessions changed since the last snapshot export, or Full.
     snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
+    /// Last compact snapshot, never persisted.
+    snapshot_cache: Arc<snapshot_cache::SnapshotCache>,
     /// Writes that have started and not yet finished. A swap waits until
     /// this is zero while holding the engine write lock.
     writes_in_progress: Arc<std::sync::atomic::AtomicU32>,
@@ -340,6 +344,7 @@ impl LocalStore {
             timeline_migrated: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
             snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
+            snapshot_cache: Arc::new(snapshot_cache::SnapshotCache::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -718,3 +723,6 @@ mod tests_idle_vacuum;
 
 #[cfg(test)]
 mod tests_snapshot_dirty;
+
+#[cfg(test)]
+mod tests_snapshot_cache;

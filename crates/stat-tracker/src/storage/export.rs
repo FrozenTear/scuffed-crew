@@ -160,13 +160,6 @@ impl RowPages {
 }
 
 impl LocalStore {
-    /// The compact snapshot (see the module doc), read in pages.
-    pub async fn compact_snapshot(
-        &self,
-    ) -> Result<Snapshot, Box<dyn std::error::Error + Send + Sync>> {
-        self.compact_snapshot_paged(EXPORT_PAGE).await
-    }
-
     pub(super) async fn compact_snapshot_paged(
         &self,
         page: usize,
@@ -198,7 +191,7 @@ impl LocalStore {
         let _one = EXPORT_LOCK.lock().await;
         // Record dirty generation before the rebuild. A write that lands
         // during the export bumps it, so the clear below leaves that write
-        // dirty. Output is still a full rebuild.
+        // dirty. `compact_snapshot` uses the cache when that is safe.
         let dirty = self.snapshot_dirty();
         let snapshot = self.compact_snapshot().await?;
         let tmp = data_dir.join("live_snapshot.json.tmp");

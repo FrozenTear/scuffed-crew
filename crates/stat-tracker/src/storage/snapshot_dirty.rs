@@ -159,9 +159,10 @@ impl LocalStore {
     }
 
     /// Mark Full after a vacuum swap, or when the live engine is closed
-    /// for one. Swap does not move `rev`.
+    /// for one. Swap does not move `rev`. Also drops the in-memory cache.
     pub(super) fn mark_snapshot_full(&self) {
         self.snapshot_dirty.mark_full();
+        self.invalidate_snapshot_cache();
     }
 
     /// Dirty state and generation at this moment.
