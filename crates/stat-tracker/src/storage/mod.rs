@@ -338,6 +338,13 @@ async fn apply_store_schema(
     Ok(())
 }
 
+/// Stack size for any thread that runs the embedded SurrealDB engine: 10 MiB.
+/// SurrealDB 4.x recurses on the native stack (it dropped `reblessive`), and
+/// its docs ask embedding programs for `thread_stack_size(10 * 1024 * 1024)`.
+/// The daemon's runtime, the `dumpdb` example and the GUI's store jobs use
+/// it; tests get the same size from `RUST_MIN_STACK` in `.cargo/config.toml`.
+pub const ENGINE_STACK_SIZE: usize = 10 * 1024 * 1024;
+
 impl LocalStore {
     pub async fn open(data_dir: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::open_inner(data_dir, true).await

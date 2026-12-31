@@ -70,6 +70,8 @@ fn main_applies_the_limits_before_the_runtime_and_spawns_the_trim_loop() {
         apply < runtime,
         "memtune::apply must run before the runtime starts threads"
     );
+    // The embedded store engine runs on these workers.
+    assert!(main.contains(".thread_stack_size(stat_tracker::storage::ENGINE_STACK_SIZE)"));
     let lifecycle = include_str!("lifecycle.rs");
     assert!(lifecycle.contains("tokio::spawn(super::memtune::trim_loop());"));
     assert!(lifecycle.contains("super::memtune::log_startup();"));
