@@ -82,6 +82,33 @@ fn rewrite_pack_key_fields(row: &mut PersonalMatch) -> bool {
 const PACK_KEY_PAGE: usize = 500;
 
 impl LocalStore {
+    /// Give rows stored before `recognizer` and `suspect_fields` existed the
+    /// defaults the schema has for them.
+    ///
+    /// SurrealDB applies a field's `DEFAULT` to a new row only. An `UPDATE` of
+    /// a row without the field is refused, so no edit, result or synced mark
+    /// of such a game could be stored.
+    ///
+    /// Runs on every open; a second run finds no row. Uploads already read a
+    /// row without a recognizer as `ocr-v1`, so no game is queued. A failure
+    /// does not keep the store from opening: the next open tries again.
+    pub(super) async fn fill_row_defaults(&self) {
+        let _rev = self.rev_guard();
+        let filled = self
+            .write(
+                "UPDATE personal_match SET recognizer = recognizer ?? 'ocr-v1', \
+                 suspect_fields = suspect_fields ?? [] \
+                 WHERE recognizer = NONE OR suspect_fields = NONE RETURN NONE",
+            )
+            .await;
+        if let Err(e) = filled {
+            tracing::warn!(
+                error = %e,
+                "could not bring games from an older version up to date; trying again at the next start"
+            );
+        }
+    }
+
     /// Rewrite saved pack-key heroes to the display name, and set the role
     /// from the hero table. A row that already says `Wrecking Ball` keeps
     /// that name and still gets Tank when the stored role is wrong.

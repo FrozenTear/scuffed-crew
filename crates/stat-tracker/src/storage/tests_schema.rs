@@ -235,3 +235,119 @@ async fn rows_written_before_outcome_source_still_load_after_open() {
 struct OldCount {
     total: usize,
 }
+
+/// A store written by 0.4: two games whose rows have neither `recognizer`
+/// nor `suspect_fields`, and no definition of them yet. One is synced, the
+/// other has a hero name the open rewrites.
+async fn store_from_0_4(dir: &Path) {
+    let db = raw_engine(dir).await;
+    let old_schema: String = STORE_SCHEMA
+        .lines()
+        .filter(|l| !l.contains("DEFINE FIELD"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    apply_store_schema(&db, &old_schema)
+        .await
+        .expect("old schema");
+    for (sid, hero, synced) in [("done", "Ana", true), ("open", "wrecking-ball", false)] {
+        let mut row = super::tests::snap(sid, 3);
+        row.hero = hero.into();
+        row.role = "Support".into();
+        row.synced = synced;
+        let _: Option<PersonalMatch> = db
+            .create("personal_match")
+            .content(row)
+            .await
+            .expect("old match row");
+        let _: Option<MatchSession> = db
+            .create("match_session")
+            .content(super::tests::session_row(sid, "unknown"))
+            .await
+            .expect("old session row");
+    }
+    db.query("UPDATE personal_match UNSET recognizer, suspect_fields")
+        .await
+        .expect("unset")
+        .check()
+        .expect("drop the newer fields");
+}
+
+#[tokio::test]
+async fn games_from_before_recognizer_can_be_edited_and_synced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    store_from_0_4(dir.path()).await;
+    let store = super::tests::reopen_store(dir.path()).await;
+
+    let rows = store.get_all_matches().await.expect("rows");
+    let row = |sid: &str| rows.iter().find(|r| r.session_id == sid).expect("row");
+    assert_eq!(row("open").hero, "Wrecking Ball", "the rename landed");
+    assert!(row("done").synced, "filling the fields queues no upload");
+    assert_eq!(row("done").sync_rev, 0);
+    for r in &rows {
+        assert_eq!(r.recognizer, scuffed_types::RECOGNIZER_OCR_V1);
+        assert!(r.suspect_fields.is_empty());
+    }
+
+    store
+        .apply_command(&StoreCommand::SetOutcome {
+            session_id: "done".into(),
+            outcome: "victory".into(),
+        })
+        .await
+        .expect("a result can be set");
+    let edit = MatchEdit {
+        elims: Some(30),
+        ..Default::default()
+    };
+    store.edit_match("done", &edit).await.expect("an edit");
+    store.set_session_map("done", "Busan").await.expect("a map");
+    super::tests::mark_current(&store).await;
+    let rows = store.get_all_matches().await.expect("rows");
+    let done = rows.iter().find(|r| r.session_id == "done").expect("row");
+    assert_eq!((done.display_elims(), done.synced), (30, true));
+}
+
+#[tokio::test]
+async fn a_failed_fill_of_old_rows_still_opens_the_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    store_from_0_4(dir.path()).await;
+    {
+        let db = reopen_raw(dir.path()).await;
+        db.query("DEFINE EVENT refuse ON personal_match THEN { THROW 'refused by the test' }")
+            .await
+            .expect("event")
+            .check()
+            .expect("define the event");
+    }
+    let store = super::tests::reopen_store(dir.path()).await;
+    assert!(
+        store
+            .get_all_matches()
+            .await
+            .expect("rows")
+            .iter()
+            .all(|r| r.recognizer.is_empty()),
+        "nothing was filled"
+    );
+    store
+        .write("REMOVE EVENT refuse ON personal_match")
+        .await
+        .expect("remove the event");
+    drop(store);
+    let store = super::tests::reopen_store(dir.path()).await;
+    assert!(
+        store
+            .get_all_matches()
+            .await
+            .expect("rows")
+            .iter()
+            .all(|r| r.recognizer == scuffed_types::RECOGNIZER_OCR_V1),
+        "the next open filled them"
+    );
+}
+
+async fn reopen_raw(dir: &Path) -> Surreal<surrealdb::engine::local::Db> {
+    let closed = wait_for_engine_close(dir, std::time::Duration::from_secs(10)).await;
+    assert!(closed, "the engine closed");
+    raw_engine(dir).await
+}

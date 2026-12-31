@@ -410,6 +410,8 @@ impl LocalStore {
             .timeline_migrated
             .store(migrated, std::sync::atomic::Ordering::Relaxed);
         if pack_keys {
+            // First: the rows it renames must take an UPDATE.
+            store.fill_row_defaults().await;
             store.migrate_pack_key_heroes().await?;
         }
         Ok(store)
