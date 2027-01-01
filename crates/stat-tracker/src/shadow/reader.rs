@@ -58,8 +58,8 @@ use super::result::{
 
 /// Stat field suffixes, in board column order (`digits::FIELDS`).
 pub const STAT_FIELDS: [&str; 6] = ["e", "a", "d", "dmg", "h", "mit"];
-/// Time allowed for the digit and hero matchers per frame.
-pub const READ_BUDGET: Duration = Duration::from_secs(2);
+/// Time allowed per frame for the digit and hero matchers. Tests run unoptimised.
+pub const READ_BUDGET: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 /// Env var naming the pack root used when [`init`] was never called.
 pub const TEMPLATE_DIR_ENV: &str = "SCUFFED_TEMPLATE_DIR";
 
