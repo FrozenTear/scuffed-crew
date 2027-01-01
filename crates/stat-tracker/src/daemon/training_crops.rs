@@ -220,6 +220,9 @@ pub(crate) fn archive_tab_training_crops(
     // nothing of that kind (no cell cut, every crop refused or lost, or
     // consent turned off mid-save) or loses a digit cell, so a later Tab
     // retries.
+    // Read before the consent, so the consent seen is this owner's or a later
+    // one's, whose crops the keep refuses.
+    let owner = sync::crop_owner(data_dir);
     let size = ScreenSize::new(frame.width(), frame.height());
     let hero = (sync::training_kind_on(data_dir, HeroIcon) && may_cut_hero_icon(data_dir, size))
         .then(|| hero_icon_crop(frame, session_id, source.panel, source.pack_hero))
@@ -250,14 +253,14 @@ pub(crate) fn archive_tab_training_crops(
         drop(CROP_TASK_GATE.read().unwrap_or_else(|e| e.into_inner()));
         let size = (frame.width(), frame.height());
         if let Some(crop) = hero {
-            keep_hero_icon(&dir, &session, size, &frame, crop);
+            keep_hero_icon(&dir, &owner, &session, size, &frame, crop);
         }
         if let Some(row) = digit_row {
             let cells = stat_digit_crops(&frame, row, team_size);
             if cells.is_empty() {
                 unmark_offered(&offer_key(&session, StatDigits, ""));
             } else {
-                keep_stat_digits(&dir, &session, size, &digits_hero, cells);
+                keep_stat_digits(&dir, &owner, &session, size, &digits_hero, cells);
             }
         }
     }))
@@ -946,13 +949,14 @@ pub(crate) fn encode_hero_icon(image: &image::DynamicImage) -> Result<Vec<u8>, H
 /// claim, so a later Tab of the game can retry.
 pub(crate) fn keep_hero_icon_result(
     dir: &Path,
+    owner: &sync::CropOwner,
     session: &str,
     hero: &str,
     meta: scuffed_types::api::training_crops::TrainingCropUploadMeta,
     result: Result<Vec<u8>, HeroIconEncodeMiss>,
 ) {
     match result {
-        Ok(png) => keep_encoded_hero_icon(dir, session, hero, meta, png),
+        Ok(png) => keep_encoded_hero_icon(dir, owner, session, hero, meta, png),
         Err(miss) => {
             if matches!(miss, HeroIconEncodeMiss::Encode) {
                 sync::warn_crop_lost(dir, sync::UploadKind::HeroIcon);
@@ -968,13 +972,14 @@ pub(crate) fn keep_hero_icon_result(
 /// `hero` is the offer key's hero, `""` for an unlabeled crop.
 pub(crate) fn keep_encoded_hero_icon(
     dir: &Path,
+    owner: &sync::CropOwner,
     session: &str,
     hero: &str,
     meta: scuffed_types::api::training_crops::TrainingCropUploadMeta,
     png: Vec<u8>,
 ) {
     let kind = sync::UploadKind::HeroIcon;
-    match sync::keep_tab_crops(dir, session, kind, vec![(meta, png)]) {
+    match sync::keep_tab_crops(dir, owner, session, kind, vec![(meta, png)]) {
         Some(n) if n > 0 => mark_offered(offer_key(session, kind, hero)),
         _ => unmark_offered(&offer_key(session, kind, hero)),
     }
@@ -982,6 +987,7 @@ pub(crate) fn keep_encoded_hero_icon(
 
 fn keep_hero_icon(
     dir: &Path,
+    owner: &sync::CropOwner,
     session: &str,
     (w, h): (u32, u32),
     frame: &image::DynamicImage,
@@ -1000,7 +1006,7 @@ fn keep_hero_icon(
     };
     let (x, y, cw, ch) = crop.rect;
     let cut = frame.crop_imm(x, y, cw, ch);
-    keep_hero_icon_result(dir, session, hero, meta, encode_hero_icon(&cut));
+    keep_hero_icon_result(dir, owner, session, hero, meta, encode_hero_icon(&cut));
 }
 
 /// Keep this Tab's `stat_digits` cells. Like [`keep_encoded_hero_icon`],
@@ -1009,6 +1015,7 @@ fn keep_hero_icon(
 /// same game can retry.
 fn keep_stat_digits(
     dir: &Path,
+    owner: &sync::CropOwner,
     session: &str,
     (w, h): (u32, u32),
     hero: &str,
@@ -1033,7 +1040,7 @@ fn keep_stat_digits(
     // the game's claim, so a later Tab of the game may try again; while
     // consent stays off, later Tabs cut nothing.
     let key = offer_key(session, kind, "");
-    match sync::keep_tab_crops(dir, session, kind, crops) {
+    match sync::keep_tab_crops(dir, owner, session, kind, crops) {
         Some(_) if lost => {
             sync::warn_crop_lost(dir, kind);
             unmark_offered(&key);

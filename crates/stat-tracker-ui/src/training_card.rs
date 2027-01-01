@@ -13,6 +13,7 @@ use iced::widget::{Column, button, column, row, text};
 use iced::{Alignment, Element, Padding};
 use scuffed_types::api::training_crops::TrainingCropConsent;
 use stat_tracker::config::SyncConfig;
+use stat_tracker::packs::layout::vision_sizes::{Asks, ScreenSize, supported_sizes};
 use stat_tracker::sync::{SyncClient, UploadKind};
 
 use crate::app::{Message, TrackerApp};
@@ -61,6 +62,9 @@ impl TrainingMsg {
 pub struct TrainingState {
     /// The last consent answer, with the URL and token it was read for.
     consent: Option<((String, String), Result<TrainingCropConsent, String>)>,
+    /// Why hero icons are not sent at some capture sizes although their
+    /// consent is on ([`size_no_line`]), looked up with each consent answer.
+    size_no: Option<String>,
     /// The URL and token a read is running for.
     asking: Option<(String, String)>,
     confirm_delete: bool,
@@ -186,6 +190,10 @@ pub(crate) fn update(app: &mut TrackerApp, msg: TrainingMsg) -> Task<Message> {
         TrainingMsg::ConsentRead { key, value } => {
             if state.asking.as_ref() == Some(&key) {
                 state.asking = None;
+                state.size_no = match &value {
+                    Ok(consent) if consent.hero_icon => size_no_line(&app.data_dir),
+                    _ => None,
+                };
                 state.consent = Some((key, value));
             }
         }
@@ -233,6 +241,36 @@ pub(crate) fn consent_lines(consent: &TrainingCropConsent) -> Vec<String> {
         .collect()
 }
 
+/// The member's no to the capture size notice, which still holds when the
+/// website says "Hero icons: on". `None` with no such answer, or only for
+/// sizes an installed pack covers by now.
+pub(crate) fn size_no_line(data_dir: &std::path::Path) -> Option<String> {
+    // An answers file that does not read has its own warning on Overview.
+    let asks = Asks::load(data_dir).ok()?;
+    if asks.never_again {
+        return Some(format!(
+            "No hero icon is sent at a screen size without an installed hero icon pack, because you chose \"{}\" there.",
+            crate::vision_size_notice::NEVER
+        ));
+    }
+    let covered = supported_sizes(data_dir).unwrap_or_default();
+    let sizes: std::collections::BTreeSet<ScreenSize> = asks
+        .dismissed
+        .union(&asks.never)
+        .filter_map(|size| ScreenSize::parse(size))
+        .filter(|size| !covered.contains(size))
+        .collect();
+    if sizes.is_empty() {
+        return None;
+    }
+    let sizes: Vec<String> = sizes.iter().map(ScreenSize::to_string).collect();
+    Some(format!(
+        "No hero icon is sent at {}, because you chose \"{}\" there.",
+        sizes.join(", "),
+        crate::vision_size_notice::NO_THANKS
+    ))
+}
+
 /// Where the consent is changed.
 pub(crate) fn where_to_change(server_url: &str) -> String {
     let base = server_url.trim().trim_end_matches('/');
@@ -272,6 +310,9 @@ pub(crate) fn section(app: &TrackerApp) -> Option<Element<'_, Message>> {
                         .font(FONT_SEMIBOLD)
                         .color(TEXT_2),
                 );
+            }
+            if let Some(line) = &state.size_no {
+                body = body.push(hint(line.clone()));
             }
         }
         Some(Err(reason)) => {
@@ -326,6 +367,10 @@ pub(crate) fn section(app: &TrackerApp) -> Option<Element<'_, Message>> {
     }
     Some(body.into())
 }
+
+#[cfg(test)]
+#[path = "tests_training_size_no.rs"]
+mod tests_size_no;
 
 #[cfg(test)]
 mod tests {

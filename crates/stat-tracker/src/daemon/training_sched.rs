@@ -12,6 +12,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::*;
+use stat_tracker::packs::layout::vision_sizes::{ScreenSize, may_cut_hero_icon};
+
+/// Drop the waiting hero icons of a capture size the member said no to
+/// after they were cut, or whose answer does not read
+/// ([`may_cut_hero_icon`]), so the pass that follows never sends one.
+fn drop_refused_hero_icons(data_dir: &std::path::Path) {
+    let dropped = sync::drop_hero_icons_of_sizes(data_dir, |width, height| {
+        !may_cut_hero_icon(data_dir, ScreenSize::new(width, height))
+    });
+    if dropped > 0 {
+        tracing::info!(target: "scuffed_stat_tracker", dropped, "waiting hero icon training crops dropped: not shared at their capture size");
+    }
+}
 
 /// Least time between two passes while crops wait. The site lets one
 /// upload per kind through per minute after a burst of ten.
@@ -155,6 +168,8 @@ impl TrainingSched {
                 }
                 clock.started(now);
             }
+            let dir = data_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || drop_refused_hero_icons(&dir)).await;
             let report = sync::run_training_pass(&client, &data_dir).await;
             if report.sent > 0 {
                 tracing::info!(target: "scuffed_stat_tracker", sent = report.sent, "training crops sent");

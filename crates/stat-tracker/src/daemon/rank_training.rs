@@ -192,6 +192,9 @@ pub(crate) fn offer_rank_crop(
     frame: &DynamicImage,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let kind = UploadKind::Rank;
+    // Before the consent check, so the consent seen is this owner's or a
+    // later one's, whose crop the keep refuses.
+    let owner = sync::crop_owner(&target.data_dir);
     if !sync::training_kind_on(&target.data_dir, kind) {
         return None;
     }
@@ -223,7 +226,7 @@ pub(crate) fn offer_rank_crop(
     }
     let frame = frame.clone();
     Some(tokio::task::spawn_blocking(move || {
-        keep_rank_crop(&target.data_dir, &target.session, &frame);
+        keep_rank_crop(&target.data_dir, &owner, &target.session, &frame);
     }))
 }
 
@@ -423,9 +426,14 @@ pub(crate) fn rank_crops(frame: &DynamicImage) -> Result<Vec<RankCrop>, EncodeFa
 
 /// Cut, encode and keep the rank crops of `frame` for the game `session`
 /// (claimed by [`offer_rank_crop`]; see [`keep_rank_result`]).
-pub(crate) fn keep_rank_crop(dir: &Path, session: &str, frame: &DynamicImage) {
+pub(crate) fn keep_rank_crop(
+    dir: &Path,
+    owner: &sync::CropOwner,
+    session: &str,
+    frame: &DynamicImage,
+) {
     let size = (frame.width(), frame.height());
-    keep_rank_result(dir, session, size, rank_crops(frame));
+    keep_rank_result(dir, owner, session, size, rank_crops(frame));
 }
 
 /// Apply a [`rank_crops`] result for the game `session` from a screen of
@@ -438,12 +446,13 @@ pub(crate) fn keep_rank_crop(dir: &Path, session: &str, frame: &DynamicImage) {
 /// region is sent twice.
 pub(crate) fn keep_rank_result(
     dir: &Path,
+    owner: &sync::CropOwner,
     session: &str,
     size: (u32, u32),
     result: Result<Vec<RankCrop>, EncodeFailed>,
 ) {
     keep_rank_result_with(dir, session, size, result, |meta, png| {
-        sync::keep_tab_crops(dir, session, UploadKind::Rank, vec![(meta, png)])
+        sync::keep_tab_crops(dir, owner, session, UploadKind::Rank, vec![(meta, png)])
     });
 }
 

@@ -64,6 +64,40 @@ fn a_crop_is_not_kept_across_an_owner_change() {
     assert!(!has_queued_crops(dir.path()));
 }
 
+/// The consent of the new account is on already: the crop is still the old
+/// account's, so it is refused.
+#[test]
+fn a_crop_cut_for_the_old_account_is_refused_with_the_new_consent_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    adopt_training_owner(dir, SITE, "token-a");
+    consent(dir, all_consent());
+    let old = crop_owner(dir);
+    let file = dir.join("map.png");
+    std::fs::write(&file, png(400, 40, false)).unwrap();
+
+    assert!(adopt_training_owner(dir, SITE, "token-b"));
+    consent(dir, all_consent());
+    assert!(!keep_map_name_crop(dir, &old, "s1", &file, 1920, 1080));
+    let crops = vec![(map_name_meta(&token(), 1920, 1080), png(400, 40, false))];
+    assert_eq!(
+        keep_tab_crops(dir, &old, "s1", UploadKind::MapName, crops),
+        Some(0),
+        "refused, not lost: no warning"
+    );
+    assert!(!has_queued_crops(dir));
+    assert_eq!(training_warning(dir), None);
+
+    assert!(keep_map_name_crop(
+        dir,
+        &crop_owner(dir),
+        "s1",
+        &file,
+        1920,
+        1080
+    ));
+}
+
 #[test]
 fn old_game_tokens_are_not_written_back_after_an_owner_change() {
     let dir = tempfile::tempdir().unwrap();

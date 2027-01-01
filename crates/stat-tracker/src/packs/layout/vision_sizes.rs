@@ -34,9 +34,9 @@
 //!
 //! Recording never waits on any of this. A record that does not read is
 //! [`Support::Unreadable`]: the member gets a warning, not an ask, and
-//! nothing is cut or sent. No record yet, or one with no hero pack in it,
-//! is [`Support::NotYetKnown`]: packs may still be downloading, so nothing
-//! is said and the next Tab looks again.
+//! no hero icon is cut or sent. No record yet, or one with no hero pack in
+//! it, is [`Support::NotYetKnown`]: packs may still be downloading, so
+//! nothing is said and the next Tab looks again.
 //!
 //! A record with only some hero packs in it is read as it is. The daemon
 //! records `heroes-v1` at startup and the other packs later, so a member
@@ -60,7 +60,9 @@
 //! at an undeclared size: a no on file sends no request at all, and
 //! otherwise only that consent on the website lets it through.
 //! [`may_cut_hero_icon`] is the check the daemon makes before it cuts a
-//! training crop.
+//! hero icon training crop, and again before each send. Both are about
+//! hero icons only: the other training crop kinds do not depend on an
+//! installed hero pack.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -427,18 +429,29 @@ impl Asker {
     }
 }
 
-/// May the daemon cut a hero icon training crop at `size`, as far as the
-/// capture size notice goes? The website consent is the caller's check. At a
+/// May the daemon cut or send a hero icon training crop at `size`, as far
+/// as the capture size notice goes? The website consent is the caller's check. At a
 /// declared size there is no ask, so yes. Otherwise a no on file is a no, and
 /// so is a pack record or an answers file that does not read, as the notice
 /// says. Reads at most two small files and makes no request.
 pub fn may_cut_hero_icon(data_dir: &Path, size: ScreenSize) -> bool {
     match support_in(data_dir, size) {
         Support::Supported => true,
-        Support::Unreadable(_) => false,
-        Support::Unsupported | Support::NotYetKnown => {
-            Asks::load(data_dir).is_ok_and(|asks| !asks.declined(size))
+        Support::Unreadable(err) => {
+            tracing::debug!(size = %size, error = %err, "no hero icon training crop: the pack record did not read");
+            false
         }
+        Support::Unsupported | Support::NotYetKnown => match Asks::load(data_dir) {
+            Ok(asks) if asks.declined(size) => {
+                tracing::debug!(size = %size, "no hero icon training crop: the member said no to this capture size");
+                false
+            }
+            Ok(_) => true,
+            Err(err) => {
+                tracing::debug!(size = %size, error = %err, "no hero icon training crop: the capture size answers did not read");
+                false
+            }
+        },
     }
 }
 

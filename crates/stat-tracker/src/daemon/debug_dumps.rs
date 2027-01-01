@@ -413,6 +413,8 @@ pub(crate) struct MapLabelCrop {
     job: mapcrops::MapcropJob,
     data_dir: std::path::PathBuf,
     session_id: String,
+    /// The training crop owner when it was cut.
+    owner: sync::CropOwner,
     /// The capture size.
     size: (u32, u32),
 }
@@ -437,6 +439,7 @@ pub(crate) fn prepare_map_label_crop(
         job: mapcrops::prepare_mapcrop(data_dir, session_id, frame)?,
         data_dir: data_dir.to_path_buf(),
         session_id: session_id.to_string(),
+        owner: sync::crop_owner(data_dir),
         size: (frame.width(), frame.height()),
     })
 }
@@ -485,7 +488,14 @@ fn write_map_label_crop(
         let for_training = for_training && crop.job.slot() == 1;
         if mapcrops::commit_mapcrop(crop.job) && for_training {
             let (width, height) = crop.size;
-            sync::keep_map_name_crop(&crop.data_dir, &crop.session_id, &path, width, height);
+            sync::keep_map_name_crop(
+                &crop.data_dir,
+                &crop.owner,
+                &crop.session_id,
+                &path,
+                width,
+                height,
+            );
         }
     }))
 }

@@ -105,7 +105,7 @@ pub(crate) fn check_size(asker: &mut Asker, data_dir: &Path, size: ScreenSize) {
             publish(data_dir, size, false);
         }
         Some(Decision::Warn(size, reason)) => {
-            tracing::warn!(target: "scuffed_stat_tracker", size = %size, reason = %reason, "could not tell if an installed hero icon pack declares this capture size; recording goes on and nothing is collected");
+            tracing::warn!(target: "scuffed_stat_tracker", size = %size, reason = %reason, "could not tell if an installed hero icon pack declares this capture size; recording goes on and no hero icon is collected");
             publish(data_dir, size, true);
         }
         Some(Decision::Clear(size)) => {

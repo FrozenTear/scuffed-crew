@@ -548,4 +548,14 @@ fn the_copy_is_short_plain_and_has_no_dashes() {
     assert!(pack_unreadable_text(UW).contains("still record"));
     assert!(answers_unreadable_text(UW).contains("still record"));
     assert!(answers_unreadable_text(UW).contains(ASKS_FILE));
+    // Only hero icons stop there: the other training crops do not depend on
+    // a hero icon pack and go on.
+    for line in [
+        pack_unreadable_text(UW),
+        answers_unreadable_text(UW),
+        ASK_BODY.to_string(),
+    ] {
+        assert!(line.contains("No hero icon is cut or sent at "), "{line}");
+        assert!(!line.contains("Nothing is"), "{line}");
+    }
 }

@@ -191,7 +191,12 @@ async fn rank_consent_off_cuts_and_keeps_nothing() {
         "consent off: nothing is cut"
     );
     // Even crops already cut are not kept with consent off.
-    keep_rank_crop(dir.path(), "rank-off", &rank_frame(2560, 1440));
+    keep_rank_crop(
+        dir.path(),
+        &crate::sync::crop_owner(dir.path()),
+        "rank-off",
+        &rank_frame(2560, 1440),
+    );
     assert!(queued(dir.path()).is_empty());
     assert!(
         !dir.path()
@@ -672,7 +677,13 @@ async fn a_png_over_the_cap_that_reached_the_store_is_refused_there() {
         Err(stat_tracker::sync::CropRefusal::TooLarge(cap + 1))
     );
     crops[0].png = over;
-    keep_rank_result(dir.path(), "rank-cap", (2560, 1440), Ok(crops));
+    keep_rank_result(
+        dir.path(),
+        &crate::sync::crop_owner(dir.path()),
+        "rank-cap",
+        (2560, 1440),
+        Ok(crops),
+    );
     assert!(queued(dir.path()).is_empty());
     assert!(crate::sync::training_warning(dir.path()).is_none());
 }
@@ -689,7 +700,13 @@ async fn an_encode_or_write_error_releases_the_game_for_a_later_frame() {
         "",
     ));
     assert!(rank_crop_target(dir.path(), Some(&g)).is_none());
-    keep_rank_result(dir.path(), "rank-retry", (2560, 1440), Err(EncodeFailed));
+    keep_rank_result(
+        dir.path(),
+        &crate::sync::crop_owner(dir.path()),
+        "rank-retry",
+        (2560, 1440),
+        Err(EncodeFailed),
+    );
     assert!(crate::sync::training_warning(dir.path()).is_some());
     assert!(
         rank_crop_target(dir.path(), Some(&g)).is_some(),
@@ -729,7 +746,13 @@ async fn an_encode_or_write_error_releases_the_game_for_a_later_frame() {
         UploadKind::Rank,
         "",
     ));
-    keep_rank_result(dir.path(), "rank-none-fit", (2560, 1440), Ok(Vec::new()));
+    keep_rank_result(
+        dir.path(),
+        &crate::sync::crop_owner(dir.path()),
+        "rank-none-fit",
+        (2560, 1440),
+        Ok(Vec::new()),
+    );
     assert!(rank_crop_target(dir.path(), Some(&g3)).is_none());
 }
 

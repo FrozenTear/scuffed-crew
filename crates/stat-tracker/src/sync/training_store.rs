@@ -55,8 +55,9 @@ const DELETED_OK_FILE: &str = "deleted_ok";
 const PENDING_DELETES_FILE: &str = "pending_deletes.json";
 
 /// Held while the owner is changed or forgotten, while a send pass writes
-/// what it learned, and while a crop or a game token is kept, so nothing
-/// that started under the old website or token is written under the new one.
+/// what it learned, and while a crop or a game token is kept. A crop also
+/// carries the [`CropOwner`] it was cut for, so one cut under the old
+/// website or token is never written under the new one.
 static OWNER_LOCK: Mutex<()> = Mutex::new(());
 
 /// Most crops kept per kind while they wait. About 20 games of map names.
@@ -283,7 +284,7 @@ pub fn keep_training_crop(
     meta: TrainingCropUploadMeta,
     png: Vec<u8>,
 ) -> bool {
-    keep_crop(data_dir, kind, meta, png) == Kept::Yes
+    keep_crop(data_dir, &crop_owner(data_dir), kind, meta, png) == Kept::Yes
 }
 
 /// What [`keep_crop`] did with one crop.
@@ -292,22 +293,34 @@ pub(super) enum Kept {
     Yes,
     /// The cached consent for the kind is off. Nothing was written.
     NoConsent,
+    /// The website or token changed since the crop was cut. Nothing was
+    /// written.
+    OtherOwner,
     /// Over a cap or a `meta` bound ([`check_crop`]): skipped. This layer does not shrink.
     Refused,
     /// No crop id or a write error: a consented crop was lost.
     Failed,
 }
 
-/// [`keep_training_crop`], telling a refusal from an error. The consent is
-/// read and the files are written under `OWNER_LOCK`, so an owner change
-/// either drops this crop or has already turned its consent off.
+/// [`keep_training_crop`] for a crop cut for `cut_for`, telling a refusal
+/// from an error. The owner and the consent are read and the files are
+/// written under `OWNER_LOCK`, so an owner change either drops this crop or
+/// makes it refused here.
 pub(super) fn keep_crop(
     data_dir: &Path,
+    cut_for: &CropOwner,
     kind: UploadKind,
     meta: TrainingCropUploadMeta,
     png: Vec<u8>,
 ) -> Kept {
     let _owner = OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if crop_owner(data_dir) != *cut_for {
+        tracing::debug!(
+            kind = kind.as_str(),
+            "training crop cut for another website or token: not kept"
+        );
+        return Kept::OtherOwner;
+    }
     if !kind.consented(&cached_training_consent(data_dir)) {
         return Kept::NoConsent;
     }
@@ -340,11 +353,12 @@ pub(super) fn keep_crop(
 
 /// A `map_name` crop for training, from the map-label PNG the tracker just
 /// saved for `session_id` from a Tab the tracker keeps for its game
-/// (`prepare_capture_row` returns Store). `width` and
-/// `height` are the capture size. Nothing is read or kept while the site's
-/// last answer has `map_name` consent off.
+/// (`prepare_capture_row` returns Store). `cut_for` is the owner the crop
+/// was cut for, `width` and `height` are the capture size. Nothing is read
+/// or kept while the site's last answer has `map_name` consent off.
 pub fn keep_map_name_crop(
     data_dir: &Path,
+    cut_for: &CropOwner,
     session_id: &str,
     png_path: &Path,
     width: u32,
@@ -360,7 +374,7 @@ pub fn keep_map_name_crop(
         return false;
     };
     let meta = map_name_meta(&token, width, height);
-    keep_training_crop(data_dir, UploadKind::MapName, meta, png)
+    keep_crop(data_dir, cut_for, UploadKind::MapName, meta, png) == Kept::Yes
 }
 
 /// One waiting crop, or `None` when its files do not parse.
@@ -472,6 +486,24 @@ pub fn drop_kind(data_dir: &Path, kind: UploadKind) {
     let _ = std::fs::remove_dir_all(kind_dir(data_dir, kind));
 }
 
+/// Drop the waiting `hero_icon` crops whose capture size `refused` names
+/// (width, height), and return how many. A crop with no size in its `meta`
+/// (the server would not take the size) stays.
+pub fn drop_hero_icons_of_sizes(data_dir: &Path, refused: impl Fn(u32, u32) -> bool) -> usize {
+    let ids: Vec<String> = queued_crops(data_dir, UploadKind::HeroIcon)
+        .into_iter()
+        .filter(|crop| {
+            crop.meta
+                .screen_width
+                .zip(crop.meta.screen_height)
+                .is_some_and(|(w, h)| refused(w, h))
+        })
+        .map(|crop| crop.id)
+        .collect();
+    remove_crops(data_dir, UploadKind::HeroIcon, &ids);
+    ids.len()
+}
+
 /// Drop every waiting crop and the game tokens: the member deleted their
 /// training crops, or the token changed. The cached consent and the status
 /// file stay, so a warning is not lost.
@@ -551,7 +583,18 @@ pub(super) fn write_pending_deletes(data_dir: &Path, ids: &[String]) {
 
 // -------------------------------------------------------------------- owner
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The website and token a crop was cut for, as recorded then. Read it with
+/// [`crop_owner`] before the cut and give it to the keep, which refuses the
+/// crop once another owner is recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CropOwner(Option<Owner>);
+
+/// The owner recorded now.
+pub fn crop_owner(data_dir: &Path) -> CropOwner {
+    CropOwner(recorded_owner(&root(data_dir).join(OWNER_FILE)))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Owner {
     server_url: String,
     token_fingerprint: String,

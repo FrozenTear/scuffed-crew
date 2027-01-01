@@ -62,10 +62,10 @@ pub use training_client::TrainingCallError;
 pub use training_collect::{keep_tab_crops, training_kind_on, warn_crop_lost};
 pub use training_pass::{TrainingPassReport, TrainingRetry, run_training_pass};
 pub use training_store::{
-    OUTBOX_KEEP_PER_KIND, TrainingStatus, adopt_training_owner, cached_training_consent,
-    clear_training_outbox, drop_kind, forget_training_crops, game_token_for, has_queued_crops,
-    keep_map_name_crop, keep_training_crop, mark_training_delete, queued_crops,
-    read_training_status, record_training_delete_ok, training_warning,
+    CropOwner, OUTBOX_KEEP_PER_KIND, TrainingStatus, adopt_training_owner, cached_training_consent,
+    clear_training_outbox, crop_owner, drop_hero_icons_of_sizes, drop_kind, forget_training_crops,
+    game_token_for, has_queued_crops, keep_map_name_crop, keep_training_crop, mark_training_delete,
+    queued_crops, read_training_status, record_training_delete_ok, training_warning,
 };
 pub use visibility::{StatsVisibility, parse_hero_icon_consent, parse_stats_visibility};
 pub use wire::{

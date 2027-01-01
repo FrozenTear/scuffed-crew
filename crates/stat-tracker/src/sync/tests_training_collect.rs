@@ -106,6 +106,7 @@ fn tab_crops_are_kept_with_the_game_token_only_with_consent() {
     // No consent read yet: nothing is read or written.
     let kept = keep_tab_crops(
         dir.path(),
+        &crop_owner(dir.path()),
         "s1",
         UploadKind::HeroIcon,
         vec![(hero_meta(), png(200, 200, false))],
@@ -123,7 +124,13 @@ fn tab_crops_are_kept_with_the_game_token_only_with_consent() {
     );
     let crops = vec![(hero_meta(), png(200, 200, false))];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, crops),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::HeroIcon,
+            crops
+        ),
         Some(0)
     );
     assert!(!has_queued_crops(dir.path()));
@@ -131,7 +138,13 @@ fn tab_crops_are_kept_with_the_game_token_only_with_consent() {
     consent(dir.path(), all_consent());
     let crops = vec![(hero_meta(), png(200, 200, false))];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, crops),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::HeroIcon,
+            crops
+        ),
         Some(1)
     );
     let queued = queued_crops(dir.path(), UploadKind::HeroIcon);
@@ -148,13 +161,25 @@ fn an_over_cap_or_heroless_crop_is_skipped_without_a_warning() {
     // 257 px on an edge: over the 256 px edge cap, skipped, not resized.
     let wide = vec![(hero_meta(), png(257, 200, false))];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, wide),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::HeroIcon,
+            wide
+        ),
         Some(0)
     );
     // Over 64 KiB: skipped.
     let heavy = vec![(hero_meta(), png(256, 256, true))];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, heavy),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::HeroIcon,
+            heavy
+        ),
         Some(0)
     );
     // A hero icon without a hero and without the career panel slot: skipped.
@@ -167,7 +192,13 @@ fn an_over_cap_or_heroless_crop_is_skipped_without_a_warning() {
     };
     let crops = vec![(heroless, png(200, 200, false))];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, crops),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::HeroIcon,
+            crops
+        ),
         Some(0)
     );
     assert!(!has_queued_crops(dir.path()));
@@ -193,7 +224,13 @@ fn an_over_cap_or_heroless_crop_is_skipped_without_a_warning() {
         ),
     ];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::StatDigits, cells),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::StatDigits,
+            cells
+        ),
         Some(2)
     );
     let mut slots: Vec<_> = queued_crops(dir.path(), UploadKind::StatDigits)
@@ -214,7 +251,13 @@ fn a_consented_crop_lost_to_an_error_leaves_the_training_warning() {
     std::fs::write(outbox.join("hero_icon"), b"not a folder").unwrap();
     let crops = vec![(hero_meta(), png(200, 200, false))];
     assert_eq!(
-        keep_tab_crops(dir.path(), "s1", UploadKind::HeroIcon, crops),
+        keep_tab_crops(
+            dir.path(),
+            &crop_owner(dir.path()),
+            "s1",
+            UploadKind::HeroIcon,
+            crops
+        ),
         None
     );
     let warning = training_warning(dir.path()).expect("a warning for the app");
@@ -230,7 +273,13 @@ fn a_consented_crop_lost_to_an_error_leaves_the_training_warning() {
         png(40, 50, false),
     )];
     assert_eq!(
-        keep_tab_crops(other.path(), "s1", UploadKind::StatDigits, crops),
+        keep_tab_crops(
+            other.path(),
+            &crop_owner(other.path()),
+            "s1",
+            UploadKind::StatDigits,
+            crops
+        ),
         None
     );
     let warning = training_warning(other.path()).expect("a warning for the app");
