@@ -7,6 +7,7 @@
 
 pub(crate) mod bans_picks;
 pub(crate) mod board_heroes;
+mod command_turn;
 mod commands;
 mod companion_stage;
 mod debug_dumps;

@@ -157,8 +157,9 @@ pub(crate) async fn run_loop(
 
     // GUI command queue (manual outcome edits, session deletion), checked on
     // its own timer so edits apply even while no game is running.
-    let mut cmd_timer = tokio::time::interval(tokio::time::Duration::from_secs(3));
+    let mut cmd_timer = tokio::time::interval(daemon::command_turn::COMMAND_EVERY);
     cmd_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut cmd_turn = daemon::command_turn::CommandTurn::new();
     let mut idle_sync_checked = Instant::now();
     let mut idle_vacuum = daemon::idle_vacuum::IdleVacuum::new();
     let mut training = TrainingSched::default();
@@ -390,7 +391,7 @@ pub(crate) async fn run_loop(
                     capture_task = Some(task);
                 }
             }
-            ticked = poll_timer.tick(), if auto_detect.enabled => {
+            ticked = poll_timer.tick(), if auto_detect.enabled && !cmd_turn.due() => {
                 // A tick brought forward for the post-game saves that finds
                 // the cadence slowed since: dropped before anything runs,
                 // and the regular tick comes instead, so the slow cadence
@@ -1044,6 +1045,7 @@ pub(crate) async fn run_loop(
                 }
             }
             _ = cmd_timer.tick() => {
+                cmd_turn.taken();
                 reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                 ctx.site_name.tell_refusal(&sync_backoff);
                 // Auto-detect off never ticks the poll arm, so the share
