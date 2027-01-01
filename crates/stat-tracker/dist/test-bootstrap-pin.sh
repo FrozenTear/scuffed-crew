@@ -53,6 +53,33 @@ has_pair --speed-time 60 || fail "curl_https has no stall window: ${curl_args[*]
 [[ "${curl_args[-1]}" == "https://example.invalid/x" ]] || fail "curl_https lost the URL: ${curl_args[*]}"
 pass "curl_https gives up on a stalled connect or transfer"
 
+# A GitHub token goes to curl on stdin. An argument shows in the process list.
+cat > "$TMP/fakecurl/curl" << EOF
+#!/bin/bash
+printf '%s\n' "\$@" >> "$TMP/api-args"
+case " \$* " in *" -H @- "*) cat >> "$TMP/api-stdin" ;; esac
+echo '[]'
+EOF
+api_reads() {
+    # Read the script again, so it sees this token from its first line.
+    # shellcheck source=bootstrap.sh
+    STAT_TRACKER_BOOTSTRAP_LIB_ONLY=1 source "$BOOTSTRAP"
+    PATH="$TMP/fakecurl:$PATH" fetch_release_page 1
+    PATH="$TMP/fakecurl:$PATH" STAT_TRACKER_TAG=stat-tracker-v0.4.7 resolve_release || true
+}
+for name in GITHUB_TOKEN GH_TOKEN; do
+    rm -f "$TMP/api-args" "$TMP/api-stdin"
+    (unset GITHUB_TOKEN GH_TOKEN; export "$name=secret-token"; api_reads) >/dev/null 2>&1
+    [[ "$(grep -c '^https://api.github.com/' "$TMP/api-args")" -eq 2 ]] || fail "expected two API reads"
+    grep -q 'secret-token' "$TMP/api-args" && fail "$name is on curl's command line"
+    [[ "$(grep -cx 'Authorization: Bearer secret-token' "$TMP/api-stdin")" -eq 2 ]] \
+        || fail "$name did not reach both API reads"
+done
+rm -f "$TMP/api-args" "$TMP/api-stdin"
+(unset GITHUB_TOKEN GH_TOKEN; api_reads) >/dev/null 2>&1
+[[ ! -e "$TMP/api-stdin" ]] || fail "a header was sent without a token"
+pass "a GitHub token is not on curl's command line"
+
 # Already-pinned process must not download again (breaks the re-exec loop).
 cat > "$TMP/fetch-fail" << EOF
 #!/bin/bash
