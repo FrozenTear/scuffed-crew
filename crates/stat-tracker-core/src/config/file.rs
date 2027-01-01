@@ -3,6 +3,10 @@
 
 use super::{Config, SyncConfig};
 
+/// The tracker's argument for a data folder other than the one in
+/// config.toml.
+pub const DATA_DIR_FLAG: &str = "--data-dir";
+
 impl Config {
     /// Load config from file, then overlay CLI args / env vars.
     ///
@@ -181,6 +185,16 @@ impl Config {
             None => Ok(None),
             Some(toml::Value::String(path)) if path.starts_with('/') => Ok(Some(path.into())),
             Some(_) => Err("data_dir is not a full path".into()),
+        }
+    }
+
+    /// Use the folder [`DATA_DIR_FLAG`] names in `args`, if any. The app
+    /// starts the tracker with it. Not part of [`Self::load`]: the app calls
+    /// that too, and has its own `--data-dir`.
+    pub fn use_data_dir_arg(&mut self, args: impl IntoIterator<Item = std::ffi::OsString>) {
+        let mut args = args.into_iter().skip_while(|arg| arg != DATA_DIR_FLAG);
+        if let Some(dir) = args.nth(1).filter(|dir| !dir.is_empty()) {
+            self.data_dir = dir.into();
         }
     }
 

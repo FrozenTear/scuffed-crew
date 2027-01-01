@@ -586,7 +586,7 @@ pub(crate) fn intercept(app: &mut TrackerApp, message: &Message) -> Option<Task<
         Message::OpenUninstall => Leave::Uninstall,
         Message::RestartGui => Leave::RestartApp,
         Message::Tray(TrayAction::Quit) => Leave::Quit,
-        Message::WindowCloseRequested(id) if app.tray.is_none() => Leave::CloseWindow(*id),
+        Message::WindowCloseRequested(id) if !app.tray_shown() => Leave::CloseWindow(*id),
         _ => return None,
     };
     if drafts(app).is_empty() {

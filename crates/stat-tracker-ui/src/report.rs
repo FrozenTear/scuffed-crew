@@ -1033,6 +1033,10 @@ pub async fn save(bytes: Arc<ReportZip>) -> Result<PathBuf, String> {
 /// Physical size of the primary display, in pixels.
 pub fn display_resolution() -> Resolution {
     use gtk::prelude::MonitorExt as _;
+    // Without GTK (no display), `Display::default` panics.
+    if !gtk::is_initialized() {
+        return FALLBACK_RESOLUTION;
+    }
     let Some(display) = gtk::gdk::Display::default() else {
         return FALLBACK_RESOLUTION;
     };

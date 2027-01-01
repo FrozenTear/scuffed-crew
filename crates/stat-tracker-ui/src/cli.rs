@@ -55,6 +55,16 @@ pub fn default_fixture_dir(kind: FixtureKind) -> PathBuf {
     std::env::temp_dir().join(format!("scuffed-stat-tracker-ui-fixture-{}", kind.name()))
 }
 
+/// Printed when a launch ends because the app already runs. The running app
+/// may use another folder, and then it does not show its window either.
+pub fn already_running(data_dir: &std::path::Path) -> String {
+    format!(
+        "Stat Tracker is already running, and only one can run at a time, so this launch ended. \
+         To open the folder {} instead, quit the running app first.",
+        data_dir.display()
+    )
+}
+
 impl Cli {
     pub fn parse() -> Self {
         Self::parse_args(std::env::args().skip(1))

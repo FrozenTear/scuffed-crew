@@ -156,8 +156,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
         Msg::Retry(sid) => crate::games_retry::retry(app, Some(&sid)),
         Msg::RetryAll => crate::games_retry::retry(app, None),
         Msg::OpenScoreboard(sid) => {
-            if let Err(e) = crate::games_panel::open_scoreboard(&app.data_dir, &sid) {
-                app.replace_toast(e);
+            match crate::games_panel::scoreboard_picture(&app.data_dir, &sid) {
+                Ok(path) => return crate::open_external::picture(&path),
+                Err(e) => app.replace_toast(e),
             }
         }
         Msg::ToggleMouseNumbers => {

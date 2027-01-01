@@ -11,6 +11,7 @@ use crate::seasons::{self, SeasonCache};
 use crate::settings::{self, SettingsField, SettingsForm, SettingsToggle};
 use crate::snapshot::{self, games_from_snapshot};
 use crate::tray::{self, TrayAction, TrayHandle};
+use crate::tray_window::{TrayWindowOp, tray_hide_op, tray_show_op, window_settings};
 use crate::update::{self, UpdateInfo, UpdatePlan, UpdateProgress};
 use chrono::{DateTime, Utc};
 use iced::widget::image::Handle;
@@ -167,6 +168,8 @@ pub enum Message {
     /// different version, so a network blip does not hide the banner.
     UpdateRechecked(Option<UpdateInfo>),
     OpenUpdate(String),
+    /// A link or picture did not open ([`crate::open_external`]).
+    OpenFailed(String),
     CopyUpdateCmd,
     /// Which package, if any, owns the running binary. Probed once at
     /// start (it runs `pacman -Qo` / `dpkg -S`).
@@ -249,44 +252,6 @@ enum LaunchNotes {
     Quiet {
         persist: Option<String>,
     },
-}
-
-/// What tray Hide / Show must do. Close+open (not Hidden/minimize) is the
-/// only path that drops the surface from Wayland/niri Alt-Tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrayWindowOp {
-    Close(window::Id),
-    Open,
-    Focus(window::Id),
-}
-
-pub(crate) fn tray_hide_op(window_id: Option<window::Id>) -> Option<TrayWindowOp> {
-    window_id.map(TrayWindowOp::Close)
-}
-
-pub(crate) fn tray_show_op(window_id: Option<window::Id>) -> TrayWindowOp {
-    match window_id {
-        Some(id) => TrayWindowOp::Focus(id),
-        None => TrayWindowOp::Open,
-    }
-}
-
-pub fn window_settings() -> window::Settings {
-    let fit = match crate::layout::current_display_size() {
-        Some((width, height)) => crate::layout::fit_window(width, height),
-        None => crate::layout::fit_window(0.0, 0.0),
-    };
-    window::Settings {
-        size: iced::Size::new(fit.width, fit.height),
-        min_size: Some(iced::Size::new(
-            crate::layout::WINDOW_MIN_W.min(fit.width),
-            crate::layout::WINDOW_MIN_H.min(fit.height),
-        )),
-        // The close button asks first while Settings has unsaved text
-        // and there is no tray (`Message::WindowCloseRequested`).
-        exit_on_close_request: false,
-        ..window::Settings::default()
-    }
 }
 
 fn live_game_session_now(
@@ -1324,12 +1289,13 @@ impl TrackerApp {
             }
             Message::OpenNotesLink(url) => {
                 if notes::notes_link_allowed(&url) {
-                    update::open_release_page(&url);
+                    return crate::open_external::link(&url);
                 }
                 Task::none()
             }
-            Message::OpenUpdate(url) => {
-                update::open_release_page(&url);
+            Message::OpenUpdate(url) => crate::open_external::link(&url),
+            Message::OpenFailed(text) => {
+                self.replace_toast(text);
                 Task::none()
             }
             Message::OpenUninstall => {
@@ -1337,7 +1303,6 @@ impl TrackerApp {
                     self.replace_toast(crate::settings_update::DEMO_REFUSED);
                     return Task::none();
                 }
-                let exe = std::env::current_exe().unwrap_or_default();
                 let Some(home) =
                     dirs::home_dir().filter(|home| crate::uninstall::home_is_usable(home))
                 else {
@@ -1345,17 +1310,7 @@ impl TrackerApp {
                     self.toast_shown_at = Some(SystemTime::now());
                     return Task::none();
                 };
-                let owner = crate::uninstall::probe_package_owner(&exe);
-                let mut dialog = crate::uninstall::open_dialog(&exe, &home, owner, &self.data_dir);
-                if let crate::uninstall::UninstallDialog::Confirm { appimage, .. } = &mut dialog
-                    && appimage.is_none()
-                {
-                    *appimage = crate::uninstall::appimage_override(
-                        &exe,
-                        std::env::var_os("APPIMAGE").map(PathBuf::from),
-                    );
-                }
-                self.uninstall_dialog = Some(dialog);
+                self.uninstall_dialog = Some(crate::uninstall_open::dialog(&home, &self.data_dir));
                 self.uninstall_busy = false;
                 Task::none()
             }
@@ -1613,7 +1568,7 @@ impl TrackerApp {
                 // No tray and no window: nothing can restore us, exit. During
                 // an update the exit waits for it (GUI-2).
                 if self.window_id.is_none()
-                    && self.tray.is_none()
+                    && !self.tray_shown()
                     && self
                         .quit_gate
                         .request(&self.update_progress, self.update_gate)
@@ -1897,7 +1852,7 @@ impl TrackerApp {
             }
             Step::OpenSite => {
                 if let Some(url) = self.setup.prepare_site_url() {
-                    update::open_release_page(&url);
+                    return crate::open_external::link(&url);
                 }
                 Task::none()
             }
@@ -2120,8 +2075,11 @@ impl TrackerApp {
         }
 
         tray::pump_gtk();
-        if let Some(action) = tray::poll_app(self.tray.as_ref()) {
-            return self.update(Message::Tray(action));
+        let clicks = tray::poll_app(self.tray.as_ref());
+        if !clicks.is_empty() {
+            return clicks.into_iter().fold(Task::none(), |done, action| {
+                done.chain(self.update(Message::Tray(action)))
+            });
         }
 
         if quit_request_due(&self.update_progress, || {
@@ -2247,6 +2205,11 @@ impl TrackerApp {
         self.show_window()
     }
 
+    /// The tray icon can bring a closed window back.
+    pub(crate) fn tray_shown(&self) -> bool {
+        crate::tray_host::shown(self.tray.is_some())
+    }
+
     fn exit_now(&mut self) -> Task<Message> {
         overlay::stop_companion(&mut self.overlay_child, &self.data_dir);
         iced::exit()
@@ -2278,15 +2241,18 @@ impl TrackerApp {
     }
 
     fn show_window(&mut self) -> Task<Message> {
-        match tray_show_op(self.window_id) {
+        match tray_show_op(self.window_id, crate::tray_host::on_wayland()) {
             TrayWindowOp::Focus(id) => window::gain_focus(id),
-            TrayWindowOp::Open => {
-                let (id, open) = window::open(window_settings());
-                self.window_id = Some(id);
-                open.map(Message::WindowOpened)
-            }
+            TrayWindowOp::Open => self.open_window(),
+            TrayWindowOp::Reopen(old) => self.open_window().chain(window::close(old)),
             TrayWindowOp::Close(_) => Task::none(),
         }
+    }
+
+    fn open_window(&mut self) -> Task<Message> {
+        let (id, open) = window::open(window_settings());
+        self.window_id = Some(id);
+        open.map(Message::WindowOpened)
     }
 
     fn hide_window(&mut self) -> Task<Message> {
@@ -2517,3 +2483,6 @@ fn log_seen_write_error(seen: &mut NotesSeen, error: &dyn std::fmt::Display) {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests_tray_window.rs"]
+mod tests_tray_window;

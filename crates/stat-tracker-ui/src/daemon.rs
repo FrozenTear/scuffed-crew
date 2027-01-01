@@ -350,6 +350,14 @@ pub(crate) fn find_daemon_binary() -> Option<PathBuf> {
     None
 }
 
+/// The tracker on this app's data folder, which may not be the one in
+/// config.toml (`--data-dir`).
+pub(crate) fn daemon_command(exe: &Path, data_dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(stat_tracker::config::DATA_DIR_FLAG).arg(data_dir);
+    cmd
+}
+
 fn spawn_daemon(data_dir: &Path) -> Result<std::process::Child, String> {
     let exe = find_daemon_binary().ok_or(
         "Cannot find the tracker service next to this app or on PATH (scuffed-stat-tracker)",
@@ -366,7 +374,7 @@ fn spawn_daemon(data_dir: &Path) -> Result<std::process::Child, String> {
         .try_clone()
         .map_err(|e| format!("Could not open the tracker log: {e}"))?;
 
-    std::process::Command::new(&exe)
+    daemon_command(&exe, data_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(stderr_file))

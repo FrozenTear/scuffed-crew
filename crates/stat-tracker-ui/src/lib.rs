@@ -88,6 +88,7 @@ mod mouse_range;
 pub mod nav;
 pub mod nav_fit;
 pub mod notes;
+mod open_external;
 pub mod overlay;
 mod overlay_bans;
 mod overlay_bans_refresh;
@@ -141,8 +142,11 @@ pub mod theme;
 pub mod tracker_status;
 mod training_card;
 pub mod tray;
+mod tray_host;
+mod tray_window;
 mod typed_text;
 pub mod uninstall;
+mod uninstall_open;
 mod unsure_reads;
 pub mod update;
 mod update_check;
@@ -163,6 +167,8 @@ mod tests_companion_fast_page;
 mod tests_dialog_scroll;
 #[cfg(test)]
 mod tests_fake_tracker;
+#[cfg(test)]
+mod tests_launch_args;
 #[cfg(test)]
 mod tests_season_files;
 #[cfg(test)]

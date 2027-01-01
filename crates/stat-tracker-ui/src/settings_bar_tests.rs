@@ -804,7 +804,7 @@ fn the_after_restart_tag_follows_the_waiting_change() {
 fn a_tray_quit_polled_on_the_tick_asks_first() {
     let (_dir, mut app) = live_app();
     type_text(&mut app, SettingsField::Cooldown, "45");
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Quit)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Quit]));
     let _ = app.update(Message::Tick);
     assert_eq!(
         app.page_state.bar.leave.map(|c| c.after),
@@ -814,12 +814,12 @@ fn a_tray_quit_polled_on_the_tick_asks_first() {
     assert_eq!(app.settings.cooldown_secs, "45");
     // Polled Hide never asks (D8): the text stays in memory.
     let _ = app.update(bar(Msg::LeaveCancel));
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Hide)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Hide]));
     let _ = app.update(Message::Tick);
     assert!(app.page_state.bar.leave.is_none());
     // With nothing typed, a polled Quit does not ask.
     let _ = app.update(bar(Msg::Discard));
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Quit)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Quit]));
     let _ = app.update(Message::Tick);
     assert!(app.page_state.bar.leave.is_none());
 }
@@ -831,7 +831,7 @@ fn a_tray_quit_during_an_update_asks_first() {
     let (_dir, mut app) = live_app();
     app.update_progress = crate::update::UpdateProgress::Running;
     type_text(&mut app, SettingsField::Cooldown, "45");
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Quit)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Quit]));
     let _ = app.update(Message::Tick);
     assert_eq!(app.page_state.bar.leave.map(|c| c.after), Some(Leave::Quit));
 }

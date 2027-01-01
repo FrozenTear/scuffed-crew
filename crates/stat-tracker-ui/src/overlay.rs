@@ -594,8 +594,22 @@ pub fn spawn_companion(
     fixture: Option<FixtureKind>,
 ) -> anyhow::Result<CompanionChild> {
     stop_stale_companion(data_dir);
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(exe);
+    let child = companion_command(&std::env::current_exe()?, data_dir, fixture).spawn()?;
+    let _ = std::fs::write(companion_pid_path(data_dir), child.id().to_string());
+    Ok(CompanionChild {
+        child,
+        spawned_at: Instant::now(),
+    })
+}
+
+/// `own_exe` is what `current_exe` says. After an update it ends in
+/// ` (deleted)`, so the path without that is started.
+pub(crate) fn companion_command(
+    own_exe: &Path,
+    data_dir: &Path,
+    fixture: Option<FixtureKind>,
+) -> Command {
+    let mut cmd = Command::new(crate::instance::relaunch_path(own_exe));
     cmd.arg("--companion")
         .arg("--data-dir")
         .arg(data_dir)
@@ -605,12 +619,7 @@ pub fn spawn_companion(
     if let Some(kind) = fixture {
         cmd.arg("--fixture").arg(kind.name());
     }
-    let child = cmd.spawn()?;
-    let _ = std::fs::write(companion_pid_path(data_dir), child.id().to_string());
-    Ok(CompanionChild {
-        child,
-        spawned_at: Instant::now(),
-    })
+    cmd
 }
 
 pub fn stop_companion(child: &mut Option<CompanionChild>, data_dir: &Path) {

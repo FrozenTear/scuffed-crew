@@ -397,6 +397,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let mut config = config::Config::load()
         .map_err(anyhow::Error::from_boxed)
         .context("failed to load config")?;
+    config.use_data_dir_arg(std::env::args_os());
     tracing::info!(target: "scuffed_stat_tracker", "Scuffed Stat Tracker starting");
     stat_tracker::report::kit::set_retention(config.report_kit_retention());
     tracing::info!(target: "scuffed_stat_tracker", data_dir = %config.data_dir.display(), "using data directory");
