@@ -93,6 +93,7 @@ mod ban_slots;
 mod bans;
 mod classify;
 mod folders;
+mod lobby;
 mod pending;
 mod post;
 mod queue;
@@ -1276,13 +1277,13 @@ impl PregameDump {
     }
 
     /// The checks the tick at `now` should run. A saver for the queue title
-    /// reader alone wants none of them: the reader takes only hero ban and
-    /// hero select frames, which every tick hands over anyway.
+    /// reader alone wants only the loading check that ends a lost lobby
+    /// ([`lobby`]): every tick hands over the frames the reader takes.
     pub(crate) fn want(&self, now: Instant) -> PregameWant {
         if self.queue_only {
-            return PregameWant::default();
+            return self.with_lobby_loading(now, PregameWant::default());
         }
-        self.with_post_loading(self.tracker.want(now))
+        self.with_lobby_loading(now, self.with_post_loading(self.tracker.want(now)))
     }
 
     /// The tracker (tests).
@@ -1306,6 +1307,7 @@ impl PregameDump {
     ) {
         let mut checked: Classified = seen.into();
         self.saw_loading = checked.seen == Seen::Loading;
+        self.end_lost_lobby(now, checked.seen);
         checked.seen = self.pre_seen(now, checked.seen);
         let seen = checked.seen;
         let root = &self.root;
@@ -1398,6 +1400,7 @@ impl PregameDump {
             })
             .collect();
         if let Some(bans) = self.bans.as_mut() {
+            bans.set_open(self.tracker.session.as_deref());
             bans.observe(&shots);
         }
         if let Some(queue) = self.queue.as_mut() {

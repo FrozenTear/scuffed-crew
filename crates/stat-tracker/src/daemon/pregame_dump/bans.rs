@@ -3,6 +3,7 @@
 
 use super::trail::{self, ReaderResult};
 use super::*;
+use crate::daemon::bans_picks::BansPicksFeed;
 use stat_tracker::model::BansPicksStatus;
 
 /// Put `status` on the game. A failure is logged: the game is recorded
@@ -20,6 +21,27 @@ async fn record_status(
 /// Why a game has no bans and picks when none of its pre-game screens were
 /// held for the reader.
 const NO_SCREENS_WHY: &str = "no pre-game screens were seen for this game";
+
+/// The held frames are of a game other than `session_id` that closed with
+/// no bans and picks status, so it was never read: a lobby that ended
+/// without a board. Not when that game was decided already (then its next
+/// game's start screen came late, and they are that game's).
+async fn held_for_unrecorded_game(
+    feed: &BansPicksFeed,
+    store: &crate::storage::LocalStore,
+    session_id: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let Some(other) = feed
+        .held_for()
+        .filter(|other| *other != session_id && !feed.was_read_for(other))
+    else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        store.session_bans_picks(other).await?,
+        (None, None)
+    ))
+}
 
 impl PregameDump {
     /// Log the pre-game summary for `session_id`, once per game
@@ -100,18 +122,28 @@ impl PregameDump {
                 return;
             }
         };
-        if !feed.fits(started) {
+        let not_its = if !feed.fits(started) {
+            Some("the frames held are not this game's (game start does not fit)")
+        } else {
+            match held_for_unrecorded_game(feed, store, session_id).await {
+                Ok(false) => None,
+                Ok(true) => {
+                    feed.drop_frames();
+                    Some("the frames held are another game's that was never recorded")
+                }
+                Err(e) => {
+                    tracing::warn!(target: "scuffed_stat_tracker", error = %e, "bans and picks: the held frames' game not looked up, the game is read on its next capture");
+                    return;
+                }
+            }
+        };
+        if let Some(why) = not_its {
             feed.publish_not_read(NO_SCREENS_WHY);
-            // Told once per game, as above. The held frames stay for the
-            // game they belong to.
+            // Told once per game, as above. Frames that do not fit stay for
+            // the game they belong to.
             feed.mark_read_for(session_id);
             record_status(store, session_id, BansPicksStatus::NoFrames).await;
-            self.summarize(
-                session_id,
-                &ReaderResult::NoFrames(
-                    "the frames held are not this game's (game start does not fit)",
-                ),
-            );
+            self.summarize(session_id, &ReaderResult::NoFrames(why));
             return;
         }
         let outcome = feed.read_now().await;
