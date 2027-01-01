@@ -117,6 +117,8 @@ mod tests_snapshot_policy;
 #[cfg(test)]
 mod tests_snapshot_writer;
 #[cfg(test)]
+mod tests_tab_save_notice;
+#[cfg(test)]
 mod tests_training_crops;
 #[cfg(test)]
 mod tests_training_sched;

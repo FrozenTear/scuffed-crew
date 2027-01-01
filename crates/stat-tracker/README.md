@@ -875,6 +875,12 @@ any Tab, `read_not_taken` had a read that was not taken because other stats
 had dropped on that Tab. Such a game is stored nowhere and is not uploaded;
 today it shows only in this file and in the journal, not in the app.
 
+**Tracker health says the last screen captures failed, or that Tab captures
+could not be saved.** At least three in a row failed over ten seconds or more.
+The line goes away with the next one that works. `daemon.log` has the reason
+(`poll capture failed while the game runs`, `Tab grab: no fresh stream frame`
+or `capture cycle failed`).
+
 **Reads pause while I play, or `focus gate` lines in `daemon.log`.**
 The focus gate pauses reads while another window is focused and logs `focus
 gate: another window is focused, reads pause` once when that starts. On the

@@ -1,5 +1,6 @@
 mod flight;
 mod geom;
+mod health;
 pub mod kwin;
 mod outputs;
 pub mod portal;
@@ -18,6 +19,7 @@ pub mod wayshot;
 pub mod x11;
 
 pub use geom::auto_output_index;
+pub use health::{GRAB_FAILED, note_tab_failed, note_tab_saved};
 pub use select::detect_backend;
 pub use state::{
     PORTAL_PROMPT_NOTICE, PORTAL_STALL_NOTICE, capture_notice, daemon_share_is_open,
@@ -335,6 +337,10 @@ pub async fn capture_screen_output_for(
         crate::perf::set_backend(name);
         crate::perf::record(crate::perf::Stage::Capture, started.elapsed());
         note_grab_worked();
+    }
+    match &result {
+        Ok(_) => health::note_grab_worked(kind),
+        Err(err) => health::note_grab_failed(kind, &err.to_string(), std::time::Instant::now()),
     }
     result
 }

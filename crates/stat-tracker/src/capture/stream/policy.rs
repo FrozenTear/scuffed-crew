@@ -641,7 +641,7 @@ pub(super) static PREGAME_BLOCKS: std::sync::atomic::AtomicU64 =
 
 /// Whether the pre-game bypass is on. A log line uses this. It does not
 /// count as a refused grab.
-pub(super) fn pregame_no_shot() -> bool {
+pub(crate) fn pregame_no_shot() -> bool {
     PREGAME_NO_SHOT.try_with(|_| ()).is_ok()
 }
 

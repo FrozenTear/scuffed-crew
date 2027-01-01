@@ -204,7 +204,7 @@ pub(crate) async fn handle_capture(
                         }
                         Err(err) => {
                             return Err(
-                                anyhow::Error::from_boxed(err).context("screen capture failed")
+                                anyhow::Error::from_boxed(err).context(capture::GRAB_FAILED)
                             );
                         }
                     };
