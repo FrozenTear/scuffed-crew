@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use iced::widget::{column, container, row, space, text};
@@ -24,6 +24,7 @@ use stat_tracker::game_running::GameProcessGate;
 use crate::aggregate::{Record, aggregate};
 use crate::cli::{Cli, FixtureKind};
 use crate::model::{Game, Outcome, Role, SeasonSel, display_hero_name};
+use crate::overlay_inputs::OverlayInputs;
 use crate::overlay_marks::{
     indicator_labels, page_indicator_dots, safe_page_footer_label, tonight_strip_cells,
     tonight_strip_labels,
@@ -31,7 +32,7 @@ use crate::overlay_marks::{
 use crate::overlay_pages::{self, Page, PageState};
 use crate::overview::tonight_games;
 use crate::seasons;
-use crate::snapshot::{self, games_from_snapshot};
+use crate::snapshot;
 use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, GRID_GAP, PAD_INNER, SIZE_BODY,
     SIZE_LABEL, SIZE_META, SIZE_TITLE, STRIPE, TEXT, TEXT_2, TEXT_3,
@@ -1119,8 +1120,8 @@ pub(crate) struct OverlayApp {
     data_dir: PathBuf,
     fixture: Option<FixtureKind>,
     pub(crate) model: OverlayModel,
-    snapshot_mtime: Option<SystemTime>,
-    clock: DateTime<Utc>,
+    /// The files the pages draw from, parsed again only when they change.
+    pub(crate) inputs: OverlayInputs,
     surface_height: u32,
     list_warn_logged: Option<String>,
     process_check: ProcessCheck,
@@ -1128,6 +1129,7 @@ pub(crate) struct OverlayApp {
     pub(crate) poll: Duration,
     /// Last Bans and picks rebuild inputs. A tick that sees the same
     /// snapshot mtime, page, More maps and companion stage keeps the model.
+    /// `None` after the model was rebuilt.
     bans_key: Option<crate::overlay_bans_refresh::BansRefreshKey>,
     /// Last Matchup rebuild inputs, including season files and live map.
     matchup_key: Option<crate::overlay_matchup_refresh::MatchupRefreshKey>,
@@ -1138,87 +1140,38 @@ impl OverlayApp {
         if let Some(kind) = cli.fixture {
             let _ = snapshot::install_fixture(&cli.data_dir, kind);
         }
-        let mtime = snapshot::snapshot_mtime(&cli.data_dir);
-        let loaded = snapshot::load_with_status(&cli.data_dir);
+        let inputs = OverlayInputs::load(&cli.data_dir);
+        let config = &inputs.config.value;
         let mut list_warn_logged = None;
-        snapshot::log_unreadable_once(&mut list_warn_logged, loaded.unreadable.as_deref());
-        let games = games_from_snapshot(&loaded.snapshot);
-        let seasons = seasons::load_cache(&cli.data_dir);
-        let persisted = seasons::load_ui_state(&cli.data_dir);
-        let season = seasons::resolve_selection(persisted, &seasons.seasons);
-        let clock = crate::fixtures::clock(cli.fixture, &games);
-        let config = stat_tracker::config::Config::load().unwrap_or_default();
-        let sync_on = config.sync.is_some();
         let mut process_check = ProcessCheck::new(&config.game_process_names);
-        let mut model = build_model(
-            &games,
-            &seasons.seasons,
-            &season,
-            clock,
-            sync_on,
-            process_check.detect(
-                &cli.data_dir,
-                &config.game_process_names,
-                cli.fixture.is_some(),
-                DEFAULT_SESSION_WINDOW_SECS,
-                clock,
-            ),
+        let mut model = model_from(
+            &cli.data_dir,
+            cli.fixture,
+            &inputs,
+            &mut process_check,
+            &mut list_warn_logged,
         );
-        model.hotkey_hint = seasons::load_overlay_hotkey(&cli.data_dir).footer_hint();
-        let keys = crate::companion_keys::load_page_keys(&cli.data_dir);
-        model.safe_bind = keys.safe_bind;
         model.pages = crate::companion_keys::start_companion_pages(&cli.data_dir);
-        model.list_unreadable = loaded.unreadable.is_some();
-        let poll = config.auto_detect.poll_interval(config.reader.is_new());
-        model.map_vote = vote_page(&cli.data_dir, &model, poll);
         if cli.fixture == Some(FixtureKind::Sample) {
             model.pages.page = overlay_pages::Page::BansAndPicks;
             let _ = crate::companion_keys::save_page_state(&cli.data_dir, model.pages);
         }
-        model.bans_picks = bans_page(BansPageInput {
-            data_dir: &cli.data_dir,
-            fixture: cli.fixture,
-            model: &model,
-            poll,
-            games: &games,
-            seasons: &seasons.seasons,
-            season: &season,
-            reader_on: config.bans_picks_reader,
-        });
-        model.matchup = matchup_page(MatchupPageInput {
-            data_dir: &cli.data_dir,
-            fixture: cli.fixture,
-            model: &model,
-            poll,
-            games: &games,
-            seasons: &seasons.seasons,
-            season: &season,
-            reader_on: config.bans_picks_reader,
-        });
-        let bans_key =
-            crate::overlay_bans_refresh::BansRefreshKey::read(&cli.data_dir, mtime, &model.pages);
-        let matchup_key = crate::overlay_matchup_refresh::MatchupRefreshKey::read(
-            &cli.data_dir,
-            mtime,
-            &model.pages,
-            Utc::now().timestamp(),
-            poll,
-            config.bans_picks_reader,
-        );
-        let surface_height = content_height(&model);
-        Self {
+        let poll = config.auto_detect.poll_interval(config.reader.is_new());
+        let mut app = Self {
             data_dir: cli.data_dir.clone(),
             fixture: cli.fixture,
             model,
-            snapshot_mtime: mtime,
-            clock,
-            surface_height,
+            inputs,
+            surface_height: 0,
             list_warn_logged,
             process_check,
             poll,
-            bans_key: Some(bans_key),
-            matchup_key: Some(matchup_key),
-        }
+            bans_key: None,
+            matchup_key: None,
+        };
+        app.refresh_pages();
+        app.surface_height = content_height(&app.model);
+        app
     }
 
     /// After a model refresh, the layer size to apply (if it changed).
@@ -1232,109 +1185,128 @@ impl OverlayApp {
     }
 
     pub(crate) fn refresh(&mut self) {
-        let hint = seasons::load_overlay_hotkey(&self.data_dir).footer_hint();
-        let keys = crate::companion_keys::load_page_keys(&self.data_dir);
-        if self.fixture.is_none() {
-            let mtime = snapshot::snapshot_mtime(&self.data_dir);
-            if mtime != self.snapshot_mtime {
-                self.snapshot_mtime = mtime;
-                let loaded = snapshot::load_with_status(&self.data_dir);
-                snapshot::log_unreadable_once(
-                    &mut self.list_warn_logged,
-                    loaded.unreadable.as_deref(),
-                );
-                let games = games_from_snapshot(&loaded.snapshot);
-                let seasons = seasons::load_cache(&self.data_dir);
-                let persisted = seasons::load_ui_state(&self.data_dir);
-                let season = seasons::resolve_selection(persisted, &seasons.seasons);
-                self.clock = Utc::now();
-                let config = stat_tracker::config::Config::load().unwrap_or_default();
-                let live = self.process_check.detect(
-                    &self.data_dir,
-                    &config.game_process_names,
-                    false,
-                    DEFAULT_SESSION_WINDOW_SECS,
-                    self.clock,
-                );
-                self.model = build_model(
-                    &games,
-                    &seasons.seasons,
-                    &season,
-                    self.clock,
-                    config.sync.is_some(),
-                    live,
-                );
-                self.model.list_unreadable = loaded.unreadable.is_some();
-                self.poll = config.auto_detect.poll_interval(config.reader.is_new());
-            }
+        if self.inputs.refresh(self.fixture.is_some()) {
+            self.model = model_from(
+                &self.data_dir,
+                self.fixture,
+                &self.inputs,
+                &mut self.process_check,
+                &mut self.list_warn_logged,
+            );
+            let config = &self.inputs.config.value;
+            self.poll = config.auto_detect.poll_interval(config.reader.is_new());
+            self.bans_key = None;
+            self.matchup_key = None;
         }
-        if self.fixture.is_none() {
+        self.model.pages = if self.fixture.is_none() {
             crate::companion_overlay::apply_stage_on_overlay_tick(
                 &self.data_dir,
                 self.poll,
-                keys.hold_stream_page,
-            );
-        }
-        self.model.pages = crate::companion_keys::load_page_state(&self.data_dir);
+                self.inputs.ui.value.keys.hold_stream_page,
+            )
+        } else {
+            crate::companion_keys::load_page_state(&self.data_dir)
+        };
+        self.refresh_pages();
+    }
+
+    /// The pages that also follow the live game.
+    fn refresh_pages(&mut self) {
+        let now = Utc::now().timestamp();
+        let config = &self.inputs.config.value;
         self.model.map_vote = vote_page(&self.data_dir, &self.model, self.poll);
         let bans_key = crate::overlay_bans_refresh::BansRefreshKey::read(
             &self.data_dir,
-            self.snapshot_mtime,
+            self.inputs.snapshot_mtime(),
             &self.model.pages,
         );
-        if self.bans_key.as_ref() != Some(&bans_key) {
-            let loaded = snapshot::load_with_status(&self.data_dir);
-            let games = games_from_snapshot(&loaded.snapshot);
-            let seasons = seasons::load_cache(&self.data_dir);
-            let persisted = seasons::load_ui_state(&self.data_dir);
-            let season = seasons::resolve_selection(persisted, &seasons.seasons);
-            let reader_on = stat_tracker::config::Config::load()
-                .unwrap_or_default()
-                .bans_picks_reader;
-            self.model.bans_picks = bans_page(BansPageInput {
-                data_dir: &self.data_dir,
-                fixture: self.fixture,
-                model: &self.model,
-                poll: self.poll,
-                games: &games,
-                seasons: &seasons.seasons,
-                season: &season,
-                reader_on,
-            });
-            self.bans_key = Some(bans_key);
-        }
-        let reader_on = stat_tracker::config::Config::load()
-            .unwrap_or_default()
-            .bans_picks_reader;
         let matchup_key = crate::overlay_matchup_refresh::MatchupRefreshKey::read(
             &self.data_dir,
-            self.snapshot_mtime,
+            self.inputs.snapshot_mtime(),
             &self.model.pages,
-            Utc::now().timestamp(),
+            now,
             self.poll,
-            reader_on,
+            config.bans_picks_reader,
+            config.session_window_secs,
         );
-        if self.matchup_key.as_ref() != Some(&matchup_key) {
-            let loaded = snapshot::load_with_status(&self.data_dir);
-            let games = games_from_snapshot(&loaded.snapshot);
-            let seasons = seasons::load_cache(&self.data_dir);
-            let persisted = seasons::load_ui_state(&self.data_dir);
-            let season = seasons::resolve_selection(persisted, &seasons.seasons);
-            self.model.matchup = matchup_page(MatchupPageInput {
-                data_dir: &self.data_dir,
-                fixture: self.fixture,
-                model: &self.model,
-                poll: self.poll,
-                games: &games,
-                seasons: &seasons.seasons,
-                season: &season,
-                reader_on,
-            });
+        let bans_changed = self.bans_key.as_ref() != Some(&bans_key);
+        let matchup_changed = self.matchup_key.as_ref() != Some(&matchup_key);
+        if !bans_changed && !matchup_changed {
+            return;
+        }
+        let games = hint_games(
+            &self.inputs.list.value.games,
+            self.fixture,
+            &self.inputs.seasons.value,
+            &self.inputs.season(),
+        );
+        if bans_changed {
+            let locked = crate::overlay_bans::locked_map_name(
+                &self.data_dir,
+                &self.model.pages,
+                self.fixture,
+                now,
+                self.poll,
+            );
+            self.model.bans_picks = crate::overlay_bans::build_page(
+                &games,
+                locked.as_deref(),
+                config.bans_picks_reader,
+                self.model.pages.more_maps_open,
+            );
+            self.bans_key = Some(bans_key);
+        }
+        if matchup_changed {
+            let (locked, hero) = crate::overlay_matchup::live_context(
+                &self.data_dir,
+                &self.model.pages,
+                self.fixture,
+                now,
+                self.poll,
+                config.session_window_secs,
+            );
+            self.model.matchup = crate::overlay_matchup::build_page(
+                &games,
+                locked.as_deref(),
+                hero.as_deref(),
+                config.bans_picks_reader,
+            );
             self.matchup_key = Some(matchup_key);
         }
-        self.model.safe_bind = keys.safe_bind;
-        self.model.hotkey_hint = hint;
     }
+}
+
+/// The parts of the model that come from the files alone.
+fn model_from(
+    data_dir: &Path,
+    fixture: Option<FixtureKind>,
+    inputs: &OverlayInputs,
+    process_check: &mut ProcessCheck,
+    list_warn_logged: &mut Option<String>,
+) -> OverlayModel {
+    let list = &inputs.list.value;
+    let config = &inputs.config.value;
+    snapshot::log_unreadable_once(list_warn_logged, list.unreadable.as_deref());
+    let clock = crate::fixtures::clock(fixture, &list.games);
+    let live = process_check.detect(
+        data_dir,
+        &config.game_process_names,
+        fixture.is_some(),
+        config.session_window_secs,
+        clock,
+    );
+    let mut model = build_model(
+        &list.games,
+        &inputs.seasons.value,
+        &inputs.season(),
+        clock,
+        config.sync.is_some(),
+        live,
+    );
+    model.list_unreadable = list.unreadable.is_some();
+    model.hotkey_hint = inputs.ui.value.hotkey_hint.clone();
+    model.safe_bind = inputs.ui.value.keys.safe_bind.clone();
+    model
 }
 
 /// The Map vote page from the status file's vote names (read only on that
@@ -1372,60 +1344,6 @@ pub(crate) fn hint_games(
     .into_iter()
     .cloned()
     .collect()
-}
-
-struct BansPageInput<'a> {
-    data_dir: &'a Path,
-    fixture: Option<FixtureKind>,
-    model: &'a OverlayModel,
-    poll: Duration,
-    games: &'a [Game],
-    seasons: &'a [Season],
-    season: &'a SeasonSel,
-    reader_on: bool,
-}
-
-fn bans_page(input: BansPageInput<'_>) -> crate::overlay_bans::BansPicksPage {
-    let now = Utc::now().timestamp();
-    let locked = crate::overlay_bans::locked_map_name(
-        input.data_dir,
-        &input.model.pages,
-        input.fixture,
-        now,
-        input.poll,
-    );
-    let hint = hint_games(input.games, input.fixture, input.seasons, input.season);
-    crate::overlay_bans::build_page(
-        &hint,
-        locked.as_deref(),
-        input.reader_on,
-        input.model.pages.more_maps_open,
-    )
-}
-
-struct MatchupPageInput<'a> {
-    data_dir: &'a Path,
-    fixture: Option<FixtureKind>,
-    model: &'a OverlayModel,
-    poll: Duration,
-    games: &'a [Game],
-    seasons: &'a [Season],
-    season: &'a SeasonSel,
-    reader_on: bool,
-}
-
-fn matchup_page(input: MatchupPageInput<'_>) -> crate::overlay_matchup::MatchupPage {
-    let now = Utc::now().timestamp();
-    let (locked, hero) = crate::overlay_matchup::live_context(
-        input.data_dir,
-        &input.model.pages,
-        input.fixture,
-        now,
-        input.poll,
-        DEFAULT_SESSION_WINDOW_SECS,
-    );
-    let hint = hint_games(input.games, input.fixture, input.seasons, input.season);
-    crate::overlay_matchup::build_page(&hint, locked.as_deref(), hero.as_deref(), input.reader_on)
 }
 
 /// Layer-shell runner. Needs a Wayland compositor; this Cloud Agent VM does not

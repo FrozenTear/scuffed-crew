@@ -2,7 +2,9 @@
 //!
 //! Rebuild only when the snapshot mtime, the page, More maps, the
 //! companion stage, or the remembered locked map changed. A 250 ms tick
-//! that sees the same five keeps the last model.
+//! that sees the same five keeps the last model. The live files are read
+//! only while the page is on show. A season or settings change drops the
+//! key, so the page is rebuilt then too.
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -30,15 +32,20 @@ pub struct StageKey {
 
 impl BansRefreshKey {
     pub fn read(data_dir: &Path, snapshot_mtime: Option<SystemTime>, pages: &PageState) -> Self {
+        let shown = pages.page == Page::BansAndPicks;
         Self {
             snapshot_mtime,
             page: pages.page,
             more_maps_open: pages.more_maps_open,
-            stage: live_stage(data_dir),
-            remembered_map: stat_tracker::companion_game::locked_map(
-                data_dir,
-                chrono::Utc::now().timestamp(),
-            ),
+            stage: shown.then(|| live_stage(data_dir)).flatten(),
+            remembered_map: shown
+                .then(|| {
+                    stat_tracker::companion_game::locked_map(
+                        data_dir,
+                        chrono::Utc::now().timestamp(),
+                    )
+                })
+                .flatten(),
         }
     }
 }
