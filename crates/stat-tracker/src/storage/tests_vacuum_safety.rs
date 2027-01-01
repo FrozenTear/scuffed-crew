@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::idle_vacuum::{
-    CompactOutcome, EDIT_QUIET, SWAP_MARKER_FILE, VACUUM_TMP_DIR, compact_open_store,
-    compact_open_store_with,
+    CompactOutcome, CompactStop, EDIT_QUIET, SWAP_MARKER_FILE, VACUUM_TMP_DIR, compact_open_store,
+    compact_open_store_with, make_checked_copy,
 };
 use super::maintain::{PRE_VACUUM_BACKUP_PREFIX, list_pre_vacuum_backups};
 use super::tests::snap;
@@ -189,6 +189,8 @@ async fn an_edit_pauses_the_copy() {
     assert!(snapshots[1].duration_since(edited.unwrap()) >= EDIT_QUIET);
 }
 
+/// Edits keep landing, so the pause would never end by itself: only the game
+/// start ends it.
 #[tokio::test]
 async fn a_game_start_ends_the_pause() {
     let dir = tempfile::tempdir().unwrap();
@@ -197,14 +199,37 @@ async fn a_game_start_ends_the_pause() {
     let compact = compact_open_store(&store, &abort, || async {
         store.insert_match(snap("three", 2)).await.unwrap();
     });
-    let outcome = tokio::join!(compact, async {
-        tokio::time::sleep(EDIT_QUIET / 2).await;
-        abort.store(true, Ordering::Release);
-    })
-    .0
-    .unwrap();
-    assert!(matches!(outcome, CompactOutcome::Stopped(_)), "{outcome:?}");
+    let edits = async {
+        let start = std::time::Instant::now();
+        loop {
+            store.insert_match(snap("three", 2)).await.unwrap();
+            if start.elapsed() > EDIT_QUIET * 3 {
+                abort.store(true, Ordering::Release);
+            }
+            tokio::time::sleep(EDIT_QUIET / 20).await;
+        }
+    };
+    let outcome = tokio::select! {
+        outcome = compact => outcome.unwrap(),
+        () = edits => unreachable!(),
+        () = tokio::time::sleep(Duration::from_secs(20)) => panic!("still in the pause"),
+    };
+    assert_eq!(outcome, CompactOutcome::Stopped(CompactStop::Aborted));
     assert!(list_pre_vacuum_backups(dir.path()).is_empty());
+}
+
+/// An edit makes the copy out of date, so the rest of it is not written.
+#[tokio::test]
+async fn an_edit_stops_the_copy_before_it_is_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = two_games(dir.path()).await;
+    let raw = store.raw_rows().await.unwrap();
+    let err = make_checked_copy(dir.path(), &raw, &AtomicBool::new(false), &|| true)
+        .await
+        .expect_err("the copy went on after an edit")
+        .to_string();
+    assert_eq!(err, "aborted");
+    assert_untouched(&store, dir.path()).await;
 }
 
 /// Rows are copied by record id, so two session rows of one game both stay

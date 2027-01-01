@@ -835,6 +835,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // The status file's counters as they stand when the run ends.
     ocr_switch.lock().unwrap_or_else(|e| e.into_inner()).check();
     if let Some(path) = restart_to {
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            "tracker binary on disk was replaced; restarting into it"
+        );
         let data_dir = ctx.data_dir.clone();
         close_store_before_exit(ctx).await;
         return restart_after_close(&data_dir, &path);

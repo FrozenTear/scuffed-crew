@@ -69,6 +69,8 @@ fn startup_takes_the_pid_guard_before_the_site_and_always_starts_the_pack_keeper
     // The update restart runs after its close, from `run`, not the loop.
     let restart = at("restart_after_close(&data_dir, &path)");
     assert!(closes[0].0 < restart);
+    // The shared restart also runs for a lost store, so `run` says why.
+    assert!(at("binary on disk was replaced; restarting") < restart);
     assert!(!fn_source("run_loop").contains("restart_for_replaced_binary("));
     assert!(at("maybe_vacuum(") < at("marker::start_run("));
     // S5-CAP-8: perf.log starts after the guard and the vacuum exit.

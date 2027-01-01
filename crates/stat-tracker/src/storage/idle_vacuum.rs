@@ -234,7 +234,9 @@ fn write_swap_marker(
 }
 
 /// Put the store from before the swap back: the new one does not open. The
-/// marker goes first, so a crash in here is recovered at the next open.
+/// marker goes first, so a crash after the new store moved away is recovered
+/// at the next open. A crash before that move leaves the new store live, and
+/// the backup stays next to it.
 fn undo_swap(
     data_dir: &Path,
     backup: &Path,
