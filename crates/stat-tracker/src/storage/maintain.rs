@@ -273,35 +273,15 @@ impl LocalStore {
             std::fs::remove_dir_all(&fresh_dir)?;
         }
 
-        // Rows as stored (with any per-row timeline copies they carry), plus
-        // the one-per-game timeline records and the migration marker: an
-        // older vacuum that copied only the rows lost them.
-        let (matches, sessions, tombstones, timelines, migrated) = {
+        // Every row as stored, those of a later version too.
+        let raw = {
             let old = LocalStore::open_with_owner(data_dir, true, owner.clone()).await?;
-            (
-                old.get_all_matches_raw().await?,
-                old.get_all_sessions().await?,
-                old.get_pending_tombstones().await?,
-                old.all_timelines().await?,
-                old.timeline_migrated(),
-            )
+            old.raw_rows().await?
         };
 
         let fresh = LocalStore::open(&fresh_dir).await?;
-        for m in matches.iter().cloned() {
-            fresh.copy_match_kept(m).await?;
-        }
-        for s in &sessions {
-            fresh.create_session_kept(s).await?;
-        }
-        for t in &tombstones {
-            fresh.insert_tombstone(t).await?;
-        }
-        for t in &timelines {
-            fresh.put_timeline(t).await?;
-        }
-        if migrated {
-            fresh.write_timeline_marker().await?;
+        for row in raw.rows() {
+            fresh.put_raw_row(row).await?;
         }
         drop(fresh);
         // Dropping a handle only starts SurrealKV's close: the memtable flush
@@ -345,14 +325,19 @@ impl LocalStore {
                 "pruned older pre-vacuum backups after vacuum"
             );
         }
+        let (matches, sessions, tombstones) = (
+            raw.count("personal_match"),
+            raw.count("match_session"),
+            raw.count("deleted_session"),
+        );
         tracing::info!(
-            matches = matches.len(),
-            sessions = sessions.len(),
-            tombstones = tombstones.len(),
+            matches,
+            sessions,
+            tombstones,
             backup = %backup.display(),
             "store vacuumed"
         );
-        Ok((matches.len(), sessions.len(), tombstones.len()))
+        Ok((matches, sessions, tombstones))
     }
 }
 

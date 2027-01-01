@@ -142,6 +142,7 @@ struct CaptureRequest {
     carried_deferred: Option<Counters>,
     carried_deferred_hero: Option<String>,
     carried_deferred_at: Option<chrono::DateTime<Utc>>,
+    carried_deferred_recognizer: Option<String>,
     /// Result-word reads collected for this game while `reader = "new"`.
     /// Not persisted. A restart drops them, and the next capture keeps the
     /// ocr-v1 result for that field.
@@ -289,10 +290,13 @@ struct ActiveGame {
     deferred: Option<Counters>,
     deferred_hero: Option<String>,
     deferred_at: Option<chrono::DateTime<Utc>>,
-    /// Set when `deferred` was carried from the session that just closed.
-    /// The first stored capture writes that board and then clears this,
-    /// along with `deferred`. A deferral taken on this session stays false
-    /// and is dropped if the next stored board does not split.
+    /// Reader that read `deferred` ([`HeldRead::recognizer`]).
+    deferred_recognizer: Option<String>,
+    /// Set when `deferred` was carried from the session that just closed:
+    /// it is this game's board. The first stored capture writes it, else the
+    /// close does ([`store_own_board_on_close`]). It is never carried on
+    /// again. A deferral taken on this session stays false and is dropped if
+    /// the next stored board does not split.
     deferred_imported: bool,
     /// A different result replaced the hint. The confirming accolade must
     /// not rewrite a text-fallback map after that. Cleared with the hint,
@@ -388,6 +392,9 @@ struct PersistedGame {
     deferred_hero: Option<String>,
     #[serde(default)]
     deferred_at: Option<chrono::DateTime<Utc>>,
+    /// See [`ActiveGame::deferred_recognizer`]. Missing on older skeletons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deferred_recognizer: Option<String>,
     #[serde(default)]
     deferred_imported: bool,
     #[serde(default)]
@@ -443,6 +450,7 @@ struct StagedCapture {
     carried: Option<Counters>,
     carried_hero: Option<String>,
     carried_at: chrono::DateTime<Utc>,
+    carried_recognizer: Option<String>,
     split: bool,
     /// Empty when no map was read. Callers store `None`, not `"Unknown"`.
     recorded_map: Option<String>,
@@ -647,7 +655,7 @@ struct CaptureReport {
     /// Counters of a deferred fresh-match board, stored on the new session
     /// when the reset commits.
     held_counters: Option<Counters>,
-    held_hero: Option<String>,
+    held_read: Option<HeldRead>,
     /// The per-cell capture-gate state after this capture (accepted + raw
     /// counters), carried into the next capture's monotonic-hold + rate-cap
     /// checks and the whole-row regression check. `None` when nothing was
@@ -768,8 +776,22 @@ struct TabProbe {
     press: Instant,
 }
 
-/// The deferred board a Tab-opened game carries from `previous`.
-type CarriedDeferred = (Counters, Option<String>, Option<chrono::DateTime<Utc>>);
+/// What a held board keeps next to its counters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldRead {
+    hero: String,
+    /// Reader that read the board's stats ([`stats_recognizer`]).
+    recognizer: &'static str,
+}
+
+/// The deferred board the next game takes over from the one that closes:
+/// its counters, hero, time and reader ([`carried_deferred`]).
+type CarriedDeferred = (
+    Counters,
+    Option<String>,
+    Option<chrono::DateTime<Utc>>,
+    Option<String>,
+);
 
 /// What the vision pass (or a test stub) read off one Tab.
 struct BoardFacts<'a> {

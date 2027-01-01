@@ -543,10 +543,16 @@ pub fn apply_gate_seeded(
             last_raw_suspect[col] = prev_raw_suspect[col];
         }
         // The accepted value gets older while the column is held, and while
-        // a gate hold keeps a read out after such a run. A column with no
-        // held run behind it keeps the capture interval, as under ocr-v1.
+        // a gate hold keeps a read out after such a run. A trailing-digit
+        // hold starts the run itself: if the accepted number had lost its
+        // last digit, every right read looks like an extra digit, and only
+        // time shows that the game can have reached it (Q12).
         let kept_out = out[col] != cur[col];
-        if !unread[col] && (held[col] || (kept_out && state.held_secs[col] > 0)) {
+        let extra_digit = holds
+            .iter()
+            .any(|hold| hold.col == col && hold.kind == HoldKind::DigitInject);
+        let kept_out = kept_out && (extra_digit || state.held_secs[col] > 0);
+        if !unread[col] && (held[col] || kept_out) {
             held_secs[col] = state.held_secs[col].saturating_add(secs_u32(elapsed));
         }
     }
@@ -575,6 +581,7 @@ pub fn apply_gate_seeded(
             high_shown: [0; GATE_COLS],
             fallback_shown: None,
             boundary_anchor,
+            member_fix: state.member_fix,
         },
         holds,
         unlatches,

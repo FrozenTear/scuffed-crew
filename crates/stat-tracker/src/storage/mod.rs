@@ -63,6 +63,7 @@ mod migrate;
 mod migrate_timeline;
 mod queue_title;
 mod rank_update;
+mod raw_copy;
 mod rows;
 mod rules;
 mod snapshot_cache;
@@ -70,6 +71,7 @@ mod snapshot_dirty;
 mod teammate_heroes;
 mod timeline;
 mod tombstones;
+mod unreadable;
 mod upload_queue;
 mod write;
 
@@ -90,9 +92,8 @@ pub use files::{
     read_match_log, read_snapshot,
 };
 pub use rules::{
-    MatchEdit, apply_segment_action, carry_member_hero_edit, collect_segment_resolutions,
-    derive_hero_segments, latest_per_game, majority_hero, majority_map, member_hero_edit,
-    resolve_upload_account,
+    MatchEdit, apply_segment_action, collect_segment_resolutions, derive_hero_segments,
+    latest_per_game, majority_hero, majority_map, resolve_upload_account,
 };
 pub use snapshot_cache::{FULL_REBUILD_AFTER as FULL_SNAPSHOT_REBUILD_AFTER, SnapshotBuild};
 
@@ -197,10 +198,17 @@ pub struct LocalStore {
     /// `store_meta:schema`), so new rows are written without their own copy.
     /// Read at open; set by [`LocalStore::migrate_timeline_if_needed`].
     timeline_migrated: Arc<std::sync::atomic::AtomicBool>,
+    /// Held by a new row and by a member's edit, from reading the game's rows
+    /// to writing them: an edit in between would miss the new row.
+    edit_lock: Arc<tokio::sync::Mutex<()>>,
     /// Stored-data revision ([`LocalStore::rev`]): moves on every write.
     rev: Arc<std::sync::atomic::AtomicU64>,
     /// Sessions changed since the last snapshot export, or Full.
     snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
+    /// Rows the last read of them had to skip (`unreadable.rs`).
+    skipped_rows: Arc<std::sync::Mutex<unreadable::SkippedRows>>,
+    /// Games whose upload waits because of a skipped row.
+    held_uploads: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Last compact snapshot, never persisted.
     snapshot_cache: Arc<snapshot_cache::SnapshotCache>,
     /// Writes that have started and not yet finished. A swap waits until
@@ -388,8 +396,11 @@ impl LocalStore {
             data_dir: data_dir.to_path_buf(),
             deleted_here: Arc::default(),
             timeline_migrated: Arc::default(),
+            edit_lock: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
             snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
+            skipped_rows: Arc::default(),
+            held_uploads: Arc::default(),
             snapshot_cache: Arc::new(snapshot_cache::SnapshotCache::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
@@ -768,6 +779,9 @@ mod tests_tombstones;
 mod tests_edits;
 
 #[cfg(test)]
+mod tests_carry_edits;
+
+#[cfg(test)]
 mod tests_empty_session;
 
 #[cfg(test)]
@@ -781,6 +795,9 @@ mod tests_migrate;
 
 #[cfg(test)]
 mod tests_commands;
+
+#[cfg(test)]
+mod tests_unreadable;
 
 #[cfg(test)]
 mod tests_files;
