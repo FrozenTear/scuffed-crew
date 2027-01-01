@@ -57,6 +57,19 @@ impl PregameDump {
         if feed.was_read_for(session_id) {
             return;
         }
+        // Nor has one that was read before a restart.
+        match store.session_bans_picks(session_id).await {
+            Ok((None, _)) => {}
+            Ok((Some(_), _)) => {
+                feed.mark_read_for(session_id);
+                tracing::info!(target: "scuffed_stat_tracker", session = session_id, "bans and picks: the game has them already, not read again");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(target: "scuffed_stat_tracker", error = %e, "bans and picks: stored result not read, the game is read on its next capture");
+                return;
+            }
+        }
         if !feed.has_frames() {
             feed.publish_not_read(NO_SCREENS_WHY);
             // Told once per game: a later capture of it returns above.
@@ -115,3 +128,7 @@ impl PregameDump {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests_bans_held.rs"]
+mod tests;
