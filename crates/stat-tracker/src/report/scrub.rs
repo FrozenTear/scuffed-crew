@@ -83,8 +83,8 @@ pub struct ScrubContext {
     pub hostname: Option<String>,
     /// Configured player name, with or without the `#` discriminator.
     pub player_name: Option<String>,
-    /// Every other name read in the window: other players, misreads, and
-    /// short names of one or two characters.
+    /// Every other name, with or without the `#` discriminator: the other
+    /// saved ones, and those read (other players, misreads, short names).
     pub names: Vec<String>,
 }
 
@@ -852,15 +852,13 @@ impl Scrubber {
             add(host, true, true, PH_HOST);
         }
         let mut names: Vec<&str> = ctx.names.iter().map(String::as_str).collect();
-        if let Some(player) = non_empty(ctx.player_name.as_deref()) {
-            names.push(player);
-            // The configured name is scrubbed without its discriminator too.
-            if let Some((bare, _)) = player.split_once('#') {
-                names.push(bare);
-            }
-        }
+        names.extend(non_empty(ctx.player_name.as_deref()));
         for name in names {
             add(name, true, true, PH_PLAYER);
+            // A name is scrubbed without its discriminator too.
+            if let Some((bare, _)) = name.split_once('#') {
+                add(bare, true, true, PH_PLAYER);
+            }
         }
         Self { literals, site }
     }

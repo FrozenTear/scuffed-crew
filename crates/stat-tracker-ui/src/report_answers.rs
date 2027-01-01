@@ -56,15 +56,14 @@ pub fn budget_line(d: &ReportDialog) -> String {
     }
 }
 
-/// A box's text as the dialog keeps it: no NUL, and a paste over
-/// [`BOX_MAX_CHARS`] ends at the last space before it, never inside a word.
-pub fn typed(value: &str) -> String {
-    let mut kept: String = value.chars().filter(|c| *c != '\0').collect();
-    if let Some((end, _)) = kept.char_indices().nth(BOX_MAX_CHARS) {
-        kept.truncate(end);
-        kept.truncate(kept.rfind(char::is_whitespace).unwrap_or(0));
+/// Put an edit into a box: no NUL, and an edit that would go over
+/// [`BOX_MAX_CHARS`] is refused whole. The text already there stays, and no
+/// word is cut in half.
+pub fn edit_box(kept: &mut String, value: &str) {
+    let value: String = value.chars().filter(|c| *c != '\0').collect();
+    if value.chars().count() <= BOX_MAX_CHARS {
+        *kept = value;
     }
-    kept
 }
 
 fn push_labelled(parts: &mut Vec<String>, label: &str, value: &str) {
@@ -181,7 +180,7 @@ mod tests {
         let token = "abcdefghijklmnopqrstuvwxyz0123456789";
         let mut d = game_dialog();
         d.pick_game(GameCategory::Other, Vec::new());
-        d.text = typed(&format!("{}{token}", "no ".repeat(163)));
+        edit_box(&mut d.text, &format!("{}{token}", "no ".repeat(163)));
         assert!(composed_reason(&d).ends_with(token));
         assert_eq!(
             budget_line(&d),
@@ -205,7 +204,7 @@ mod tests {
         let mut d = game_dialog();
         d.right_value = "x".repeat(80);
         d.pick_game(GameCategory::Other, Vec::new());
-        d.text = typed(&"n".repeat(500));
+        d.text = "n".repeat(500);
         assert_eq!(budget_line(&d), "0 of 500 characters left.");
         d.pick_game(GameCategory::WrongStats, Vec::new());
         assert_eq!(
@@ -215,16 +214,19 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_paste_ends_between_words_and_nul_is_dropped() {
-        assert_eq!(typed("high\0 CPU\0"), "high CPU");
-        let kept = typed(&"word ".repeat(2_000));
-        assert!(kept.chars().count() <= BOX_MAX_CHARS, "{}", kept.len());
-        assert!(kept.ends_with("word"));
-        assert_eq!(typed(&"x".repeat(BOX_MAX_CHARS + 1)), "");
-        assert_eq!(
-            typed(&"\u{e9}".repeat(BOX_MAX_CHARS)).chars().count(),
-            BOX_MAX_CHARS
-        );
+    fn a_huge_paste_keeps_the_text_already_typed_and_nul_is_dropped() {
+        let mut kept = String::new();
+        edit_box(&mut kept, "high\0 CPU\0");
+        assert_eq!(kept, "high CPU");
+        let paste = "x".repeat(BOX_MAX_CHARS);
+        for over in [format!("{paste}high CPU"), format!("high CPU{paste}")] {
+            edit_box(&mut kept, &over);
+            assert_eq!(kept, "high CPU");
+        }
+        // The limit counts characters, without the NULs.
+        let full = "\u{e9}".repeat(BOX_MAX_CHARS);
+        edit_box(&mut kept, &format!("{full}\0"));
+        assert_eq!(kept, full);
     }
 
     #[test]

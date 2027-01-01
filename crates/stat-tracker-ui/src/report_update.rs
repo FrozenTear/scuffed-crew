@@ -144,20 +144,20 @@ pub(crate) fn on_report(app: &mut TrackerApp, message: ReportMessage) -> Task<Me
         }
         ReportMessage::Text(value) => {
             if let Some(d) = app.report_dialog_mut() {
-                d.text = crate::report::report_answers::typed(&value);
+                crate::report::report_answers::edit_box(&mut d.text, &value);
                 d.text_edited_at = Some(std::time::Instant::now());
                 d.bump();
             }
             Task::none()
         }
         ReportMessage::RightValue(value) => edit_answer(app, |d| {
-            d.right_value = crate::report::report_answers::typed(&value);
+            crate::report::report_answers::edit_box(&mut d.right_value, &value);
         }),
         ReportMessage::MissedWhen(value) => edit_answer(app, |d| {
-            d.missed_when = crate::report::report_answers::typed(&value);
+            crate::report::report_answers::edit_box(&mut d.missed_when, &value);
         }),
         ReportMessage::MissedMap(value) => edit_answer(app, |d| {
-            d.missed_map = crate::report::report_answers::typed(&value);
+            crate::report::report_answers::edit_box(&mut d.missed_map, &value);
         }),
         ReportMessage::ToggleLog => {
             if let Some(d) = app.report_dialog_mut() {

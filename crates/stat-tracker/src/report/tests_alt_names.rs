@@ -23,3 +23,18 @@ fn saved_alt_names_are_scrubbed_like_the_main_name() {
         assert!(!out.contains(name), "{name} in {out}");
     }
 }
+
+/// The config file may hold an alt with its BattleTag number, also one too
+/// short for the row matcher.
+#[test]
+fn a_saved_alt_with_a_battletag_number_is_scrubbed_without_it_too() {
+    let config = crate::config::Config {
+        player_names: vec!["QXAlt#1234".into(), " QZ #1234".into()],
+        ..crate::config::Config::default()
+    };
+    let ctx = ScrubContext::from_config(&config);
+    assert_eq!(
+        scrub_text(&ctx, "I played on qxalt, QXAlt#1234 and QZ"),
+        "I played on [player], [battletag] and [player]"
+    );
+}

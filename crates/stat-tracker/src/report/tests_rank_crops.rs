@@ -135,6 +135,8 @@ fn off_puts_no_rank_crop_in_the_report() {
     for path in RANK_CROPS {
         assert!(!files.contains_key(path), "{path}");
     }
+    // The result word still goes: the app's texts say so.
+    assert!(files.contains_key("crops/outcome.png"));
     assert!(
         zip.images
             .iter()
