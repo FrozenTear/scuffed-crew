@@ -160,7 +160,7 @@ Hollywood Midtown Numbani Paraiso Neon Junction\n\
 Antarctic Peninsula Busan Ilios Lijiang Tower\n\
 Nepal Oasis Samoa Colosseo Esperanca\n\
 New Queen Street Runasapi New Junk City\n\
-Suravasa Hanaoka Throne of Anubis\n";
+Suravasa Hanaoka Throne of Anubis Aatlis\n";
 
 const TRAINING_MIXED: &str = "\
 VICTORY DEFEAT DRAW\n\
@@ -820,6 +820,33 @@ mod training_heroes_tests {
 #[cfg(test)]
 mod training_maps_tests {
     use super::TRAINING_MAPS;
+
+    /// Every map outside Stadium is in the text, so a new one cannot be
+    /// forgotten. Accents are left out of the text on purpose.
+    #[test]
+    fn the_text_names_every_map_outside_stadium() {
+        let plain = |name: &str| -> String {
+            name.chars()
+                .map(|c| match c {
+                    'â' => 'a',
+                    'ç' => 'c',
+                    'í' => 'i',
+                    'ö' => 'o',
+                    c => c,
+                })
+                .collect()
+        };
+        for map in scuffed_types::MapName::ALL {
+            if map.game_mode() == scuffed_types::GameMode::Stadium {
+                continue;
+            }
+            let name = plain(map.display_name());
+            assert!(name.is_ascii(), "{name}: add its accent here");
+            // The two Watchpoint maps are told apart by the second word.
+            let name = name.trim_start_matches("Watchpoint: ");
+            assert!(TRAINING_MAPS.contains(name), "{name} is missing");
+        }
+    }
 
     #[test]
     fn grimsvotn_training_sample_is_ascii_on_its_own_line() {

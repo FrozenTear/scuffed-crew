@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use image::{DynamicImage, GrayImage, Luma, RgbImage};
 
 use super::MatchOutcome;
+use super::result_word::{fuzzy_outcome_word, fuzzy_outcome_word_accolade};
 use super::stability::FrameStability;
 use crate::shadow::result::{Outcome, ResultRead, ResultScreen, ResultScreens, ScreenRead};
 
@@ -743,56 +744,6 @@ fn polled_end_title(stability: &mut FrameStability, read: &ResultRead) -> MatchO
         );
     }
     MatchOutcome::Unknown
-}
-
-fn fuzzy_outcome_word(raw: &str) -> MatchOutcome {
-    fuzzy_outcome_word_inner(raw, 2)
-}
-
-/// Accolade/rank (Tab) path: same VICTORY/DEFEAT window as EndTitle, but DRAW
-/// is exact-contains only. Tab has no sat-mass gate and no two-read confirm;
-/// lev≤1 still accepts `DRA`/`RAW` (distance 1 from DRAW).
-fn fuzzy_outcome_word_accolade(raw: &str) -> MatchOutcome {
-    fuzzy_outcome_word_inner(raw, 0)
-}
-
-fn fuzzy_outcome_word_inner(raw: &str, draw_max_dist: usize) -> MatchOutcome {
-    let letters: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphabetic())
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if letters.is_empty() {
-        return MatchOutcome::Unknown;
-    }
-    const TARGETS: &[(&str, MatchOutcome)] = &[
-        ("VICTORY", MatchOutcome::Victory),
-        ("DEFEAT", MatchOutcome::Defeat),
-        ("DRAW", MatchOutcome::Draw),
-    ];
-    let hits: Vec<MatchOutcome> = TARGETS
-        .iter()
-        .filter(|(word, outcome)| {
-            if letters.contains(word) {
-                return true;
-            }
-            if letters.len() + 1 < word.len() {
-                return false;
-            }
-            let max_dist = if matches!(outcome, MatchOutcome::Draw) {
-                draw_max_dist
-            } else {
-                2
-            };
-            strsim::levenshtein(&letters, word) <= max_dist
-        })
-        .map(|(_, outcome)| *outcome)
-        .collect();
-    if hits.len() == 1 {
-        hits[0]
-    } else {
-        MatchOutcome::Unknown
-    }
 }
 
 fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (u16, u8, u8) {

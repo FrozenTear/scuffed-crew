@@ -1,5 +1,6 @@
 pub mod gate;
 pub mod preprocess;
+mod tessdata;
 
 mod own_row_replay;
 pub use own_row_replay::{
@@ -279,6 +280,28 @@ pub(crate) fn ocr_calls() -> usize {
     gate::tesseract_calls_on_this_thread() as usize
 }
 
+/// A new Tesseract instance for `lang`. Called from [`ocr_with`] only, past
+/// its gate check.
+fn open_tess(lang: &str) -> Result<leptess::LepTess, leptess::tesseract::TessInitError> {
+    let path = tessdata::tessdata_path_for_lang(lang);
+    let mut lt = leptess::LepTess::new(path.as_ref().and_then(|p| p.to_str()), lang)?;
+    gate::note_leptess_created();
+    // Tesseract prints "Warning: Invalid resolution 0 dpi" and
+    // "Estimating resolution as N" to stderr on EVERY call because the
+    // in-memory PNGs carry no DPI. Hundreds of cells per Tab capture ×
+    // a full evening turned that into thousands of journal lines: on a
+    // 50 MB journald cap the daemon's own INFO lines rotated out within
+    // ~10 h, which is what made the 2026-09-01 zero-games night
+    // undiagnosable from logs. Routing tesseract's debug channel to
+    // /dev/null silences it without touching recognition: the DPI
+    // estimate itself still runs (setting a fixed source resolution
+    // would change the per-image estimate the OCR is calibrated on).
+    if let Err(e) = lt.set_variable(leptess::Variable::DebugFile, "/dev/null") {
+        tracing::debug!(error = %e, "could not redirect tesseract debug output");
+    }
+    Ok(lt)
+}
+
 /// Run Tesseract on `png` using a thread-local instance for `lang`, returning
 /// the recognized text and mean confidence. `whitelist` of `None` (or empty)
 /// disables character restriction.
@@ -305,26 +328,15 @@ fn ocr_with(
     gate::note_tesseract_call();
     TESS_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if !cache.contains_key(lang) {
-            reserve_tess_slot(&mut cache, lang);
-            let path = tessdata_path_for_lang(lang);
-            let path_str = path.as_ref().and_then(|p| p.to_str());
-            let mut lt = leptess::LepTess::new(path_str, lang)?;
-            gate::note_leptess_created();
-            // Tesseract prints "Warning: Invalid resolution 0 dpi" and
-            // "Estimating resolution as N" to stderr on EVERY call because the
-            // in-memory PNGs carry no DPI. Hundreds of cells per Tab capture ×
-            // a full evening turned that into thousands of journal lines: on a
-            // 50 MB journald cap the daemon's own INFO lines rotated out within
-            // ~10 h, which is what made the 2026-09-01 zero-games night
-            // undiagnosable from logs. Routing tesseract's debug channel to
-            // /dev/null silences it without touching recognition — the DPI
-            // estimate itself still runs (setting a fixed source resolution
-            // would change the per-image estimate the OCR is calibrated on).
-            if let Err(e) = lt.set_variable(leptess::Variable::DebugFile, "/dev/null") {
-                tracing::debug!(error = %e, "could not redirect tesseract debug output");
+        let mut lang = tessdata::loadable(lang);
+        while !cache.contains_key(lang) {
+            match open_tess(lang) {
+                Ok(lt) => {
+                    reserve_tess_slot(&mut cache, lang);
+                    cache.insert(lang, lt);
+                }
+                Err(e) => lang = tessdata::after_failed_load(lang, e)?,
             }
-            cache.insert(lang, lt);
         }
         let lt = cache.get_mut(lang).expect("instance just inserted");
         lt.set_variable(leptess::Variable::TesseditPagesegMode, psm)?;
@@ -402,16 +414,6 @@ pub struct OcrResult {
 pub(crate) use crate::model::is_clean_stat;
 pub use crate::model::{CellOcrResult, RowOcrResult};
 
-fn tessdata_path_for_lang(lang: &str) -> Option<PathBuf> {
-    let custom = dirs::data_dir().map(|d| d.join("scuffed-stat-tracker").join("tessdata"));
-    if let Some(ref custom_dir) = custom
-        && custom_dir.join(format!("{lang}.traineddata")).exists()
-    {
-        return Some(custom_dir.clone());
-    }
-    crate::setup::find_system_traineddata(lang)
-}
-
 static TESSDATA_LANG: OnceLock<&'static str> = OnceLock::new();
 
 /// True once this process looked for the `koverwatch` tessdata. The first
@@ -432,17 +434,7 @@ fn tessdata_lang() -> Result<&'static str, gate::OcrOff> {
             entry: "tessdata_lang",
         }));
     }
-    Ok(TESSDATA_LANG.get_or_init(|| {
-        let has_koverwatch = dirs::data_dir()
-            .map(|d| {
-                d.join("scuffed-stat-tracker")
-                    .join("tessdata")
-                    .join("koverwatch.traineddata")
-                    .exists()
-            })
-            .unwrap_or(false);
-        if has_koverwatch { "koverwatch" } else { "eng" }
-    }))
+    Ok(TESSDATA_LANG.get_or_init(tessdata::installed))
 }
 
 #[track_caller]

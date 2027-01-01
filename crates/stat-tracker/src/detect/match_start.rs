@@ -356,10 +356,12 @@ macro_rules! phase_miss {
 }
 
 /// Vote-screen phrase: both `VOTE` and `MAP`. One word can be chat.
+/// A list with a card missing is withheld ([`publish_complete_vote_maps`]).
 fn confirm_map_vote(upper: &str, navy_ratio: f32, quiet: bool) -> Option<GamePhase> {
     if upper.contains("VOTE") && upper.contains("MAP") {
-        let maps = extract_map_names(upper);
-        tracing::info!(navy_ratio, maps = ?maps, "map vote screen detected");
+        let read = extract_map_names(upper);
+        tracing::info!(navy_ratio, maps = ?read, "map vote screen detected");
+        let maps = publish_complete_vote_maps(read);
         Some(GamePhase::MapVote { maps })
     } else {
         phase_miss!(

@@ -99,6 +99,24 @@ fn vote_reader_keeps_halloween_aliases() {
     );
 }
 
+/// A vote list that misses a card would reject the map that was played.
+#[test]
+fn a_partly_read_vote_list_names_no_maps() {
+    let maps = |text: &str| match confirm_map_vote(text, 0.5, false) {
+        Some(GamePhase::MapVote { maps }) => maps,
+        other => panic!("{text}: {other:?}"),
+    };
+    let none = Vec::<String>::new();
+    assert_eq!(maps("VOTE FOR A MAP ILIOS"), none);
+    assert_eq!(maps("VOTE FOR A MAP ILIOS NEPAL"), none);
+    // A bare watchpoint names no map, so this list misses a card too.
+    assert_eq!(maps("VOTE FOR A MAP ILIOS NEPAL WATCHPOINT"), none);
+    assert_eq!(
+        maps("VOTE FOR A MAP ILIOS NEPAL OASIS"),
+        ["ILIOS", "NEPAL", "OASIS"]
+    );
+}
+
 #[test]
 fn vote_reader_ignores_non_map_text() {
     // Header words and hero names on the vote screen must not read as maps.
@@ -273,10 +291,10 @@ fn under_words_a_screen_without_a_mask_keeps_the_ocr_check() {
             &vote_frame(),
             w,
             unloaded(Phrase::VoteForAMap),
-            text("vote for a map  ilios")
+            text("vote for a map  ilios  nepal  oasis")
         ),
         GamePhase::MapVote {
-            maps: vec!["ILIOS".to_string()]
+            maps: ["ILIOS", "NEPAL", "OASIS"].map(String::from).to_vec()
         }
     );
     assert_eq!(
@@ -882,11 +900,11 @@ fn under_words_a_partial_ocr_fallback_withholds_vote_maps() {
 #[test]
 fn ocr_v1_vote_names_still_come_from_the_text_matcher() {
     let o = PhaseSource::Ocr;
-    let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS".to_string());
+    let text = |_: &DynamicImage| Some("VOTE FOR A MAP  ILIOS  NEPAL  OASIS".to_string());
     assert_eq!(
         polled(&vote_frame(), o, no_words, text),
         GamePhase::MapVote {
-            maps: vec!["ILIOS".to_string()]
+            maps: ["ILIOS", "NEPAL", "OASIS"].map(String::from).to_vec()
         }
     );
 }
