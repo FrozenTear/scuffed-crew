@@ -31,10 +31,9 @@
 //! blocks, rolls back, or deletes another. A pack the server does not list
 //! keeps whatever is installed. The token is never written to a log.
 //!
-//! Daemon startup ([`sync_on_startup`]) syncs `heroes-v1.tar` only and hands
-//! its result to [`PackKeeper`], which runs in the background, so capture
-//! never waits on the other packs. The keeper syncs them and, while the
-//! daemon runs, keeps trying whatever is not in place: after a busy lock, a
+//! The daemon runs [`PackKeeper`] in the background, so capture never waits
+//! on a pack. It syncs `heroes-v1.tar` first ([`sync_on_startup`]), then the
+//! others, and keeps trying whatever is not in place: after a busy lock, a
 //! 429, packs switched off, a network error or a refused download (the
 //! waits are the table on `Backoff`). It reuses the list it has, sends one
 //! request every 10 s once the site has answered 429, and downloads a pack
@@ -346,10 +345,8 @@ fn log_installed(report: &PackReport) {
     }
 }
 
-/// Daemon startup. Syncs `heroes-v1.tar` only, the same two requests as
-/// alpha.6, so capture waits on nothing new. The result goes to
-/// [`PackKeeper`], which the daemon runs in the background once capture is
-/// up: it syncs the other packs and keeps trying whatever is not in place.
+/// The keeper's first step ([`PackKeeper::run_from_start`]): `heroes-v1.tar`
+/// only, so the hero pack does not wait for the other downloads.
 /// Only an install is logged here. What went wrong, and that there will be
 /// another try, is the keeper's line to write. Never logs the token.
 pub async fn sync_on_startup(server_url: &str, token: &str, data_dir: &Path) -> StartupSync {
@@ -869,32 +866,16 @@ impl PackKeeper {
             recheck: None,
         };
         if let Some(startup) = startup {
-            let goes_on = startup.goes_on();
-            let StartupSync {
-                server_url,
-                mut run,
-            } = startup;
-            keeper.learn(&server_url, &mut run, Duration::ZERO);
-            keeper.startup = Some((run.report, goes_on));
+            keeper.carry_on_from(startup);
         }
         keeper
     }
 
-    /// True when startup read the pack list and hit no stop, so the first
-    /// try downloads the other packs at once. False when the first thing
-    /// this job does is wait (startup got no list, was refused, or did not
-    /// run): a caller that wants to give the downloads a moment has
-    /// nothing to wait for then.
-    pub fn starts_with_downloads(&self) -> bool {
-        matches!(self.startup, Some((_, true)))
-    }
-
     /// A channel that gets one [`FirstTry`] when the first try is over,
     /// whatever it came to. Call it before [`Self::run`]. `run` itself
-    /// returns only when every pack is settled, which can be hours later
-    /// (or never, with [`Self::check_for_updates`]),
-    /// so a caller that holds something up for the downloads (startup with
-    /// `ocr = "off"` asked for) waits on this and not on the task:
+    /// returns only when every pack is settled, which can be hours later (or
+    /// never, with [`Self::check_for_updates`]), so a caller that waits for the
+    /// downloads (startup with `ocr = "off"`) waits on this and not on the task:
     ///
     /// ```text
     /// let first = job.first_try_done();
@@ -902,7 +883,8 @@ impl PackKeeper {
     /// let first = tokio::time::timeout(PACK_WAIT, first).await;
     /// ```
     ///
-    /// The channel closes without a message if the job is dropped first.
+    /// The channel closes without a message if the job is dropped first, or
+    /// when [`Self::run_from_start`] finds that no pack is on its way.
     /// A second call replaces the first channel.
     pub fn first_try_done(&mut self) -> tokio::sync::oneshot::Receiver<FirstTry> {
         let (done, first) = tokio::sync::oneshot::channel();
@@ -5128,7 +5110,10 @@ mod tests {
         let startup = sync_on_startup_capped(&served.base, TOKEN, dir.path(), PACK_MAX_BYTES).await;
         assert_eq!(startup.run.report.heroes(), &PackSync::Unavailable);
         let rig = rig(&served.base, dir.path(), Some(startup), 8, no_nap);
-        assert!(!rig.keeper.starts_with_downloads(), "it waits first");
+        assert!(
+            matches!(rig.keeper.startup, Some((_, false))),
+            "it waits first"
+        );
         let (finished, waits) = rig.run().await;
         let logs = logs.text();
         assert!(finished);
@@ -5323,7 +5308,7 @@ mod tests {
             no_nap(nap)
         };
         let rig = rig_with(credentials, dir.path(), None, 8, on_nap);
-        assert!(!rig.keeper.starts_with_downloads(), "no startup sync ran");
+        assert!(rig.keeper.startup.is_none(), "no startup sync ran");
         let (finished, waits) = rig.run().await;
         let logs = logs.text();
         assert!(finished);
@@ -5514,7 +5499,10 @@ mod tests {
         let logs = capture_logs();
         let startup = sync_on_startup_capped(&served.base, TOKEN, dir.path(), PACK_MAX_BYTES).await;
         let rig = rig(&served.base, dir.path(), Some(startup), 8, no_nap);
-        assert!(rig.keeper.starts_with_downloads(), "startup read the list");
+        assert!(
+            matches!(rig.keeper.startup, Some((_, true))),
+            "startup read the list"
+        );
         let (finished, waits) = rig.run().await;
         let logs = logs.text();
         assert!(finished);
@@ -5983,6 +5971,8 @@ mod tests {
 
     #[path = "tests_bans_picks.rs"]
     mod bans_picks;
+    #[path = "tests_from_start.rs"]
+    mod from_start;
     #[path = "tests_rank_queue_title.rs"]
     mod rank_queue_title;
     #[path = "tests_real_limit.rs"]

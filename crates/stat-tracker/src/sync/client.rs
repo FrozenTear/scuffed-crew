@@ -189,7 +189,7 @@ impl SyncClient {
     }
 
     /// Fetch daemon configuration from the server (player_name, etc.).
-    /// Called on startup when local config has no player_name.
+    /// Asked in the background when local config has no player_name.
     /// 401 is [`SyncAttempt::AuthRejected`] and 403 [`SyncAttempt::Forbidden`],
     /// same as upload.
     ///

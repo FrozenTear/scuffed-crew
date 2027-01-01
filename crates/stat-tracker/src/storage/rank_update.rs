@@ -4,7 +4,7 @@
 
 use crate::model::RankUpdate;
 
-use super::{LocalStore, rewrite_match_log_session};
+use super::LocalStore;
 
 impl LocalStore {
     /// Store `rank` (`PersonalMatch::rank_update`) on every snapshot of
@@ -48,17 +48,6 @@ impl LocalStore {
             .bind(("ru", rank.clone()))
             .bind(("sid", session_id.to_string()))
             .await?;
-        let rank = rank.clone();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| {
-                m.rank_update = Some(rank.clone());
-                if uploaded {
-                    m.upload_reject = None;
-                }
-            }),
-        );
         Ok(true)
     }
 }

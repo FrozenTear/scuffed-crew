@@ -124,6 +124,7 @@ fn cell_number(s: &str) -> Option<u32> {
 type ReadFn = dyn Fn(&DynamicImage, usize, Duration) -> Result<BoardRead, ShadowError> + Send;
 type SinkFn = dyn FnMut(ShadowRecord) + Send;
 type HeroSinkFn = dyn FnMut(HeroRecord) + Send;
+type LateHeroesFn = dyn Fn() -> Option<HeroStage> + Send;
 
 /// The optional hero stage: runs after the digit matcher on the same board.
 pub struct HeroStage {
@@ -151,14 +152,11 @@ impl HeroStage {
         }
     }
 
-    /// Hero stage for the config, or `None` (logged) when the template
-    /// directory is missing or empty.
+    /// Hero stage for the config, or `None` when the template directory is
+    /// missing or empty.
     fn from_config(config: &crate::config::Config) -> Option<Self> {
         let dir = HeroTemplates::dir_in(&config.data_dir);
-        let Some(templates) = HeroTemplates::load_dir(&dir) else {
-            tracing::info!(dir = %dir.display(), "no hero templates, shadow hero recognizer skipped");
-            return None;
-        };
+        let templates = HeroTemplates::load_dir(&dir)?;
         let log = ShadowLog::heroes(&config.data_dir);
         tracing::info!(
             heroes = templates.hero_count(),
@@ -225,45 +223,49 @@ pub struct ShadowWorker {
 }
 
 impl ShadowWorker {
-    /// Spawn the worker only when the config flag is on.
+    /// Spawn the worker only when its own switch is on (config
+    /// `shadow_recognizer` or its env override), whichever reader supplies
+    /// the saved stats.
     pub fn start_if_enabled(config: &crate::config::Config) -> Option<Self> {
-        Self::start_for_reader(config, config.reader)
-    }
-
-    /// [`Self::start_if_enabled`] for the reader the daemon runs with
-    /// (`ocr = "off"` implies the new reader, whatever `reader` says:
-    /// [`crate::ocr_switch::Decision::reader`]). The log runs when its own
-    /// flag is on or saved stats use the new reader.
-    pub fn start_for_reader(
-        config: &crate::config::Config,
-        reader: crate::config::ReaderSetting,
-    ) -> Option<Self> {
-        if !(config.shadow_recognizer_enabled() || reader.is_new()) {
+        if !config.shadow_recognizer_enabled() {
             return None;
         }
         let log = ShadowLog::new(&config.data_dir);
         tracing::info!(log = %log.path().display(), "shadow digit recognizer on (log only)");
+        let heroes = HeroStage::from_config(config);
+        if heroes.is_none() {
+            tracing::info!("no hero templates yet, shadow hero recognizer waits for them");
+        }
+        let config = config.clone();
         Self::spawn_with(
             Box::new(digits::read_board),
             Box::new(move |r| log.append(&r)),
-            HeroStage::from_config(config),
+            heroes,
+            Box::new(move || HeroStage::from_config(&config)),
         )
     }
 
     /// Spawn with a custom matcher and sink, no hero stage. Tests use this.
     #[cfg(test)]
     fn spawn(read: Box<ReadFn>, sink: Box<SinkFn>) -> Option<Self> {
-        Self::spawn_with(read, sink, None)
+        Self::spawn_with(read, sink, None, Box::new(|| None))
     }
 
-    /// Spawn with a custom matcher, sink and optional hero stage.
-    fn spawn_with(read: Box<ReadFn>, sink: Box<SinkFn>, heroes: Option<HeroStage>) -> Option<Self> {
+    /// Spawn with a custom matcher, sink and optional hero stage. Without
+    /// one, `late_heroes` is asked on every board: on a first install the
+    /// hero pack comes after the start.
+    fn spawn_with(
+        read: Box<ReadFn>,
+        sink: Box<SinkFn>,
+        heroes: Option<HeroStage>,
+        late_heroes: Box<LateHeroesFn>,
+    ) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<ShadowJob>(1);
         let dropped = Arc::new(AtomicU64::new(0));
         let worker_dropped = Arc::clone(&dropped);
         let spawned = std::thread::Builder::new()
             .name("shadow-digits".into())
-            .spawn(move || run(rx, read, sink, heroes, worker_dropped));
+            .spawn(move || run(rx, read, sink, heroes, late_heroes, worker_dropped));
         match spawned {
             Ok(_detached) => Some(Self { tx, dropped }),
             Err(e) => {
@@ -314,6 +316,7 @@ fn run(
     read: Box<ReadFn>,
     mut sink: Box<SinkFn>,
     mut heroes: Option<HeroStage>,
+    late_heroes: Box<LateHeroesFn>,
     dropped: Arc<AtomicU64>,
 ) {
     let mut held = Held {
@@ -344,6 +347,9 @@ fn run(
             board: board.clone(),
         });
         let record = compare(&job, result, dropped_since_last);
+        if heroes.is_none() {
+            heroes = late_heroes();
+        }
         if let Some(stage) = heroes.as_mut() {
             stage.process(&job);
         }
@@ -485,39 +491,23 @@ mod tests {
         assert!(Arc::ptr_eq(&on.scoreboard, &board), "shared, not copied");
     }
 
+    /// The new reader has read the board already and there is no OCR number
+    /// to compare with, so the worker stays off without its own switch.
     #[test]
-    fn reader_new_spawns_the_log_even_when_the_shadow_flag_is_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = crate::config::Config {
-            data_dir: dir.path().to_path_buf(),
-            reader: crate::config::ReaderSetting::New,
-            ..crate::config::Config::default()
-        };
-        assert!(!config.shadow_recognizer);
-        assert!(config.shadow_log_enabled());
-        assert!(ShadowWorker::start_if_enabled(&config).is_some());
-    }
-
-    #[test]
-    fn the_log_follows_the_reader_in_use_not_only_the_reader_key() {
+    fn the_new_reader_alone_does_not_start_the_log() {
         use crate::config::{OcrSetting, ReaderSetting};
         let dir = tempfile::tempdir().unwrap();
-        let config = crate::config::Config {
-            data_dir: dir.path().to_path_buf(),
-            ocr: OcrSetting::Off,
-            reader: ReaderSetting::OcrV1,
-            ..crate::config::Config::default()
-        };
-        // `reader` is still ocr-v1 in the file, as the Settings switch leaves it.
-        assert!(config.reader.is_ocr_v1() && !config.shadow_recognizer);
-        assert!(ShadowWorker::start_if_enabled(&config).is_none());
-        // OCR off granted: the new reader is in use, so the log runs.
-        let granted = crate::ocr_switch::effective_reader(OcrSetting::Off, config.reader);
-        assert_eq!(granted, ReaderSetting::New);
-        assert!(ShadowWorker::start_for_reader(&config, granted).is_some());
-        // OCR off refused: the file's reader, so no log.
-        let refused = crate::ocr_switch::effective_reader(OcrSetting::On, config.reader);
-        assert!(ShadowWorker::start_for_reader(&config, refused).is_none());
+        for ocr in [OcrSetting::On, OcrSetting::Off] {
+            let mut config = crate::config::Config {
+                data_dir: dir.path().to_path_buf(),
+                ocr,
+                reader: ReaderSetting::New,
+                ..crate::config::Config::default()
+            };
+            assert!(ShadowWorker::start_if_enabled(&config).is_none(), "{ocr:?}");
+            config.shadow_recognizer = true;
+            assert!(ShadowWorker::start_if_enabled(&config).is_some(), "{ocr:?}");
+        }
     }
 
     #[test]
@@ -547,18 +537,45 @@ mod tests {
         assert!(!ShadowLog::heroes(dir.path()).path().exists());
     }
 
+    fn install_heroes(templates: &tempfile::TempDir, data_dir: &std::path::Path) {
+        let dest = HeroTemplates::dir_in(data_dir);
+        std::fs::create_dir_all(&dest).unwrap();
+        for e in std::fs::read_dir(templates.path()).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), dest.join(e.file_name())).unwrap();
+        }
+    }
+
+    /// First install: heroes-v1 is downloaded after the daemon started.
+    #[test]
+    fn the_hero_stage_starts_when_its_pack_comes_after_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            data_dir: dir.path().to_path_buf(),
+            shadow_recognizer: true,
+            ..crate::config::Config::default()
+        };
+        let worker = ShadowWorker::start_if_enabled(&config).expect("flag on spawns");
+        install_heroes(
+            &crate::shadow::tests_fixtures::heroes::template_dir(&[1, 2]),
+            dir.path(),
+        );
+        assert!(worker.try_submit(job("late")));
+        let log = ShadowLog::heroes(dir.path());
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let text = || std::fs::read_to_string(log.path()).unwrap_or_default();
+        while !text().ends_with('\n') && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(text().contains("\"late\""), "{:?}", text());
+    }
+
     #[test]
     fn hero_stage_reads_installed_templates_and_logs_votes() {
         use crate::shadow::tests_fixtures::heroes::{TEAL, YELLOW, board, template_dir};
         let ids: Vec<u32> = (1..=12).collect();
         let dir = tempfile::tempdir().unwrap();
-        let tdir = template_dir(&ids);
-        let dest = HeroTemplates::dir_in(dir.path());
-        std::fs::create_dir_all(&dest).unwrap();
-        for e in std::fs::read_dir(tdir.path()).unwrap() {
-            let e = e.unwrap();
-            std::fs::copy(e.path(), dest.join(e.file_name())).unwrap();
-        }
+        install_heroes(&template_dir(&ids), dir.path());
         let config = crate::config::Config {
             data_dir: dir.path().to_path_buf(),
             shadow_recognizer: true,
@@ -798,6 +815,7 @@ mod tests {
             Box::new(move |_, _, _| script.lock().unwrap().next().unwrap()),
             Box::new(move |r| sink_records.lock().unwrap().push(r)),
             None,
+            Box::new(|| None),
             Arc::new(AtomicU64::new(0)),
         );
         let got = records.lock().unwrap();

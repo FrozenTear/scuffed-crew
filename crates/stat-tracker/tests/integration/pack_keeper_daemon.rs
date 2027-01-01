@@ -3,7 +3,8 @@
 //! data dir exits there without a request, and the daemon that stays runs
 //! the reader pack job, says once that the site has packs switched off,
 //! and still stops at once on SIGTERM while that job waits for its next
-//! try.
+//! try. A site that does not answer holds up neither the store nor the run
+//! loop (P9).
 //!
 //! The site is a stub on 127.0.0.1 that answers with JSON only: no pack
 //! is served and no game art is involved. The daemon runs with an empty
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 
 const TOKEN: &str = "p1c-daemon-test-token";
 const LIST_PATH: &str = "/api/tracker/packs";
+const NAME_PATH: &str = "/api/stats/daemon-config";
 const PACKS_OFF: &str = "the site has reader pack downloads turned off; the tracker will try again";
 
 fn read(path: &Path) -> String {
@@ -84,21 +86,21 @@ impl Daemon {
     }
 }
 
-/// What the stub answers the first pack list request with, once the test
-/// says so.
+/// What the stub answers a held request with, once the test says so.
 type Held = Arc<Mutex<mpsc::Receiver<(u16, &'static str)>>>;
 
 /// The stub site. Every request is recorded as it arrives, each on its own
 /// thread, so one held answer never hides another request. The first pack
-/// list request is held until `release` gets the answer to give it;
-/// anything else is a 404.
+/// list request is held until `release` gets the answer to give it, and
+/// the first name request until `release_name` does; anything else is a 404.
 struct Site {
     base: String,
     requests: Arc<Mutex<Vec<String>>>,
     release: mpsc::Sender<(u16, &'static str)>,
+    release_name: mpsc::Sender<(u16, &'static str)>,
 }
 
-fn answer(mut sock: std::net::TcpStream, seen: &Mutex<Vec<String>>, held: &Held) {
+fn answer(mut sock: std::net::TcpStream, seen: &Mutex<Vec<String>>, list: &Held, name: &Held) {
     let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
     let mut buf = Vec::new();
     let mut tmp = [0u8; 2048];
@@ -110,24 +112,30 @@ fn answer(mut sock: std::net::TcpStream, seen: &Mutex<Vec<String>>, held: &Held)
     }
     let head = String::from_utf8_lossy(&buf).into_owned();
     let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-    let lists_before = {
+    let first = {
         let mut seen = seen.lock().expect("requests");
-        let before = seen.iter().filter(|p| p.as_str() == LIST_PATH).count();
+        let first = !seen.contains(&path);
         seen.push(path.clone());
-        before
+        first
     };
-    let (status, body) = if path == LIST_PATH && lists_before == 0 {
+    let held = match path.as_str() {
+        LIST_PATH if first => Some(list),
+        NAME_PATH if first => Some(name),
+        _ => None,
+    };
+    let (status, body) = match held {
         // Held until the test says what to answer. If the test is gone,
         // the daemon is too.
-        let held = held.lock().expect("held answer");
-        held.recv().unwrap_or((404, "{}"))
-    } else {
-        (404, r#"{"error":"not_found"}"#)
+        Some(held) => {
+            let held = held.lock().expect("held answer");
+            held.recv().unwrap_or((404, "{}"))
+        }
+        None => (404, r#"{"error":"not_found"}"#),
     };
-    let reason = if status == 503 {
-        "Service Unavailable"
-    } else {
-        "Not Found"
+    let reason = match status {
+        200 => "OK",
+        503 => "Service Unavailable",
+        _ => "Not Found",
     };
     let _ = write!(
         sock,
@@ -141,20 +149,23 @@ impl Site {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let (release, held) = mpsc::channel();
-        let held: Held = Arc::new(Mutex::new(held));
+        let (release, list) = mpsc::channel();
+        let (release_name, name) = mpsc::channel();
+        let list: Held = Arc::new(Mutex::new(list));
+        let name: Held = Arc::new(Mutex::new(name));
         let seen = requests.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(sock) = stream else { break };
-                let (seen, held) = (seen.clone(), held.clone());
-                std::thread::spawn(move || answer(sock, &seen, &held));
+                let (seen, list, name) = (seen.clone(), list.clone(), name.clone());
+                std::thread::spawn(move || answer(sock, &seen, &list, &name));
             }
         });
         Self {
             base,
             requests,
             release,
+            release_name,
         }
     }
 
@@ -177,7 +188,8 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new(site: &Site) -> Self {
+    /// `keys` goes above `[sync]` in the config.
+    fn new(site: &Site, keys: &str) -> Self {
         use std::os::unix::fs::OpenOptionsExt;
         let root = tempfile::tempdir().expect("tempdir");
         let config_dir = root.path().join("config").join("scuffed-stat-tracker");
@@ -185,9 +197,8 @@ impl Scratch {
         std::fs::create_dir_all(root.path().join("home")).unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
-        // player_name is set, so the daemon's first request is the pack list.
         let config = format!(
-            "data_dir = \"{}\"\nplayer_name = \"p1c\"\n\n[sync]\nserver_url = \"{}\"\ntoken = \"{TOKEN}\"\n",
+            "data_dir = \"{}\"\n{keys}\n[sync]\nserver_url = \"{}\"\ntoken = \"{TOKEN}\"\n",
             data_dir.display(),
             site.base
         );
@@ -254,9 +265,10 @@ fn pid_in(path: &Path) -> Option<u32> {
 #[test]
 fn a_second_start_sends_nothing_and_the_daemon_that_stays_keeps_trying_for_packs() {
     let site = Site::start();
-    let scratch = Scratch::new(&site);
+    // player_name is set, so the daemon asks for the packs only.
+    let scratch = Scratch::new(&site, "player_name = \"p1c\"\n");
 
-    // Daemon A starts and is held inside its startup pack sync.
+    // Daemon A runs, and its first pack list request gets no answer yet.
     let mut a = scratch.start_daemon("a");
     a.wait_for("its pack list request", Duration::from_secs(60), |_| {
         site.list_requests() == 1
@@ -264,15 +276,11 @@ fn a_second_start_sends_nothing_and_the_daemon_that_stays_keeps_trying_for_packs
     assert_eq!(
         pid_in(&scratch.pid_file()),
         Some(a.pid()),
-        "the pid guard is taken before the startup pack sync; output:\n{}",
+        "the pid guard is taken before the pack sync; output:\n{}",
         a.output()
     );
-    assert!(
-        !scratch.data_dir.join("run.marker").exists(),
-        "the crash marker is still written after the startup sync"
-    );
 
-    // Daemon B, same data dir, while A is still in that sync: it exits at
+    // Daemon B, same data dir, while A still waits for the site: it exits at
     // the pid guard and never reaches the site.
     let mut b = scratch.start_daemon("b");
     let status = b.exit_within(Duration::from_secs(60));
@@ -290,7 +298,9 @@ fn a_second_start_sends_nothing_and_the_daemon_that_stays_keeps_trying_for_packs
         !out_b.contains("reader pack"),
         "B never syncs; output:\n{out_b}"
     );
-    assert_eq!(site.requests(), [LIST_PATH], "B sent no request");
+    // A goes on meanwhile and may ask for other things; B would begin with
+    // the pack list.
+    assert_eq!(site.list_requests(), 1, "B sent no request");
     assert_eq!(
         pid_in(&scratch.pid_file()),
         Some(a.pid()),
@@ -349,4 +359,48 @@ fn a_second_start_sends_nothing_and_the_daemon_that_stays_keeps_trying_for_packs
             "{line}"
         );
     }
+}
+
+/// P9. The site takes the name and the pack list request and answers
+/// neither. The store opens and the run loop, which reads the Tab key,
+/// starts all the same. The name is taken when it comes.
+#[test]
+fn a_site_that_does_not_answer_holds_up_neither_the_store_nor_the_run_loop() {
+    let site = Site::start();
+    let scratch = Scratch::new(&site, "");
+    let mut daemon = scratch.start_daemon("slow");
+    // Less than the 30 s the name request may take.
+    daemon.wait_for("the run loop", Duration::from_secs(25), |out| {
+        out.contains("local store ready") && out.contains("signal handlers ready")
+    });
+    daemon.wait_for("both requests", Duration::from_secs(25), |_| {
+        let asked = site.requests();
+        [NAME_PATH, LIST_PATH]
+            .iter()
+            .all(|path| asked.iter().any(|p| p == path))
+    });
+    assert!(
+        !daemon.output().contains("player_name fetched"),
+        "output:\n{}",
+        daemon.output()
+    );
+
+    site.release_name
+        .send((200, r#"{"player_name":"p9"}"#))
+        .expect("answer the name");
+    daemon.wait_for("the name", Duration::from_secs(25), |out| {
+        out.contains("player_name fetched from server")
+    });
+
+    // The list is still unanswered: a stop does not wait for it.
+    // SAFETY: plain kill(2) on the child this test spawned.
+    assert_eq!(unsafe { libc::kill(daemon.pid() as i32, libc::SIGTERM) }, 0);
+    let status = daemon.exit_within(Duration::from_secs(20));
+    let out = daemon.output();
+    assert!(status.success(), "exit {status:?}; output:\n{out}");
+    assert!(
+        !out.contains("store still in use"),
+        "no task of the site keeps the store open; output:\n{out}"
+    );
+    assert!(!out.contains(TOKEN), "output:\n{out}");
 }

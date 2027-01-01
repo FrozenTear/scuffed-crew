@@ -10,25 +10,13 @@
 //! Anything that cannot be tied to the current game is ignored.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::detect::GamePhase;
-use crate::game_running::{find_named_process, process_still};
+use crate::game_running::{GameProcess, process_still};
 
-const OW_CACHE_TTL: Duration = Duration::from_secs(5);
-
-struct OwCache {
-    names: Vec<String>,
-    pid: u32,
-    ticks: Option<u64>,
-    checked_at: Instant,
-}
-
-static OW_CACHE: Mutex<Option<OwCache>> = Mutex::new(None);
 static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// File name under the data dir.
@@ -226,29 +214,6 @@ pub fn locked_map(data_dir: &Path, now: i64) -> Option<String> {
     one_locked_map(game.locked_map.as_deref())
 }
 
-fn live_process(names: &[String]) -> Option<(u32, Option<u64>)> {
-    if names.is_empty() {
-        return Some((0, None));
-    }
-    let mut cache = OW_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(held) = cache.as_ref()
-        && held.names == names
-        && process_still(held.pid, held.ticks)
-        && held.checked_at.elapsed() < OW_CACHE_TTL
-    {
-        return Some((held.pid, held.ticks));
-    }
-    let (pid, ticks) = find_named_process(names)?;
-    ticks?;
-    *cache = Some(OwCache {
-        names: names.to_vec(),
-        pid,
-        ticks,
-        checked_at: Instant::now(),
-    });
-    Some((pid, ticks))
-}
-
 fn same_content(a: &CompanionGame, b: &CompanionGame) -> bool {
     a.ow_pid == b.ow_pid
         && a.ow_start_ticks == b.ow_start_ticks
@@ -265,17 +230,18 @@ pub fn reconcile_on_start(data_dir: &Path, now: i64) {
     }
 }
 
-/// Fold this poll tick into the remembered game.
+/// Fold this poll tick into the remembered game. `process` is the game's
+/// process ([`crate::game_running::GameProcessGate::process`]).
 pub fn note_tick(
     data_dir: &Path,
     phase: &GamePhase,
     ended: bool,
     locked_map: Option<&str>,
-    names: &[String],
+    process: Option<GameProcess>,
     session: Option<(&str, bool)>,
     now: i64,
 ) {
-    let Some((ow_pid, ow_start_ticks)) = live_process(names) else {
+    let Some((ow_pid, ow_start_ticks)) = process else {
         clear(data_dir);
         return;
     };
@@ -381,9 +347,9 @@ mod tests {
     use super::*;
     use crate::detect::GamePhase;
 
-    fn self_names() -> Vec<String> {
-        let comm = std::fs::read_to_string("/proc/self/comm").unwrap();
-        vec![comm.trim().to_string()]
+    fn self_process() -> Option<GameProcess> {
+        let pid = std::process::id();
+        Some((pid, crate::proc_id::proc_start_ticks(pid)))
     }
 
     fn now() -> i64 {
@@ -401,18 +367,18 @@ mod tests {
         phase: &GamePhase,
         ended: bool,
         locked: Option<&str>,
-        names: &[String],
+        process: Option<GameProcess>,
         session: Option<(&str, bool)>,
         now: i64,
     ) {
-        note_tick(dir, phase, ended, locked, names, session, now);
+        note_tick(dir, phase, ended, locked, process, session, now);
     }
 
     #[test]
     fn vote_and_lock_survive_a_later_unknown_tick() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
@@ -421,7 +387,7 @@ mod tests {
             },
             false,
             None,
-            &names,
+            process,
             None,
             t,
         );
@@ -430,7 +396,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Circuit Royal"),
-            &names,
+            process,
             None,
             t + 5,
         );
@@ -439,7 +405,7 @@ mod tests {
             &GamePhase::Unknown,
             false,
             None,
-            &names,
+            process,
             None,
             t + 20,
         );
@@ -457,14 +423,14 @@ mod tests {
     fn match_end_clears_the_remembered_game() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
             &GamePhase::HeroBan,
             false,
             Some("Ilios"),
-            &names,
+            process,
             None,
             t,
         );
@@ -473,7 +439,7 @@ mod tests {
             &GamePhase::Unknown,
             true,
             None,
-            &names,
+            process,
             None,
             t + 1,
         );
@@ -485,7 +451,7 @@ mod tests {
     fn a_new_vote_after_a_lock_starts_a_new_game() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
@@ -494,7 +460,7 @@ mod tests {
             },
             false,
             None,
-            &names,
+            process,
             None,
             t,
         );
@@ -503,7 +469,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Havana"),
-            &names,
+            process,
             None,
             t + 2,
         );
@@ -514,7 +480,7 @@ mod tests {
             },
             false,
             None,
-            &names,
+            process,
             None,
             t + 40,
         );
@@ -529,14 +495,14 @@ mod tests {
     fn a_different_locked_map_replaces_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
             &GamePhase::HeroBan,
             false,
             Some("Havana"),
-            &names,
+            process,
             None,
             t,
         );
@@ -545,7 +511,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Ilios"),
-            &names,
+            process,
             None,
             t + 3,
         );
@@ -573,14 +539,14 @@ mod tests {
     fn an_old_write_past_the_bound_is_not_used() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
             &GamePhase::HeroBan,
             false,
             Some("Oasis"),
-            &names,
+            process,
             None,
             t,
         );
@@ -591,7 +557,7 @@ mod tests {
     fn a_session_change_does_not_keep_the_old_maps() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -603,7 +569,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Busan"),
-            &names,
+            process,
             Some(("game-a", false)),
             t,
         );
@@ -618,7 +584,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Rialto"),
-            &names,
+            process,
             Some(("game-b", false)),
             t + 1,
         );
@@ -629,14 +595,14 @@ mod tests {
     fn daemon_start_keeps_memory_for_the_same_overwatch_process() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
             &GamePhase::HeroBan,
             false,
             Some("Dorado"),
-            &names,
+            process,
             None,
             t,
         );
@@ -692,7 +658,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Dorado"),
-            &[],
+            Some((0, None)),
             Some(("game-a", false)),
             t,
         );
@@ -706,7 +672,7 @@ mod tests {
     fn a_decided_or_missing_session_does_not_keep_maps_after_a_missed_match_end() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -718,7 +684,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Circuit Royal"),
-            &names,
+            process,
             Some(("game-a", false)),
             t,
         );
@@ -739,7 +705,7 @@ mod tests {
     fn a_later_game_with_no_new_stage_does_not_keep_the_previous_map() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -751,7 +717,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Havana"),
-            &names,
+            process,
             Some(("game-a", false)),
             t,
         );
@@ -765,7 +731,7 @@ mod tests {
             &GamePhase::Unknown,
             false,
             None,
-            &names,
+            process,
             Some(("game-b", false)),
             t + 5,
         );
@@ -777,14 +743,14 @@ mod tests {
     fn a_dead_daemon_pid_file_does_not_keep_maps() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
             &GamePhase::HeroBan,
             false,
             Some("Ilios"),
-            &names,
+            process,
             None,
             t,
         );
@@ -798,7 +764,7 @@ mod tests {
     fn a_live_unfinished_session_keeps_maps_past_the_sitting_window() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -810,7 +776,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Oasis"),
-            &names,
+            process,
             Some(("game-a", false)),
             t,
         );
@@ -824,7 +790,7 @@ mod tests {
     fn a_gone_session_is_dropped_instead_of_carried_forward() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -836,7 +802,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Havana"),
-            &names,
+            process,
             Some(("game-a", false)),
             t,
         );
@@ -846,7 +812,7 @@ mod tests {
             &GamePhase::Unknown,
             false,
             None,
-            &names,
+            process,
             None,
             t + 1,
         );
@@ -858,7 +824,7 @@ mod tests {
     fn the_first_vote_after_a_session_opens_is_stored_on_that_session() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         std::fs::write(
             dir.path().join("active_game.json"),
@@ -870,7 +836,7 @@ mod tests {
             &GamePhase::HeroBan,
             false,
             Some("Havana"),
-            &names,
+            process,
             Some(("game-a", true)),
             t,
         );
@@ -887,7 +853,7 @@ mod tests {
             },
             false,
             None,
-            &names,
+            process,
             Some(("game-b", false)),
             t + 1,
         );
@@ -903,14 +869,14 @@ mod tests {
     fn an_unchanged_tick_does_not_rewrite_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = write_live_daemon(dir.path());
-        let names = self_names();
+        let process = self_process();
         let t = now();
         tick(
             dir.path(),
             &GamePhase::HeroBan,
             false,
             Some("Ilios"),
-            &names,
+            process,
             None,
             t,
         );
@@ -925,7 +891,7 @@ mod tests {
             &GamePhase::Unknown,
             false,
             None,
-            &names,
+            process,
             None,
             t + 1,
         );

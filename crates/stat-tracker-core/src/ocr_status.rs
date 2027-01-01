@@ -504,8 +504,8 @@ pub struct Decision {
 
 impl Decision {
     /// The reader that supplies saved stats: `ocr = "off"` implies the new
-    /// reader, otherwise `reader` decides. The daemon, the shadow log and
-    /// the problem report all take it from [`effective_reader`].
+    /// reader, otherwise `reader` decides. The daemon and the problem report
+    /// take it from [`effective_reader`].
     pub fn reader(&self, config: &Config) -> ReaderSetting {
         effective_reader(self.effective, config.reader)
     }

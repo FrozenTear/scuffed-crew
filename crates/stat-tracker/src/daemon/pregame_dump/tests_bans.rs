@@ -1068,3 +1068,81 @@ async fn one_tick_preferred_hero_supplies_ring_and_is_not_clobbered_by_post_ban_
         "1-tick PreferredHero suppresses NO_SELECT_NOTICE"
     );
 }
+
+/// Q41: a game with a board and no stored row has its bans read at once,
+/// while the frames are still held, and its row gets them at the close. The
+/// next game's screens have dropped the frames by then.
+#[tokio::test]
+async fn a_game_first_stored_at_its_close_gets_its_bans() {
+    use crate::{main_tests as mt, *};
+    let rig = Rig::new();
+    let mut dump = rig.dump(false, rig.feed(Ok(Mode::Fine), true));
+    dump.send(three(2560, 1440));
+    let store = storage::LocalStore::open(rig.dir.path()).await.unwrap();
+    let now = mt::test_now();
+    let mut g = mt::game(detect::MatchOutcome::Victory, Some(10), now);
+    g.session_id = "g1".into();
+    g.session_created = false;
+    let mut st = mt::session(Some(g), now);
+    keep_unstored_bans(Some(&mut dump), &mut st, rig.dir.path()).await;
+    let late = |st: &SessionState| st.active_game.as_ref().unwrap().late.bans.clone();
+    assert_eq!(late(&st), None, "no board yet, so nothing is read");
+    st.active_game.as_mut().unwrap().best_guess = Some(mt::test_match("g1", "unknown"));
+    keep_unstored_bans(Some(&mut dump), &mut st, rig.dir.path()).await;
+    keep_unstored_bans(Some(&mut dump), &mut st, rig.dir.path()).await;
+    assert_eq!(rig.reads.load(Ordering::SeqCst), 3, "read once");
+    assert_eq!(late(&st).expect("kept").status, BansPicksStatus::Ok);
+    retire_active_game(&mut st, &store, rig.dir.path(), None, "test close").await;
+    let rows = store.get_session_snapshots("g1").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].bans_picks.as_ref().unwrap().contains("cv-v1"));
+    assert_eq!(rows[0].bans_picks_status, Some(BansPicksStatus::Ok));
+}
+
+/// Q41: a game that opened with a board taken over from the game before
+/// (#809) has not shown its ban screens yet. Nothing is read for it then,
+/// and its own first board gets the bans that came after.
+#[tokio::test]
+async fn a_game_that_took_over_a_board_still_gets_its_own_bans() {
+    use crate::{main_tests as mt, *};
+    let rig = Rig::new();
+    let mut dump = rig.dump(false, rig.feed(Ok(Mode::Fine), true));
+    let store = storage::LocalStore::open(rig.dir.path()).await.unwrap();
+    let now = mt::test_now();
+    let mut g = mt::game(detect::MatchOutcome::Unknown, None, now);
+    g.session_id = "g1".into();
+    g.session_created = false;
+    g.awaiting_first_board = true;
+    let held_at = chrono::Utc::now() - chrono::Duration::minutes(8);
+    let held = counters_from_cols([2, 0, 1, 500, 0, 0]);
+    g.import_hold(Some((held, None, Some(held_at), None)));
+    let mut st = mt::session(Some(g), now);
+    keep_unstored_bans(Some(&mut dump), &mut st, rig.dir.path()).await;
+    assert!(st.active_game.as_ref().unwrap().late.bans.is_none());
+    dump.send(three(2560, 1440));
+    keep_unstored_bans(Some(&mut dump), &mut st, rig.dir.path()).await;
+    assert_eq!(rig.reads.load(Ordering::SeqCst), 0, "no board of its own");
+    store
+        .insert_match(mt::test_match("g1", "unknown"))
+        .await
+        .unwrap();
+    dump.attach_bans_picks(&store, "g1").await;
+    let rows = store.get_session_snapshots("g1").await.unwrap();
+    assert!(rows[0].bans_picks.as_ref().unwrap().contains("cv-v1"));
+    assert_eq!(rows[0].bans_picks_status, Some(BansPicksStatus::Ok));
+}
+
+/// With the reader off an unstored game says so, as a stored one does.
+#[tokio::test]
+async fn a_game_first_stored_at_its_close_says_the_reader_is_off() {
+    use crate::{main_tests as mt, *};
+    let dir = tempfile::tempdir().unwrap();
+    let now = mt::test_now();
+    let mut g = mt::game(detect::MatchOutcome::Unknown, None, now);
+    g.session_created = false;
+    g.best_guess = Some(mt::test_match("g1", "unknown"));
+    let mut st = mt::session(Some(g), now);
+    keep_unstored_bans(None, &mut st, dir.path()).await;
+    let late = st.active_game.unwrap().late.bans.expect("kept");
+    assert_eq!(late.status, BansPicksStatus::ReaderOff);
+}

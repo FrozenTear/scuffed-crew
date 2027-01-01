@@ -38,15 +38,9 @@ async fn commit_capture_rows_writes_the_current_row_then_the_carried_board() {
     staged.carried_at = current - chrono::Duration::seconds(40);
     parsed.played_at = SurrealDatetime::from(current);
     parsed.elims = 14;
-    commit_capture_rows(
-        &store,
-        dir.path(),
-        &staged,
-        &parsed,
-        SurrealDatetime::from(current),
-    )
-    .await
-    .unwrap();
+    commit_capture_rows(&store, &staged, &parsed, SurrealDatetime::from(current))
+        .await
+        .unwrap();
     let rows = store.get_session_snapshots("carry-order").await.unwrap();
     assert!(
         rows.iter()
@@ -55,6 +49,10 @@ async fn commit_capture_rows_writes_the_current_row_then_the_carried_board() {
     assert!(
         rows.iter()
             .any(|row| row.elims == 2 && row.hero == "Tracer")
+    );
+    assert!(
+        !dir.path().join("matches.jsonl").exists(),
+        "a stored capture starts no capture log"
     );
     store.export_snapshot(dir.path()).await.unwrap();
     let snap = storage::read_snapshot(dir.path()).unwrap();

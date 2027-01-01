@@ -69,6 +69,7 @@ fn env(dir: &Path) -> Env<'_> {
         queue_env: None,
         loaders: FAKE,
         running: false,
+        no_portraits: false,
     }
 }
 
@@ -226,6 +227,48 @@ fn no_swap_while_a_game_is_in_progress_it_waits_until_the_game_ends() {
     step(&live, &env(dir), true, &mut dump, &mut rank);
     assert_eq!(rank_of(&rank), 2);
     assert!(!live.game_on());
+}
+
+/// First install: the hero pack comes after the first Tab opened a game.
+#[test]
+fn the_first_hero_pack_does_not_wait_for_the_game_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    publish(dir, "heroes", "1");
+    publish(dir, "rank", "2");
+    let mut rank = Some(RankFeed::with_read(Arc::new(|_| None)));
+    let mut dump = None;
+    let startup = Arc::new(PortraitMatcher::load(dir));
+    let live = LivePacks::new();
+    live.mark_installed(HEROES_PACK_NAME);
+    live.mark_installed(RANK_PACK_NAME);
+    // With portraits loaded, the newer pack waits.
+    step(&live, &env(dir), false, &mut dump, &mut rank);
+    assert!(matches!(*live.stage.lock().unwrap(), Stage::Idle));
+
+    let none = Env {
+        no_portraits: true,
+        ..env(dir)
+    };
+    step(&live, &none, false, &mut dump, &mut rank);
+    wait_for_load(&live);
+    step(&live, &none, false, &mut dump, &mut rank);
+    assert!(!Arc::ptr_eq(&live.portraits(&startup), &startup), "taken");
+    assert!(matches!(*live.stage.lock().unwrap(), Stage::Idle));
+    assert_eq!(live.changed.load(Ordering::SeqCst), RANK, "the rest waits");
+
+    // A load started between games: only its portraits are taken in a game.
+    let live = LivePacks::new();
+    live.mark_installed(HEROES_PACK_NAME);
+    live.mark_installed(RANK_PACK_NAME);
+    step(&live, &none, true, &mut dump, &mut rank);
+    wait_for_load(&live);
+    step(&live, &none, false, &mut dump, &mut rank);
+    assert!(!Arc::ptr_eq(&live.portraits(&startup), &startup), "taken");
+    let read = rank.as_ref().unwrap().reader();
+    assert!(read(&RgbImage::new(1, 1)).is_none(), "the old rank pack");
+    step(&live, &env(dir), true, &mut dump, &mut rank);
+    assert_eq!(rank_of(&rank), 2);
 }
 
 #[test]

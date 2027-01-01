@@ -194,12 +194,6 @@ impl Config {
         }
     }
 
-    /// The shadow log runs when its own flag is on, or when saved stats use
-    /// the new reader. The file flag stays independent of `reader`.
-    pub fn shadow_log_enabled(&self) -> bool {
-        self.shadow_recognizer_enabled() || self.uses_new_reader()
-    }
-
     /// File value plus whether `SCUFFED_SHADOW_RECOGNIZER` locks this process on.
     ///
     /// This is the only read of that variable, and it is this process's

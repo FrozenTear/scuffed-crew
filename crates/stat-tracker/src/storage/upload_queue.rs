@@ -7,7 +7,7 @@
 
 use surrealdb_types::SurrealValue;
 
-use super::{LocalStore, PersonalMatch, rewrite_match_log_session};
+use super::{LocalStore, PersonalMatch};
 use crate::model::UPLOAD_RETRY_MARK;
 
 /// Identity and payload revision captured when a row was read for upload.
@@ -47,16 +47,6 @@ impl SyncClaim {
             self.session_id.clone()
         }
     }
-
-    /// This claim is the uploaded row, or another snapshot of its session.
-    /// An empty `session_id` matches only the same store id.
-    pub fn covers_row(&self, row: &PersonalMatch) -> bool {
-        if row.session_id.is_empty() {
-            row.id.as_ref() == Some(&self.id)
-        } else {
-            self.session_id == row.session_id
-        }
-    }
 }
 
 /// The claims' record ids, and each id with its claimed `sync_rev` (what
@@ -71,6 +61,25 @@ fn claim_revs(
         .iter()
         .map(|c| (c.id.clone(), (c.id.clone(), c.sync_rev)))
         .unzip()
+}
+
+/// How many games [`LocalStore::mark_synced`] marks in one write. A write
+/// that loses to a capture runs again as a whole, so it stays small.
+const MARK_BATCH: usize = 50;
+
+/// The claims on one game, as the write in `mark_groups_synced` reads them.
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "::surrealdb_types")]
+struct ClaimGroup {
+    ids: Vec<surrealdb_types::RecordId>,
+    revs: Vec<(surrealdb_types::RecordId, u64)>,
+}
+
+impl ClaimGroup {
+    fn new(claims: &[SyncClaim]) -> Self {
+        let (ids, revs) = claim_revs(claims);
+        Self { ids, revs }
+    }
 }
 
 impl LocalStore {
@@ -115,14 +124,15 @@ impl LocalStore {
                 "SELECT * FROM personal_match WHERE synced = false AND outcome != 'unknown' ORDER BY played_at ASC"
             })
             .await?;
-        let mut matches: Vec<PersonalMatch> = result.take(0)?;
+        let mut matches: Vec<PersonalMatch> = self.readable(result.take(0)?);
         // The upload sends display_hero/display_role, which come from the
         // game's stored timeline.
         self.hydrate_rows(&mut matches).await?;
         if unknown_only {
             Ok(matches)
         } else {
-            Ok(matches
+            Ok(self
+                .without_half_read_games(matches)
                 .into_iter()
                 .filter(|row| row.upload_rejection().is_none() || row.upload_retry_pending())
                 .collect())
@@ -147,32 +157,18 @@ impl LocalStore {
             None => self.rev_guard(),
         };
         let message = format_upload_rejection(code, message);
-        // One statement for the whole game: with only its newest snapshot set
-        // aside, the next sync would send an older one.
+        // One statement for the whole game: an older row left on the queue
+        // would make the next sync send the refused newest row again.
         let (ids, revs) = claim_revs(claims);
-        let mut response = self
-            .write(
-                "UPDATE $ids SET upload_reject = $msg \
-                 WHERE [id, sync_rev ?? 0] IN $revs AND synced = false \
-                 RETURN VALUE session_id",
-            )
-            .bind(("ids", ids))
-            .bind(("revs", revs))
-            .bind(("msg", message.clone()))
-            .await?;
-        let touched: Vec<String> = response.take(1)?;
-        let touched: std::collections::HashSet<String> =
-            touched.into_iter().filter(|sid| !sid.is_empty()).collect();
-        for session_id in touched {
-            let message = message.clone();
-            rewrite_match_log_session(
-                &self.data_dir,
-                &session_id,
-                Some(&move |row| {
-                    row.upload_reject = Some(message.clone());
-                }),
-            );
-        }
+        self.write(
+            "UPDATE $ids SET upload_reject = $msg \
+             WHERE [id, sync_rev ?? 0] IN $revs AND synced = false \
+             RETURN NONE",
+        )
+        .bind(("ids", ids))
+        .bind(("revs", revs))
+        .bind(("msg", message))
+        .await?;
         Ok(())
     }
 
@@ -186,13 +182,6 @@ impl LocalStore {
         self.write("UPDATE personal_match SET upload_reject = '' WHERE session_id = $sid")
             .bind(("sid", session_id.to_string()))
             .await?;
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|row| {
-                row.upload_reject = None;
-            }),
-        );
         Ok(())
     }
 
@@ -203,9 +192,8 @@ impl LocalStore {
     /// a compare-and-swap: `synced = true` lands only when that revision is
     /// unchanged. A session is one server row (the newest snapshot). If any
     /// claimed snapshot in the session changed during the upload, every claim
-    /// in that session is left `synced = false` — marking the unchanged
-    /// siblings would let the next sync upload the changed older snapshot
-    /// alone and last-write the newer stats off the server.
+    /// in that session is left as it was, and the next sync sends the game's
+    /// newest stored row again.
     pub async fn mark_synced(
         &self,
         claims: &[SyncClaim],
@@ -225,44 +213,53 @@ impl LocalStore {
                 .or_default()
                 .push(claim.clone());
         }
-        for group in groups.values() {
-            if !self.mark_group_synced(group).await? {
+        let groups: Vec<ClaimGroup> = groups.values().map(|g| ClaimGroup::new(g)).collect();
+        for batch in groups.chunks(MARK_BATCH) {
+            let left = self.mark_groups_synced(batch).await?;
+            if left > 0 {
                 tracing::info!(
-                    session_id = %group[0].session_id,
-                    "sync left session unsynced: a snapshot changed during upload"
+                    games = left,
+                    "sync left games unsynced: a snapshot changed during upload"
                 );
             }
         }
         Ok(())
     }
 
-    /// Mark one session's rows synced in one write, only when every one
-    /// still has the `sync_rev` of its claim (a missing one, a legacy row,
-    /// compares as 0). Returns whether it did. Marking also clears a reason
-    /// a tracker update kept on a requeued row
-    /// ([`PersonalMatch::upload_retry_pending`]): the site took it.
-    async fn mark_group_synced(
+    /// Mark the rows of these games synced in one write. A game is marked
+    /// only when every one of its rows still has the `sync_rev` of its claim
+    /// (a missing one, a legacy row, compares as 0). Returns how many games
+    /// were not. Marking also clears a reason a tracker update kept on a
+    /// requeued row ([`PersonalMatch::upload_retry_pending`]): the site took
+    /// it.
+    async fn mark_groups_synced(
         &self,
-        group: &[SyncClaim],
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let (ids, revs) = claim_revs(group);
+        groups: &[ClaimGroup],
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let all: Vec<_> = groups.iter().flat_map(|g| g.ids.clone()).collect();
         let mut response = self
             .write(
-                "LET $same = (SELECT VALUE id FROM $ids WHERE [id, sync_rev ?? 0] IN $revs); \
+                "FOR $g IN $groups { \
+                 LET $ids = $g.ids; LET $revs = $g.revs; \
+                 LET $same = (SELECT VALUE id FROM $ids WHERE [id, sync_rev ?? 0] IN $revs); \
                  UPDATE $ids SET synced = true, upload_reject = '' \
-                 WHERE array::len($same) = array::len($ids) RETURN VALUE id",
+                 WHERE array::len($same) = array::len($ids) RETURN NONE; }; \
+                 SELECT VALUE id FROM $all WHERE synced = true",
             )
-            .bind(("ids", ids))
-            .bind(("revs", revs))
+            .bind(("groups", groups.to_vec()))
+            .bind(("all", all))
             .await?;
         let marked: Vec<surrealdb_types::RecordId> = response.take(2)?;
-        Ok(!marked.is_empty())
+        Ok(groups
+            .iter()
+            .filter(|g| !g.ids.iter().all(|id| marked.contains(id)))
+            .count())
     }
 
     /// Clear every quarantined upload and put those rows back on the queue.
     /// Rows of a session that already has a newer synced snapshot stay set
-    /// aside: putting them back would send older stats after the site already
-    /// has a later snapshot of the same game.
+    /// aside: the site already has the later snapshot, and putting them back
+    /// would only send that one again.
     pub async fn clear_rejected_uploads(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -290,15 +287,6 @@ impl LocalStore {
         self.write("UPDATE personal_match SET upload_reject = '' WHERE id IN $ids")
             .bind(("ids", ids))
             .await?;
-        for session_id in &sessions {
-            rewrite_match_log_session(
-                &self.data_dir,
-                session_id,
-                Some(&|row| {
-                    row.upload_reject = None;
-                }),
-            );
-        }
         Ok(())
     }
 }
@@ -324,10 +312,9 @@ struct SetAsideRow {
 
 impl LocalStore {
     /// Set-aside rows with no newer synced snapshot of the same game.
-    /// An older set-aside row must stay off the queue when a later
-    /// snapshot is already synced, or the next pass would send the older
-    /// stats after the site already has the newer ones. Rows with no
-    /// session id have no siblings and are always returned.
+    /// An older set-aside row stays off the queue when a later snapshot is
+    /// already synced: the next pass would only send that later one again.
+    /// Rows with no session id have no siblings and are always returned.
     async fn set_aside_rows_without_a_newer_synced_snapshot(
         &self,
     ) -> Result<Vec<SetAsideRow>, Box<dyn std::error::Error + Send + Sync>> {
@@ -339,7 +326,7 @@ impl LocalStore {
                  WHERE upload_reject != NONE AND upload_reject != ''",
             )
             .await?;
-        let rejected: Vec<PersonalMatch> = result.take(0)?;
+        let rejected: Vec<PersonalMatch> = self.readable(result.take(0)?);
         if rejected.is_empty() {
             return Ok(Vec::new());
         }
@@ -360,7 +347,7 @@ impl LocalStore {
                 )
                 .bind(("sids", sessions))
                 .await?;
-            let synced: Vec<PersonalMatch> = result.take(0)?;
+            let synced: Vec<PersonalMatch> = self.readable(result.take(0)?);
             for row in synced {
                 let at: chrono::DateTime<chrono::Utc> = row.played_at.into();
                 newest_synced
@@ -403,10 +390,9 @@ impl LocalStore {
     /// the site refuse that game by name again sets it aside at once with
     /// the new reason, even before any other game uploads. A set-aside row
     /// is left alone when a newer snapshot of the same game is already
-    /// synced, so the retry does not send older stats after the site already
-    /// has a later snapshot. Returns true when this version had not run it
-    /// yet. The version is written only after the games are back on the
-    /// queue, so a failure tries again on the next start.
+    /// synced: the site has that one. Returns true when this version had not
+    /// run it yet. The version is written only after the games are back on
+    /// the queue, so a failure tries again on the next start.
     pub async fn retry_rejected_uploads_once_per_version(
         &self,
         version: &str,
@@ -422,7 +408,6 @@ impl LocalStore {
             return Ok(false);
         }
         {
-            // `matches.jsonl` keeps the plain reason: nothing reads it back.
             let _rev = self.rev_guard();
             let targets = self
                 .set_aside_rows_without_a_newer_synced_snapshot()

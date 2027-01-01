@@ -51,7 +51,7 @@ pub(crate) async fn close_session_on_shutdown(
         && game.deferred_imported
         && game.deferred.is_some()
     {
-        Some(write_imported_hold(game, store, data_dir).await)
+        Some(write_imported_hold(game, store).await)
     } else {
         None
     };
@@ -79,18 +79,11 @@ pub(crate) async fn close_session_on_shutdown(
         }
         None => {}
     }
-    let fresh_hold = st.active_game.as_ref().and_then(|game| {
-        if game.deferred_imported {
-            None
-        } else {
-            game.deferred
-                .map(|counters| (counters, game.deferred_hero.clone(), game.deferred_at))
-        }
-    });
+    let fresh_hold = carried_deferred(st.active_game.as_ref());
     let finished = st.active_game.as_ref().is_some_and(|game| game.finished());
     if !finished {
         if let Some(game) = st.active_game.as_mut() {
-            game.deferred = fresh_hold.as_ref().map(|(counters, _, _)| *counters);
+            game.deferred = fresh_hold.as_ref().map(|hold| hold.0);
         }
         persist_active_game(data_dir, st.active_game.as_ref());
         return;
@@ -101,22 +94,20 @@ pub(crate) async fn close_session_on_shutdown(
         game.deferred = None;
         game.deferred_hero = None;
         game.deferred_at = None;
+        game.deferred_recognizer = None;
         game.deferred_imported = false;
     }
     if st.active_game.is_some() {
         retire_active_game(st, store, data_dir, None, SHUTDOWN_CLOSE_REASON).await;
     }
-    if let Some((counters, hero, at)) = fresh_hold {
+    if fresh_hold.is_some() {
         let mut opened = ActiveGame::open_at(
             format!("{:016x}", rand_id()),
             detect::MatchOutcome::Unknown,
             Vec::new(),
             Instant::now(),
         );
-        opened.deferred = Some(counters);
-        opened.deferred_hero = hero;
-        opened.deferred_at = at;
-        opened.deferred_imported = true;
+        opened.import_hold(fresh_hold);
         st.active_game = Some(opened);
         persist_active_game(data_dir, st.active_game.as_ref());
     } else {
@@ -262,6 +253,18 @@ pub(crate) async fn shutdown_from_signal(
     // an in-progress swap is serialized by the engine write lock. Do not
     // wait here: the stages below need the shutdown deadline.
     store.abort_idle_compact();
+    // Stopped right after a wake, before the run loop saw the sleep: the
+    // open game is from before it, and a save now would make it look recent.
+    // `active_game.json` has its true times, so it stays as it is and the
+    // next start decides, as it does after a crash.
+    let slept = slept_since_check(st);
+    if let Some(gap) = slept {
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            gap_secs = gap.as_secs(),
+            "stopping right after a sleep: the saved game file is left as it was"
+        );
+    }
     let at = std::sync::atomic::AtomicUsize::new(0);
     let stopped = tokio::select! {
         _ = async {
@@ -274,10 +277,16 @@ pub(crate) async fn shutdown_from_signal(
                             stat_tracker::replace::shutdown_time_left(),
                         )
                         .await;
-                        apply_landed_capture_reports(st, capture_rx, store, data_dir).await;
+                        // Applying a report saves the game too. A board it
+                        // stored is in the store already.
+                        if slept.is_none() {
+                            apply_landed_capture_reports(st, capture_rx, store, data_dir).await;
+                        }
                     }
                     ShutdownStage::SessionSave => {
-                        close_session_on_shutdown(st, store, data_dir).await;
+                        if slept.is_none() {
+                            close_session_on_shutdown(st, store, data_dir).await;
+                        }
                     }
                     ShutdownStage::ScreencastClose => close_screencast_on_shutdown().await,
                     ShutdownStage::FinalUpload => {

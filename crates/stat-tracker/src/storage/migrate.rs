@@ -1,6 +1,8 @@
 //! The on-open pack-key hero migration.
 
-use super::{LocalStore, PersonalMatch, rewrite_match_log_session};
+use surrealdb_types::{RecordId, SurrealValue};
+
+use super::{LocalStore, PersonalMatch};
 
 /// Display name and role for a pack file key or a hero the table already names.
 ///
@@ -78,6 +80,19 @@ fn rewrite_pack_key_fields(row: &mut PersonalMatch) -> bool {
     true
 }
 
+/// `store_meta` record holding the tracker version that last finished
+/// [`LocalStore::migrate_pack_key_heroes`].
+fn pack_key_marker() -> RecordId {
+    RecordId::new("store_meta", "pack_key_heroes")
+}
+
+#[derive(Debug, serde::Deserialize, SurrealValue)]
+#[surreal(crate = "::surrealdb_types")]
+struct PackKeyMarker {
+    #[surreal(default)]
+    version: String,
+}
+
 /// Rows read per page by [`LocalStore::migrate_pack_key_heroes`].
 const PACK_KEY_PAGE: usize = 500;
 
@@ -109,13 +124,55 @@ impl LocalStore {
         }
     }
 
+    /// [`Self::migrate_pack_key_heroes`], unless this version has finished it
+    /// on this store. It reads every row, and new reads are stored with the
+    /// display name and its role already. Another version runs it again: its
+    /// hero table may differ, and it may read rows this one skips.
+    ///
+    /// The Edit form can store a role that is not the hero's. The game shows
+    /// that role until another version runs the pass. The website always
+    /// takes the role from the hero.
+    pub(super) async fn migrate_pack_key_heroes_once_per_version(
+        &self,
+        version: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let marker: Option<PackKeyMarker> = self
+            .db()
+            .await
+            .query("SELECT version FROM $rid")
+            .bind(("rid", pack_key_marker()))
+            .await?
+            .take(0)
+            // A marker this version cannot read: run the pass.
+            .unwrap_or_default();
+        if marker.is_some_and(|m| m.version == version) {
+            return Ok(());
+        }
+        if !self.migrate_pack_key_heroes().await? {
+            return Ok(());
+        }
+        let _rev = self.rev_guard();
+        let marked = self
+            .write("UPSERT $rid SET version = $v RETURN NONE")
+            .bind(("rid", pack_key_marker()))
+            .bind(("v", version.to_string()))
+            .await;
+        if let Err(e) = marked {
+            tracing::warn!(
+                error = %e,
+                "could not note that the saved hero names are checked; checking them again at the next start"
+            );
+        }
+        Ok(())
+    }
+
     /// Rewrite saved pack-key heroes to the display name, and set the role
     /// from the hero table. A row that already says `Wrecking Ball` keeps
     /// that name and still gets Tank when the stored role is wrong.
     ///
-    /// Runs on every open. A second run finds nothing to change and writes
-    /// nothing. A game is queued for upload only when the hero or role that
-    /// would be sent actually changes.
+    /// Runs at the first open by each version. A second run finds nothing to
+    /// change and writes nothing. A game is queued for upload only when the
+    /// hero or role that would be sent actually changes.
     ///
     /// Reads the rows in pages (never the whole table). Each row is renamed
     /// as stored; the uploaded hero is compared on the row as reads show it
@@ -127,14 +184,13 @@ impl LocalStore {
     /// keeps its old name, a warning says so, and the next open tries again.
     /// Its timeline record is left alone too, or that next pass would see no
     /// change in what the site gets and not queue the game. A read that
-    /// fails is still an error.
+    /// fails is still an error. Returns whether every write landed.
     pub async fn migrate_pack_key_heroes(
         &self,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let _rev = self.rev_guard();
         let mut rewritten = 0usize;
         let mut reupload = 0usize;
-        let mut sessions = std::collections::BTreeSet::new();
         let mut failed = std::collections::BTreeSet::new();
         let mut last_error = None;
         let mut renamed: std::collections::HashMap<String, super::timeline::TimelineRecord> =
@@ -184,9 +240,6 @@ impl LocalStore {
                     last_error = Some(e.to_string());
                     continue;
                 }
-                if !row.session_id.is_empty() {
-                    sessions.insert(row.session_id.clone());
-                }
                 rewritten += 1;
                 if queue {
                     reupload += 1;
@@ -225,18 +278,7 @@ impl LocalStore {
             if let Err(e) = written {
                 failed.insert(session.session_id);
                 last_error = Some(e.to_string());
-                continue;
             }
-            sessions.insert(session.session_id);
-        }
-        for session_id in sessions.difference(&failed) {
-            rewrite_match_log_session(
-                self.data_dir.as_path(),
-                session_id,
-                Some(&|row| {
-                    rewrite_pack_key_fields(row);
-                }),
-            );
         }
         if rewritten > 0 {
             tracing::info!(rewritten, reupload, "rewrote saved pack key heroes");
@@ -248,7 +290,7 @@ impl LocalStore {
                 "could not rewrite the saved hero names of some games; trying again at the next start"
             );
         }
-        Ok(())
+        Ok(failed.is_empty())
     }
 
     async fn write_rewritten_match(
