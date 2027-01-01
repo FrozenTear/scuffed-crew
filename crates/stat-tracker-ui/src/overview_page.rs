@@ -221,9 +221,9 @@ pub fn settled_of<'a>(
         .collect()
 }
 
-/// Whether the filter row shows: not before the first game (ux.md
-/// section 17), when there is nothing to filter, and not while the game
-/// list is still loading ([`crate::games_state::loading`]).
+/// Whether the filter row shows: not before the first game, when there
+/// is nothing to filter, and not while the game list is still loading
+/// ([`crate::games_state::loading`]).
 pub fn shows_filters(app: &TrackerApp) -> bool {
     !crate::games_state::loading(app) && !app.games.is_empty()
 }
@@ -288,7 +288,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             app.package_probe(),
         ));
     }
-    // No filter row before the first game (ux.md section 17).
+    // No filter row before the first game.
     if shows_filters(app) {
         page = page.push(chip_row(app, &heroes, &maps, chips_fold(content_width)));
     }

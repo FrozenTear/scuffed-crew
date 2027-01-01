@@ -1,8 +1,6 @@
 //! The open Games row's "Bans and picks" block, as a view model: which rows
 //! the block has, which chips are in them and what each says. The drawing is
-//! in `games_bans_view`. The spec is the UX Spec bans and picks a3b, "chips
-//! stay default" (`redesign/ux-spec/bans-picks-a3.md`), on top of v2 and its
-//! alpha.2.1 addendum (`redesign/ux-spec/bans-picks.md`).
+//! in `games_bans_view`.
 //!
 //! The block is a header (label, a one-line legend) and four rows with their
 //! label on the left at every width: Bans, Your ban votes, Hero select and
