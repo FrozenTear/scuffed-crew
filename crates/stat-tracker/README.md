@@ -864,7 +864,8 @@ that grabs keyboards exclusively (e.g. GPU Screen Recorder's `gsr-global-hotkeys
 --all`) silently starves it: the kernel delivers events only to the grabber. The
 daemon logs `keyboard is exclusively grabbed by another process` at WARN and
 picks up the grabber's virtual pass-through keyboard automatically when it
-appears (hotplug). If the WARN says *every* keyboard is grabbed, switch the
+appears (hotplug). If the WARN says *every* keyboard is grabbed, Tracker health
+in the app says so too, as it does when the last keyboard is gone. Switch the
 hotkey tool to its no-grab / virtual-devices mode or restart the tracker after
 it. Games that were closed without a stored row are listed in
 `debug/unrecorded_games.jsonl`, with the reason: no Tab was captured for the

@@ -2,6 +2,7 @@
 //! client and player name, the wait for the reader packs, and the keyboard.
 
 use crate::*;
+use stat_tracker::input::KeyboardHealth;
 
 /// Bounded retries when startup finds zero keyboards. A miss is usually
 /// "not in the `input` group" (only a new login's process credentials can
@@ -21,6 +22,21 @@ pub(crate) const KEYBOARD_REOPEN_INTERVAL: std::time::Duration = std::time::Dura
 /// a line break before anything that follows it, and the WARN log line ends
 /// with it.
 pub(crate) const NO_KEYBOARD_NOTICE: &str = "The tracker cannot read the keyboard, so Tab detection is off. Add yourself to the input group, then log out and back in: sudo usermod -aG input \"$USER\"";
+
+/// Tracker health while another program holds every keyboard exclusively.
+pub(crate) const KEYBOARDS_GRABBED_NOTICE: &str = "Another program has taken over every keyboard, so Tab presses do not reach the tracker. Global hotkey tools such as GPU Screen Recorder can do this: turn off their hotkeys, or set them to not grab the keyboard.";
+
+/// Tracker health after the last keyboard went away.
+pub(crate) const NO_KEYBOARD_LEFT_NOTICE: &str = "No keyboard is connected, so Tab presses do not reach the tracker. It finds one within a few seconds of you connecting it.";
+
+/// The input notice for a keyboard health. Empty clears it.
+pub(crate) fn keyboard_notice(health: KeyboardHealth) -> &'static str {
+    match health {
+        KeyboardHealth::Readable => "",
+        KeyboardHealth::AllGrabbed => KEYBOARDS_GRABBED_NOTICE,
+        KeyboardHealth::NoneLeft => NO_KEYBOARD_LEFT_NOTICE,
+    }
+}
 
 /// Gap between [`KEYBOARD_OPEN_ATTEMPTS`]. This wait also polls SIGTERM
 /// and Ctrl+C, without that, `systemctl --user stop` sits until
@@ -123,9 +139,15 @@ pub(crate) async fn open_keyboard_or_shutdown(
     data_dir: &std::path::Path,
 ) -> anyhow::Result<Option<DaemonKeyboard>> {
     let mut waiter = SignalKeyboardWaiter { sigterm };
-    let open: fn() -> Result<detect::MultiKeyboardStream, String> =
-        || detect::MultiKeyboardStream::open().map_err(|e| e.to_string());
-    let first = match acquire_keyboard(open, &mut waiter, KEYBOARD_OPEN_ATTEMPTS).await? {
+    let notice_dir = data_dir.to_path_buf();
+    let mut open: OpenKeyboard = Box::new(move || {
+        let notice_dir = notice_dir.clone();
+        detect::MultiKeyboardStream::open(move |health| {
+            stat_tracker::ocr_status::publish_input_notice(&notice_dir, keyboard_notice(health));
+        })
+        .map_err(|e| e.to_string())
+    });
+    let first = match acquire_keyboard(&mut open, &mut waiter, KEYBOARD_OPEN_ATTEMPTS).await? {
         KeyboardAcquire::Ready(stream) => Ok(stream),
         KeyboardAcquire::Unavailable(e) => Err(e),
         KeyboardAcquire::Shutdown => return Ok(None),
@@ -138,9 +160,11 @@ pub(crate) async fn open_keyboard_or_shutdown(
     )))
 }
 
+/// Opens the real keyboards, and keeps the input notice at their health.
+type OpenKeyboard = Box<dyn FnMut() -> Result<detect::MultiKeyboardStream, String> + Send>;
+
 /// The daemon's [`KeyboardInput`].
-pub(crate) type DaemonKeyboard =
-    KeyboardInput<detect::MultiKeyboardStream, fn() -> Result<detect::MultiKeyboardStream, String>>;
+pub(crate) type DaemonKeyboard = KeyboardInput<detect::MultiKeyboardStream, OpenKeyboard>;
 
 /// The Tab keys, or none while no keyboard can be read. Input is optional:
 /// with no keyboard the run loop goes on (polls, end screens, sync), the
@@ -203,8 +227,14 @@ where
                 self.reopen_at = None;
                 if self.warned {
                     self.warned = false;
-                    stat_tracker::ocr_status::publish_input_notice(&self.data_dir, "");
-                    tracing::info!(target: "scuffed_stat_tracker", "keyboard input available: Tab captures can fire");
+                    // The open may have published a notice of its own
+                    // (every keyboard is grabbed). That one stays.
+                    if stat_tracker::ocr_status::read_status(&self.data_dir)
+                        .is_some_and(|status| status.input_notice == NO_KEYBOARD_NOTICE)
+                    {
+                        stat_tracker::ocr_status::publish_input_notice(&self.data_dir, "");
+                        tracing::info!(target: "scuffed_stat_tracker", "keyboard input available: Tab captures can fire");
+                    }
                 }
             }
             // The status file first, so the log line means it is written.

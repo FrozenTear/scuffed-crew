@@ -587,9 +587,9 @@ pub struct Status {
     /// Why captures are stopped after a declined screen share. Empty when
     /// the share was not declined. The app shows this in Tracker health.
     pub share_notice: String,
-    /// Why the capture route asked for is not the one in use (KDE direct
-    /// asked for, KWin did not answer). Empty otherwise. The app shows it
-    /// under the capture method in Settings.
+    /// Why the capture route asked for is not the one in use, or that grabs
+    /// or Tabs keep failing (`capture::capture_notice`). Empty otherwise. Shown
+    /// under the capture method in Settings and in Tracker health.
     pub capture_notice: String,
     /// Why the bans and picks reader (`cv-v1`) read nothing for the last game:
     /// no pack, a pack that did not load, a read that failed, or a frame of
@@ -605,9 +605,9 @@ pub struct Status {
     /// What the focus gate (`capture_only_on_screen`) last saw. The app
     /// shows it in its top bar while a game runs.
     pub focus_gate: FocusGateStatus,
-    /// Why Tab presses cannot reach the tracker: no keyboard device could be
-    /// opened (most often the user is not in the `input` group). Capture and
-    /// recording go on. Empty while a keyboard is read. The app shows it in
+    /// Why Tab presses cannot reach the tracker: no keyboard could be opened
+    /// (most often no `input` group), none is left, or another program grabbed
+    /// them all. Recording goes on. Empty while a keyboard is read. Shown in
     /// Tracker health, first among the tracker's own notices (a sync
     /// problem the app finds itself still comes before it).
     pub input_notice: String,
