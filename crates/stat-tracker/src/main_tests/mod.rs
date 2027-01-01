@@ -1511,9 +1511,8 @@ impl Night {
 }
 
 pub(crate) fn vote(candidates: &[&str]) -> boundary::StartScreen {
-    boundary::StartScreen::MapVote {
-        candidates: candidates.iter().map(|c| (*c).to_string()).collect(),
-    }
+    let (candidates, sure) = (candidates.iter().map(|c| c.to_string()).collect(), vec![]);
+    boundary::StartScreen::MapVote { candidates, sure }
 }
 
 pub(crate) async fn arm_busan_defeat(night: &mut Night) -> String {
@@ -2136,7 +2135,7 @@ mod shutdown_and_restart;
 pub(crate) mod source_text;
 mod tab_keyboard_pid;
 mod team_size;
-mod test_log;
+pub(crate) mod test_log;
 mod unread_columns;
 mod untrusted_maps;
 mod upload_batches;

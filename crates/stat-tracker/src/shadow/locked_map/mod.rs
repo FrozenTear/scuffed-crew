@@ -131,6 +131,13 @@ pub fn install(data_dir: &Path) {
         variants = reader.variants.len(),
         "locked map title pack loaded"
     );
+    let unread = reader.unreadable_maps();
+    if !unread.is_empty() {
+        tracing::info!(
+            maps = ?unread,
+            "locked map title: the pack has no glyph for a letter of these maps, so they are never read"
+        );
+    }
     *reader_lock().write().expect("locked map pack lock") = Arc::new(reader);
 }
 
@@ -176,6 +183,15 @@ impl LockedMapReader {
     /// The loaded pack.
     pub fn templates(&self) -> &TemplateSet {
         &self.set
+    }
+
+    /// Known maps with no readable spelling: every spelling has a letter the
+    /// pack holds no glyph for.
+    pub fn unreadable_maps(&self) -> Vec<&'static str> {
+        crate::parse::known_map_names()
+            .into_iter()
+            .filter(|name| !self.variants.iter().any(|v| v.map == *name))
+            .collect()
     }
 
     /// Read the locked map title from a full capture frame.

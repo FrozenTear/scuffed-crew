@@ -109,6 +109,13 @@ pub struct Config {
     /// captures and auto-detect polling. An empty list disables the gate.
     #[serde(default = "default_game_process_names")]
     pub game_process_names: Vec<String>,
+    /// More window ids (Wayland app id or X11 `WM_CLASS`) that are the game,
+    /// for a start the tracker does not know, such as Battle.net through
+    /// Lutris. Matched exactly, ignoring case, beside the built-in ones
+    /// (`stat_tracker::game_window`). Empty (also when missing) and not
+    /// written while empty. Config-file only. Read once at daemon start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_window_ids: Vec<String>,
     /// Debug image dumps under `{data_dir}/debug/`, including the unblanked
     /// `debug/accepted/` and `debug/rejected/` rings. Off by default: the
     /// dumps slow Tab captures and the rings show other players' names. Also
@@ -442,6 +449,7 @@ impl Default for Config {
             session_window_secs: default_session_window_secs(),
             finished_game_close_secs: default_finished_game_close_secs(),
             game_process_names: default_game_process_names(),
+            game_window_ids: Vec::new(),
             debug_ocr: false,
             debug_save_pregame_screens: false,
             report_kit_max_games: None,

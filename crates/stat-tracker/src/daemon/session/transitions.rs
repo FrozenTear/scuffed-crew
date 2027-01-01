@@ -740,8 +740,13 @@ pub(crate) fn start_screen_blocked(
     screen: &boundary::StartScreen,
 ) -> bool {
     match screen {
-        boundary::StartScreen::MapVote { candidates } => {
-            !map_vote_should_open_new_game(active, last_game_open, now, debounce, candidates)
+        boundary::StartScreen::MapVote { candidates, sure } => {
+            let maps = if candidates.is_empty() {
+                sure
+            } else {
+                candidates
+            };
+            !map_vote_should_open_new_game(active, last_game_open, now, debounce, maps)
         }
         boundary::StartScreen::HeroSelect | boundary::StartScreen::HeroBan => {
             active.is_some_and(|g| g.awaiting_first_board)
@@ -749,6 +754,32 @@ pub(crate) fn start_screen_blocked(
                     .is_some_and(|opened| now.saturating_duration_since(opened) < debounce)
         }
     }
+}
+
+/// The vote list of a game that opened without one: its first read had an
+/// unsure card, and this later read of the vote names all three maps. Only
+/// before the game's first board. True when the list was taken.
+pub(crate) fn take_late_vote_candidates(
+    g: &mut ActiveGame,
+    screen: &boundary::StartScreen,
+) -> bool {
+    let boundary::StartScreen::MapVote { candidates, .. } = screen else {
+        return false;
+    };
+    let [a, b, c] = candidates.as_slice() else {
+        return false;
+    };
+    if !g.awaiting_first_board || !g.map_candidates.is_empty() || a == b || a == c || b == c {
+        return false;
+    }
+    g.map_candidates = candidates.clone();
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        ?candidates,
+        session_id = %g.session_id,
+        "auto-detect: map vote: all three maps read for the open game"
+    );
+    true
 }
 
 /// Start a session when the poller sees a start screen and nothing is open.
@@ -760,7 +791,7 @@ pub(crate) fn open_detected_game(
     debounce: std::time::Duration,
 ) {
     let (candidates, log_vote) = match screen {
-        boundary::StartScreen::MapVote { candidates } => {
+        boundary::StartScreen::MapVote { candidates, .. } => {
             if !map_vote_should_open_new_game(None, st.last_game_open, now, debounce, candidates) {
                 return;
             }

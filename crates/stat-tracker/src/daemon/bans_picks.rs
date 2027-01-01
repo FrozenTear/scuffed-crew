@@ -34,7 +34,7 @@ use stat_tracker::shadow::bans_picks::{
     VoteSlotRead, ban_vote_ring,
 };
 
-use super::pregame_dump::{BAN_RESULTS_NAME, PregameOp, PregamePhase, RejectLabel};
+use super::pregame_dump::{BAN_RESULTS_NAME, PENDING_DIR, PregameOp, PregamePhase, RejectLabel};
 
 /// How long after the last read screen a game may start and still be the
 /// one that was read. Longer, and the game is another one whose own screens
@@ -138,33 +138,71 @@ struct Stored {
     bans_picks_recognizer: &'static str,
 }
 
+/// A screen in its slot. A frame of a size the reader refuses is never
+/// kept (11 to 25 MB each): its size is, so the game still gets the status
+/// that names it.
+#[derive(Clone)]
+enum Held {
+    Frame(Arc<DynamicImage>),
+    Refused { width: u32, height: u32 },
+}
+
+impl Held {
+    /// `frame` for its slot; `select`: it shows the hero select, which is
+    /// read at 2560x1440 only.
+    fn new(frame: &Arc<DynamicImage>, select: bool) -> Self {
+        let (width, height) = (frame.width(), frame.height());
+        let read = (width, height) == (FRAME_W, FRAME_H)
+            || (!select && (width, height) == (FRAME_1080_W, FRAME_1080_H));
+        if read {
+            Self::Frame(Arc::clone(frame))
+        } else {
+            Self::Refused { width, height }
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Frame(f) => (f.width(), f.height()),
+            Self::Refused { width, height } => (*width, *height),
+        }
+    }
+
+    fn frame(&self) -> Option<&Arc<DynamicImage>> {
+        match self {
+            Self::Frame(f) => Some(f),
+            Self::Refused { .. } => None,
+        }
+    }
+}
+
 /// The three screens of the current game.
 #[derive(Default)]
 struct Frames {
-    vote: Option<Arc<DynamicImage>>,
-    select: Option<Arc<DynamicImage>>,
+    vote: Option<Held>,
+    select: Option<Held>,
     /// The hero select's first frame. Read only for the team ring, and
     /// only when there is no `select`.
-    select_first: Option<Arc<DynamicImage>>,
+    select_first: Option<Held>,
     /// A pre-ban PreferredHero frame was seen in this folder. Because
     /// `read_hero_select` reads the pre-ban preferred-hero rows, a later
     /// post-ban `heroselect_*` frame (ASSEMBLE screen under ocr-v1) must not
     /// overwrite it.
     preferred_seen: bool,
-    results: Option<Arc<DynamicImage>>,
+    results: Option<Held>,
     /// Ban results the saver staged and has not promoted yet.
-    staged: Option<Arc<DynamicImage>>,
+    staged: Option<Held>,
     /// Earlier stable ban-results frames, oldest first, at most
     /// [`BAN_FALLBACK_FRAMES`]: each was staged (a later results frame
     /// confirmed it), then replaced by a newer stage or deleted when the
     /// saver kept another frame. Read only when `results` has fewer than
     /// [`BANS_KEPT_MIN`] bans set ([`read_ban_results`]).
-    earlier: Vec<Arc<DynamicImage>>,
+    earlier: Vec<Held>,
     /// Ban-results candidates the saver turned down
     /// (`rejected_ban_results.png`), oldest first, at most
     /// [`BAN_FALLBACK_FRAMES`]. The fallback when no stable frame has
     /// [`BANS_KEPT_MIN`] bans set.
-    rejected: Vec<Arc<DynamicImage>>,
+    rejected: Vec<Held>,
 }
 
 /// A stable ban-results frame with at least this many of its four bans set
@@ -181,7 +219,7 @@ pub(crate) const BAN_FALLBACK_FRAMES: usize = 2;
 
 /// Keep `frame` as the newest of `held`, dropping the oldest past
 /// [`BAN_FALLBACK_FRAMES`].
-fn hold_newest(held: &mut Vec<Arc<DynamicImage>>, frame: Arc<DynamicImage>) {
+fn hold_newest(held: &mut Vec<Held>, frame: Held) {
     held.push(frame);
     if held.len() > BAN_FALLBACK_FRAMES {
         held.remove(0);
@@ -202,7 +240,7 @@ impl Frames {
 
     /// The hero select's first frame, when it is to be read for the team
     /// ring: there are ban results and no last frame of the select.
-    fn ring_fallback(&self) -> Option<&Arc<DynamicImage>> {
+    fn ring_fallback(&self) -> Option<&Held> {
         match (&self.select, &self.results) {
             (None, Some(_)) => self.select_first.as_ref(),
             _ => None,
@@ -284,6 +322,8 @@ impl BansPicksFeed {
     pub(crate) fn observe(&mut self, ops: &[PregameOp<Arc<DynamicImage>>]) {
         for op in ops {
             match op {
+                // A roster staged before any game folder is open is no new game.
+                PregameOp::Stage(shot) if shot.folder == PENDING_DIR => {}
                 PregameOp::Save(shot) | PregameOp::Stage(shot) => {
                     self.enter(&shot.folder);
                     let staged = matches!(op, PregameOp::Stage(_));
@@ -303,7 +343,12 @@ impl BansPicksFeed {
                         }
                         continue;
                     }
-                    let frame = Arc::clone(&shot.frame);
+                    let select = shot.name == PregamePhase::PreferredHero.last_name()
+                        || shot.name == PregamePhase::PreferredHero.first_name()
+                        || shot.name == PregamePhase::HeroSelect.last_name()
+                        || shot.name == PregamePhase::HeroSelect.first_name();
+                    let frame = Held::new(&shot.frame, select);
+                    let refused = frame.frame().is_none();
                     let slot = if shot.name == PregamePhase::HeroBan.last_name() {
                         self.frames.vote = Some(frame);
                         "vote"
@@ -343,7 +388,9 @@ impl BansPicksFeed {
                     } else {
                         continue;
                     };
-                    if !staged {
+                    if !staged && refused {
+                        tracing::info!(target: "scuffed_stat_tracker", name = shot.name, slot, game = %shot.folder, width = shot.frame.width(), height = shot.frame.height(), "bans and picks: frame not held, the reader does not read this screen at this size");
+                    } else if !staged {
                         tracing::info!(target: "scuffed_stat_tracker", name = shot.name, slot, game = %shot.folder, "bans and picks: frame held for the reader");
                     }
                     self.fed_at = Some(Utc::now());
@@ -387,6 +434,14 @@ impl BansPicksFeed {
             self.done = false;
             self.fed_at = None;
         }
+    }
+
+    /// Drop the held frames unread and close their folder: the game they
+    /// were held for is over and was never recorded.
+    pub(crate) fn drop_frames(&mut self) {
+        self.frames = Frames::default();
+        self.fed_at = None;
+        self.done = true;
     }
 
     /// There is something to read for a game not read yet.
@@ -541,8 +596,8 @@ fn resolution_notice(w: u32, h: u32) -> String {
     ))
 }
 
-fn is_1080(f: &DynamicImage) -> bool {
-    (f.width(), f.height()) == (FRAME_1080_W, FRAME_1080_H)
+fn is_1080(f: &Held) -> bool {
+    f.size() == (FRAME_1080_W, FRAME_1080_H)
 }
 
 /// Drop a 1920x1080 hero select (its last and its first frame): the
@@ -551,7 +606,7 @@ fn is_1080(f: &DynamicImage) -> bool {
 fn drop_1080_select(frames: &mut Frames) -> bool {
     let mut dropped = false;
     for slot in [&mut frames.select, &mut frames.select_first] {
-        if slot.as_deref().is_some_and(is_1080) {
+        if slot.as_ref().is_some_and(is_1080) {
             *slot = None;
             dropped = true;
         }
@@ -604,15 +659,13 @@ fn read_frames(
         .iter()
         .copied()
         .flatten()
-        .find(|f| (f.width(), f.height()) != (FRAME_W, FRAME_H) && !is_1080(f))
+        .find(|f| f.size() != (FRAME_W, FRAME_H) && !is_1080(f))
     {
+        let (width, height) = odd.size();
         return fail(
             cached,
-            resolution_notice(odd.width(), odd.height()),
-            BansPicksStatus::FrameSize {
-                width: odd.width(),
-                height: odd.height(),
-            },
+            resolution_notice(width, height),
+            BansPicksStatus::FrameSize { width, height },
         );
     }
     let engine = match cached {
@@ -712,10 +765,11 @@ fn select_missing(frames: &Frames, stored: &Stored) -> bool {
             || stored.lobby_ban.is_some())
 }
 
-/// `None` when a frame that was there could not be read.
+/// `None` when a frame that was there could not be read. A refused frame is
+/// no frame here ([`read_frames`] says so before it reads).
 fn read_with(engine: &dyn Engine, frames: &Frames) -> Option<Stored> {
     let rgb = |f: &Arc<DynamicImage>| f.to_rgb8();
-    let select = match &frames.select {
+    let select = match frames.select.as_ref().and_then(Held::frame) {
         Some(f) => Some(engine.select(&rgb(f))?),
         None => None,
     };
@@ -728,11 +782,12 @@ fn read_with(engine: &dyn Engine, frames: &Frames) -> Option<Stored> {
         Some(s) => Some(s.ring),
         None => frames
             .ring_fallback()
+            .and_then(Held::frame)
             .and_then(|f| engine.select(&rgb(f)))
             .map(|s| s.ring),
     };
     // A 1080p ban vote gives its ring too (upscaled where the ring is).
-    let vote_img = frames.vote.as_ref().map(rgb);
+    let vote_img = frames.vote.as_ref().and_then(Held::frame).map(rgb);
     let vote_ring = vote_img.as_ref().and_then(ban_vote_ring);
     let rings: Vec<[u8; 3]> = select_ring.into_iter().chain(vote_ring).collect();
     let results = read_ban_results(engine, frames, &rings)?;
@@ -785,7 +840,7 @@ fn read_ban_results(
     rings: &[[u8; 3]],
 ) -> Option<Option<BanResults>> {
     let rgb = |f: &Arc<DynamicImage>| f.to_rgb8();
-    let saved = match &frames.results {
+    let saved = match frames.results.as_ref().and_then(Held::frame) {
         Some(f) => Some(engine.bans(&rgb(f), rings)?),
         None => None,
     };
@@ -810,8 +865,8 @@ fn read_ban_results(
                 .rev()
                 .map(|f| (BanSource::Rejected, f)),
         );
-    for (source, f) in others {
-        if let Some(r) = engine.bans(&rgb(f), rings) {
+    for (source, held) in others {
+        if let Some(r) = held.frame().and_then(|f| engine.bans(&rgb(f), rings)) {
             candidates.push((source, r));
         }
     }
@@ -945,8 +1000,8 @@ mod notice_tests {
         }
     }
 
-    fn frame() -> Arc<DynamicImage> {
-        Arc::new(DynamicImage::new_rgb8(FRAME_W, FRAME_H))
+    fn frame() -> Held {
+        Held::Frame(Arc::new(DynamicImage::new_rgb8(FRAME_W, FRAME_H)))
     }
 
     fn run(frames: Frames) -> Outcome {

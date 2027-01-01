@@ -145,6 +145,8 @@ pub mod templates;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_sr_ink;
+#[cfg(test)]
 pub(crate) mod tests_synth;
 #[cfg(test)]
 mod tests_tank_icon;
@@ -611,6 +613,11 @@ impl Reader {
                 let sr = self.number(Family::Sr, &gl, &sr_allowed, &[SR_ICON], |s| {
                     (3..=4).contains(&s.len()).then(|| s.parse().ok()).flatten()
                 });
+                // three digits may be a four digit SR that lost one
+                let sr = match sr.value {
+                    Some(0..1000) if layout::sr_ink_left(img, &e, &gl) => Field::none(),
+                    _ => sr,
+                };
                 let (cg, sign) = layout::change_glyphs(img, &e);
                 let change = match sign {
                     Some(sign) => self.number(Family::Change, &cg, &DIGITS, &[], |s| {

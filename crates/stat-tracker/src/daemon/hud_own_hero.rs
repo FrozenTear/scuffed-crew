@@ -692,6 +692,8 @@ impl HudOwnHeroFeed {
         }
     }
 
+    /// One line when the fallback's hero or verdict changes, and every 30 s
+    /// while it stays the same. [`GameStats`] counts every read.
     fn log_fallback(&mut self, read: &HudRead) {
         let Some(edge) = &read.edge else {
             return;
@@ -705,7 +707,7 @@ impl HudOwnHeroFeed {
         let due = self
             .last_fallback_at
             .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(30));
-        if !changed && !due && !edge.would_accept {
+        if !changed && !due {
             return;
         }
         self.last_fallback_log = Some(key);

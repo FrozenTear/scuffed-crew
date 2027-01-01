@@ -9,10 +9,12 @@
 
 use super::pregame_ban_title::BanTitleExamples;
 use super::pregame_dump::{Classified, PregameWant, classify_checked, keeps_unfocused_pregame};
+use super::sure_vote_maps;
 use stat_tracker::detect::GamePhase;
 use stat_tracker::detect::match_start::PhaseSource;
 use stat_tracker::detect::phase_quiet::detect_phase_polled_quiet;
 use stat_tracker::frame::stability::FrameStability;
+use stat_tracker::shadow::map_vote::sure_map_queries;
 use std::sync::Arc;
 
 /// One tabbed-out pre-game poll: the phase, the classifier's keep bit, and
@@ -22,6 +24,8 @@ pub(crate) struct UnfocusedRead {
     /// `None` when this tick has no pre-game want (a Tab-busy outcome poll).
     pub(crate) seen: Option<(Classified, bool)>,
     pub(crate) stability: FrameStability,
+    /// [`sure_vote_maps`].
+    pub(crate) vote_sure: Vec<String>,
 }
 
 /// Phase detect and classify only. No text read of the outcome, the end
@@ -45,10 +49,12 @@ pub(crate) fn read_unfocused(
         let keep = keeps_unfocused_pregame(want, &classified);
         (classified, keep)
     });
+    let vote_sure = sure_vote_maps(&phase, use_new_reader, || sure_map_queries(rgb));
     UnfocusedRead {
         phase,
         seen,
         stability,
+        vote_sure,
     }
 }
 
@@ -58,6 +64,7 @@ pub(crate) struct UnfocusedPoll {
     pub(crate) phase: GamePhase,
     pub(crate) stability: FrameStability,
     pub(crate) pregame: Option<(Classified, Option<Arc<image::DynamicImage>>)>,
+    pub(crate) vote_sure: Vec<String>,
 }
 
 pub(crate) fn unfocused_poll(
@@ -97,6 +104,7 @@ pub(crate) fn unfocused_poll_with(
             phase,
             seen,
             stability,
+            vote_sure: Vec::new(),
         }
     };
     finish_unfocused(img, read)
@@ -110,6 +118,7 @@ fn finish_unfocused(img: image::DynamicImage, read: UnfocusedRead) -> UnfocusedP
         phase: read.phase,
         stability: phase_history_after_unfocused(read.stability),
         pregame,
+        vote_sure: read.vote_sure,
     }
 }
 
@@ -124,9 +133,10 @@ pub(crate) fn phase_history_after_unfocused(tick: FrameStability) -> FrameStabil
 
 /// The event loop's analyze-task tuple for a tabbed-out pre-game poll.
 /// Same shape as the focused poll's result, with only phase, stability and
-/// the classifier output filled. No text read and no saved picture. The
-/// last field is the locked-map read, always `None` here: a tabbed-out
-/// tick does not OCR the pick or ban map name.
+/// the classifier output filled, and in the last field the sure maps of a
+/// vote with an unsure card. No text read and no saved picture. The field
+/// before it is the locked-map read, always `None` here: a tabbed-out tick
+/// does not OCR the pick or ban map name.
 pub(crate) type UnfocusedAnalyze = (
     Option<(
         stat_tracker::model::MatchOutcome,
@@ -144,6 +154,7 @@ pub(crate) type UnfocusedAnalyze = (
     Option<(Classified, Option<Arc<image::DynamicImage>>)>,
     Option<Arc<image::DynamicImage>>,
     Option<String>,
+    Vec<String>,
 );
 
 /// Phase and classifier only. The event loop's tabbed-out poll branch
@@ -169,5 +180,6 @@ pub(crate) fn unfocused_analyze(
         read.pregame,
         None,
         None,
+        read.vote_sure,
     )
 }

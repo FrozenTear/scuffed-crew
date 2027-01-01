@@ -45,7 +45,9 @@ last hero-select frame and the last ban-vote frame it saw. When the game gets
 its first record, it reads those frames once and stores the result as one JSON
 string on the game record (`bans_picks`, with `bans_picks_recognizer: "cv-v1"`).
 A game that has no such screens, or whose screens are older than the game by
-more than the 30 minute binding window, gets nothing. The frames are held in
+more than the 30 minute binding window, gets nothing. Frames held for a lobby
+that never showed a scoreboard are dropped when another match shows its loading
+screen or roster, so a cancelled lobby gives the next game no bans. The frames are held in
 memory only (about 3 to 4 full frames, plus up to 2 earlier ban-results frames
 and up to 2 turned-down ones for the reveal check below), and the reader runs
 even when `debug_save_pregame_screens` is off. The upload carries the values of

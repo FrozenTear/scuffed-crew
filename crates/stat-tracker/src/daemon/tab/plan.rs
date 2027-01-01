@@ -584,6 +584,11 @@ pub(crate) async fn apply_capture_report(
     // that made no request through `tab_capture_request` has none: then the
     // report time stands in.
     let pressed = st.tab_press.take().unwrap_or(now);
+    match &result {
+        Err(e) => capture::note_tab_failed(e, now),
+        Ok(report) if report.recorded => capture::note_tab_saved(),
+        Ok(_) => {}
+    }
     match result {
         Err(e) => {
             tracing::error!(target: "scuffed_stat_tracker", error = %e, "capture cycle failed");

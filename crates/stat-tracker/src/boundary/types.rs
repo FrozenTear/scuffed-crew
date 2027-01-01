@@ -96,7 +96,15 @@ pub enum Phase {
 /// variant only answers "the ban UI is up, so the previous match is over."
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartScreen {
-    MapVote { candidates: Vec<String> },
+    MapVote {
+        /// The three maps of the vote. Empty unless all three are known.
+        candidates: Vec<String>,
+        /// With no `candidates`: the sure cards, when at least two are. Only
+        /// for the question whether this is the open game's vote. The third
+        /// map is not known, so this never becomes a session's candidate
+        /// list.
+        sure: Vec<String>,
+    },
     HeroSelect,
     HeroBan,
 }
@@ -443,7 +451,7 @@ pub struct PollCommit {
 
 pub(super) fn screen_reason(screen: &StartScreen) -> (CloseReason, Vec<String>) {
     match screen {
-        StartScreen::MapVote { candidates } => (CloseReason::MapVote, candidates.clone()),
+        StartScreen::MapVote { candidates, .. } => (CloseReason::MapVote, candidates.clone()),
         StartScreen::HeroSelect | StartScreen::HeroBan => {
             (CloseReason::HeroSelectOrBan, Vec::new())
         }

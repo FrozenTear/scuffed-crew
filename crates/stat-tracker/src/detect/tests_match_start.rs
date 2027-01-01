@@ -920,3 +920,62 @@ fn duplicate_sure_card_names_withhold_maps() {
         "duplicate canonical names among sure cards must withhold maps"
     );
 }
+
+/// `frame` in the middle of a black frame of `w` x `h`.
+fn with_bars(frame: &RgbImage, w: u32, h: u32) -> RgbImage {
+    let mut out = RgbImage::new(w, h);
+    let (x, y) = ((w - frame.width()) / 2, (h - frame.height()) / 2);
+    image::imageops::replace(&mut out, frame, i64::from(x), i64::from(y));
+    out
+}
+
+#[test]
+fn bars_around_the_play_area_do_not_change_the_gates() {
+    // About 0.5% red in the top sixth, as on the real ban screen.
+    let mut thin_ban = ban_frame();
+    for y in 25..30 {
+        for x in 560..720 {
+            thin_ban.put_pixel(x, y, image::Rgb([10, 10, 20]));
+        }
+    }
+    let frames = [
+        vote_frame(),
+        thin_ban.clone(),
+        select_frame([10, 10, 10]),
+        all_gates_frame(),
+    ];
+    // 32:9 with side bars, and 16:10 with bars above and below.
+    for (w, h) in [(2560, 720), (1280, 800)] {
+        for frame in &frames {
+            let (plain, barred) = (gate_metrics(frame), gate_metrics(&with_bars(frame, w, h)));
+            assert_eq!(plain.navy_ratio, barred.navy_ratio, "{w}x{h}");
+            assert_eq!(plain.ban_red_ratio, barred.ban_red_ratio, "{w}x{h}");
+            assert_eq!(plain.ban_dark_ratio, barred.ban_dark_ratio, "{w}x{h}");
+            assert_eq!(
+                plain.select_dark_header_ratio, barred.select_dark_header_ratio,
+                "{w}x{h}"
+            );
+            assert_eq!(
+                plain.select_grid_variance, barred.select_grid_variance,
+                "{w}x{h}"
+            );
+        }
+        let vote_bar = ban_heroes_layout_frame();
+        let plain = center_red_banner_ratio(&vote_bar);
+        let (bw, bh) = (w / 2, h / 2);
+        assert_eq!(
+            plain,
+            center_red_banner_ratio(&with_bars(&vote_bar, bw, bh))
+        );
+    }
+    let barred = with_bars(&thin_ban, 2560, 720);
+    assert_eq!(
+        polled(
+            &barred,
+            PhaseSource::Words,
+            sure_for(Phrase::BanHeroes),
+            no_ocr
+        ),
+        GamePhase::HeroBan
+    );
+}

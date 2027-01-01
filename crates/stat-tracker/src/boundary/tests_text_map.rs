@@ -572,6 +572,7 @@ fn a_blocked_start_screen_or_a_held_board_keeps_the_text_map() {
     let now = t0();
     let screen = StartScreen::MapVote {
         candidates: vec!["Busan".into(), "Ilios".into()],
+        sure: Vec::new(),
     };
     let blocked = PollInput {
         outcome: MatchOutcome::Unknown,

@@ -857,6 +857,7 @@ fn word_then_start_screen_seals_without_a_clock_window() {
         let mut i = poll_of(s, now + Duration::from_secs(90));
         i.start_screen = Some(StartScreen::MapVote {
             candidates: vec!["Junkertown".into()],
+            sure: Vec::new(),
         });
         i
     });
@@ -1051,6 +1052,7 @@ fn map_vote_during_a_live_match_splits_without_sealing() {
         let mut i = poll_of(s, now + Duration::from_secs(200));
         i.start_screen = Some(StartScreen::MapVote {
             candidates: vec!["Junkertown".into(), "Ilios".into()],
+            sure: Vec::new(),
         });
         i
     });

@@ -284,7 +284,22 @@ impl SeedStore {
     /// or content that does not parse (which includes a file with waiting
     /// crops in it) is deleted and the store starts empty. A link is never
     /// followed.
+    ///
+    /// A file that is there but cannot be read right now (an I/O or a
+    /// permission error) says nothing about its content: it is left in
+    /// place, not overwritten, and this run's seeds stay in memory.
     pub fn open(data_dir: &Path, configured_name: Option<&str>) -> Self {
+        Self::open_with(data_dir, configured_name, |file| {
+            std::fs::read_to_string(file)
+        })
+    }
+
+    /// [`Self::open`] with the file read as an argument (tests).
+    pub(super) fn open_with(
+        data_dir: &Path,
+        configured_name: Option<&str>,
+        read: impl FnOnce(&Path) -> std::io::Result<String>,
+    ) -> Self {
         let dir = seed_dir(data_dir);
         let mut store = Self::in_memory(configured_name);
         let private = data_dir.join(PRIVATE_DIR);
@@ -315,9 +330,22 @@ impl SeedStore {
             store.dir = None;
             return store;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            drop_file("unreadable");
-            return store;
+        let text = match read(&file) {
+            Ok(text) => text,
+            // Not UTF-8: this module never wrote it.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                drop_file("not text");
+                return store;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    kind = ?e.kind(),
+                    "own-row seed file could not be read; left in place, seeds stay in memory"
+                );
+                store.persist_blocked = true;
+                store.dir = None;
+                return store;
+            }
         };
         let Ok(saved) = serde_json::from_str::<SeedFile>(&text) else {
             drop_file("not a seed file");

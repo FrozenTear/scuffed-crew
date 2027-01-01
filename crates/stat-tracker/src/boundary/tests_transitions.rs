@@ -137,6 +137,7 @@ fn transition_table() {
     let ban = StartScreen::HeroBan;
     let vote = StartScreen::MapVote {
         candidates: vec!["Junkertown".into(), "Ilios".into()],
+        sure: Vec::new(),
     };
     let word = MatchOutcome::Defeat;
     let stay = board(false, false, MatchOutcome::Unknown);
@@ -529,6 +530,7 @@ fn new_game_starting_exits_on_a_word_and_a_start_screen_and_ignores_a_gap() {
 
     let screen = StartScreen::MapVote {
         candidates: vec!["Ilios".into()],
+        sure: Vec::new(),
     };
     expect_transition(
         "second start screen",

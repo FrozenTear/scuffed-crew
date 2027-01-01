@@ -186,3 +186,38 @@ fn an_older_one_mib_seed_file_still_loads() {
     let opened = SeedStore::open(data, None);
     assert_eq!(opened.trusted(), store.trusted());
 }
+
+/// A read error says nothing about the content. Only content this module did
+/// not write is deleted.
+#[test]
+fn a_seed_file_that_cannot_be_read_right_now_is_kept() {
+    use std::io::{Error, ErrorKind};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let file = seed_dir(data).join(SEED_FILE);
+    let mut store = SeedStore::open(data, None);
+    fill(&mut store, 5, 88);
+    let learned = store.trusted().to_vec();
+    let bytes = std::fs::read(&file).unwrap();
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::Interrupted,
+        ErrorKind::Other,
+    ] {
+        let mut opened = SeedStore::open_with(data, None, |_| Err(Error::from(kind)));
+        assert!(opened.trusted().is_empty());
+        // What this run learns does not replace the file it could not read.
+        fill(&mut opened, 6, 75);
+        assert_eq!(opened.trusted().len(), PROMOTE);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes, "{kind:?}");
+    }
+    assert_eq!(SeedStore::open(data, None).trusted(), learned);
+    // Not text: damaged, so it goes.
+    let damaged = |_: &std::path::Path| Err(Error::from(ErrorKind::InvalidData));
+    assert!(
+        SeedStore::open_with(data, None, damaged)
+            .trusted()
+            .is_empty()
+    );
+    assert!(!file.exists());
+}

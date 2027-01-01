@@ -563,7 +563,7 @@ fn letterbox_flat_frame(mid: [u8; 3]) -> RgbImage {
 
 /// Letterboxed highlight-style mid: spatial color spread so the flat-UI
 /// veto does not fire.
-fn letterbox_footage_frame() -> RgbImage {
+pub(super) fn letterbox_footage_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([80, 90, 100]));
     for y in 30u32..330 {
         for x in 0u32..640 {
@@ -587,7 +587,7 @@ fn letterbox_footage_frame() -> RgbImage {
     img
 }
 
-fn entering_game_frame() -> RgbImage {
+pub(super) fn entering_game_frame() -> RgbImage {
     // FrozenTear 013904 / 223050: ~38% black bars + a ~24% navy strip.
     // A vertical navy gradient splits 16-wide bins (old footage
     // check) but the shoulders at y 15–23% / 77–85% stay black.
@@ -614,7 +614,7 @@ fn entering_game_frame() -> RgbImage {
     img
 }
 
-fn tab_scoreboard_frame() -> RgbImage {
+pub(super) fn tab_scoreboard_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([0, 0, 0]));
     // FrozenTear accepted_020455: one magenta team *slab* over one mustard
     // slab (no dark row gaps). Group-count of 3+ misses this.
@@ -840,7 +840,7 @@ fn tab_scoreboard_muted_mustard_does_not_nameplate_wake() {
 /// mustard slab (human-bright, but most pixels fail `is_potg_orange`
 /// val>160 / sat>140). White names sit on the gold. 486219f slab
 /// vetoes used the strict orange predicate and missed this.
-fn tab_scoreboard_muted_mustard_frame() -> RgbImage {
+pub(super) fn tab_scoreboard_muted_mustard_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([12, 10, 14]));
     // Header strip (E A D DMG H MIT).
     for y in 0..18 {
@@ -957,7 +957,7 @@ const NAMEPLATE_ORANGE_OLD_H_PM: u32 = 240;
 /// Lit indoor frame matching the current lower-left POTG card: no letterbox,
 /// toast lights the cinematic band, gold battletag in the lower-left
 /// (y ~77-83%, rgb 255,221,0), white PLAY OF THE GAME just above it.
-fn nameplate_potg_frame() -> RgbImage {
+pub(super) fn nameplate_potg_frame() -> RgbImage {
     let mut img = RgbImage::from_pixel(640, 360, Rgb([110, 95, 85]));
     for y in 0..360 {
         for x in 280..640 {
