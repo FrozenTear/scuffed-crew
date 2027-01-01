@@ -157,8 +157,8 @@ impl LocalStore {
             None => self.rev_guard(),
         };
         let message = format_upload_rejection(code, message);
-        // One statement for the whole game: with only its newest snapshot set
-        // aside, the next sync would send an older one.
+        // One statement for the whole game: an older row left on the queue
+        // would make the next sync send the refused newest row again.
         let (ids, revs) = claim_revs(claims);
         let mut response = self
             .write(
@@ -213,9 +213,8 @@ impl LocalStore {
     /// a compare-and-swap: `synced = true` lands only when that revision is
     /// unchanged. A session is one server row (the newest snapshot). If any
     /// claimed snapshot in the session changed during the upload, every claim
-    /// in that session is left `synced = false` — marking the unchanged
-    /// siblings would let the next sync upload the changed older snapshot
-    /// alone and last-write the newer stats off the server.
+    /// in that session is left as it was, and the next sync sends the game's
+    /// newest stored row again.
     pub async fn mark_synced(
         &self,
         claims: &[SyncClaim],
@@ -280,8 +279,8 @@ impl LocalStore {
 
     /// Clear every quarantined upload and put those rows back on the queue.
     /// Rows of a session that already has a newer synced snapshot stay set
-    /// aside: putting them back would send older stats after the site already
-    /// has a later snapshot of the same game.
+    /// aside: the site already has the later snapshot, and putting them back
+    /// would only send that one again.
     pub async fn clear_rejected_uploads(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -343,10 +342,9 @@ struct SetAsideRow {
 
 impl LocalStore {
     /// Set-aside rows with no newer synced snapshot of the same game.
-    /// An older set-aside row must stay off the queue when a later
-    /// snapshot is already synced, or the next pass would send the older
-    /// stats after the site already has the newer ones. Rows with no
-    /// session id have no siblings and are always returned.
+    /// An older set-aside row stays off the queue when a later snapshot is
+    /// already synced: the next pass would only send that later one again.
+    /// Rows with no session id have no siblings and are always returned.
     async fn set_aside_rows_without_a_newer_synced_snapshot(
         &self,
     ) -> Result<Vec<SetAsideRow>, Box<dyn std::error::Error + Send + Sync>> {
@@ -422,10 +420,9 @@ impl LocalStore {
     /// the site refuse that game by name again sets it aside at once with
     /// the new reason, even before any other game uploads. A set-aside row
     /// is left alone when a newer snapshot of the same game is already
-    /// synced, so the retry does not send older stats after the site already
-    /// has a later snapshot. Returns true when this version had not run it
-    /// yet. The version is written only after the games are back on the
-    /// queue, so a failure tries again on the next start.
+    /// synced: the site has that one. Returns true when this version had not
+    /// run it yet. The version is written only after the games are back on
+    /// the queue, so a failure tries again on the next start.
     pub async fn retry_rejected_uploads_once_per_version(
         &self,
         version: &str,

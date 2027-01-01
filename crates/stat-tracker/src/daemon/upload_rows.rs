@@ -15,8 +15,10 @@ pub(crate) struct UploadRows {
 
 /// Add each game's newest stored row to its unsent ones when it is not there
 /// (synced before, or refused by the site). The pass then sends that row, and
-/// claims it, so a change during the upload keeps the game queued. A game
-/// whose newest row cannot be read waits for another pass.
+/// claims it, so a change during the upload keeps the game queued. A newest
+/// row that is there takes what older stored rows know (hero list, name
+/// recognizer) and keeps its own `sync_rev`. A game whose newest row cannot
+/// be read waits for another pass.
 pub(crate) async fn with_newest_stored(
     store: &storage::LocalStore,
     mut rows: Vec<storage::PersonalMatch>,
@@ -45,12 +47,14 @@ pub(crate) async fn with_newest_stored(
         }
     }
     rows.retain(|row| row.session_id.is_empty() || newest.contains_key(&row.session_id));
-    for row in &rows {
+    for row in &mut rows {
         if newest
             .get(&row.session_id)
             .is_some_and(|stored| stored.id == row.id)
+            && let Some(stored) = newest.remove(&row.session_id)
         {
-            newest.remove(&row.session_id);
+            row.heroes_played = stored.heroes_played;
+            row.name_recognizer = stored.name_recognizer;
         }
     }
     if !newest.is_empty() {
@@ -62,7 +66,8 @@ pub(crate) async fn with_newest_stored(
 
 /// True when a pass over these unsent rows would send a game or settle a
 /// local-only one. A game held for review does not count: only the member
-/// can release it, and the next check after that counts it.
+/// can release it, and the next check after that counts it. This reads the
+/// stored rows of each held game, so it does not run on the event loop.
 pub(crate) async fn uploads_waiting(
     store: &storage::LocalStore,
     unsent: Vec<storage::PersonalMatch>,

@@ -1,6 +1,7 @@
 //! The rows an upload pass works on: always a game's newest stored row, and
 //! no pass on its own for a game only the member can release.
 
+use super::tests_report_kit::Logged;
 use crate::{main_tests::*, *};
 
 type Sent = Arc<std::sync::Mutex<Vec<storage::PersonalMatch>>>;
@@ -101,6 +102,36 @@ async fn an_older_row_does_not_go_up_in_place_of_a_refused_newer_one() {
     assert!(store.get_unsynced().await.unwrap().is_empty());
 }
 
+/// A game with no stored hero list, and only its newest row unsent: what the
+/// older rows know still goes with it.
+#[tokio::test]
+async fn an_unsent_newest_row_takes_what_the_synced_rows_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    // The newest row first: a later insert copies the name recognizer over.
+    for (elims, hero, age) in [(20, "Kiriko", 0), (3, "Ana", 60), (5, "Ana", 30)] {
+        let mut row = test_match("s1", "victory");
+        row.elims = elims;
+        row.hero = hero.into();
+        row.name_recognizer = (elims != 20).then(|| "names-v1".into());
+        row.played_at = SurrealDatetime::from(Utc::now() - chrono::Duration::seconds(age));
+        store.insert_match(row).await.unwrap();
+    }
+    let mut older = store.get_unsynced().await.unwrap();
+    older.retain(|row| row.elims != 20);
+    let claims = storage::SyncClaim::capture(&older);
+    store.mark_synced(&claims).await.unwrap();
+    let unsent = store.get_unsynced().await.unwrap();
+    assert_eq!(elims(&unsent), [20]);
+    assert!(unsent[0].heroes_played.is_empty() && unsent[0].name_recognizer.is_none());
+
+    let sent = pass(&store, dir.path()).await;
+    assert_eq!(elims(&sent), [20]);
+    assert_eq!(sent[0].display_hero(), "Ana");
+    assert_eq!(sent[0].name_recognizer.as_deref(), Some("names-v1"));
+    assert!(store.get_unsynced().await.unwrap().is_empty());
+}
+
 /// P10: a held game starts no pass on the idle tick, and goes out on the
 /// next one after the member picks the map.
 #[tokio::test]
@@ -110,6 +141,17 @@ async fn a_held_game_starts_no_idle_sync_until_the_member_releases_it() {
     let mut held = test_match("held", "victory");
     held.map_name.clear();
     store.insert_match(held).await.unwrap();
+    // The tasks run on this thread. A pass logs the games it holds. The second
+    // dispatcher is for parallel tests, as in `Logged::during`.
+    let _two = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let log = Logged::at(tracing::Level::INFO);
+    let _sub = tracing::subscriber::set_default(log.subscriber());
+    tracing::callsite::rebuild_interest_cache();
+    let passes = || {
+        let mut lines = log.all();
+        lines.retain(|line| line.contains("held games for review"));
+        lines.len()
+    };
     let (port, rx) = spawn_upload_sink();
     let client = loopback_client(port);
     let backoff = Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
@@ -130,7 +172,10 @@ async fn a_held_game_starts_no_idle_sync_until_the_member_releases_it() {
     };
 
     idle(1, &mut sync_task).await;
-    assert!(sync_task.is_none(), "only the member can release this game");
+    sync_task.take().expect("the check").await.unwrap();
+    assert_eq!(passes(), 0, "only the member can release this game");
+    assert!(pass(&store, dir.path()).await.is_empty());
+    assert_eq!(passes(), 1, "a pass shows in the log");
 
     store.set_session_map("held", "Busan").await.unwrap();
     idle(2, &mut sync_task).await;

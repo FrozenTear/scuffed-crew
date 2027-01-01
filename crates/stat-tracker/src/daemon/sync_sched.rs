@@ -141,7 +141,8 @@ pub(crate) fn idle_sync_due(
 /// The idle retry on the command tick. Without it an upload started only on
 /// every fifth Tab, a game close, a GUI command, startup, or shutdown, so a
 /// game whose upload failed while the site was down waited for the next
-/// session. Single-flight: a sync already running is never doubled.
+/// session. Single-flight: a sync already running is never doubled. The task
+/// ends without a pass when every game left is held for review.
 pub(crate) async fn maybe_spawn_idle_sync(
     sync_task: &mut Option<tokio::task::JoinHandle<()>>,
     backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
@@ -164,18 +165,30 @@ pub(crate) async fn maybe_spawn_idle_sync(
     if in_flight || !allow {
         return;
     }
-    let has_pending = match (
+    let unsent = match (
         store.get_unsynced().await,
         store.get_pending_tombstones().await,
     ) {
-        (Ok(rows), Ok(tombstones)) => !tombstones.is_empty() || uploads_waiting(store, rows).await,
-        // A failed local read leaves the decision to try_sync, which logs it.
-        _ => true,
+        (Ok(rows), Ok(tombstones)) if tombstones.is_empty() => Some(rows),
+        // Deletes wait, or a local read failed: try_sync sends or logs it.
+        _ => None,
     };
-    if idle_sync_due(since, in_flight, allow, has_pending) {
-        tracing::debug!(target: "scuffed_stat_tracker", "idle sync: unsent rows or deletes are waiting");
-        schedule_store_sync(sync_task, backoff, store, client, data_dir, None);
+    let has_pending = unsent.as_ref().is_none_or(|rows| !rows.is_empty());
+    if !idle_sync_due(since, in_flight, allow, has_pending) {
+        return;
     }
+    let (client, store) = (client.cloned(), store.clone());
+    let (data_dir, backoff) = (data_dir.to_path_buf(), Arc::clone(backoff));
+    *sync_task = Some(tokio::spawn(async move {
+        if let Some(rows) = unsent
+            && !uploads_waiting(&store, rows).await
+        {
+            return;
+        }
+        tracing::debug!(target: "scuffed_stat_tracker", "idle sync: unsent rows or deletes are waiting");
+        let outcome = upload_once(client.as_ref(), &backoff, &store, &data_dir, None).await;
+        apply_sync_backoff(&backoff, outcome);
+    }));
 }
 
 pub(crate) fn maybe_spawn_periodic_sync(
@@ -784,8 +797,8 @@ where
     // current `sync_rev`; `mark_synced` commits a claim only when that
     // revision is unchanged (a write during `upload` bumps it and stays
     // queued). Collapsed snapshots are represented by the uploaded one, but
-    // a revision miss on any of them leaves the whole session queued so the
-    // next sync cannot upload an older snapshot by itself.
+    // a revision miss on any of them leaves the whole session queued, and the
+    // next sync sends its newest stored row again.
     let claims = storage::SyncClaim::capture(&unsynced);
     let mut staged = newest_games(unsynced);
     for game in &mut staged {
