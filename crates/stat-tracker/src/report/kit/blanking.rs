@@ -81,7 +81,7 @@ pub fn record_scoreboard(
 /// portraits checked against the session's earlier captures, aged from
 /// `grabbed`, the frame grab or the Tab press that asked for it), and
 /// replace the session's `scoreboard.png` and `reads.json`. A board the
-/// blanker keeps nothing of writes no kit.
+/// blanker keeps nothing of saves the reads only.
 pub fn record_scoreboard_at(
     data_dir: &Path,
     session_id: &str,

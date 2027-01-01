@@ -6,7 +6,7 @@
 //! - `scoreboard.png`: the newest accepted scoreboard of the session, blanked
 //!   at capture time ([`super::blank::blanked_scoreboard`]). No unblanked
 //!   frame is written for reports, and a board the blanker keeps nothing of
-//!   writes no kit.
+//!   writes no picture, only the reads.
 //! - `outcome.png`: the result word box of the competitive rank screen
 //!   ([`super::blank::outcome_band`]), when the tracker saw that screen.
 //! - `rank.png` and `rank_banner.png`: the rank update screen and its

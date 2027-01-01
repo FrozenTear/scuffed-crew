@@ -55,3 +55,7 @@ mod tests_fake_tracker;
 /// The README's `config.toml` examples load as written.
 #[cfg(test)]
 mod tests_readme_config;
+
+/// The README and the report document say what the code does.
+#[cfg(test)]
+mod tests_docs;
