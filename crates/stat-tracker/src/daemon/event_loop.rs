@@ -288,8 +288,7 @@ pub(crate) async fn run_loop(
                         // panic) must not hold later presses forever. A task
                         // that finished with its report still queued is still
                         // running: that report lands next.
-                        let capture_gone = capture_task.as_ref().is_none_or(|t| t.is_finished())
-                            && capture_rx.is_empty();
+                        let capture_gone = !capture_pending(capture_task.as_ref(), &capture_rx);
                         if let Some(press) = tabs.on_press(press, st.last_tab_capture, capture_gone) {
                             // Resume a paused screen stream from the key
                             // event, before the session choice below.
@@ -1117,25 +1116,28 @@ pub(crate) async fn run_loop(
                 // Quiet-session timer. Runs on this existing tick so it does
                 // not take a screenshot or run OCR, and it does not wait for
                 // Tab. The upload is scheduled; it does not block the loop.
-                close_quiet_session_and_sync(
-                    &mut st,
-                    store,
-                    data_dir,
-                    Instant::now(),
-                    finished_close,
-                    || {
-                        schedule_store_sync(
-                            sync_task,
-                            &sync_backoff,
-                            store,
-                            sync_client,
-                            data_dir,
-                            None,
-                        );
-                        std::future::ready(())
-                    },
-                )
-                .await;
+                // Not while a Tab capture still has to change the game.
+                if !capture_pending(capture_task.as_ref(), &capture_rx) {
+                    close_quiet_session_and_sync(
+                        &mut st,
+                        store,
+                        data_dir,
+                        Instant::now(),
+                        finished_close,
+                        || {
+                            schedule_store_sync(
+                                sync_task,
+                                &sync_backoff,
+                                store,
+                                sync_client,
+                                data_dir,
+                                None,
+                            );
+                            std::future::ready(())
+                        },
+                    )
+                    .await;
+                }
                 schedule_settled_unknown(
                     &mut st,
                     sync_task,

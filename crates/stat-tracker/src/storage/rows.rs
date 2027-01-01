@@ -131,7 +131,7 @@ impl LocalStore {
     }
 
     /// [`Self::delete_session`] removed this session in this process.
-    pub fn deleted_here(&self, session_id: &str) -> bool {
+    fn deleted_here(&self, session_id: &str) -> bool {
         self.deleted_here
             .lock()
             .unwrap_or_else(|e| e.into_inner())

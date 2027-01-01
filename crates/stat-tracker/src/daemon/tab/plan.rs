@@ -736,10 +736,6 @@ pub(crate) async fn apply_capture_report(
                 st.last_game_open = Some(now);
                 clear_cadence_wakes(st);
                 persist_active_game(data_dir, st.active_game.as_ref());
-            } else if report.recorded
-                && remove_dropped_session(st, store, data_dir, &report.session_id).await
-            {
-                return false;
             }
             true
         }
@@ -910,8 +906,7 @@ pub(crate) async fn apply_capture_report(
                 }
                 persist_active_game(data_dir, Some(g));
             }
-            // A deleted session has no row for the caller to add to.
-            recorded && !store.deleted_here(sid)
+            recorded
         }
     }
 }
