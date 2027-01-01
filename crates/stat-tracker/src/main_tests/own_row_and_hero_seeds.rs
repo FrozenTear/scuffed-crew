@@ -505,7 +505,7 @@ fn the_own_row_goes_through_the_reader_switch() {
     ));
     // the offer sits on the new reader's own read path (O10)
     assert!(hc_body.contains(
-        "if let Some(board) = new_board { let guesses = reader_apply::own_row_guesses(&board, board_row); offer_own_name_seed("
+        "if let Some(board) = new_board { let mut guesses = reader_apply::own_row_guesses(&board, board_row); offer_own_name_seed("
     ));
     // no name is matched for the board's row
     assert!(

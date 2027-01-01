@@ -1112,7 +1112,7 @@ pub(crate) async fn handle_capture(
             // This Tab's sure accepted damage, healing and mitigation (none under ocr-v1).
             let mut big_reads = [None; 3];
             if let Some(board) = new_board {
-                let guesses = reader_apply::own_row_guesses(&board, board_row);
+                let mut guesses = reader_apply::own_row_guesses(&board, board_row);
                 offer_own_name_seed(
                     ctx.own_name.as_ref(),
                     own_name_candidate,
@@ -1137,6 +1137,9 @@ pub(crate) async fn handle_capture(
                     board,
                     pack_hero.as_deref(),
                 );
+                if !split {
+                    add_rejoin_totals(&rejoin, &held_cols, &mut parsed, &mut guesses, &mut tab);
+                }
                 if parsed.outcome_source.as_deref()
                     != Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL)
                     && let Some(source) =

@@ -458,10 +458,8 @@ async fn corrected_misreads_after_a_restart_are_no_rejoin() {
         r9_tab(&mut st, &ctx, now, frame([1, 0, 0, 300, 0, 50]), &synced).await;
         let carry = st.active_game.as_ref().unwrap().rejoin_carry;
         assert_eq!(carry, Some(counters_from_cols(real)));
-        // The new reader does not add the carry to its row yet (Q11).
-        if !new_reader {
-            assert_eq!(newest(&ctx, "o10").await.0, [20, 3, 11, 5_900, 0, 950]);
-        }
+        let total = [20, 3, 11, 5_900, 0, 950];
+        assert_eq!(newest(&ctx, "o10").await.0, total, "reader {new_reader}");
     }
 }
 
