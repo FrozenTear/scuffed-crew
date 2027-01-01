@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-09 · **Branch:** `stat-tracker/add-neon-junction-aatlis` · **Scope:** `crates/stat-tracker` (+ server sync surface)
 
-**Status: ARCHIVED.** This is a review of the tracker before 0.1.0. The Dioxus GUI it covers was replaced by `crates/stat-tracker-ui` in 0.4.0, and its file and line references no longer match. Do not implement from this file. What shipped is in `CHANGELOG.md`.
+**Status: ARCHIVED.** This is a review of the tracker before 0.1.0. The Dioxus GUI it covers was replaced by `crates/stat-tracker-ui` in 0.4.0, and its file and line references no longer match. Do not implement from this file. `CHANGELOG.md` starts at 0.4.0; for the fixes made before that, see the git history.
 
 **Lineage:**
 - Independent reviews: `review-archive/fable_review.md` (Claude Fable 5, four deep-dives, Serena-verified), `review-archive/grok_review.md` (Grok, five agents)

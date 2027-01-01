@@ -748,9 +748,13 @@ as follows (`crates/stat-tracker/src/daemon/pack_reload.rs`):
   6 hours with no activity. The pack is loaded on its own thread and swapped in at the
   next command tick that is still between games. A game that starts while
   it loads keeps the old templates until it ends.
-- A pack that does not load leaves the old templates in use, and the
-  tracker logs a warning. A broken bans and picks pack also shows its
-  notice in the app's Tracker health until the next game's read.
+- A pack that does not load in its own reader is refused before the swap:
+  the old folder and the old templates stay in use, and the tracker logs a
+  warning. Up to 0.8.0-alpha.2 only the rank and queue title packs are
+  loaded in their own reader before the swap. The hero and bans and picks
+  packs are only checked for pictures that open, so a bans and picks pack
+  its reader refuses can be installed there. It then shows its notice in
+  the app's Tracker health until the next game's read.
 - `names-v1.tar` is reloaded right after its install. The new reader picks
   up a new hero, map or result word folder on a later board by itself.
 - A pack the app's setup guide downloads while the daemon runs is installed
