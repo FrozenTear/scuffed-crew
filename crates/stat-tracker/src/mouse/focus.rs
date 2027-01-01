@@ -6,8 +6,7 @@
 use super::types::MouseFocus;
 use std::time::{Duration, Instant};
 
-/// Window ids that count as Overwatch. Exact match, ASCII case ignored.
-pub const OVERWATCH_WINDOW_IDS: &[&str] = &["overwatch.exe", "steam_app_2357570"];
+pub use crate::game_window::{OVERWATCH_WINDOW_IDS, matches_overwatch};
 
 /// A confirmed Overwatch read older than this is stale and drops samples.
 pub const FOCUS_FRESHNESS: Duration = Duration::from_millis(250);
@@ -26,13 +25,6 @@ pub enum MouseFocusRead {
 /// Injectable focus source. Tests supply a fake; Slice 2 wires the daemon.
 pub trait MouseFocusSource: Send + Sync {
     fn read(&self) -> MouseFocusRead;
-}
-
-/// True when `id` names Overwatch.
-pub fn matches_overwatch(id: &str) -> bool {
-    OVERWATCH_WINDOW_IDS
-        .iter()
-        .any(|known| id.eq_ignore_ascii_case(known))
 }
 
 /// Classify a focus read. Missing source is handled by the caller.

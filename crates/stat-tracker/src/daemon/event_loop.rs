@@ -273,6 +273,10 @@ pub(crate) async fn run_loop(
                         // Focus gate: ignored like a closed game, nothing
                         // in the session changes. Unreadable reads on.
                         if daemon::focus::tab_skip(Instant::now()).await {
+                            // With no process list, nothing says the game runs.
+                            if game_gate.is_enabled() {
+                                daemon::focus::note_ignored_tab();
+                            }
                             if daemon::focus::tab_ignored_is_info() {
                                 tracing::info!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
                             } else {

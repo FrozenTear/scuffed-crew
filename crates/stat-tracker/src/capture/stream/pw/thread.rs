@@ -14,8 +14,8 @@ use super::ffi::{
 };
 use super::{
     State, copy_ends_request, copy_for_wait, framebuf, lock, note_buffer_for_pause, note_fps, pod,
-    pw_state_name, record_dequeued_buffer, state_is_core_fault, stream_cap, stream_link_plan,
-    stream_state_is_dead, throttle_gap_ms, update_max_pts,
+    pw_state_name, record_dequeued_buffer, request, state_is_core_fault, stream_cap,
+    stream_link_plan, stream_state_is_dead, throttle_gap_ms, update_max_pts,
 };
 
 /// Queue [`apply_active_now`] on the loop thread. Before the loop is
@@ -474,9 +474,6 @@ extern "C" fn on_process(data: *mut c_void) {
         return;
     }
     if !copy || newest.is_null() {
-        if newest.is_null() {
-            state.want.store(true, Ordering::Release);
-        }
         state.notify.notify_waiters();
         return;
     }
@@ -500,15 +497,11 @@ extern "C" fn on_process(data: *mut c_void) {
             if ends {
                 state.last_copy_ms.store(now_ms, Ordering::Release);
             }
-            let mut slot = state.latest.lock().unwrap_or_else(|err| err.into_inner());
-            *slot = Some(frame);
-            drop(slot);
-            state.want.store(!ends, Ordering::Release);
+            request::store(state, frame, ends);
             state.notify.notify_waiters();
         }
         _ => {
             state.dropped.fetch_add(1, Ordering::Relaxed);
-            state.want.store(true, Ordering::Release);
             state.notify.notify_waiters();
         }
     }

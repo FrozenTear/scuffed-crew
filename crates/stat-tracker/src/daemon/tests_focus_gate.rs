@@ -66,14 +66,17 @@ fn only_the_exact_overwatch_ids_match_ignoring_case() {
         "battle.net.exe",
         "xoverwatch.exe",
         "overwatch.exe ",
-        // Battle.net through Lutris is unconfirmed. Do not match these.
+        // Other games show these too: only `game_window_ids` adds them.
         "steam_app_0",
         "umu-run",
         "",
     ] {
         assert!(!matches_overwatch(id), "{id}");
     }
-    assert_eq!(OVERWATCH_WINDOW_IDS, ["overwatch.exe", "steam_app_2357570"]);
+    assert_eq!(
+        stat_tracker::game_window::OVERWATCH_WINDOW_IDS,
+        ["overwatch.exe", "steam_app_2357570"]
+    );
 }
 
 #[test]

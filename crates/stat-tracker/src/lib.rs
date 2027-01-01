@@ -19,6 +19,7 @@ pub mod enemy_hero_setting;
 pub mod enemy_heroes_game;
 pub mod frame;
 pub mod game_running;
+pub mod game_window;
 pub mod games;
 pub mod input;
 pub mod mapcrops;
