@@ -47,16 +47,6 @@ impl SyncClaim {
             self.session_id.clone()
         }
     }
-
-    /// This claim is the uploaded row, or another snapshot of its session.
-    /// An empty `session_id` matches only the same store id.
-    pub fn covers_row(&self, row: &PersonalMatch) -> bool {
-        if row.session_id.is_empty() {
-            row.id.as_ref() == Some(&self.id)
-        } else {
-            self.session_id == row.session_id
-        }
-    }
 }
 
 /// The claims' record ids, and each id with its claimed `sync_rev` (what
@@ -71,6 +61,25 @@ fn claim_revs(
         .iter()
         .map(|c| (c.id.clone(), (c.id.clone(), c.sync_rev)))
         .unzip()
+}
+
+/// How many games [`LocalStore::mark_synced`] marks in one write. A write
+/// that loses to a capture runs again as a whole, so it stays small.
+const MARK_BATCH: usize = 50;
+
+/// The claims on one game, as the write in `mark_groups_synced` reads them.
+#[derive(Debug, Clone, SurrealValue)]
+#[surreal(crate = "::surrealdb_types")]
+struct ClaimGroup {
+    ids: Vec<surrealdb_types::RecordId>,
+    revs: Vec<(surrealdb_types::RecordId, u64)>,
+}
+
+impl ClaimGroup {
+    fn new(claims: &[SyncClaim]) -> Self {
+        let (ids, revs) = claim_revs(claims);
+        Self { ids, revs }
+    }
 }
 
 impl LocalStore {
@@ -226,38 +235,47 @@ impl LocalStore {
                 .or_default()
                 .push(claim.clone());
         }
-        for group in groups.values() {
-            if !self.mark_group_synced(group).await? {
+        let groups: Vec<ClaimGroup> = groups.values().map(|g| ClaimGroup::new(g)).collect();
+        for batch in groups.chunks(MARK_BATCH) {
+            let left = self.mark_groups_synced(batch).await?;
+            if left > 0 {
                 tracing::info!(
-                    session_id = %group[0].session_id,
-                    "sync left session unsynced: a snapshot changed during upload"
+                    games = left,
+                    "sync left games unsynced: a snapshot changed during upload"
                 );
             }
         }
         Ok(())
     }
 
-    /// Mark one session's rows synced in one write, only when every one
-    /// still has the `sync_rev` of its claim (a missing one, a legacy row,
-    /// compares as 0). Returns whether it did. Marking also clears a reason
-    /// a tracker update kept on a requeued row
-    /// ([`PersonalMatch::upload_retry_pending`]): the site took it.
-    async fn mark_group_synced(
+    /// Mark the rows of these games synced in one write. A game is marked
+    /// only when every one of its rows still has the `sync_rev` of its claim
+    /// (a missing one, a legacy row, compares as 0). Returns how many games
+    /// were not. Marking also clears a reason a tracker update kept on a
+    /// requeued row ([`PersonalMatch::upload_retry_pending`]): the site took
+    /// it.
+    async fn mark_groups_synced(
         &self,
-        group: &[SyncClaim],
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let (ids, revs) = claim_revs(group);
+        groups: &[ClaimGroup],
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let all: Vec<_> = groups.iter().flat_map(|g| g.ids.clone()).collect();
         let mut response = self
             .write(
-                "LET $same = (SELECT VALUE id FROM $ids WHERE [id, sync_rev ?? 0] IN $revs); \
+                "FOR $g IN $groups { \
+                 LET $ids = $g.ids; LET $revs = $g.revs; \
+                 LET $same = (SELECT VALUE id FROM $ids WHERE [id, sync_rev ?? 0] IN $revs); \
                  UPDATE $ids SET synced = true, upload_reject = '' \
-                 WHERE array::len($same) = array::len($ids) RETURN VALUE id",
+                 WHERE array::len($same) = array::len($ids) RETURN NONE; }; \
+                 SELECT VALUE id FROM $all WHERE synced = true",
             )
-            .bind(("ids", ids))
-            .bind(("revs", revs))
+            .bind(("groups", groups.to_vec()))
+            .bind(("all", all))
             .await?;
         let marked: Vec<surrealdb_types::RecordId> = response.take(2)?;
-        Ok(!marked.is_empty())
+        Ok(groups
+            .iter()
+            .filter(|g| !g.ids.iter().all(|id| marked.contains(id)))
+            .count())
     }
 
     /// Clear every quarantined upload and put those rows back on the queue.

@@ -380,7 +380,8 @@ pub(super) fn name_recognizer_absent(id: &Option<String>) -> bool {
 /// from the session snapshots present in the input, so legacy data shows the
 /// same swap history and majority primary as fresh captures.
 pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
-    let mut seen = std::collections::HashSet::new();
+    // Where each game is in `games`.
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut legacy: std::collections::HashMap<String, Vec<PersonalMatch>> =
         std::collections::HashMap::new();
     let mut accounts: std::collections::HashMap<String, Vec<Option<String>>> =
@@ -395,24 +396,25 @@ pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
             .entry(m.session_id.clone())
             .or_default()
             .push(m.account.clone());
-        if seen.insert(m.session_id.clone()) {
+        let Some(&at) = seen.get(&m.session_id) else {
+            seen.insert(m.session_id.clone(), games.len());
             if m.heroes_played.is_empty() {
                 legacy.insert(m.session_id.clone(), vec![m.clone()]);
             }
             games.push(m);
-        } else {
-            // The newest snapshot is the uploaded row. If it did not read a
-            // name, keep the recognizer from an earlier snapshot of the same
-            // match so a resend does not clear it on the server.
-            if let Some(game) = games.iter_mut().find(|g| g.session_id == m.session_id)
-                && name_recognizer_absent(&game.name_recognizer)
-                && !name_recognizer_absent(&m.name_recognizer)
-            {
-                game.name_recognizer = m.name_recognizer.clone();
-            }
-            if let Some(snaps) = legacy.get_mut(&m.session_id) {
-                snaps.push(m);
-            }
+            continue;
+        };
+        // The newest snapshot is the uploaded row. If it did not read a
+        // name, keep the recognizer from an earlier snapshot of the same
+        // match so a resend does not clear it on the server.
+        let game = &mut games[at];
+        if name_recognizer_absent(&game.name_recognizer)
+            && !name_recognizer_absent(&m.name_recognizer)
+        {
+            game.name_recognizer = m.name_recognizer.clone();
+        }
+        if let Some(snaps) = legacy.get_mut(&m.session_id) {
+            snaps.push(m);
         }
     }
     for g in &mut games {

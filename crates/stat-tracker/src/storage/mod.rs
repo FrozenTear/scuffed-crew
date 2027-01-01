@@ -74,6 +74,7 @@ mod tests_vacuum_faults;
 mod timeline;
 mod tombstones;
 mod unreadable;
+mod upload_newest;
 mod upload_queue;
 mod write;
 
@@ -109,6 +110,7 @@ pub use mouse::{
     load_mouse_status, load_mouse_summary, mouse_summaries_dir_mtime, save_mouse_status,
     save_mouse_summary,
 };
+pub use upload_newest::UploadGame;
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
 use files::{rewrite_match_log_session, snapshot_path};
@@ -776,6 +778,9 @@ mod tests_match_times;
 
 #[cfg(test)]
 mod tests_rows;
+
+#[cfg(test)]
+mod tests_upload_newest;
 
 #[cfg(test)]
 mod tests_upload_queue;

@@ -91,6 +91,17 @@ impl LocalStore {
         self.skipped().contains_key(&timeline_id(session_id))
     }
 
+    /// A read skipped a row of this row's game that can be newer than it, or
+    /// the game's stored timeline.
+    pub(super) fn newer_row_was_skipped(&self, row: &PersonalMatch) -> bool {
+        self.skipped().iter().any(|(id, skipped)| {
+            let table = id.table.as_str();
+            skipped.session_id.as_deref() == Some(row.session_id.as_str())
+                && (table == "personal_match" || table == TIMELINE_TABLE)
+                && skipped.played_at.is_none_or(|at| at >= row.played_at)
+        })
+    }
+
     /// Drop the rows of games this version knows only in part. The site keeps
     /// the last snapshot it is sent, so an older one sent in place of a newer
     /// skipped row would replace better stats there. The log names each held

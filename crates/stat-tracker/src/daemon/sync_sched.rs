@@ -168,7 +168,7 @@ pub(crate) async fn maybe_spawn_idle_sync(
         store.get_unsynced().await,
         store.get_pending_tombstones().await,
     ) {
-        (Ok(rows), Ok(tombstones)) => !rows.is_empty() || !tombstones.is_empty(),
+        (Ok(rows), Ok(tombstones)) => !tombstones.is_empty() || uploads_waiting(store, rows).await,
         // A failed local read leaves the decision to try_sync, which logs it.
         _ => true,
     };
@@ -578,31 +578,28 @@ pub(crate) fn sync_attempt_from_error(err: &sync::SyncUploadError) -> sync::Sync
     attempt
 }
 
-/// Read unsynced rows, upload, then mark synced only where `sync_rev` is
-/// still the revision captured here. `upload` is the HTTP call (or a test
-/// double). It runs after the read and before the mark, which is the window
-/// a local outcome/map/hero/GUI write can revise a row.
+/// The claims on every snapshot of the games at `indexes` in `rows`. A row
+/// without a session id is claimed by its store id alone.
+// `RecordId` can hold a regex, whose match cache is not part of its hash.
+#[allow(clippy::mutable_key_type)]
 pub(crate) fn claims_covering(
     claims: &[storage::SyncClaim],
     rows: &[storage::PersonalMatch],
     indexes: impl IntoIterator<Item = usize>,
 ) -> Vec<storage::SyncClaim> {
-    let mut picked = vec![false; claims.len()];
-    for index in indexes {
-        let Some(row) = rows.get(index) else {
-            continue;
-        };
-        for (i, claim) in claims.iter().enumerate() {
-            if claim.covers_row(row) {
-                picked[i] = true;
-            }
+    let mut sessions = std::collections::HashSet::new();
+    let mut lone = std::collections::HashSet::new();
+    for row in indexes.into_iter().filter_map(|index| rows.get(index)) {
+        if row.session_id.is_empty() {
+            lone.extend(row.id.as_ref());
+        } else {
+            sessions.insert(row.session_id.as_str());
         }
     }
     claims
         .iter()
-        .enumerate()
-        .filter(|(i, _)| picked[*i])
-        .map(|(_, claim)| claim.clone())
+        .filter(|claim| sessions.contains(claim.session_id.as_str()) || lone.contains(&claim.id))
+        .cloned()
         .collect()
 }
 
@@ -641,7 +638,12 @@ where
     try_sync_with_state(store, data_dir, settle_session, caps, &mut refused, upload).await
 }
 
-/// One sync pass. `caps` and `refused` carry what earlier passes of this
+/// Read unsynced rows, upload, then mark synced only where `sync_rev` is
+/// still the revision captured at the read. `upload` is the HTTP call (or a test
+/// double). It runs after the read and before the mark, which is the window
+/// a local outcome/map/hero/GUI write can revise a row.
+///
+/// `caps` and `refused` carry what earlier passes of this
 /// process learned: the 413 batch caps, the rows to send last, and when the
 /// server last accepted a row.
 pub(crate) async fn try_sync_with_state<F, Fut>(
@@ -708,6 +710,10 @@ where
             return sync::SyncAttempt::NoServerCall;
         }
     };
+    let UploadRows {
+        rows: unsynced,
+        mut accounts,
+    } = with_newest_stored(store, unsynced).await;
     let LocalOnlySplit {
         local_only,
         send: unsynced,
@@ -781,10 +787,13 @@ where
     // a revision miss on any of them leaves the whole session queued so the
     // next sync cannot upload an older snapshot by itself.
     let claims = storage::SyncClaim::capture(&unsynced);
-    let mut newest_first = unsynced;
-    newest_first.reverse(); // get_unsynced is played_at ASC
-    let mut staged = storage::latest_per_game(newest_first);
-    resolve_upload_accounts(store, &mut staged).await;
+    let mut staged = newest_games(unsynced);
+    for game in &mut staged {
+        // Over every stored row of the game, synced or not.
+        if let Some(account) = accounts.remove(&game.session_id) {
+            game.account = account;
+        }
+    }
     let (review_held, to_upload): (Vec<_>, Vec<_>) =
         staged.into_iter().partition(sync::row_needs_review);
     if !review_held.is_empty() {
@@ -911,10 +920,10 @@ pub(crate) struct LocalOnlySplit {
     pub(crate) retire: Vec<String>,
 }
 
-/// Split unsynced rows (`played_at` ASC, as `get_unsynced` returns them)
-/// into rows to keep local and rows to upload.
+/// Split the rows of a pass (`played_at` ASC, as [`with_newest_stored`]
+/// returns them) into rows to keep local and rows to upload.
 ///
-/// The newest unsynced row of a session decides that session. When it is
+/// The newest row of a session decides that session. When it is
 /// local-only (a game first read as Control and later re-read or edited to
 /// a Deathmatch map), every unsynced row of the session stays local and the
 /// session is queued for a server delete, because an earlier snapshot may
@@ -1198,30 +1207,6 @@ where
     }
     tracing::info!(target: "scuffed_stat_tracker", uploaded, quarantined, requests, "sync pass finished");
     sync::SyncAttempt::Uploaded
-}
-
-/// Replace each staged game's account with the resolve over every stored
-/// snapshot of that session, synced or not.
-pub(crate) async fn resolve_upload_accounts(
-    store: &storage::LocalStore,
-    games: &mut [storage::PersonalMatch],
-) {
-    for game in games {
-        if game.session_id.is_empty() {
-            continue;
-        }
-        match store.get_session_snapshots(&game.session_id).await {
-            Ok(snaps) => game.account = storage::resolve_upload_account(&snaps),
-            Err(e) => {
-                tracing::error!(
-                    target: "scuffed_stat_tracker",
-                    error = %e,
-                    "failed to read session snapshots for the upload account"
-                );
-                game.account = None;
-            }
-        }
-    }
 }
 
 pub(crate) async fn clear_acknowledged_tombstones(
