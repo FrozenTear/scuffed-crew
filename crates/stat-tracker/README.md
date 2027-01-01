@@ -201,7 +201,17 @@ bash bootstrap.sh --uninstall --purge
 scuffed-stat-tracker-uninstall
 ```
 
-The first command keeps saved games and settings. `--purge` deletes them too.
+The first command keeps saved games and settings. `--purge` deletes them too:
+the folder that `data_dir` in `config.toml` names, or else the default one in
+`~/.local/share` and in `$XDG_DATA_HOME`, and the settings in `~/.config` and
+in `$XDG_CONFIG_HOME`. It prints each folder it deleted. If it cannot read
+`data_dir`, it keeps games and settings and says so. In a
+saved-games folder with another name than `scuffed-stat-tracker`, only files
+that are surely the tracker's go from `debug/`, `shadow/` and `commands/`.
+Pictures in `portraits/` and models in `tessdata/` stay there, also the ones
+the tracker saved: delete them by hand. Both uninstallers name the folders
+they keep.
+
 `scuffed-stat-tracker-uninstall` does the same as the first command. It lists
 the files and asks before removing them. Add `--yes` to skip the question.
 
@@ -210,7 +220,8 @@ An interrupted update can also leave a temporary copy at
 `lib/.scuffed-stat-tracker-smoke` and two hidden previous binaries in
 `bin/`. Uninstall removes those three names too, and leaves every other
 file. A recorded path that leaves your home folder, or that contains
-`..`, is left alone. If that record is missing, uninstall shows the original
+`..`, is left alone. A file behind a linked folder stays too: the rest is
+still removed, and the end names what is left. If that record is missing, uninstall shows the original
 files that are still there and asks first. Settings stay unless you also
 delete saved games.
 
@@ -228,6 +239,14 @@ outside your home folder, or when a system package owns this copy.
 `scuffed-stat-tracker-uninstall` says so; the app's Uninstall does not list
 them in that case. You can delete `private/own-name/` or
 `private/hud-own-hero/` by hand at any time: the tracker learns them again.
+
+A terminal uninstall removes nothing while a tracker that the app started is
+running. Stop it in the app first.
+
+With a second install on this computer, the terminal uninstaller and the
+app's Uninstall name it. The tracker service, the menu entry and the reading
+models stay if the other install uses them, and so do the two folders above
+unless you also delete saved games. Both installs use the same saved games and settings.
 
 If a system package owns this copy, nothing is removed. The app shows
 `sudo pacman -R <pkg>` or `sudo apt remove <pkg>` and can copy that command.
@@ -364,7 +383,10 @@ data_dir = "/home/<you>/.local/share/scuffed-stat-tracker"
 ocr_threads = 1
 ```
 
-The daemon reads config once at startup. Restart it after changes.
+The daemon reads config once at startup. Restart it after changes. The website
+URL and token are the exception: a running tracker takes a Sign out or another
+token within seconds. A tracker that started with no website still needs a
+restart after the first sign-in for its background reader pack downloads.
 Changing `capture_route` or `capture_output` in Settings restarts a running
 tracker for you.
 
@@ -649,7 +671,7 @@ inside one):
 
 `{data_dir}` holds `stats.surrealkv`, `commands/`, `debug/` PNGs, portraits,
 `daemon.pid`, `sync_auth.json`, `live_snapshot.json`, `tracker.sock` (the app's query socket while the tracker runs), `active_game.json`,
-`daemon.log`, and vacuum and hero-timeline backups (`stats.surrealkv.pre-*`). Reader packs land under `{data_dir}/templates/`, and folders pack sync moves aside under `{data_dir}/templates-kept/`. A guide to changing one on this PC is in [`docs/hand-edit-reader-packs.md`](../../docs/hand-edit-reader-packs.md). The default directory is already in the
+`daemon.log`, and vacuum and hero-timeline backups (`stats.surrealkv.pre-*`). Reader packs land under `{data_dir}/templates/`, and folders pack sync moves aside under `{data_dir}/templates-kept/`. The daemon makes these entries owner-only at each start. In a folder that also holds other things it leaves those, and the mode of the folder itself, as they are. A guide to changing one on this PC is in [`docs/hand-edit-reader-packs.md`](../../docs/hand-edit-reader-packs.md). The default directory is already in the
 table above. An absolute `data_dir` anywhere else, including another
 folder under `$HOME`, is read-only under the sandbox. `install.sh` writes
 `~/.config/systemd/user/scuffed-stat-tracker.service.d/data-dir.conf` for

@@ -120,27 +120,6 @@ fn existing_backup(data_dir: &Path) -> Option<PathBuf> {
     found.pop()
 }
 
-/// Remove every pre-timeline backup (it holds the user's games): "Delete
-/// all local match data" and the uninstaller remove it with the store.
-pub fn remove_pre_timeline_backups(data_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(data_dir) else {
-        return;
-    };
-    for path in entries.flatten().map(|e| e.path()) {
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(PRE_TIMELINE_BACKUP_PREFIX))
-        {
-            let _ = if path.is_dir() {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            };
-        }
-    }
-}
-
 /// Step 1, before the daemon opens its store (see the module doc). The
 /// daemon must hold the pid guard; nothing else may open the store.
 pub async fn prepare_timeline_migration(data_dir: &Path) -> TimelineBackup {

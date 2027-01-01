@@ -36,6 +36,7 @@ mod companion_wiring;
 #[cfg(test)]
 mod copy_rules;
 pub mod daemon;
+mod delete_data;
 mod dialog_focus;
 mod enemy_hero_setting;
 mod filter_chips;
@@ -140,7 +141,6 @@ pub mod tracker_status;
 mod training_card;
 pub mod tray;
 pub mod uninstall;
-mod uninstall_names;
 mod unsure_reads;
 pub mod update;
 mod update_check;

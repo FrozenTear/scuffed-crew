@@ -140,14 +140,16 @@ where
 /// job that opened the store, on every path: dropping the store only starts
 /// the close, as a task on the job's own runtime. When that runtime ends
 /// first, this process keeps SurrealKV's `LOCK`, and the tracker cannot open
-/// the store until the app is closed.
-async fn wait_for_store_close(data_dir: &std::path::Path) {
+/// the store until the app is closed. `false`: it did not close in time.
+async fn wait_for_store_close(data_dir: &std::path::Path) -> bool {
     let within = std::time::Duration::from_secs(10);
-    if !stat_tracker::storage::wait_for_engine_close(data_dir, within).await {
+    let closed = stat_tracker::storage::wait_for_engine_close(data_dir, within).await;
+    if !closed {
         tracing::warn!(
             "the store did not finish closing; restart the app if the tracker cannot start"
         );
     }
+    closed
 }
 
 pub async fn vacuum_store(data_dir: std::path::PathBuf) -> Result<String, String> {
@@ -174,11 +176,13 @@ async fn vacuum_store_here(data_dir: std::path::PathBuf) -> Result<String, Strin
     ))
 }
 
-pub async fn clear_store(data_dir: std::path::PathBuf) -> Result<String, String> {
-    on_store_thread(move || clear_store_here(data_dir)).await
+/// `learned`: also the pictures the tracker learned of the member's name and
+/// hero portraits.
+pub async fn clear_store(data_dir: std::path::PathBuf, learned: bool) -> Result<String, String> {
+    on_store_thread(move || clear_store_here(data_dir, learned)).await
 }
 
-async fn clear_store_here(data_dir: std::path::PathBuf) -> Result<String, String> {
+async fn clear_store_here(data_dir: std::path::PathBuf, learned: bool) -> Result<String, String> {
     if crate::daemon::is_daemon_running(&data_dir) {
         return Err("Tracker started while confirming. Stop it first".into());
     }
@@ -186,36 +190,45 @@ async fn clear_store_here(data_dir: std::path::PathBuf) -> Result<String, String
     if matches!(&opened, Err(e) if stat_tracker::storage::is_store_busy(e.as_ref())) {
         return Err("Stop the tracker before deleting stored data".into());
     }
-    let result = async {
-        match opened {
-            Ok(store) => {
-                store.clear_all_data().await.map_err(|e| e.to_string())?;
-                stat_tracker::storage::clear_match_log(&data_dir);
-                stat_tracker::storage::remove_pre_timeline_backups(&data_dir);
-                stat_tracker::storage::maintain::forget_last_vacuum_size(&data_dir);
-            }
-            Err(_) => {
-                stat_tracker::storage::force_clear_data_dir(&data_dir)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok::<(), String>(())
-    }
-    .await;
-    wait_for_store_close(&data_dir).await;
-    result?;
-    // The screen-share permission goes too, so the next share asks again.
-    // Same gate as the store: the daemon is stopped here. The matches are
-    // already gone, so a failure here is a warning on a finished delete
-    // (Ok), and the window still drops its games.
-    Ok(
-        match stat_tracker::capture::remove_restore_token(&data_dir) {
-            Ok(()) => "All local match data deleted".into(),
-            Err(e) => format!(
-                "All local match data deleted, but the screen-share permission could not be removed: {e}"
-            ),
+    let emptied = match opened {
+        Ok(store) => store.clear_all_data().await,
+        Err(_) => Ok(()),
+    };
+    let closed = wait_for_store_close(&data_dir).await;
+    let cleared = match emptied {
+        // The rows are still there: leave the files too.
+        Err(e) if !e.is::<stat_tracker::storage::NotDeleted>() => Err(e.to_string()),
+        _ if !closed => Err(
+            "The store is still closing, so some match data may still be on this PC. Restart the app, then delete again."
+                .into(),
+        ),
+        // The store folder too, and a second try at what was left.
+        _ => stat_tracker::storage::force_clear_data_dir(&data_dir).map_err(|e| e.to_string()),
+    };
+    let cleared = match (cleared, learned) {
+        (cleared, false) => cleared,
+        (cleared, true) => match stat_tracker::storage::delete_learned_pictures(&data_dir) {
+            Ok(()) => cleared,
+            Err(e) => Err(cleared
+                .err()
+                .map_or(e.to_string(), |first| format!("{first} {e}"))),
         },
-    )
+    };
+    // The screen-share permission goes too, so the next share asks again.
+    // Same gate as the store: the daemon is stopped here.
+    let token = stat_tracker::capture::remove_restore_token(&data_dir);
+    match (cleared, token) {
+        (Ok(()), Ok(())) => Ok("All local match data deleted".into()),
+        // The matches are already gone, so this is a warning on a finished
+        // delete (Ok), and the window still drops its games.
+        (Ok(()), Err(e)) => Ok(format!(
+            "All local match data deleted, but the screen-share permission could not be removed: {e}"
+        )),
+        (Err(e), Ok(())) => Err(e),
+        (Err(e), Err(token)) => Err(format!(
+            "{e} The screen-share permission could not be removed either: {token}"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -311,7 +324,9 @@ mod tests {
     #[tokio::test]
     async fn store_jobs_leave_the_store_free_for_the_tracker() {
         let dir = tempfile::tempdir().expect("tempdir");
-        clear_store(dir.path().to_path_buf()).await.expect("clear");
+        clear_store(dir.path().to_path_buf(), false)
+            .await
+            .expect("clear");
         assert_store_is_free(dir.path(), "clear").await;
         vacuum_store(dir.path().to_path_buf())
             .await
@@ -344,7 +359,7 @@ mod tests {
         std::fs::write(&last_size, "33200000").unwrap();
         assert!(stat_tracker::capture::share_restorable(dir.path()));
 
-        clear_store(dir.path().to_path_buf())
+        clear_store(dir.path().to_path_buf(), false)
             .await
             .expect("clear with the tracker stopped");
 
@@ -366,11 +381,110 @@ mod tests {
         let tmp = dir.path().join("screencast-restore-token.tmp");
         std::fs::write(&tmp, "half").unwrap();
 
-        let msg = clear_store(dir.path().to_path_buf())
+        let msg = clear_store(dir.path().to_path_buf(), false)
             .await
             .expect("matches are deleted, so the delete is done");
         assert!(msg.contains("could not be removed"), "{msg}");
         assert!(!tmp.exists(), "the .tmp goes even when the token fails");
+    }
+
+    fn files_with(dir: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                found.extend(files_with(&entry.path(), text));
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                    found.push(entry.path());
+                }
+            }
+        }
+        found
+    }
+
+    /// S4: the whole data folder, for a store that opens and one that does
+    /// not. What is left holds no game, and a leftover is an error.
+    #[tokio::test]
+    async fn clear_store_leaves_no_copy_of_the_games_and_names_a_leftover() {
+        const GAME: &str = "Watchpoint Unforgotten";
+        for store_opens in [true, false] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let at = |name: &str| dir.path().join(name);
+            for folder in [
+                "stats.surrealkv.pre-vacuum-20261028_223456",
+                "report-kit/s1",
+                "commands",
+                "debug/poll",
+                "training_crops/outbox/map_name",
+            ] {
+                std::fs::create_dir_all(at(folder)).unwrap();
+                std::fs::write(at(folder).join("cmd_1_2.json"), GAME).unwrap();
+            }
+            for file in ["active_game.json", "stat_reads.json", "matches.jsonl"] {
+                std::fs::write(at(file), GAME).unwrap();
+            }
+            let kept = [
+                "training_crops/consent.json",
+                "sync_auth.json",
+                "ui_state.json",
+            ];
+            for file in kept {
+                std::fs::write(at(file), "a choice").unwrap();
+            }
+            if !store_opens {
+                std::fs::write(at("stats.surrealkv"), GAME).unwrap();
+            }
+            let outside = tempfile::tempdir().expect("tempdir");
+            std::os::unix::fs::symlink(outside.path(), at("shadow")).unwrap();
+
+            let error = clear_store(dir.path().to_path_buf(), false)
+                .await
+                .expect_err("the link is left");
+            assert!(error.contains("shadow (a link, not followed)"), "{error}");
+            assert!(!error.contains("surrealkv"), "{error}");
+
+            assert_eq!(
+                files_with(dir.path(), GAME),
+                Vec::<std::path::PathBuf>::new()
+            );
+            assert!(!at("stats.surrealkv").exists());
+            for file in kept {
+                assert!(at(file).exists(), "{file}");
+            }
+        }
+    }
+
+    /// The box in the confirmation. Files next to the two folders stay.
+    #[tokio::test]
+    async fn clear_store_deletes_the_learned_pictures_only_when_asked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let private = dir.path().join("private");
+        let folders = [
+            stat_tracker::detect::own_row::seed_dir(dir.path()),
+            stat_tracker::detect::hud_own_hero::cache_dir(dir.path()),
+        ];
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("learned"), "x").unwrap();
+        }
+        std::fs::write(private.join("notes.txt"), "x").unwrap();
+        let clear = |learned| clear_store(dir.path().to_path_buf(), learned);
+        clear(false).await.expect("clear");
+        assert!(folders.iter().all(|f| f.join("learned").exists()));
+        clear(true).await.expect("clear");
+        assert!(folders.iter().all(|f| !f.exists()));
+        assert!(private.join("notes.txt").exists());
+
+        // A link is not followed, and the member is told.
+        std::fs::remove_dir_all(&private).unwrap();
+        let outside = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(outside.path().join("own-name")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &private).unwrap();
+        let error = clear(true).await.expect_err("a link");
+        assert!(error.contains("private (a link, not followed)"), "{error}");
+        assert!(outside.path().join("own-name").exists());
     }
 
     #[tokio::test]
@@ -381,7 +495,7 @@ mod tests {
             .expect("open");
         std::fs::write(dir.path().join("live_snapshot.json"), "{}").unwrap();
         std::fs::write(dir.path().join("screencast-restore-token"), "tok").unwrap();
-        let err = clear_store(dir.path().to_path_buf())
+        let err = clear_store(dir.path().to_path_buf(), false)
             .await
             .expect_err("locked store");
         assert!(
