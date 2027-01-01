@@ -2,25 +2,21 @@
 //! which map for a missed game. The deployed site accepts only
 //! `reason.text` (unknown manifest keys are refused), so these answers
 //! ride in that field with the note, under the same 500-character cap
-//! and scrubbing.
+//! and scrubbing. The report builder scrubs the whole text first and cuts
+//! it after: a cut here could leave half a token the scrub does not know.
 
 use stat_tracker::report::GameCategory;
 use stat_tracker::report::bundle::REASON_TEXT_MAX_CHARS;
 
 use super::{GameReportCategory, PickedKind, ReportDialog};
 
-/// `reason.text` the zip carries: extra answers first, then the note.
-/// Scrubbing runs in the report builder. The dialog keeps the raw text
-/// inside [`REASON_TEXT_MAX_CHARS`] so the note is not cut later.
-pub fn composed_reason(d: &ReportDialog) -> String {
-    composed_reason_raw(d)
-        .chars()
-        .take(REASON_TEXT_MAX_CHARS)
-        .collect()
-}
+/// Most characters one box keeps. Far over what a report sends, and low
+/// enough that a pasted log does not slow the dialog down.
+const BOX_MAX_CHARS: usize = 4_000;
 
-/// The same composition, before the 500-character safety cut.
-pub fn composed_reason_raw(d: &ReportDialog) -> String {
+/// What the report builder gets for `reason.text`: extra answers first,
+/// then the note. Whole, also over [`REASON_TEXT_MAX_CHARS`].
+pub fn composed_reason(d: &ReportDialog) -> String {
     let mut parts = Vec::new();
     match d.picked() {
         Some(PickedKind::Game(GameCategory::MissedGame)) => {
@@ -45,44 +41,28 @@ pub fn asks_right_value(category: GameCategory) -> bool {
     !matches!(category, GameCategory::MissedGame | GameCategory::Other)
 }
 
-/// Characters still free in the shared `reason.text` budget.
-pub fn remaining_reason_chars(d: &ReportDialog) -> usize {
-    REASON_TEXT_MAX_CHARS.saturating_sub(composed_reason_raw(d).chars().count())
-}
-
-/// Keep a typed value only while the composed report text still fits.
-pub fn clamp_right_value(d: &ReportDialog, value: &str) -> String {
-    fit_field(d, value, |dialog, text| dialog.right_value = text)
-}
-
-pub fn clamp_missed_when(d: &ReportDialog, value: &str) -> String {
-    fit_field(d, value, |dialog, text| dialog.missed_when = text)
-}
-
-pub fn clamp_missed_map(d: &ReportDialog, value: &str) -> String {
-    fit_field(d, value, |dialog, text| dialog.missed_map = text)
-}
-
-pub fn clamp_note_budget(d: &ReportDialog, value: &str) -> String {
-    fit_field(d, value, |dialog, text| dialog.text = text)
-}
-
-fn fit_field(d: &ReportDialog, value: &str, set: impl Fn(&mut ReportDialog, String)) -> String {
-    let cleaned: String = value.chars().filter(|c| *c != '\0').collect();
-    let mut trial = d.clone();
-    set(&mut trial, cleaned.clone());
-    if composed_reason_raw(&trial).chars().count() <= REASON_TEXT_MAX_CHARS {
-        return cleaned;
+/// The count beside the note box: what is left of the limit the answers
+/// and the note share, or how far over it they are.
+pub fn budget_line(d: &ReportDialog) -> String {
+    let used = composed_reason(d).chars().count();
+    match used.checked_sub(REASON_TEXT_MAX_CHARS) {
+        None | Some(0) => format!(
+            "{} of {REASON_TEXT_MAX_CHARS} characters left.",
+            REASON_TEXT_MAX_CHARS - used
+        ),
+        Some(over) => format!(
+            "{over} characters over the limit of {REASON_TEXT_MAX_CHARS}. The end is cut off."
+        ),
     }
-    let mut kept = String::new();
-    for ch in cleaned.chars() {
-        let mut next = kept.clone();
-        next.push(ch);
-        set(&mut trial, next.clone());
-        if composed_reason_raw(&trial).chars().count() > REASON_TEXT_MAX_CHARS {
-            break;
-        }
-        kept = next;
+}
+
+/// A box's text as the dialog keeps it: no NUL, and a paste over
+/// [`BOX_MAX_CHARS`] ends at the last space before it, never inside a word.
+pub fn typed(value: &str) -> String {
+    let mut kept: String = value.chars().filter(|c| *c != '\0').collect();
+    if let Some((end, _)) = kept.char_indices().nth(BOX_MAX_CHARS) {
+        kept.truncate(end);
+        kept.truncate(kept.rfind(char::is_whitespace).unwrap_or(0));
     }
     kept
 }
@@ -193,26 +173,58 @@ mod tests {
         assert_eq!(composed_reason(&d), "Something else.");
     }
 
+    /// The dialog hands the builder everything that was typed, also over
+    /// the limit, and says so. A cut here came before the scrub: half a
+    /// token got past it.
     #[test]
-    fn the_note_is_not_silently_cut_when_answers_use_the_budget() {
+    fn text_over_the_limit_goes_to_the_builder_whole_and_is_counted() {
+        let token = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut d = game_dialog();
+        d.pick_game(GameCategory::Other, Vec::new());
+        d.text = typed(&format!("{}{token}", "no ".repeat(163)));
+        assert!(composed_reason(&d).ends_with(token));
+        assert_eq!(
+            budget_line(&d),
+            "25 characters over the limit of 500. The end is cut off."
+        );
+        let sent = stat_tracker::report::bundle::scrub_reason_text(
+            &Default::default(),
+            &composed_reason(&d),
+        );
+        assert!(!sent.contains("abc"), "{sent}");
+
+        d.text = "no".into();
+        assert_eq!(budget_line(&d), "498 of 500 characters left.");
+        d.text = "n".repeat(500);
+        assert_eq!(budget_line(&d), "0 of 500 characters left.");
+    }
+
+    /// Another kind adds its own answers, which can push the note over.
+    #[test]
+    fn a_kind_change_that_goes_over_the_limit_says_so() {
         let mut d = game_dialog();
         d.right_value = "x".repeat(80);
-        let room = remaining_reason_chars(&d);
-        assert!(room < REASON_TEXT_MAX_CHARS);
-        let typed = "n".repeat(REASON_TEXT_MAX_CHARS);
-        let kept = clamp_note_budget(&d, &typed);
-        d.text = kept.clone();
-        // The answers and the note are joined with a newline, so the note
-        // gets one character less than the room left before it is typed.
-        assert_eq!(kept.chars().count(), room - 1);
+        d.pick_game(GameCategory::Other, Vec::new());
+        d.text = typed(&"n".repeat(500));
+        assert_eq!(budget_line(&d), "0 of 500 characters left.");
+        d.pick_game(GameCategory::WrongStats, Vec::new());
         assert_eq!(
-            composed_reason_raw(&d).chars().count(),
-            REASON_TEXT_MAX_CHARS
+            budget_line(&d),
+            "94 characters over the limit of 500. The end is cut off."
         );
-        assert!(composed_reason(&d).ends_with(&kept));
-        assert_eq!(remaining_reason_chars(&d), 0);
-        // A further keystroke is refused, so the note already typed stays.
-        assert_eq!(clamp_note_budget(&d, &format!("{kept}z")), kept);
+    }
+
+    #[test]
+    fn a_huge_paste_ends_between_words_and_nul_is_dropped() {
+        assert_eq!(typed("high\0 CPU\0"), "high CPU");
+        let kept = typed(&"word ".repeat(2_000));
+        assert!(kept.chars().count() <= BOX_MAX_CHARS, "{}", kept.len());
+        assert!(kept.ends_with("word"));
+        assert_eq!(typed(&"x".repeat(BOX_MAX_CHARS + 1)), "");
+        assert_eq!(
+            typed(&"\u{e9}".repeat(BOX_MAX_CHARS)).chars().count(),
+            BOX_MAX_CHARS
+        );
     }
 
     #[test]

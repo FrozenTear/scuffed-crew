@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use stat_tracker::capture::CaptureBackend;
 use stat_tracker::config::Config;
-use stat_tracker::report::bundle::REASON_TEXT_MAX_CHARS;
 use stat_tracker::report::{
     GameReportInput, LogOnlyCategory, LogReportInput, ReportZip, Resolution,
 };
@@ -58,7 +57,9 @@ pub(crate) const PRIVATE_WARNING: &str = "This is a private report. Give it only
      do not post it in a public channel. Once the file leaves this PC, the app cannot delete \
      the copy you gave away.";
 
-pub(crate) const NAME_HINT: &str = "Do not type other players' names.";
+/// The scrub takes out only the names the tracker knows: the member's own
+/// saved ones, and those the OCR reader read. The New reader reads none.
+pub(crate) const NAME_HINT: &str = "Do not type other players' names. Only your own names saved in Settings are sure to be taken out.";
 
 /// Placeholder of the note box on a Crash or Performance report. The note
 /// is optional and goes into the manifest's `reason.text`.
@@ -66,17 +67,6 @@ pub const LOG_NOTE_HINT: &str = "What did you notice? Stutter, FPS drops, high C
 
 /// Placeholder of the note box on every other kind, and before a pick.
 pub const NOTE_HINT: &str = "What happened? (optional)";
-
-/// The note as it is kept and sent: NUL characters dropped, then cut to
-/// [`REASON_TEXT_MAX_CHARS`] characters. The library scrubs it again when
-/// the zip is built (`scrub_reason_text`).
-pub fn clamp_note(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| *c != '\0')
-        .take(REASON_TEXT_MAX_CHARS)
-        .collect()
-}
 
 /// Game-report categories. The manifest ids live in the tracker library.
 pub use stat_tracker::report::GameCategory;

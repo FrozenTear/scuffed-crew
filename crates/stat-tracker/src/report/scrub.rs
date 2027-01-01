@@ -1119,7 +1119,7 @@ pub fn scrub_log(ctx: &ScrubContext, window: &LogWindow, raw: &str) -> String {
         if !window.contains(t) {
             continue;
         }
-        let line = drop_name_fields(&line);
+        let line = drop_name_fields(&super::scrub_window::hide_other_window(&line));
         kept.push(scrubber.scrub(line.trim_end()));
     }
     if kept.is_empty() {

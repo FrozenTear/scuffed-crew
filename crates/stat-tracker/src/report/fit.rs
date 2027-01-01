@@ -20,6 +20,8 @@ pub enum LeftOutReason {
     TooManyFiles,
     /// The saved picture could not be read, or is too large on a side.
     NotReadable,
+    /// The scrubbed note is longer than the site takes.
+    TextTooLong,
 }
 
 impl LeftOutReason {
@@ -29,11 +31,13 @@ impl LeftOutReason {
             Self::ReportTooBig => "the report would be over 10 MB.",
             Self::TooManyFiles => "too many files for one report.",
             Self::NotReadable => "the picture could not be read.",
+            Self::TextTooLong => "over 500 characters.",
         }
     }
 }
 
-/// One file the report would have carried but left out.
+/// One file, or the end of the note, the report would have carried but
+/// left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
     /// The zip path the file would have had.
@@ -41,13 +45,25 @@ pub struct LeftOut {
     pub reason: LeftOutReason,
 }
 
+/// [`LeftOut::path`] of the note's cut end: its place in the manifest.
+const NOTE_PATH: &str = "reason.text";
+
 impl LeftOut {
+    /// The end of the note was cut off.
+    pub(super) fn end_of_note() -> Self {
+        Self {
+            path: NOTE_PATH.to_string(),
+            reason: LeftOutReason::TextTooLong,
+        }
+    }
+
     /// The one plain line the preview shows for this file, such as
     /// "Rank screen left out: over the size limit."
     pub fn preview_line(&self) -> String {
         let what = match self.path.as_str() {
             "crops/rank.png" => "Rank screen",
             "crops/rank_banner.png" => "Rank banner",
+            NOTE_PATH => "End of the note",
             _ => "A name letter",
         };
         format!("{what} left out: {}", self.reason.text())
