@@ -265,6 +265,7 @@ async fn handle_capture_new_reader_keeps_11_when_the_next_read_is_1() {
         names: names::NameSwitch::off(),
         hud_own_hero: None,
         board_heroes: None,
+        site_name: Arc::default(),
         use_new_reader: true,
     };
     let mut now = test_now();
@@ -439,6 +440,7 @@ async fn result_evidence_is_saved_only_with_the_new_reader() {
             names: names::NameSwitch::off(),
             hud_own_hero: None,
             board_heroes: None,
+            site_name: Arc::default(),
             use_new_reader,
         };
         let now = test_now();

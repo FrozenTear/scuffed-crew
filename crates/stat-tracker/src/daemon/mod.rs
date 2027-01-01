@@ -33,6 +33,7 @@ mod rank_fast;
 mod rank_training;
 mod session;
 mod shutdown;
+mod site_name;
 pub(crate) mod snapshot_policy;
 pub(crate) mod snapshot_writer;
 mod sync_sched;
@@ -112,6 +113,8 @@ mod tests_report_kit;
 #[cfg(test)]
 mod tests_roster_cadence;
 #[cfg(test)]
+mod tests_site_name;
+#[cfg(test)]
 mod tests_snapshot_policy;
 #[cfg(test)]
 mod tests_snapshot_writer;
@@ -135,6 +138,7 @@ pub(crate) use live_upload::*;
 pub(crate) use poll::*;
 pub(crate) use session::*;
 pub(crate) use shutdown::*;
+pub(crate) use site_name::SiteName;
 pub(crate) use sync_sched::*;
 pub(crate) use tab::*;
 pub(crate) use tab_keys::*;

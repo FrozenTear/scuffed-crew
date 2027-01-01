@@ -1044,6 +1044,7 @@ pub(crate) async fn run_loop(
             }
             _ = cmd_timer.tick() => {
                 reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
+                ctx.site_name.tell_refusal(&sync_backoff);
                 // Auto-detect off never ticks the poll arm, so the share
                 // still closes here when the game stops. The same edge, and
                 // only when a restore token can reopen it.

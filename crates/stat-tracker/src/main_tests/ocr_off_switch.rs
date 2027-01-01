@@ -457,14 +457,12 @@ async fn a_stop_during_the_startup_pack_wait_ends_it_cleanly() {
         "the handler is registered before the wait, and the wait is before the decision"
     );
     let first = body.find("extras.first_try_done()").expect("the first try");
-    let spawn = body.find("tokio::spawn(extras.run());").expect("the job");
+    let spawn = body
+        .find("tokio::spawn(extras.run_from_start());")
+        .expect("the job");
     assert!(
         first < spawn && spawn < wait,
         "the first-try channel is taken before the job starts, and the wait follows"
-    );
-    assert!(
-        body.contains(".is_some_and(|job| job.starts_with_downloads())"),
-        "no wait when the pack job's first move is a wait"
     );
     let stop_branch = &body[body[wait..].find("if stopped {").expect("the stop branch") + wait..];
     let stop_branch = &stop_branch[..stop_branch.find("early_sigterm = Some(sigterm);").unwrap()];

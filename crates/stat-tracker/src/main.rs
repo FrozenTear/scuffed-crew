@@ -26,7 +26,7 @@ struct DaemonCtx {
     sync_client: Option<sync::SyncClient>,
     /// Every saved in-game name ([`config::Config::own_player_names`]):
     /// `player_name` first, then `player_names`. The Tab name match tries
-    /// each one.
+    /// each one. Saved here at start: read them through [`Self::names_now`].
     own_names: Vec<String>,
     /// Manual playing-on override, already resolved against saved names.
     /// `None` tags from the scoreboard name match.
@@ -81,6 +81,8 @@ struct DaemonCtx {
     /// or its env override turns it on. Enemy heroes are saved from the
     /// same read only when config `save_enemy_heroes` is also on.
     board_heroes: Option<daemon::board_heroes::BoardHeroFeed>,
+    /// The name fetched from the site, when no `player_name` is saved here.
+    site_name: Arc<SiteName>,
 }
 
 /// Per-capture parameters decided by the session state machine at Tab time.

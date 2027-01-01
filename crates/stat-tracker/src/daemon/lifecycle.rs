@@ -394,7 +394,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mut config = config::Config::load()
+    let config = config::Config::load()
         .map_err(anyhow::Error::from_boxed)
         .context("failed to load config")?;
     tracing::info!(target: "scuffed_stat_tracker", "Scuffed Stat Tracker starting");
@@ -445,9 +445,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // leaves sync off, including the startup player-name fetch, so the
     // bearer token is never sent. The daemon keeps running.
     let sync_client = open_sync_client(config.sync.as_ref());
-    // heroes-v1 syncs here; the other packs sync in the background once
-    // capture is up. The new reader picks up heroes-v2 and heroes-v2-1080
-    // on a later board when they land (`shadow::heroes::LiveHeroSet`).
+    // Nothing is asked of the site here: a slow website must not hold up the
+    // store and the first Tab. The packs and the player name come in the
+    // background once the store is open. The new reader picks up a hero pack
+    // on a later board when it lands (`shadow::heroes::LiveHeroSet`).
     //
     // The name reader is made here, before the pack keeper, so the keeper
     // can reload it once names-v1 lands. Returns immediately: the names-v1
@@ -458,7 +459,6 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let mut extra_packs = None;
     if let Some(client) = &sync_client {
         let creds = client.credentials();
-        let mut pack_startup = None;
         let pause = sync::auth_pause_reason(&config.data_dir, &creds.server_url, &creds.token);
         if matches!(
             pause,
@@ -467,22 +467,11 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             let status = sync::auth_pause_status(&config.data_dir, &creds.server_url, &creds.token)
                 .unwrap_or_else(|| sync::SYNC_TOKEN_REJECTED_STATUS.to_string());
             tracing::error!(target: "scuffed_stat_tracker", "{status}. Sync resumes when the URL or token changes in Settings.");
-        } else {
-            if pause == Some(sync::AuthPauseReason::DeletePending) {
-                tracing::error!(
-                    target: "scuffed_stat_tracker",
-                    "{}. Sync resumes when a new token is saved in Settings.",
-                    sync::SYNC_STATS_DELETE_PENDING_STATUS
-                );
-            }
-            fetch_player_name_if_needed(&mut config, client).await;
-            pack_startup = Some(
-                stat_tracker::packs::sync_on_startup(
-                    &creds.server_url,
-                    &creds.token,
-                    &config.data_dir,
-                )
-                .await,
+        } else if pause == Some(sync::AuthPauseReason::DeletePending) {
+            tracing::error!(
+                target: "scuffed_stat_tracker",
+                "{}. Sync resumes when a new token is saved in Settings.",
+                sync::SYNC_STATS_DELETE_PENDING_STATUS
             );
         }
         // The background job for every pack. It is made for every daemon
@@ -494,10 +483,9 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         // (it does that while sync is paused on a rejected token) the job
         // uses it on its next try.
         let (data_dir, client) = (config.data_dir.clone(), client.clone());
-        let mut keeper =
-            stat_tracker::packs::PackKeeper::new(&config.data_dir, pack_startup, move || {
-                pack_credentials(&data_dir, &client)
-            });
+        let mut keeper = stat_tracker::packs::PackKeeper::new(&config.data_dir, None, move || {
+            pack_credentials(&data_dir, &client)
+        });
         // A names-v1 install (a first start, or a newer pack) reloads the
         // name reader without a restart. 0.5.0-rc.1 loaded it once at
         // startup, a second before the keeper installed the pack.
@@ -571,12 +559,11 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // `ocr::gate`: with OCR off no Tesseract instance, OCR worker pool or
     // tessdata lookup is ever started.
     //
-    // Startup synced heroes-v1 only; the other packs are still to come. When
-    // off is asked for and they are what is missing, give them a bounded
-    // moment first, or a first start would refuse off for the whole run.
-    // Only when the pack job starts with downloads: after a refused or
-    // failed startup sync its first move is a wait, and so would ours be.
-    // The job goes on in the background either way.
+    // No pack was synced yet. When off is asked for and a pack is missing,
+    // start the pack job now and give it a bounded moment first, or a first
+    // start would refuse off for the whole run. The wait ends with the job's
+    // first try when that leaves nothing to wait for (the site is down, or
+    // refused it). The job goes on in the background either way.
     //
     // The run loop's SIGTERM handler does not exist yet. So the handler is
     // registered here, before the wait, and handed to the run loop: a stop
@@ -584,10 +571,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // offered on the next start), and a stop between the wait and the run
     // loop is still waiting in the handler when the loop first looks.
     let mut early_sigterm = None;
-    let wait_for_packs = extra_packs
-        .as_ref()
-        .is_some_and(|job| job.starts_with_downloads())
-        && stat_tracker::ocr_switch::needs_pack_wait(&config);
+    let wait_for_packs =
+        extra_packs.is_some() && stat_tracker::ocr_switch::needs_pack_wait(&config);
     if wait_for_packs {
         tracing::info!(
             target: "scuffed_stat_tracker",
@@ -601,7 +586,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
             // can be hours, and with its check for newer packs never: the
             // wait is on its first try, not on the task.
             let first = extras.first_try_done();
-            tokio::spawn(extras.run());
+            tokio::spawn(extras.run_from_start());
             let stopped = stopped_while_waiting(
                 stat_tracker::ocr_switch::PACK_WAIT,
                 reader_packs_arrive(stat_tracker::ocr_switch::PACK_WAIT, first, &config),
@@ -711,6 +696,21 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     daemon::focus::install(config.capture_only_on_screen, &config.data_dir);
     daemon::mouse::start(&config);
 
+    // No `player_name` saved here: ask the site for it while the daemon runs.
+    let own_name = open_own_name_seeds(use_new_reader, &config);
+    let site_name = Arc::new(SiteName::default());
+    if config.player_name.is_none()
+        && let Some(client) = sync_client.clone()
+    {
+        let fetch = super::site_name::Fetch::new(
+            move || Some(client.clone()),
+            config.clone(),
+            own_name.clone(),
+            Arc::clone(&site_name),
+        );
+        tokio::spawn(fetch.run());
+    }
+
     // Linked to a site account, whatever `live_upload` says: the reader
     // packs still come from the site with uploads off.
     let site_linked = sync_client.is_some();
@@ -734,7 +734,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         empty_map_reads: std::sync::atomic::AtomicUsize::new(0),
         shadow: shadow::worker::ShadowWorker::start_for_reader(&config, reader),
         use_new_reader,
-        own_name: open_own_name_seeds(use_new_reader, &config),
+        own_name,
+        site_name,
         // Made before the pack keeper, which reloads it on a names-v1
         // install.
         names: name_switch,
@@ -761,7 +762,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // Capture never waits on the extra packs: a stalled download only
     // delays this task.
     if let Some(extras) = extra_packs {
-        tokio::spawn(extras.run());
+        tokio::spawn(extras.run_from_start());
     }
     let mut sync_task = None;
     let mut restart_to = None;
@@ -1177,76 +1178,6 @@ pub(crate) fn new_reader_in_effect(
     switch: &stat_tracker::ocr_switch::Decision,
 ) -> bool {
     switch.reader(config).is_new()
-}
-
-/// When `player_name` isn't set locally, fetch it from the server. This is the
-/// "first run via GUI" path: the user set their name in the web UI and launched
-/// the daemon with just a token, no manual config editing needed.
-///
-/// `client` is only present when [`open_sync_client`] accepted the URL.
-pub(crate) async fn fetch_player_name_if_needed(
-    config: &mut config::Config,
-    client: &sync::SyncClient,
-) {
-    if config.player_name.is_none() {
-        match client.fetch_daemon_config().await {
-            Ok(remote) if remote.player_name.is_some() => {
-                tracing::info!(
-                    target: "scuffed_stat_tracker",
-                    player_name = %remote.player_name.as_deref().unwrap_or(""),
-                    "player_name fetched from server"
-                );
-                config.player_name = remote.player_name;
-            }
-            Ok(_) => {
-                tracing::info!(
-                    target: "scuffed_stat_tracker",
-                    "server has no player_name configured: set it in the web UI under My Stats → Settings"
-                );
-            }
-            Err(e)
-                if matches!(
-                    e.attempt(),
-                    sync::SyncAttempt::AuthRejected | sync::SyncAttempt::TokenExpired
-                ) =>
-            {
-                let creds = client.credentials();
-                let reason = if e.is_token_expired() {
-                    sync::AuthPauseReason::Expired
-                } else {
-                    sync::AuthPauseReason::Rejected
-                };
-                if let Err(err) = sync::write_auth_pause_reason(
-                    &config.data_dir,
-                    &creds.server_url,
-                    &creds.token,
-                    reason,
-                ) {
-                    tracing::warn!(target: "scuffed_stat_tracker", error = %err, "could not record sync auth pause");
-                }
-                if e.is_token_expired() {
-                    tracing::error!(
-                        target: "scuffed_stat_tracker",
-                        error = %e,
-                        "sync token expired on daemon-config: pausing until it is relinked in Settings"
-                    );
-                } else {
-                    tracing::error!(
-                        target: "scuffed_stat_tracker",
-                        error = %e,
-                        "sync token rejected by daemon-config: pausing sync until the URL or token changes in Settings"
-                    );
-                }
-            }
-            Err(e) if e.attempt() == sync::SyncAttempt::Forbidden => {
-                record_forbidden(client, &config.data_dir);
-                tracing::error!(target: "scuffed_stat_tracker", error = %e, "the site refused the daemon-config request (HTTP 403), continuing without player_name");
-            }
-            Err(e) => {
-                tracing::warn!(target: "scuffed_stat_tracker", error = %e, "could not fetch daemon config from server (continuing without player_name)");
-            }
-        }
-    }
 }
 
 /// Write the pid file (refusing to start if another live daemon already holds

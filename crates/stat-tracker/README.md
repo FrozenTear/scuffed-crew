@@ -326,7 +326,7 @@ rate.
 
 | Key | Meaning |
 |---|---|
-| `player_name` | Scoreboard name used to find your row (fetched from the server if unset) |
+| `player_name` | Scoreboard name used to find your row (if unset, the tracker asks the website for it in the background after it starts; Tabs are recorded before it comes) |
 | `capture_output` | Display/output name to capture (`--list-outputs`) |
 | `capture_route` | `auto` (default), `screencast`, `screenshot`, or `kwin` (KDE direct). See below. A non-empty `STAT_TRACKER_CAPTURE` wins over this |
 | `capture_mode` | `screen` (default, also when missing) or `window`. `window` asks the portal to share the Overwatch window (`SourceType` window, persist mode 2) instead of a monitor. Each mode keeps its own restore token. The choice is remembered. Not written while `screen`. Read when the tracker starts |

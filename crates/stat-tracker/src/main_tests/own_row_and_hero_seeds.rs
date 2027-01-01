@@ -65,8 +65,8 @@ fn the_own_name_seeds_open_exactly_when_the_new_reader_is_in_effect() {
             "if use_new_reader { shadow::init("
         ),
         concat!(
-            "use_new_reader, own_name: ",
-            "open_own_name_seeds(use_new_reader, &config),"
+            "let own_name = ",
+            "open_own_name_seeds(use_new_reader, &config);"
         ),
     ] {
         assert_eq!(source.matches(pinned).count(), 1, "{pinned}");

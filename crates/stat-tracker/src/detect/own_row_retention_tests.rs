@@ -186,3 +186,38 @@ fn an_older_one_mib_seed_file_still_loads() {
     let opened = SeedStore::open(data, None);
     assert_eq!(opened.trusted(), store.trusted());
 }
+
+/// The name comes from the website after the store was opened without one.
+#[test]
+fn a_name_that_comes_later_follows_the_rules_of_open() {
+    let first = name_of(0);
+    let learned_as = |configured: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SeedStore::open(dir.path(), configured);
+        learn(&mut store, &first, "n");
+        assert!(!store.trusted().is_empty());
+        dir
+    };
+
+    // The name the seeds were learned under: nothing changes.
+    let dir = learned_as(Some("First Name"));
+    let mut store = SeedStore::open(dir.path(), None);
+    let seeds = store.trusted().to_vec();
+    store.name_known("first name");
+    assert_eq!(store.trusted(), seeds);
+
+    // Another name: cleared, on disk too. A crop still waiting stays.
+    store.offer(crop_named(&name_of(1), 0, 5, 88), &game("g"));
+    store.name_known("Second Name");
+    assert!(store.trusted().is_empty());
+    assert_eq!(store.pending_len(), 1);
+    assert!(!seed_dir(dir.path()).join(SEED_FILE).exists());
+
+    // Learned with no name known: kept, and bound to the name.
+    let dir = learned_as(None);
+    let mut store = SeedStore::open(dir.path(), None);
+    store.name_known("First Name");
+    assert!(!store.trusted().is_empty());
+    let text = std::fs::read_to_string(seed_dir(dir.path()).join(SEED_FILE)).unwrap();
+    assert!(text.contains(&name_hash(Some("First Name"))));
+}

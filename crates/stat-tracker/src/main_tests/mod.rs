@@ -115,10 +115,9 @@ pub(crate) async fn adopt_accolade_map(
     adopt_accolade_map_over(store, dir, session_id, use_new_reader, None).await
 }
 
-/// A game with two boards, a member's map pick (`King's Row`) stamped
-/// on both, and a third board captured after the pick with the
-/// session's map (`later_map`) but without the pick, as an older version
-/// stored it.
+/// A game with two boards, a member's map pick (`King's Row`) stamped on both,
+/// and a third board captured after the pick with the session's map
+/// (`later_map`) but without the pick, as an older version stored it.
 pub(crate) async fn insert_game_with_a_mid_game_pick(
     store: &storage::LocalStore,
     session_id: &str,
@@ -503,6 +502,7 @@ pub(crate) async fn o8_ctx(dir: &std::path::Path, use_new_reader: bool) -> Daemo
         names: names::NameSwitch::off(),
         hud_own_hero: None,
         board_heroes: None,
+        site_name: Arc::default(),
         use_new_reader,
     }
 }

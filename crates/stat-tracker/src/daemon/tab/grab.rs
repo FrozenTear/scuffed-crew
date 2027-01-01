@@ -126,7 +126,7 @@ pub(crate) async fn handle_capture(
     // Ergonomic locals over the context/request (the body predates A1).
     let backend = &ctx.backend;
     let store = &ctx.store;
-    let own_names: &[String] = &ctx.own_names;
+    let (own_names, playing_on) = ctx.names_now();
     let capture_output = ctx.capture_output.as_deref();
     let collect_portraits = ctx.collect_portraits;
     let data_dir: &std::path::Path = &ctx.data_dir;
@@ -138,8 +138,7 @@ pub(crate) async fn handle_capture(
     // Take the test injection before any await. A later store read would
     // let another test's `handle_capture` take this capture.
     let injected = take_injected_capture();
-    let read_account =
-        should_read_account(store, session_id, own_names, ctx.playing_on.as_deref()).await;
+    let read_account = should_read_account(store, session_id, own_names, playing_on).await;
     let (analysis, board_override) = if let Some(injected) = injected {
         injected
     } else {
@@ -591,7 +590,7 @@ pub(crate) async fn handle_capture(
             // name named the row (a highlight alone, a seed, or the career
             // hero).
             parsed.name_recognizer = name_recognizer.map(|id| id.as_str().to_string());
-            parsed.account = tag_parsed_account(own_names, ctx.playing_on.as_deref(), account_read);
+            parsed.account = tag_parsed_account(own_names, playing_on, account_read);
             stat_tracker::account_tag::note_kept_read(session_id, account_read_spent, true, true);
             // R9-2: a Tab past the grace window of a finished game. This
             // board decides whether it continues that game (then the capture

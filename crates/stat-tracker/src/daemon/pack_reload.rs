@@ -9,7 +9,8 @@
 //! game could still take. Between games it starts one load thread for the
 //! marked groups. Once that load is done, and if it is still between games,
 //! it swaps the new templates in. A game that starts while the load runs
-//! keeps the old templates until it ends.
+//! keeps the old templates until it ends. One exception: with no hero
+//! portrait loaded at all, the first hero pack is taken during the game.
 //!
 //! A pack that does not load leaves the old templates in memory. The
 //! tracker logs a WARN with the pack group and the error. Rank and
@@ -110,6 +111,15 @@ struct Loaded {
     queue_title: Option<Result<ReadFn, String>>,
 }
 
+impl Loaded {
+    fn is_empty(&self) -> bool {
+        self.heroes.is_none()
+            && self.bans_picks.is_none()
+            && self.rank.is_none()
+            && self.queue_title.is_none()
+    }
+}
+
 /// How each group's pack is loaded; tests swap these.
 #[derive(Clone, Copy)]
 struct Loaders {
@@ -183,6 +193,8 @@ struct Env<'a> {
     /// Overwatch is running: a late queue-title feed is not made then
     /// when there is no saver to read the pre-game screen.
     running: bool,
+    /// No hero portrait is loaded: this computer had no hero pack at start.
+    no_portraits: bool,
 }
 
 impl LivePacks {
@@ -271,6 +283,7 @@ pub(crate) fn between_games(
         queue_env: QueueTitleSetting::env_override(),
         loaders: REAL,
         running,
+        no_portraits: portrait_matcher(&ctx.portrait_matcher).is_empty(),
     };
     step(&LIVE_PACKS, &env, idle, pregame_dump, rank_feed);
 }
@@ -358,6 +371,9 @@ fn step(
         }
     }
     if !idle {
+        if env.no_portraits {
+            take_first_heroes(live, env, &mut stage);
+        }
         return;
     }
     match std::mem::replace(&mut *stage, Stage::Idle) {
@@ -380,6 +396,27 @@ fn step(
                 *stage = Stage::Loading(flight);
             }
         }
+    }
+}
+
+/// The first hero pack on this computer came while a game is open. There is
+/// no older portrait to mix it with, so it does not wait for the game's end.
+fn take_first_heroes(live: &LivePacks, env: &Env<'_>, stage: &mut Stage) {
+    match stage {
+        Stage::Ready(loaded) => {
+            if let Some(heroes) = loaded.heroes.take() {
+                apply_heroes(live, heroes);
+            }
+            if loaded.is_empty() {
+                *stage = Stage::Idle;
+            }
+        }
+        Stage::Idle if live.changed.fetch_and(!HEROES, Ordering::SeqCst) & HEROES != 0 => {
+            if let Some(flight) = start_load(live, env, HEROES, None, None) {
+                *stage = Stage::Loading(flight);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -448,6 +485,23 @@ fn start_load(
     }
 }
 
+const KEPT: &str = "the tracker keeps the pack it has";
+
+fn apply_heroes(live: &LivePacks, heroes: Result<PortraitMatcher, String>) {
+    match heroes {
+        Ok(matcher) => {
+            *live.portraits.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(matcher));
+            tracing::info!(target: "scuffed_stat_tracker", "hero portraits: newer pack taken");
+        }
+        Err(e) => {
+            tracing::warn!(target: "scuffed_stat_tracker", pack = "heroes", error = %e, "hero portraits: the new pack did not load; {KEPT}");
+            if e.contains("folders changed") {
+                live.changed.fetch_or(HEROES, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
 /// Swap in what loaded; keep what is there for what did not.
 fn apply(
     live: &LivePacks,
@@ -456,19 +510,8 @@ fn apply(
     pregame_dump: &mut Option<PregameDump>,
     rank_feed: &mut Option<RankFeed>,
 ) {
-    const KEPT: &str = "the tracker keeps the pack it has";
-    match loaded.heroes {
-        Some(Ok(matcher)) => {
-            *live.portraits.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(matcher));
-            tracing::info!(target: "scuffed_stat_tracker", "hero portraits: newer pack taken between games");
-        }
-        Some(Err(e)) => {
-            tracing::warn!(target: "scuffed_stat_tracker", pack = "heroes", error = %e, "hero portraits: the new pack did not load; {KEPT}");
-            if e.contains("folders changed") {
-                live.changed.fetch_or(HEROES, Ordering::SeqCst);
-            }
-        }
-        None => {}
+    if let Some(heroes) = loaded.heroes {
+        apply_heroes(live, heroes);
     }
     let bans_feed = pregame_dump.as_mut().and_then(PregameDump::bans_feed_mut);
     match (loaded.bans_picks, bans_feed) {
