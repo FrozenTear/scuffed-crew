@@ -148,10 +148,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_threads: Option<u32>,
     /// The shadow recognizer's log under `{data_dir}/shadow/` (log only). Off by
-    /// default, and a full save leaves `false` out. The daemon also runs the
-    /// log whenever the reader in effect is the new one (`reader = "new"`, or
-    /// a granted `ocr = "off"`), whatever this says
-    /// (`stat_tracker::shadow::worker::ShadowWorker::start_for_reader`). Env
+    /// default, and a full save leaves `false` out. It runs only when this is
+    /// on, whichever reader is in effect
+    /// (`stat_tracker::shadow::worker::ShadowWorker::start_if_enabled`). Env
     /// `SCUFFED_SHADOW_RECOGNIZER=1` also turns it on and is never stored
     /// ([`Self::shadow_recognizer_control`]). When this is the only change it
     /// is edited in place, and `true` or `false` is written.

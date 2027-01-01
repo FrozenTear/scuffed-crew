@@ -673,9 +673,8 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     }
 
     // One answer for "which reader": `ocr = "off"` implies the new one,
-    // whatever `reader` says. The capture path, the reader packs, the
-    // own-name seed store and the shadow log all use it.
-    let reader = ocr_switch.decision.reader(&config);
+    // whatever `reader` says. The capture path, the reader packs and the
+    // own-name seed store all use it.
     let use_new_reader = new_reader_in_effect(&config, &ocr_switch.decision);
     if use_new_reader {
         shadow::init(&shadow::ReaderConfig::from_data_dir(&config.data_dir));
@@ -732,7 +731,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         save_pregame_screens: config.debug_save_pregame_screens,
         data_dir,
         empty_map_reads: std::sync::atomic::AtomicUsize::new(0),
-        shadow: shadow::worker::ShadowWorker::start_for_reader(&config, reader),
+        shadow: shadow::worker::ShadowWorker::start_if_enabled(&config),
         use_new_reader,
         own_name,
         site_name,
