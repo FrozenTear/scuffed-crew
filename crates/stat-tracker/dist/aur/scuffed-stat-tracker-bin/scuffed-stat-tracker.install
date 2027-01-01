@@ -7,6 +7,8 @@ post_install() {
 ==>      systemctl --user daemon-reload
 ==>      systemctl --user enable --now scuffed-stat-tracker.service
 ==> 3. Open "Scuffed Stat Tracker" from the app menu.
+==> A copy in ~/.local (from the curl command) is used instead of this package.
+==> If you have one, remove it: ~/.local/bin/scuffed-stat-tracker-uninstall
 ==> Updates come through your AUR helper. Ignore the in-app curl update command.
 MSG
 }

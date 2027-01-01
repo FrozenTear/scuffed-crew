@@ -227,6 +227,8 @@ impl LocalStore {
         let snapshot = self.compact_snapshot().await?;
         let tmp = data_dir.join("live_snapshot.json.tmp");
         let file = std::fs::File::create(&tmp)?;
+        // The app writes this too, without the tracker's umask.
+        crate::fs_mode::tighten_private_file(&tmp);
         let mut out = std::io::BufWriter::new(file);
         serde_json::to_writer(&mut out, &snapshot)?;
         out.flush()?;
