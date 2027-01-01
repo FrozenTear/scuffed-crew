@@ -137,7 +137,7 @@ fn block_the_kit_root(data_dir: &std::path::Path) {
 }
 
 /// A game with a stored board, active now.
-fn recorded_game(session_id: &str) -> ActiveGame {
+pub(super) fn recorded_game(session_id: &str) -> ActiveGame {
     let mut game = ActiveGame::open_now(
         session_id.to_string(),
         detect::MatchOutcome::Defeat,

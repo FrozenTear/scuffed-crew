@@ -152,6 +152,7 @@ pub(crate) async fn run_loop(
     // Set when the post-game saves bring the next poll tick forward: the
     // regular tick it comes before ([`tick_brought_forward_too_soon`]).
     let mut post_regular_tick: Option<tokio::time::Instant> = None;
+    let rank_crops = daemon::rank_crops::RankCropWriter::default();
     let mut rank_fast = daemon::rank_fast::RankFastPoll::default();
     let mut pregame_fast = daemon::pregame_fast::PregameFastPoll::default();
 
@@ -803,7 +804,7 @@ pub(crate) async fn run_loop(
                         };
                         // Report kit: this tick's rank screen crops, for the
                         // open game when it was active within the idle limit.
-                        record_rank_crops(data_dir, st.active_game.as_ref(), rank_pngs.as_ref());
+                        let _ = rank_crops.queue(data_dir, st.active_game.as_ref(), rank_pngs);
                         // Reader on: hold this tick's rank screen read for the
                         // open game (same idle rule as the outcome crop), or
                         // settle and store the held ones once the screen is gone.

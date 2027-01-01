@@ -291,37 +291,53 @@ fn note_rank_crops_left_out(session_id: &str) {
     );
 }
 
-/// Report kit: the rank screen crops of one poll tick (`outcome.png`,
-/// `rank.png`, `rank_banner.png`), for the open game. The rank screen
-/// follows the game it belongs to: a game quiet for longer than
+/// The session whose report kit takes this tick's rank screen crops. The
+/// rank screen follows the game it belongs to: a game quiet for longer than
 /// [`RANK_OUTCOME_MAX_IDLE`] gets no crop, and neither does a game with no
 /// stored board that no start screen opened ([`rank_crops_belong_to`],
-/// logged once per game). A failed write is a warning with the session id
-/// (#811).
+/// logged once per game).
+pub(crate) fn rank_crop_session(game: Option<&ActiveGame>) -> Option<&str> {
+    let game = game?;
+    if game.last_activity.elapsed() > RANK_OUTCOME_MAX_IDLE {
+        return None;
+    }
+    if !rank_crops_belong_to(game) {
+        note_rank_crops_left_out(&game.session_id);
+        return None;
+    }
+    Some(&game.session_id)
+}
+
+/// Report kit: write the rank screen crops of one poll tick (`outcome.png`,
+/// `rank.png`, `rank_banner.png`). A failed write is a warning with the
+/// session id (#811).
+pub(crate) fn write_rank_crops(
+    data_dir: &std::path::Path,
+    session_id: &str,
+    pngs: &stat_tracker::report::kit::RankScreenPngs,
+) {
+    if let Err(e) = stat_tracker::report::kit::record_rank_screen_pngs(data_dir, session_id, pngs) {
+        tracing::warn!(
+            target: "scuffed_stat_tracker",
+            session_id = %session_id,
+            error = %e,
+            "report kit: rank screen crops not written"
+        );
+    }
+}
+
+/// What the poll loop does with a tick's crops, on the caller's thread
+/// ([`daemon::rank_crops::RankCropWriter`] writes them in the background).
+#[cfg(test)]
 pub(crate) fn record_rank_crops(
     data_dir: &std::path::Path,
     game: Option<&ActiveGame>,
     pngs: Option<&stat_tracker::report::kit::RankScreenPngs>,
 ) {
-    let (Some(game), Some(pngs)) = (game, pngs) else {
-        return;
-    };
-    if game.last_activity.elapsed() > RANK_OUTCOME_MAX_IDLE {
-        return;
-    }
-    if !rank_crops_belong_to(game) {
-        note_rank_crops_left_out(&game.session_id);
-        return;
-    }
-    if let Err(e) =
-        stat_tracker::report::kit::record_rank_screen_pngs(data_dir, &game.session_id, pngs)
+    if let Some(pngs) = pngs
+        && let Some(session_id) = rank_crop_session(game)
     {
-        tracing::warn!(
-            target: "scuffed_stat_tracker",
-            session_id = %game.session_id,
-            error = %e,
-            "report kit: rank screen crops not written"
-        );
+        write_rank_crops(data_dir, session_id, pngs);
     }
 }
 
