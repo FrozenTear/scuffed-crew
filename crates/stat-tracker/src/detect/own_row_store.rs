@@ -345,6 +345,24 @@ impl SeedStore {
         store
     }
 
+    /// The configured name came after [`Self::open`] ran without one. The
+    /// same rules: seeds learned under another name are cleared, and seeds
+    /// learned with no name known are bound to this one.
+    pub fn name_known(&mut self, configured_name: &str) {
+        let known = name_hash(Some(configured_name));
+        if known.is_empty() || known == self.name_hash {
+            return;
+        }
+        if !self.name_hash.is_empty() {
+            tracing::info!("configured in-game name changed: own-row seeds cleared");
+            self.trusted.clear();
+            self.strikes.clear();
+            self.last_confident.clear();
+        }
+        self.name_hash = known;
+        self.save();
+    }
+
     /// The trusted seeds.
     pub fn trusted(&self) -> &[Seed] {
         &self.trusted

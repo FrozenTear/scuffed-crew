@@ -247,7 +247,7 @@ impl BoardHeroFeed {
         let _guard = self.persist.lock().await;
         parsed.teammate_heroes = self.current(&parsed.session_id);
         parsed.enemy_heroes = self.current_enemy(&parsed.session_id);
-        let created = commit_capture_rows(store, data_dir, staged, parsed, now).await?;
+        let created = commit_capture_rows(store, staged, parsed, now).await?;
         persist_latest_locked(
             &self.games,
             &self.enemy_games,

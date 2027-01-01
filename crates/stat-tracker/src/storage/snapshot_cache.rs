@@ -19,7 +19,8 @@ use super::{LocalStore, PersonalMatch, Snapshot};
 pub const DIRTY_SESSION_CAP: usize = 32;
 
 /// While a GUI is open, force a full rebuild this often even if tracking
-/// looks clean. Also forced at shutdown.
+/// looks clean. Every start does one too. A stop does not: it has 5 s for
+/// everything ([`LocalStore::stop_periodic_snapshot_rebuilds`]).
 pub const FULL_REBUILD_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// How the last [`LocalStore::compact_snapshot`] was built.
@@ -43,6 +44,9 @@ struct Inner {
     cached: Option<Cached>,
     last_full: Option<Instant>,
     force_full: bool,
+    /// The tracker is stopping: the age of the last full rebuild no longer
+    /// forces one.
+    stopping: bool,
     last_build: SnapshotBuild,
 }
 
@@ -62,6 +66,7 @@ impl SnapshotCache {
                 cached: None,
                 last_full: None,
                 force_full: false,
+                stopping: false,
                 last_build: SnapshotBuild::Full { dirty: 0 },
             }),
             #[cfg(test)]
@@ -79,6 +84,7 @@ impl SnapshotCache {
         inner.force_full = true;
     }
 
+    #[cfg(test)]
     pub(super) fn force_full(&self) {
         self.lock().force_full = true;
     }
@@ -87,6 +93,9 @@ impl SnapshotCache {
         let inner = self.lock();
         if inner.force_full || inner.cached.is_none() {
             return true;
+        }
+        if inner.stopping {
+            return false;
         }
         inner
             .last_full
@@ -294,14 +303,23 @@ impl LocalStore {
     }
 
     /// True when the next rewrite must full-rebuild: empty cache, forced
-    /// full, or the last full rebuild is older than [`FULL_REBUILD_AFTER`].
+    /// full, or the last full rebuild is older than [`FULL_REBUILD_AFTER`]
+    /// and the tracker is not stopping.
     pub fn snapshot_full_rebuild_due(&self) -> bool {
         self.snapshot_cache.full_due()
     }
 
-    /// Next [`Self::compact_snapshot`] full-rebuilds. Shutdown uses this.
-    pub fn force_snapshot_full_rebuild(&self) {
+    /// Next [`Self::compact_snapshot`] full-rebuilds.
+    #[cfg(test)]
+    pub(super) fn force_snapshot_full_rebuild(&self) {
         self.snapshot_cache.force_full();
+    }
+
+    /// The tracker is stopping: from now on a snapshot reads only the games
+    /// that changed, however old the last full rebuild is. The next start
+    /// rebuilds the whole file. Without a usable cache it is still a full one.
+    pub fn stop_periodic_snapshot_rebuilds(&self) {
+        self.snapshot_cache.lock().stopping = true;
     }
 
     /// How the last compact snapshot was built.

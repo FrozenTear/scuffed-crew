@@ -145,15 +145,7 @@ async fn a_held_board_stores_no_team_size_it_did_not_read() {
             store.insert_match(tab).await.unwrap();
         }
         store_held_board(
-            &store,
-            dir.path(),
-            session,
-            "Ana",
-            "Busan",
-            "unknown",
-            None,
-            held,
-            at,
+            &store, session, "Ana", "Busan", "unknown", None, None, held, at,
         )
         .await
         .unwrap();

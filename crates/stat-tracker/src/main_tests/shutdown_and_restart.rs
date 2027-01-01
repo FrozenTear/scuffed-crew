@@ -261,11 +261,13 @@ async fn restart_holds_a_stale_unfinished_game_and_keeps_a_fresh_one() {
         deferred: None,
         deferred_hero: None,
         deferred_at: None,
+        deferred_recognizer: None,
         deferred_imported: false,
         progressed_boards: 0,
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        late: Default::default(),
         outcome_source: None,
     };
     std::fs::write(
@@ -427,11 +429,13 @@ async fn restart_syncs_a_stale_finished_skeleton_without_losing_rows() {
         deferred: None,
         deferred_hero: None,
         deferred_at: None,
+        deferred_recognizer: None,
         deferred_imported: false,
         progressed_boards: 0,
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        late: Default::default(),
         outcome_source: None,
     };
     std::fs::write(
@@ -808,11 +812,13 @@ async fn a_stale_restart_keeps_a_held_board_as_an_unknown_session() {
         deferred: Some(fresh_counters(2)),
         deferred_hero: Some("Tracer".into()),
         deferred_at: Some(when),
+        deferred_recognizer: None,
         deferred_imported: true,
         progressed_boards: 0,
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        late: Default::default(),
         outcome_source: None,
     };
     std::fs::write(

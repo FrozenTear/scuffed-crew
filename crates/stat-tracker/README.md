@@ -326,7 +326,7 @@ rate.
 
 | Key | Meaning |
 |---|---|
-| `player_name` | Scoreboard name used to find your row (fetched from the server if unset) |
+| `player_name` | Scoreboard name used to find your row (if unset, the tracker asks the website for it in the background after it starts; Tabs are recorded before it comes) |
 | `capture_output` | Display/output name to capture (`--list-outputs`) |
 | `capture_route` | `auto` (default), `screencast`, `screenshot`, or `kwin` (KDE direct). See below. A non-empty `STAT_TRACKER_CAPTURE` wins over this |
 | `capture_mode` | `screen` (default, also when missing) or `window`. `window` asks the portal to share the Overwatch window (`SourceType` window, persist mode 2) instead of a monitor. Each mode keeps its own restore token. The choice is remembered. Not written while `screen`. Read when the tracker starts |
@@ -729,9 +729,9 @@ one process can hold it, the daemon writes a small `live_snapshot.json` (the
 newest tracked row of each game, every session, pending deletes) while a GUI
 is running, after each finished game, at clean shutdown and at startup. The
 GUI reads that file and sends manual edits through a file command queue
-(`{data_dir}/commands/`). `matches.jsonl` is a record of captures, appended
-per capture and rewritten only for rare corrections; the app does not read
-it.
+(`{data_dir}/commands/`). A `matches.jsonl` there is an old capture log: the
+tracker no longer writes it and the app does not read it. Deleting a game
+still removes that game from it.
 
 ## Troubleshooting
 

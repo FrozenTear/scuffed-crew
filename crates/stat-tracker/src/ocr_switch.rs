@@ -59,9 +59,8 @@ pub fn pack_readiness_on_disk(data_dir: &Path) -> PackReadiness {
 
 /// True when daemon startup should give the reader packs that are still
 /// downloading a moment before it decides: off is asked for, this build
-/// could grant it, and a pack is missing. Startup syncs heroes-v1 first and
-/// the other packs in the background, so without the wait a first start
-/// refuses off for the whole run.
+/// could grant it, and a pack is missing. The packs sync in the background,
+/// so without the wait a first start refuses off for the whole run.
 pub fn needs_pack_wait(config: &Config) -> bool {
     pack_wait_applies(
         config.ocr_control().requested(),

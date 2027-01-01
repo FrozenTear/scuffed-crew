@@ -4,7 +4,7 @@
 
 use crate::teammate_heroes::{BoardHeroes, fresher_teammate_heroes, keep_valid_teammate_heroes};
 
-use super::{LocalStore, rewrite_match_log_session};
+use super::LocalStore;
 
 impl LocalStore {
     /// Store `heroes` on every snapshot of `session_id`. `None` after a
@@ -31,14 +31,9 @@ impl LocalStore {
         }
         let _rev = self.rev_guard_session(session_id);
         self.write("UPDATE personal_match SET teammate_heroes = $th WHERE session_id = $sid")
-            .bind(("th", heroes.clone()))
+            .bind(("th", heroes))
             .bind(("sid", session_id.to_string()))
             .await?;
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| m.teammate_heroes = heroes.clone()),
-        );
         Ok(true)
     }
 }

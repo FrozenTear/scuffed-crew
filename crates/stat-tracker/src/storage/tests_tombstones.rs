@@ -10,12 +10,10 @@ async fn delete_session_tombstones_until_acknowledged() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
     store.insert_match(snap("s1", 1)).await.unwrap();
-    append_match_log(dir.path(), &snap("s1", 1));
 
     store.delete_session("s1").await.unwrap();
-    // Local rows gone, jsonl fallback cleaned, tombstone pending for sync.
+    // Local rows gone, tombstone pending for sync.
     assert_eq!(store.match_count().await.unwrap(), 0);
-    assert!(read_match_log(dir.path()).is_empty());
     assert_eq!(
         store.get_pending_tombstones().await.unwrap(),
         vec!["s1".to_string()]
@@ -95,10 +93,8 @@ async fn a_checked_delete_still_blocks_a_late_capture() {
     store.insert_match(snap("s1", 1)).await.unwrap();
     store.delete_session("s1").await.unwrap();
     let late = snap("s1", 2);
-    append_match_log(dir.path(), &late);
     store.insert_match(late).await.unwrap();
     assert!(store.get_session_snapshots("s1").await.unwrap().is_empty());
-    assert!(read_match_log(dir.path()).is_empty());
 }
 
 /// A row written after its game was marked deleted (the delete landed
@@ -161,7 +157,7 @@ async fn queue_tombstones_dedups_and_skips_pending_and_blank_ids() {
 
 /// MAIN-1 (3): a capture that was in flight when its game was deleted
 /// does not bring the game back, neither the session row nor the
-/// snapshot nor the `matches.jsonl` line.
+/// snapshot.
 #[tokio::test]
 async fn a_capture_landing_after_a_delete_does_not_resurrect_the_game() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -186,11 +182,9 @@ async fn a_capture_landing_after_a_delete_does_not_resurrect_the_game() {
         )
         .await
         .unwrap();
-    append_match_log(dir.path(), &snap("gone", 2));
     store.insert_match(snap("gone", 2)).await.unwrap();
     assert_eq!(store.match_count().await.unwrap(), 0);
     assert_eq!(final_outcome(&store, "gone").await, None);
-    assert!(read_match_log(dir.path()).is_empty());
     assert_eq!(
         store.get_pending_tombstones().await.unwrap(),
         vec!["gone".to_string()],
@@ -203,8 +197,8 @@ async fn a_capture_landing_after_a_delete_does_not_resurrect_the_game() {
 
 /// A pending tombstone is not a delete. A game whose server copy goes
 /// (re-read as an untracked map or mode) keeps its local rows and can be
-/// the open game: its new rows are stored and its `matches.jsonl` lines
-/// stay. Only a delete in this process blocks a late capture.
+/// the open game: its new rows are stored. Only a delete in this process
+/// blocks a late capture.
 #[tokio::test]
 async fn a_pending_tombstone_without_a_delete_does_not_block_rows() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -213,11 +207,9 @@ async fn a_pending_tombstone_without_a_delete_does_not_block_rows() {
         .create_session(&session_row("dm", "unknown"))
         .await
         .unwrap();
-    append_match_log(dir.path(), &snap("dm", 1));
     store.insert_match(snap("dm", 1)).await.unwrap();
     // Stands in for a server-side removal queued for a game kept here.
-    store.insert_tombstone("dm").await.unwrap();
-    append_match_log(dir.path(), &snap("dm", 2));
+    store.queue_tombstones(&["dm".to_string()]).await.unwrap();
     store.insert_match(snap("dm", 2)).await.unwrap();
     store
         .create_session(&session_row("dm", "victory"))
@@ -228,7 +220,6 @@ async fn a_pending_tombstone_without_a_delete_does_not_block_rows() {
         final_outcome(&store, "dm").await.as_deref(),
         Some("victory")
     );
-    assert_eq!(read_match_log(dir.path()).len(), 2);
 }
 
 /// The live snapshot lists the deletes still waiting for the server, so

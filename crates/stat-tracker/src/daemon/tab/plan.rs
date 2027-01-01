@@ -274,6 +274,7 @@ pub(crate) fn stage_capture(
         carried,
         carried_hero: req.carried_deferred_hero.clone(),
         carried_at,
+        carried_recognizer: req.carried_deferred_recognizer.clone(),
         split,
         replaced_text_fallback,
     }
@@ -403,30 +404,6 @@ pub(crate) async fn session_rows_have_member_map_edit(
     }
 }
 
-/// `reader = "new"`: copy the member's own hero pick on `session_id`
-/// ([`storage::member_hero_edit`]) onto `parsed`, a row of that session about
-/// to be written. The stored read stays as read; the pick is the overlay the
-/// display and upload use, so the read never overrides it. A store error
-/// carries nothing and is logged: the pick cannot be known then.
-pub(crate) async fn carry_session_hero_edit(
-    store: &storage::LocalStore,
-    session_id: &str,
-    parsed: &mut storage::PersonalMatch,
-) {
-    match store.get_session_snapshots(session_id).await {
-        Ok(rows) => {
-            if let Some(edited) = storage::member_hero_edit(&rows)
-                && storage::carry_member_hero_edit(edited, parsed)
-            {
-                tracing::info!(target: "scuffed_stat_tracker", read = %parsed.hero, "member hero pick kept on this capture");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "session rows unreadable; member hero pick not checked")
-        }
-    }
-}
-
 /// The previous game is not a latch for a session that has no board yet.
 ///
 /// Guard. [`build_capture_request`] already omits a gate this session does
@@ -470,14 +447,16 @@ pub(crate) fn carried_board_fits(carried: Counters, facts: &BoardFacts<'_>) -> b
     below < 2
 }
 
-/// A held board is written when this capture splits, or when it was carried
-/// in from the session that just closed.
+/// A held board goes on the next game when this capture splits. One that
+/// was carried in from the session that just closed is this game's own: it
+/// is written when the capture stays, and by the close on a split
+/// ([`store_own_board_on_close`]).
 pub(crate) fn carried_counters_to_write(
     carried: Option<Counters>,
     split: bool,
     deferred_imported: bool,
 ) -> Option<Counters> {
-    carried.filter(|_| split || deferred_imported)
+    carried.filter(|_| split != deferred_imported)
 }
 
 /// The capture plan for one analyzed board. Production and the night harness
@@ -577,13 +556,18 @@ pub(crate) async fn apply_capture_report(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
     sid: &str,
-    result: Result<CaptureReport, String>,
+    mut result: Result<CaptureReport, String>,
     now: Instant,
 ) -> bool {
     // The press of this report's Tab (one capture runs at a time). A caller
     // that made no request through `tab_capture_request` has none: then the
     // report time stands in.
     let pressed = st.tab_press.take().unwrap_or(now);
+    if let (Ok(report), Some(g)) = (&mut result, &st.active_game)
+        && g.session_id == sid
+    {
+        keep_edits_during_tab(g, report);
+    }
     match result {
         Err(e) => {
             tracing::error!(target: "scuffed_stat_tracker", error = %e, "capture cycle failed");
@@ -615,7 +599,11 @@ pub(crate) async fn apply_capture_report(
                 );
                 g.apply_boundary_state(&state);
                 g.deferred_imported = false;
-                g.deferred_hero = report.held_hero.clone();
+                g.deferred_hero = report.held_read.as_ref().map(|read| read.hero.clone());
+                g.deferred_recognizer = report
+                    .held_read
+                    .as_ref()
+                    .map(|read| read.recognizer.to_string());
                 if g.deferred.is_some() {
                     g.deferred_at = report.held_at.or(Some(Utc::now()));
                 }
@@ -810,6 +798,7 @@ pub(crate) async fn apply_capture_report(
                     g.deferred = None;
                     g.deferred_hero = None;
                     g.deferred_at = None;
+                    g.deferred_recognizer = None;
                     g.deferred_imported = false;
                 }
                 g.hero_auth = report.hero_auth.clone();

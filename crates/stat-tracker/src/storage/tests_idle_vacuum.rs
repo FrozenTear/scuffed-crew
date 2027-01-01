@@ -302,7 +302,7 @@ async fn a_second_open_cannot_clean_the_owners_vacuum_tmp() {
 async fn a_failed_swap_reopens_a_usable_store() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_with_row(dir.path(), "survive").await;
-    store.fail_next_swap();
+    tests_vacuum_faults::arm(dir.path(), tests_vacuum_faults::Fault::Swap);
     let abort = AtomicBool::new(false);
     let err = compact_open_store(&store, &abort, || async {})
         .await

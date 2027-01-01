@@ -293,6 +293,8 @@ pub(crate) struct RankFeed {
     pub(crate) unsaved: Option<(Settled, u8)>,
     /// Updates the store has taken since the feed was made.
     stored: u32,
+    /// The last update the store had no use for, and its game.
+    refused: Option<(String, RankUpdate)>,
 }
 
 impl RankFeed {
@@ -337,7 +339,14 @@ impl RankFeed {
             held: None,
             unsaved: None,
             stored: 0,
+            refused: None,
         }
+    }
+
+    /// The update the store did not put on its game: the game has no stored
+    /// row yet, or has a rank already ([`crate::keep_unstored_rank`]).
+    pub(crate) fn take_refused(&mut self) -> Option<(String, RankUpdate)> {
+        self.refused.take()
     }
 
     /// How many rank updates the store has taken so far: a change between
@@ -970,6 +979,7 @@ async fn store_rank(feed: &mut RankFeed, store: &impl RankStore, s: Settled, tri
         }
         Ok(false) => {
             tracing::info!(target: "scuffed_stat_tracker", session = %s.session, "rank update not stored: the game is not recorded or has one already");
+            feed.refused = Some((s.session, s.rank));
             false
         }
         Err(e) if tries > 1 => {

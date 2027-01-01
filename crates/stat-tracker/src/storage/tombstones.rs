@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 use surrealdb_types::SurrealValue;
 
-use super::{LocalStore, rewrite_match_log_session};
+use super::{LocalStore, drop_game_from_match_log};
 
 impl LocalStore {
     /// Delete a session and all its capture snapshots (manual cleanup of a
     /// junk/misdetected game). Records a tombstone so the next sync deletes
-    /// the game server-side too, and drops the session from the append-only
-    /// `matches.jsonl` record.
+    /// the game server-side too, and drops the session from a
+    /// `matches.jsonl` an older version left.
     ///
     /// The writes (the game's hero timeline record too) run in one
     /// transaction and every statement is checked. Unchecked, a failed
@@ -50,7 +50,7 @@ impl LocalStore {
             }
             return Err(e.into());
         }
-        rewrite_match_log_session(&self.data_dir, session_id, None);
+        drop_game_from_match_log(&self.data_dir, session_id);
         super::delete_mouse_summary(&self.data_dir, session_id);
         Ok(())
     }
@@ -93,9 +93,9 @@ impl LocalStore {
         let mut result = self
             .db()
             .await
-            .query("SELECT session_id FROM deleted_session")
+            .query("SELECT id, session_id FROM deleted_session")
             .await?;
-        let rows: Vec<DeletedSession> = result.take(0)?;
+        let rows: Vec<DeletedSession> = self.readable(result.take(0)?);
         Ok(rows.into_iter().map(|r| r.session_id).collect())
     }
 
@@ -110,19 +110,6 @@ impl LocalStore {
         }
         self.write("DELETE deleted_session WHERE session_id IN $sids")
             .bind(("sids", session_ids))
-            .await?;
-        Ok(())
-    }
-
-    /// Re-create a tombstone row (vacuum copies pending ones into the fresh
-    /// store so un-acked server-side deletes still propagate).
-    pub(super) async fn insert_tombstone(
-        &self,
-        session_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
-        self.write("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
-            .bind(("sid", session_id.to_string()))
             .await?;
         Ok(())
     }
