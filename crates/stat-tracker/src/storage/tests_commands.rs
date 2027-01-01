@@ -58,3 +58,55 @@ fn command_queue_roundtrip() {
         assert_eq!(file_mode, 0o600, "command queue files must be owner-only");
     }
 }
+
+fn write_command(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join("commands").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+const DELETE: &str = r#"{"op":"delete_session","session_id":"s2"}"#;
+
+#[test]
+fn a_command_of_a_later_version_keeps_its_file_and_holds_nothing_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let body = r#"{"op":"from_later","session_id":"s1"}"#;
+    let later = write_command(dir.path(), "cmd_1.json", body);
+    write_command(dir.path(), "cmd_2.json", DELETE);
+    for _ in 0..3 {
+        assert_eq!(read_commands(dir.path()).len(), 1);
+    }
+    assert_eq!(std::fs::read_to_string(&later).unwrap(), body);
+}
+
+/// The later command may change the same game, so it does not overtake one
+/// whose file cannot be read right now. It does not wait for good.
+#[test]
+fn a_read_error_keeps_the_file_and_the_order_up_to_a_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_command(dir.path(), "cmd_0.json", DELETE);
+    // A directory: reading it fails like a bad disk does.
+    let blocked = dir.path().join("commands").join("cmd_1.json");
+    std::fs::create_dir_all(&blocked).unwrap();
+    write_command(dir.path(), "cmd_2.json", DELETE);
+    assert_eq!(read_commands(dir.path()).len(), 1, "only the one before it");
+
+    // The read works again: all of them, in order.
+    std::fs::remove_dir(&blocked).unwrap();
+    write_command(dir.path(), "cmd_1.json", DELETE);
+    assert_eq!(read_commands(dir.path()).len(), 3);
+
+    std::fs::remove_file(&blocked).unwrap();
+    std::fs::create_dir_all(&blocked).unwrap();
+    for _ in 1..super::commands::READ_TRIES {
+        assert_eq!(read_commands(dir.path()).len(), 1);
+    }
+    assert_eq!(read_commands(dir.path()).len(), 2, "no longer waited for");
+    assert!(blocked.exists(), "never removed");
+
+    std::fs::remove_dir(&blocked).unwrap();
+    write_command(dir.path(), "cmd_1.json", DELETE);
+    super::commands::forget_read_failures(dir.path());
+    assert_eq!(read_commands(dir.path()).len(), 3, "a restart reads it");
+}

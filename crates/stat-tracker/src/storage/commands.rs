@@ -1,6 +1,7 @@
 //! The GUI to daemon command queue: [`StoreCommand`] files in
 //! `<data_dir>/commands/`, and [`LocalStore::apply_command`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,14 @@ impl LocalStore {
     }
 }
 
+/// Reads of a command file that may fail before this process skips it.
+pub(super) const READ_TRIES: u32 = 5;
+
+/// Failed reads by file, [`READ_TRIES`] for a file that is skipped. Memory
+/// only: a restart, or another version, tries each file again.
+static READ_FAILURES: std::sync::Mutex<BTreeMap<PathBuf, u32>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
 fn commands_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("commands")
 }
@@ -139,7 +148,12 @@ pub fn queue_command(
 /// files, oldest first, WITHOUT removing them. The caller applies each command
 /// and then calls [`remove_command_file`] — two-phase, so a crash between read
 /// and apply retries the command instead of silently losing a manual edit.
-/// Unparseable files are removed immediately (never retried forever).
+///
+/// A file that cannot be read or parsed is never removed: it holds an edit.
+/// After a read error the commands behind it wait too, as they may change the
+/// same game, and the file is tried again up to [`READ_TRIES`] times. A file
+/// that does not parse (a command of a later version) is skipped at once.
+/// Either way the next start looks at it again.
 pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
     let Ok(entries) = std::fs::read_dir(commands_dir(data_dir)) else {
         return Vec::new();
@@ -150,20 +164,59 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     files.sort();
+    let mut failures = READ_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
     let mut cmds = Vec::new();
     for f in files {
-        match std::fs::read(&f)
-            .map_err(|e| e.to_string())
-            .and_then(|c| serde_json::from_slice::<StoreCommand>(&c).map_err(|e| e.to_string()))
-        {
-            Ok(cmd) => cmds.push((f, cmd)),
+        let failed = failures.get(&f).copied().unwrap_or(0);
+        if failed >= READ_TRIES {
+            continue;
+        }
+        let bytes = match std::fs::read(&f) {
+            Ok(bytes) => bytes,
+            // Removed since the listing: the queue was cleared.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                tracing::warn!(file = %f.display(), error = %e, "discarding bad command file");
-                let _ = std::fs::remove_file(&f);
+                let gives_up = failed + 1 >= READ_TRIES;
+                if failed == 0 || gives_up {
+                    tracing::warn!(
+                        file = %f.display(),
+                        error = %e,
+                        gives_up,
+                        "could not read a queued command; its file is kept"
+                    );
+                }
+                failures.insert(f, failed + 1);
+                if gives_up {
+                    continue;
+                }
+                break;
+            }
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(cmd) => {
+                failures.remove(&f);
+                cmds.push((f, cmd));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    file = %f.display(),
+                    error = %e,
+                    "this version does not know a queued command; skipped, its file is kept"
+                );
+                failures.insert(f, READ_TRIES);
             }
         }
     }
     cmds
+}
+
+/// Forget the failed reads of the files in `data_dir`, as a restart does.
+#[cfg(test)]
+pub(super) fn forget_read_failures(data_dir: &Path) {
+    READ_FAILURES
+        .lock()
+        .unwrap()
+        .retain(|file, _| !file.starts_with(data_dir));
 }
 
 /// Second phase of the command queue: drop a command file once its command has
