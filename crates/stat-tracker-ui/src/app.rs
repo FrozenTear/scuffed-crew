@@ -1906,7 +1906,7 @@ impl TrackerApp {
             }
             Step::PollReady(result) => {
                 if let Some(patch) = self.setup.poll_ready(result) {
-                    self.persist_setup_patch(patch);
+                    self.save_sign_in(patch);
                 }
                 Task::none()
             }
@@ -1920,7 +1920,7 @@ impl TrackerApp {
             }
             Step::TokenChecked(result) => {
                 if let Some(patch) = self.setup.token_checked(result) {
-                    self.persist_setup_patch(patch);
+                    self.save_sign_in(patch);
                 }
                 Task::none()
             }
@@ -1959,22 +1959,13 @@ impl TrackerApp {
                     return Task::none();
                 }
                 let dir = self.saved_config.data_dir.clone();
-                Task::perform(
-                    async move {
-                        stat_tracker::packs::sync_reader_packs(
-                            &sync.server_url,
-                            &sync.token,
-                            &dir,
-                            stat_tracker::packs::PACK_MAX_BYTES,
-                        )
-                        .await
-                        .guide_result()
-                    },
-                    |result| Message::Setup(Step::PackReady(result)),
-                )
+                Task::perform(crate::setup_guide::download_packs(sync, dir), |done| {
+                    Message::Setup(Step::PackReady(done))
+                })
             }
-            Step::PackReady(result) => {
-                self.setup.download_ready(result);
+            Step::FinishAndRestart => self.finish_guide_and_restart(),
+            Step::PackReady(done) => {
+                self.setup.download_ready(done, self.daemon.pid.is_some());
                 // The classic OCR switch shows which packs are there.
                 check_reader_packs(self.data_dir.clone(), false)
             }
@@ -2016,7 +2007,7 @@ impl TrackerApp {
         )
     }
 
-    fn persist_setup_patch(&mut self, patch: stat_tracker::config::SetupDiskPatch) {
+    pub(crate) fn persist_setup_patch(&mut self, patch: stat_tracker::config::SetupDiskPatch) {
         if self.fixture.is_some() {
             return;
         }

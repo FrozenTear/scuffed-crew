@@ -261,6 +261,9 @@ fn a_token_that_could_not_be_written_keeps_the_guide_on_the_step() {
         app.fixture = None;
         app.config_unreadable = true;
         app.setup = at_sign_in("tok");
+        if matches!(message, SetupMessage::TokenChecked(_)) {
+            app.setup.begin_check().expect("one check");
+        }
         app.setup.link_started(Ok(approvable()));
         let _ = app.update(Message::Setup(message));
         assert!(app.toast.is_some());
@@ -275,5 +278,68 @@ fn a_token_that_could_not_be_written_keeps_the_guide_on_the_step() {
                 .any(|t| t.contains("already saved") || t.starts_with("Connected as")),
             "{texts:?}"
         );
+    }
+}
+
+#[test]
+fn one_check_per_press() {
+    let mut guide = at_sign_in("tok");
+    assert!(guide.begin_check().is_some());
+    assert!(
+        guide.begin_check().is_none(),
+        "a second press while the check is running does not schedule another request"
+    );
+    let _ = guide.token_checked(Ok(TokenCheckResult::Wait { seconds: 3 }));
+    assert_eq!(
+        guide.token_message.as_deref(),
+        Some(rate_limit_message(3).as_str())
+    );
+    assert!(
+        guide.begin_check().is_some(),
+        "the next press can check once"
+    );
+}
+
+/// A site that is down says nothing about the token.
+#[test]
+fn a_site_outage_is_not_a_bad_token() {
+    for status in [500, 502, 503, 504, 522] {
+        let mut guide = at_sign_in("tok");
+        guide.begin_check().expect("one check");
+        let result = map_token_check(status, "nope", None);
+        assert!(guide.token_checked(Ok(result)).is_none(), "not saved");
+        let texts = crate::chrome::texts_of(view(&guide));
+        assert!(!texts.iter().any(|t| t == TOKEN_REJECTED), "{texts:?}");
+        let message = guide.token_message.as_deref().unwrap();
+        assert!(message.contains(&format!("HTTP {status}")), "{message}");
+        assert!(is_refusal(message));
+    }
+    assert_eq!(map_token_check(401, "", None), TokenCheckResult::Rejected);
+}
+
+/// The fields can be edited while the check runs. What was checked is saved,
+/// and the edit still has to be checked.
+#[test]
+fn an_edit_during_the_check_is_not_saved_with_it() {
+    let edits: [fn(&mut GuideUi); 2] = [
+        |guide| guide.set_sync_url("https://other.example".into()),
+        |guide| guide.set_paste_token("other".into()),
+    ];
+    for edit in edits {
+        let mut guide = at_sign_in("tok");
+        guide.begin_check().expect("one check");
+        edit(&mut guide);
+        let patch = guide
+            .token_checked(Ok(TokenCheckResult::Connected {
+                display_name: "FrozenTear".into(),
+            }))
+            .expect("saved");
+        assert_eq!(
+            patch.sync,
+            Some(SyncConfig::new("https://crew.example", "tok"))
+        );
+        assert!(guide.unsaved_token());
+        guide.continue_step();
+        assert_eq!(guide.flow.current(), GuideStep::Sync);
     }
 }
