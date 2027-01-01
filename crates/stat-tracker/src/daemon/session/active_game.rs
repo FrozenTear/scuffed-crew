@@ -1035,7 +1035,7 @@ pub(crate) async fn keep_stale_boards(
         store_match_times(store, &game).await;
     }
     if let Some(archive) = &stale.archive {
-        archive_stale_hold(store, data_dir, archive).await;
+        archive_stale_hold(store, archive).await;
     }
     stale.session_id
 }
@@ -1047,15 +1047,10 @@ pub(crate) async fn keep_stale_boards(
 /// stored.
 /// Unknown rows are not uploaded. A Deathmatch map stays local even if a
 /// later edit sets a result.
-pub(crate) async fn archive_stale_hold(
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
-    archive: &ArchivedHold,
-) {
+pub(crate) async fn archive_stale_hold(store: &storage::LocalStore, archive: &ArchivedHold) {
     let hero = archive.hero.clone().unwrap_or_default();
     let mut written = store_held_board_kept(
         store,
-        data_dir,
         &archive.session_id,
         &hero,
         &archive.map,
@@ -1138,7 +1133,6 @@ pub(crate) async fn held_board_hero(
 pub(crate) async fn write_imported_hold(
     game: &ActiveGame,
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
     let Some(counters) = game.deferred else {
         return Ok(());
@@ -1151,7 +1145,6 @@ pub(crate) async fn write_imported_hold(
     // Only a restored pre-PR skeleton keeps a win or loss with no read.
     store_held_board_in(
         store,
-        data_dir,
         &game.session_id,
         &hero,
         &map_name,

@@ -15,7 +15,6 @@ pub(crate) static FAIL_HELD_BOARD_SESSION: std::sync::Mutex<Option<String>> =
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     session_id: &str,
     hero: &str,
     map_name: &str,
@@ -27,7 +26,6 @@ pub(crate) async fn store_held_board(
 ) -> anyhow::Result<()> {
     store_held_board_in(
         store,
-        data_dir,
         session_id,
         hero,
         map_name,
@@ -45,7 +43,6 @@ pub(crate) async fn store_held_board(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board_kept(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     session_id: &str,
     hero: &str,
     map_name: &str,
@@ -57,7 +54,6 @@ pub(crate) async fn store_held_board_kept(
 ) -> anyhow::Result<()> {
     store_held_board_in(
         store,
-        data_dir,
         session_id,
         hero,
         map_name,
@@ -74,7 +70,6 @@ pub(crate) async fn store_held_board_kept(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board_in(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     session_id: &str,
     hero: &str,
     map_name: &str,
@@ -147,7 +142,6 @@ pub(crate) async fn store_held_board_in(
         account: None,
         enemy_heroes: None,
     };
-    storage::append_match_log(data_dir, &row);
     let stored_outcome = row.outcome.clone();
     let stored_source = row.outcome_source.clone();
     store
@@ -312,7 +306,6 @@ pub(crate) async fn write_staged_rows(
 /// Write the held board after the current snapshot insert has succeeded.
 pub(crate) async fn write_carried_after_current(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     staged: &StagedCapture,
     hero: &str,
     current_inserted: bool,
@@ -329,7 +322,6 @@ pub(crate) async fn write_carried_after_current(
         .unwrap_or_else(|| hero.to_string());
     store_held_board(
         store,
-        data_dir,
         &staged.target_session,
         &carried_hero,
         &staged.map_name,
@@ -499,7 +491,7 @@ pub(crate) async fn store_own_board_on_close(
         );
         return false;
     }
-    if let Err(e) = write_imported_hold(g, store, data_dir).await {
+    if let Err(e) = write_imported_hold(g, store).await {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, session_id = %g.session_id, "held board not stored when its game closed");
         return false;
     }
@@ -549,7 +541,6 @@ pub(crate) async fn store_best_guess_on_close(
     let Some(mut row) = take_best_guess(g) else {
         return false;
     };
-    storage::append_match_log(data_dir, &row);
     match daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await {
         Ok(_) => {
             tracing::info!(
@@ -585,7 +576,6 @@ pub(crate) async fn store_best_guess_on_close_with(
     let Some(mut row) = take_best_guess(g) else {
         return false;
     };
-    storage::append_match_log(data_dir, &row);
     let stored = match feed {
         Some(feed) => {
             daemon::board_heroes::store_best_guess_row_for(feed, store, data_dir, &mut row).await
@@ -617,13 +607,11 @@ pub(crate) async fn store_best_guess_on_close_with(
 
 pub(crate) async fn commit_capture_rows(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     staged: &StagedCapture,
     parsed: &storage::PersonalMatch,
     now: SurrealDatetime,
 ) -> anyhow::Result<bool> {
     let created = write_staged_rows(store, staged, &parsed.hero, &parsed.role, now).await?;
-    storage::append_match_log(data_dir, parsed);
     store
         .insert_match(parsed.clone())
         .await
@@ -631,7 +619,6 @@ pub(crate) async fn commit_capture_rows(
         .context("store insert failed")?;
     write_carried_after_current(
         store,
-        data_dir,
         staged,
         &parsed.hero,
         should_write_carried(true, staged.carried.is_some()),

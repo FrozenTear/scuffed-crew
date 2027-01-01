@@ -295,7 +295,6 @@ async fn create_session_gates_a_missing_read_and_a_skeleton_keeps_its_result() {
     );
     store_held_board_kept(
         &store,
-        dir.path(),
         "old",
         "Ana",
         "Busan",
@@ -566,7 +565,7 @@ async fn a_shutdown_hold_keeps_a_win_with_no_read_only_for_a_restored_skeleton()
         g.deferred = Some(night_counters(3, 1, 0, 400, 100, 0));
         g.deferred_hero = Some("Ana".into());
         g.deferred_imported = true;
-        write_imported_hold(&g, &store, dir.path()).await.unwrap();
+        write_imported_hold(&g, &store).await.unwrap();
         let rows = store.get_session_snapshots(sid).await.unwrap();
         assert_eq!(rows.len(), 1, "{sid}: the game is not dropped");
         assert_eq!(rows[0].outcome, outcome, "{sid}");

@@ -127,24 +127,6 @@ async fn a_result_with_no_source_is_stored_unread_and_the_game_stays() {
     );
 }
 
-/// The fallback log follows a row that took the session's result.
-#[tokio::test]
-async fn an_adopted_outcome_is_written_to_the_match_log_too() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = LocalStore::open(dir.path()).await.expect("open store");
-    store
-        .create_session(&session_row("s1", "defeat"))
-        .await
-        .unwrap();
-    let mut late = snap("s1", 4);
-    late.outcome = "unknown".into();
-    append_match_log(dir.path(), &late);
-    store.insert_match(late).await.unwrap();
-    let log = read_match_log(dir.path());
-    assert_eq!(log.len(), 1);
-    assert_eq!(log[0].outcome, "defeat");
-}
-
 #[tokio::test]
 async fn recognizer_and_suspects_survive_reopen_and_an_edit_clears_one_field() {
     let dir = tempfile::tempdir().expect("tempdir");

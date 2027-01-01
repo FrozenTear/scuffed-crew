@@ -47,7 +47,6 @@ async fn edit_match_overlays_corrections_and_preserves_ocr() {
     // Two snapshots of one game, both already synced (post-upload state).
     for i in 0..2 {
         let mut m = snap("s1", 5 + i); // ocr elims 5, 6
-        append_match_log(dir.path(), &m);
         m.map_name = "Ilios".into();
         store.insert_match(m).await.unwrap();
     }
@@ -77,14 +76,6 @@ async fn edit_match_overlays_corrections_and_preserves_ocr() {
         // Re-queued for sync.
         assert!(!m.synced);
     }
-
-    // jsonl fallback carries the same overlay (rewrite parity).
-    let logged = read_match_log(dir.path());
-    assert_eq!(logged.len(), 2);
-    assert!(logged.iter().all(|m| m.display_elims() == 30
-        && m.display_hero() == "Ana"
-        && m.elims != 30
-        && m.is_edited()));
 }
 
 #[tokio::test]
@@ -141,44 +132,6 @@ async fn picked_map_and_hero_clear_the_upload_hold() {
     assert!(!body.contains("\"map_name\":\"\""));
     assert!(!body.contains("\"game_mode\":\"\""));
     assert!(!body.contains("Unknown"));
-}
-
-#[tokio::test]
-async fn set_session_hero_rewrites_match_log() {
-    // HW-1a: the hero write-through must also reach matches.jsonl, exactly
-    // like the outcome/map back-fills. Without the rewrite the fallback log
-    // keeps the stale hero forever — this test fails.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = LocalStore::open(dir.path()).await.expect("open store");
-    for i in 0..3 {
-        let mut m = snap("s1", i);
-        m.hero = if i < 2 {
-            "Mizuki".into()
-        } else {
-            "Tracer".into()
-        };
-        m.role = if i < 2 {
-            "Support".into()
-        } else {
-            "Damage".into()
-        };
-        append_match_log(dir.path(), &m);
-        store.insert_match(m).await.unwrap();
-    }
-
-    store
-        .set_session_hero("s1", "Mizuki", "Support")
-        .await
-        .unwrap();
-
-    let logged = read_match_log(dir.path());
-    assert_eq!(logged.len(), 3);
-    assert!(
-        logged
-            .iter()
-            .all(|m| m.hero == "Mizuki" && m.role == "Support"),
-        "hero repair must reach the jsonl fallback (HW-1a)"
-    );
 }
 
 /// F252-5: a map change re-queues the session's rows for upload.

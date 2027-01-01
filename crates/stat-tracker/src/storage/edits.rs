@@ -7,7 +7,6 @@ use super::timeline::{UPSERT_TIMELINE, timeline_id};
 use super::{
     LocalStore, MatchEdit, PersonalMatch, SegmentResolution, apply_match_edit,
     apply_segment_action, collect_segment_resolutions, derive_hero_segments,
-    rewrite_match_log_session,
 };
 
 /// Store the edit overlay of each row in `$rows` and queue it for upload.
@@ -90,19 +89,6 @@ impl LocalStore {
         .bind(("role", role.to_string()))
         .bind(("sid", session_id.to_string()))
         .await?;
-        // Keep the append-only log in step too (HW-1a jsonl parity). Nothing
-        // in the app reads matches.jsonl any more; a manual repair is rare,
-        // so the rewrite stays until the log itself is retired.
-        let (hero, role) = (hero.to_string(), role.to_string());
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| {
-                m.hero = hero.clone();
-                m.role = role.clone();
-                m.upload_reject = None;
-            }),
-        );
         Ok(())
     }
 
@@ -121,8 +107,8 @@ impl LocalStore {
     /// is a no-op for sync after its first snapshot. The rows themselves are
     /// rewritten on every capture: a segment's `snapshots` and `last_seen`
     /// move each time. Only the SurrealKV `personal_match` rows carry the
-    /// timeline; `matches.jsonl` (no reader) and `match_session` do not, and
-    /// the daemon's `live_snapshot.json` picks it up on its next write.
+    /// timeline; `match_session` does not, and the daemon's
+    /// `live_snapshot.json` picks it up on its next write.
     pub async fn refresh_session_hero_timeline(
         &self,
         session_id: &str,
@@ -145,9 +131,6 @@ impl LocalStore {
                 .await;
         }
         self.stamp_row_timelines(&snaps, &segments, None).await?;
-        // matches.jsonl is not stamped: nothing reads it, and this runs after
-        // every capture, so a whole-file rewrite here cost a parse of every
-        // logged row per capture.
         Ok(())
     }
 
@@ -303,7 +286,6 @@ impl LocalStore {
         kept: Vec<surrealdb_types::RecordId>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let mode = crate::parse::stored_game_mode(map);
-        let keeping = !kept.is_empty();
         self.write(format!(
             "UPDATE match_session SET map_name = $map WHERE session_id = $sid; \
              UPDATE personal_match SET map_name = $map, \
@@ -314,27 +296,11 @@ impl LocalStore {
              {WRITE_SUSPECTS}"
         ))
         .bind(("map", map.to_string()))
-        .bind(("mode", mode.clone()))
+        .bind(("mode", mode))
         .bind(("sid", session_id.to_string()))
         .bind(("kept", kept))
         .bind(("rows", rows_with_cleared_suspects(snaps, "map_name")))
         .await?;
-        let map = map.to_string();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| {
-                if keeping && m.has_member_map_edit() {
-                    return;
-                }
-                m.map_name = map.clone();
-                if m.corrected_map_name.is_none() {
-                    m.game_mode = mode.clone();
-                }
-                m.upload_reject = None;
-                crate::suspect::clear_edited_suspects(&mut m.suspect_fields, "map_name");
-            }),
-        );
         Ok(())
     }
 
@@ -436,26 +402,11 @@ impl LocalStore {
              WHERE session_id = $sid; \
              {write_rows}"
         ))
-        .bind(("outcome", stored.outcome.clone()))
-        .bind(("source", stored.source.clone()))
+        .bind(("outcome", stored.outcome))
+        .bind(("source", stored.source))
         .bind(("sid", session_id.to_string()))
         .bind(("rows", rows))
         .await?;
-        let outcome = stored.outcome;
-        let source = stored.source;
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&move |m| {
-                m.outcome = outcome.clone();
-                m.outcome_source = source.clone();
-                m.upload_reject = None;
-                crate::suspect::clear_edited_suspects(&mut m.suspect_fields, "outcome");
-                if let Some(edit) = &edit {
-                    apply_match_edit(m, edit, now);
-                }
-            }),
-        );
         Ok(())
     }
 
@@ -465,8 +416,7 @@ impl LocalStore {
     /// re-queues the rows for sync. Editing all snapshots — not just the final
     /// one — means whichever snapshot the server-side per-session upsert lands
     /// last still carries the correction, and mirrors the write-through the
-    /// outcome/map/hero back-fills already use. The `matches.jsonl` record is
-    /// rewritten with the same overlay so it stays in step.
+    /// outcome/map/hero back-fills already use.
     pub async fn edit_match(
         &self,
         session_id: &str,
@@ -481,16 +431,6 @@ impl LocalStore {
         if !rows.is_empty() {
             self.write(WRITE_EDITED_ROWS).bind(("rows", rows)).await?;
         }
-        let edit = edit.clone();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&move |m| {
-                if apply_match_edit(m, &edit, now) {
-                    m.upload_reject = None;
-                }
-            }),
-        );
         Ok(())
     }
 }

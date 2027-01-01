@@ -499,7 +499,6 @@ async fn held_board_is_inserted_on_the_new_session() {
         .unwrap();
     store_held_board(
         &store,
-        dir.path(),
         "junkertown",
         "Wrecking Ball",
         "Junkertown",

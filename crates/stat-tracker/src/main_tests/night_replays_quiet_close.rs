@@ -612,7 +612,7 @@ async fn carried_board_is_not_stored_when_the_current_insert_fails() {
     )
     .await
     .unwrap();
-    write_carried_after_current(&store, dir.path(), &staged, "Ana", false)
+    write_carried_after_current(&store, &staged, "Ana", false)
         .await
         .unwrap();
     let rows = store.get_session_snapshots("held-fail").await.unwrap();

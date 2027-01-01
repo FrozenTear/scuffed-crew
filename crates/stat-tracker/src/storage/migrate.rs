@@ -2,7 +2,7 @@
 
 use surrealdb_types::{RecordId, SurrealValue};
 
-use super::{LocalStore, PersonalMatch, rewrite_match_log_session};
+use super::{LocalStore, PersonalMatch};
 
 /// Display name and role for a pack file key or a hero the table already names.
 ///
@@ -191,7 +191,6 @@ impl LocalStore {
         let _rev = self.rev_guard();
         let mut rewritten = 0usize;
         let mut reupload = 0usize;
-        let mut sessions = std::collections::BTreeSet::new();
         let mut failed = std::collections::BTreeSet::new();
         let mut last_error = None;
         let mut renamed: std::collections::HashMap<String, super::timeline::TimelineRecord> =
@@ -241,9 +240,6 @@ impl LocalStore {
                     last_error = Some(e.to_string());
                     continue;
                 }
-                if !row.session_id.is_empty() {
-                    sessions.insert(row.session_id.clone());
-                }
                 rewritten += 1;
                 if queue {
                     reupload += 1;
@@ -282,18 +278,7 @@ impl LocalStore {
             if let Err(e) = written {
                 failed.insert(session.session_id);
                 last_error = Some(e.to_string());
-                continue;
             }
-            sessions.insert(session.session_id);
-        }
-        for session_id in sessions.difference(&failed) {
-            rewrite_match_log_session(
-                self.data_dir.as_path(),
-                session_id,
-                Some(&|row| {
-                    rewrite_pack_key_fields(row);
-                }),
-            );
         }
         if rewritten > 0 {
             tracing::info!(rewritten, reupload, "rewrote saved pack key heroes");

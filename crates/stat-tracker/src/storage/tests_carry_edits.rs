@@ -34,7 +34,6 @@ async fn open() -> (tempfile::TempDir, LocalStore) {
 
 /// Store a row the way a capture does, hero timeline included.
 async fn add(store: &LocalStore, row: PersonalMatch) {
-    append_match_log(&store.data_dir, &row);
     store.insert_match(row).await.unwrap();
     store.refresh_session_hero_timeline("s1").await.unwrap();
 }
@@ -101,7 +100,7 @@ async fn a_later_sure_read_replaces_an_edited_stat() {
 
 #[tokio::test]
 async fn an_unsure_read_or_the_same_misread_keeps_an_edited_stat() {
-    let (dir, store) = open().await;
+    let (_dir, store) = open().await;
     add(&store, board(-60, "Ana", 9000)).await;
     store.edit_match("s1", &damage(5000)).await.unwrap();
     for row in [
@@ -118,8 +117,6 @@ async fn an_unsure_read_or_the_same_misread_keeps_an_edited_stat() {
         assert!(!row.suspect_fields.iter().any(|f| f.contains("dmg")));
         let sent = uploaded(&store).await;
         assert_eq!((sent.damage, sent.edited), (5000, true));
-        let logged = read_match_log(dir.path());
-        assert_eq!(logged.last().unwrap().corrected_damage, Some(5000));
     }
 }
 

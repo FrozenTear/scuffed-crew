@@ -1295,7 +1295,7 @@ pub(crate) async fn handle_capture(
                 feed.commit_stored_capture(store, data_dir, &staged, &mut parsed, now)
                     .await?
             } else {
-                commit_capture_rows(store, data_dir, &staged, &parsed, now).await?
+                commit_capture_rows(store, &staged, &parsed, now).await?
             };
             // Hero icon and stat digit training crops, only from a stored Tab.
             // Stat digits only from the new reader's own row verdict when it

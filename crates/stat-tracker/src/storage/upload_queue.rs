@@ -7,7 +7,7 @@
 
 use surrealdb_types::SurrealValue;
 
-use super::{LocalStore, PersonalMatch, rewrite_match_log_session};
+use super::{LocalStore, PersonalMatch};
 use crate::model::UPLOAD_RETRY_MARK;
 
 /// Identity and payload revision captured when a row was read for upload.
@@ -160,29 +160,15 @@ impl LocalStore {
         // One statement for the whole game: an older row left on the queue
         // would make the next sync send the refused newest row again.
         let (ids, revs) = claim_revs(claims);
-        let mut response = self
-            .write(
-                "UPDATE $ids SET upload_reject = $msg \
-                 WHERE [id, sync_rev ?? 0] IN $revs AND synced = false \
-                 RETURN VALUE session_id",
-            )
-            .bind(("ids", ids))
-            .bind(("revs", revs))
-            .bind(("msg", message.clone()))
-            .await?;
-        let touched: Vec<String> = response.take(1)?;
-        let touched: std::collections::HashSet<String> =
-            touched.into_iter().filter(|sid| !sid.is_empty()).collect();
-        for session_id in touched {
-            let message = message.clone();
-            rewrite_match_log_session(
-                &self.data_dir,
-                &session_id,
-                Some(&move |row| {
-                    row.upload_reject = Some(message.clone());
-                }),
-            );
-        }
+        self.write(
+            "UPDATE $ids SET upload_reject = $msg \
+             WHERE [id, sync_rev ?? 0] IN $revs AND synced = false \
+             RETURN NONE",
+        )
+        .bind(("ids", ids))
+        .bind(("revs", revs))
+        .bind(("msg", message))
+        .await?;
         Ok(())
     }
 
@@ -196,13 +182,6 @@ impl LocalStore {
         self.write("UPDATE personal_match SET upload_reject = '' WHERE session_id = $sid")
             .bind(("sid", session_id.to_string()))
             .await?;
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|row| {
-                row.upload_reject = None;
-            }),
-        );
         Ok(())
     }
 
@@ -308,15 +287,6 @@ impl LocalStore {
         self.write("UPDATE personal_match SET upload_reject = '' WHERE id IN $ids")
             .bind(("ids", ids))
             .await?;
-        for session_id in &sessions {
-            rewrite_match_log_session(
-                &self.data_dir,
-                session_id,
-                Some(&|row| {
-                    row.upload_reject = None;
-                }),
-            );
-        }
         Ok(())
     }
 }
@@ -438,7 +408,6 @@ impl LocalStore {
             return Ok(false);
         }
         {
-            // `matches.jsonl` keeps the plain reason: nothing reads it back.
             let _rev = self.rev_guard();
             let targets = self
                 .set_aside_rows_without_a_newer_synced_snapshot()

@@ -51,7 +51,7 @@ pub(crate) async fn close_session_on_shutdown(
         && game.deferred_imported
         && game.deferred.is_some()
     {
-        Some(write_imported_hold(game, store, data_dir).await)
+        Some(write_imported_hold(game, store).await)
     } else {
         None
     };

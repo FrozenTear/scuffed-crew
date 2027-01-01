@@ -1,6 +1,5 @@
 //! A write the database refuses: the edit returns an error, nothing of it is
-//! stored, `matches.jsonl` is not touched, and the same edit lands once the
-//! cause is gone. The refusal is a real one, an event that throws.
+//! stored, and the same edit lands once the cause is gone. The refusal is a real one, an event that throws.
 
 use surrealdb_types::Value;
 
@@ -25,8 +24,8 @@ async fn allow(store: &LocalStore, table: &str) {
         .expect("remove the event");
 }
 
-/// Every row of every table, and the log file.
-async fn stored(store: &LocalStore) -> (Vec<Value>, String) {
+/// Every row of every table.
+async fn stored(store: &LocalStore) -> Vec<Value> {
     let mut out = Vec::new();
     for table in [
         "personal_match",
@@ -43,12 +42,11 @@ async fn stored(store: &LocalStore) -> (Vec<Value>, String) {
             .unwrap();
         out.push(result.take(0).unwrap());
     }
-    let log = std::fs::read_to_string(store.data_dir.join("matches.jsonl")).unwrap_or_default();
-    (out, log)
+    out
 }
 
 /// Two synced rows of one game, 5 and 6 eliminations, each with suspect
-/// names, a session row and a log.
+/// names, and a session row.
 async fn synced_game() -> (tempfile::TempDir, LocalStore) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
@@ -57,7 +55,6 @@ async fn synced_game() -> (tempfile::TempDir, LocalStore) {
         m.hero = if elims == 5 { "Ana" } else { "Mercy" }.into();
         m.role = "Support".into();
         m.suspect_fields = vec!["map".into(), "result".into(), "e".into()];
-        append_match_log(dir.path(), &m);
         store.insert_match(m).await.unwrap();
     }
     store
@@ -83,16 +80,10 @@ macro_rules! assert_all_or_nothing {
             $what
         );
         let after = stored(store).await;
-        assert_eq!(after.0, before.0, "{}: partly stored", $what);
-        assert_eq!(after.1, before.1, "{}: the log took it", $what);
+        assert_eq!(after, before, "{}: partly stored", $what);
         allow(store, $table).await;
         $edit.await.map_err(|e| e.to_string()).expect($what);
-        assert_ne!(
-            stored(store).await.0,
-            before.0,
-            "{}: not stored after",
-            $what
-        );
+        assert_ne!(stored(store).await, before, "{}: not stored after", $what);
     }};
 }
 

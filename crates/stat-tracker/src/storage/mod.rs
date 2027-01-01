@@ -91,8 +91,7 @@ pub use crate::model::{
 
 pub use commands::{StoreCommand, queue_command, read_commands, remove_command_file};
 pub use files::{
-    Snapshot, SnapshotReadError, append_match_log, clear_match_log, force_clear_data_dir,
-    read_match_log, read_snapshot,
+    Snapshot, SnapshotReadError, clear_match_log, force_clear_data_dir, read_snapshot,
 };
 pub use rules::{
     MatchEdit, apply_segment_action, collect_segment_resolutions, derive_hero_segments,
@@ -113,7 +112,7 @@ pub use mouse::{
 pub use upload_newest::UploadGame;
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
-use files::{rewrite_match_log_session, snapshot_path};
+use files::{drop_game_from_match_log, snapshot_path};
 pub(crate) use rules::apply_match_edit;
 use rules::{name_recognizer_absent, outcome_is_decided};
 
@@ -189,8 +188,8 @@ pub struct LocalStore {
     engine: Arc<tokio::sync::RwLock<Option<Engine>>>,
     /// Copy of the current directory lock for [`Self::hold_writer_lock_until_exit`].
     writer_lock: Arc<std::sync::Mutex<Arc<StoreDirLock>>>,
-    /// Home of the side-channel files (`matches.jsonl`, snapshots) that some
-    /// mutations must keep in step with the database.
+    /// Home of the files beside the store (mouse summaries, an old
+    /// `matches.jsonl`) that a delete must clean up too.
     data_dir: PathBuf,
     /// Sessions [`LocalStore::delete_session`] removed in this process. A
     /// Tab capture still in flight for one of them must not bring it back.

@@ -52,17 +52,16 @@ fn mark_edited(fields: &mut Vec<String>, name: &str) {
 /// an edit that is too high stays until the member corrects it. The map and
 /// the result do not change during a game, so they stay, and so does a role
 /// edited without a hero.
-/// Returns whether `row` got an edit.
-pub(super) fn carry_member_edits(stored: &[PersonalMatch], row: &mut PersonalMatch) -> bool {
+pub(super) fn carry_member_edits(stored: &[PersonalMatch], row: &mut PersonalMatch) {
     let Some(edited) = stored.iter().rev().find(|m| m.is_edited()) else {
-        return false;
+        return;
     };
     let edited_at = edited.edited_at.unwrap_or(edited.played_at);
     let time = chrono::DateTime::<chrono::Utc>::from;
     let after_edit = time(row.played_at) > time(edited_at);
     // A newest row without an edit has won every field already.
     if row.is_edited() || (after_edit && stored.last().is_some_and(|m| !m.is_edited())) {
-        return false;
+        return;
     }
     let wins = |field: &str, same_read: bool| {
         let names = crate::suspect::suspect_names_for_edit(field);
@@ -109,7 +108,7 @@ pub(super) fn carry_member_edits(stored: &[PersonalMatch], row: &mut PersonalMat
             row.mitigation,
         ),
     };
-    apply_match_edit(row, &edit, edited_at)
+    apply_match_edit(row, &edit, edited_at);
 }
 
 /// Overlay a [`MatchEdit`] onto a row: for every `Some(_)` field, set the
@@ -373,7 +372,7 @@ pub(super) fn name_recognizer_absent(id: &Option<String>) -> bool {
 /// Collapse capture snapshots (multiple Tab presses during one match) to one
 /// row per game. Snapshots of the same game share a `session_id`, and the
 /// newest snapshot carries the final scoreboard — so with newest-first input
-/// (the order of `get_all_matches`, the live snapshot, and `read_match_log`)
+/// (the order of `get_all_matches` and the live snapshot)
 /// the first row seen per session wins. Rows without a session_id (legacy
 /// data) pass through individually. Games whose rows predate the hero
 /// timeline (empty `heroes_played`) get their segments derived on the fly

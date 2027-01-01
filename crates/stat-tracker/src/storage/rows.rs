@@ -6,10 +6,7 @@ use serde::Deserialize;
 use surrealdb_types::{Datetime as SurrealDatetime, SurrealValue};
 
 use super::rules::carry_member_edits;
-use super::{
-    LocalStore, MatchSession, PersonalMatch, name_recognizer_absent, outcome_is_decided,
-    rewrite_match_log_session,
-};
+use super::{LocalStore, MatchSession, PersonalMatch, name_recognizer_absent, outcome_is_decided};
 
 impl LocalStore {
     pub async fn insert_match(
@@ -25,14 +22,12 @@ impl LocalStore {
         let _edits = self.edit_lock.lock().await;
         if !match_data.session_id.is_empty() {
             // A capture that was in flight when its game was deleted must not
-            // bring the game back. The caller already logged the row to
-            // `matches.jsonl`; drop the session from there too.
+            // bring the game back.
             if self.deleted_here(&match_data.session_id) {
                 tracing::info!(
                     session_id = %match_data.session_id,
                     "row for a deleted game not stored"
                 );
-                rewrite_match_log_session(&self.data_dir, &match_data.session_id, None);
                 return Ok(());
             }
             // A capture requested before the result was known carries
@@ -50,25 +45,12 @@ impl LocalStore {
                 let adopt = outcome_is_decided(&session.final_outcome) && !unread;
                 if adopt || unread {
                     let outcome = if adopt {
-                        session.final_outcome.clone()
+                        session.final_outcome
                     } else {
                         "unknown".to_string()
                     };
-                    let source = session.outcome_source.clone();
-                    match_data.outcome = outcome.clone();
-                    match_data.outcome_source = source.clone();
-                    rewrite_match_log_session(
-                        &self.data_dir,
-                        &match_data.session_id,
-                        Some(&|m| {
-                            // A session marked unread must not blank a row
-                            // that already named its own read.
-                            if !outcome_is_decided(&m.outcome) {
-                                m.outcome = outcome.clone();
-                                m.outcome_source = source.clone();
-                            }
-                        }),
-                    );
+                    match_data.outcome = outcome;
+                    match_data.outcome_source = session.outcome_source;
                 }
             }
         }
@@ -84,18 +66,7 @@ impl LocalStore {
             crate::enemy_heroes::keep_valid_enemy_heroes(match_data.enemy_heroes);
         if !match_data.session_id.is_empty() {
             let snaps = self.get_session_snapshots(&match_data.session_id).await?;
-            if carry_member_edits(&snaps, &mut match_data) {
-                // The caller logged the row without them.
-                rewrite_match_log_session(
-                    &self.data_dir,
-                    &match_data.session_id,
-                    Some(&|m| {
-                        if m.played_at == match_data.played_at {
-                            carry_member_edits(&snaps, m);
-                        }
-                    }),
-                );
-            }
+            carry_member_edits(&snaps, &mut match_data);
             let stored_teammates = snaps
                 .iter()
                 .rev()
@@ -150,7 +121,6 @@ impl LocalStore {
         if let Some(id) = row.id {
             self.write("DELETE $rid").bind(("rid", id)).await?;
         }
-        rewrite_match_log_session(&self.data_dir, &row.session_id, None);
         tracing::info!(
             session_id = %row.session_id,
             "row for a game deleted during the write removed"

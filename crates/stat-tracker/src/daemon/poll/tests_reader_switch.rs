@@ -540,9 +540,6 @@ async fn the_accolade_map_is_written_to_the_rows_a_member_did_not_choose() {
         let dir = tempfile::tempdir().unwrap();
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         insert_game_with_a_mid_game_pick(&store, "mixed", later_map).await;
-        for row in store.get_session_snapshots("mixed").await.unwrap() {
-            storage::append_match_log(dir.path(), &row);
-        }
         let fallback = (!later_map.is_empty()).then_some(later_map);
         let g = adopt_accolade_map_over(&store, dir.path(), "mixed", true, fallback).await;
         assert_eq!(
@@ -571,23 +568,6 @@ async fn the_accolade_map_is_written_to_the_rows_a_member_did_not_choose() {
         assert_eq!(shown[0].display_map_name(), "Ilios");
         // the outcome of the same tick is written to every row
         assert!(rows.iter().all(|r| r.outcome == "victory"));
-        // the match log is rewritten the same way, row for row
-        let log = std::fs::read_to_string(dir.path().join("matches.jsonl")).unwrap();
-        let logged: Vec<storage::PersonalMatch> = log
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(
-            logged
-                .iter()
-                .map(|m| (m.map_name.as_str(), m.game_mode.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                (later_map, "Hybrid"),
-                (later_map, "Hybrid"),
-                ("Ilios", "Control")
-            ]
-        );
     }
     // ocr-v1 writes every row; the picked ones keep the pick's mode
     let dir = tempfile::tempdir().unwrap();

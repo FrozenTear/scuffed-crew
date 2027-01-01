@@ -212,8 +212,7 @@ impl LocalStore {
 
     /// Write the compact snapshot to `live_snapshot.json` (tmp + rename).
     /// SurrealKV is single-process, so while the daemon holds the store the
-    /// GUI reads this file. Unlike `matches.jsonl` it reflects back-filled
-    /// outcomes and sync-state changes.
+    /// GUI reads this file.
     pub async fn export_snapshot(
         &self,
         data_dir: &Path,

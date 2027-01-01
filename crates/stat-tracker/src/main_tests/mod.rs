@@ -1388,7 +1388,7 @@ impl Night {
             self.wall,
         )
         .await;
-        write_carried_after_current(&self.store, self.dir.path(), &staged, &hero_resolved, true)
+        write_carried_after_current(&self.store, &staged, &hero_resolved, true)
             .await
             .unwrap();
         let report = CaptureReport {
@@ -1442,7 +1442,6 @@ impl Night {
     ) {
         store_held_board(
             &self.store,
-            self.dir.path(),
             id,
             hero,
             map,
