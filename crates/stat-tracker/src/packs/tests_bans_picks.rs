@@ -19,7 +19,7 @@ fn template_png(seed: usize) -> Vec<u8> {
 }
 
 /// One template per hero and the no-preference icon, 100x96 each.
-fn full_pack_files() -> Vec<(String, Vec<u8>)> {
+pub(super) fn full_pack_files() -> Vec<(String, Vec<u8>)> {
     let mut keys = hero_keys();
     keys.push(NO_PREFERENCE_KEY.to_string());
     keys.iter()
@@ -78,26 +78,28 @@ async fn a_real_pack_unpacks_into_templates_and_the_reader_loads_it() {
 }
 
 #[tokio::test]
-async fn a_pack_that_misses_a_hero_installs_but_the_reader_refuses_it() {
-    // A hero added to the game and not yet in the published pack.
-    let mut files = full_pack_files();
-    let (gone, _) = files.remove(0);
-    let bytes = build_pack(BANS_PICKS_PACK_NAME, "1", &files);
-    let list = vec![entry_json(BANS_PICKS_PACK_NAME, "1", &bytes)];
-    let served = serve(
-        list,
-        BTreeMap::from([(BANS_PICKS_PACK_NAME.to_string(), (200, bytes))]),
-    );
+async fn a_pack_that_misses_a_hero_is_refused_and_the_full_one_stays() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let report = sync(&served, dir.path()).await;
+    let site = |version: &str, files: &[(String, Vec<u8>)]| {
+        let bytes = build_pack(BANS_PICKS_PACK_NAME, version, files);
+        serve(
+            vec![entry_json(BANS_PICKS_PACK_NAME, version, &bytes)],
+            BTreeMap::from([(BANS_PICKS_PACK_NAME.to_string(), (200, bytes))]),
+        )
+    };
+    let mut files = full_pack_files();
+    let report = sync(&site("1", &files), dir.path()).await;
     assert_eq!(outcome(&report, BANS_PICKS_PACK_NAME), &PackSync::Installed);
-    match Reader::load(dir.path()) {
-        Err(TemplateError::Missing(keys)) => {
-            assert_eq!(keys, [gone.trim_end_matches(".png").to_string()]);
-        }
-        Err(other) => panic!("wrong error: {other}"),
-        Ok(_) => panic!("a pack without a hero must not load"),
-    }
+
+    // A hero added to the game and not yet in the published pack.
+    files.remove(0);
+    let report = sync(&site("2", &files), dir.path()).await;
+    assert_eq!(
+        outcome(&report, BANS_PICKS_PACK_NAME),
+        &PackSync::Failed(PACK_BAD_TEMPLATES.into())
+    );
+    assert!(Reader::load(dir.path()).is_ok(), "the full pack stays");
+    assert_eq!(stored_versions(dir.path())[BANS_PICKS_PACK_NAME], "1");
 }
 
 #[tokio::test]
