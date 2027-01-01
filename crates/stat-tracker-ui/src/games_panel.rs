@@ -62,17 +62,18 @@ pub fn panel<'a>(
     let stats = stats_column(app, g, narrow, in_progress);
     let status = status_box(g, in_progress, sync_on);
     // Delete game's confirm strip replaces the actions; the status stays.
-    let confirming = app.confirm_delete.as_deref() == Some(g.session_id.as_str());
+    let key = g.row_key();
+    let confirming = app.confirm_delete.as_deref() == Some(&*key);
     let strip = confirming.then(|| {
         crate::games_delete::strip(
-            &g.session_id,
+            &key,
             crate::games_delete::reach(g, in_progress),
             sync_on,
             &app.games_tab.focus,
         )
     });
     let delete = crate::games_delete::button_for(
-        &g.session_id,
+        &key,
         app.games_tab.focus == games_rows::Focus::DeleteButton,
     );
     let mut body = if narrow {
@@ -912,19 +913,16 @@ pub fn listens(app: &TrackerApp) -> bool {
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs
 }
 
-/// The kit's scoreboard picture, opened in the desktop's image viewer.
-/// The error is the toast's words.
-pub fn open_scoreboard(data_dir: &std::path::Path, sid: &str) -> Result<(), String> {
+/// The kit's scoreboard picture. The error is the toast's words.
+pub fn scoreboard_picture(
+    data_dir: &std::path::Path,
+    sid: &str,
+) -> Result<std::path::PathBuf, String> {
     use stat_tracker::report::kit::{SCOREBOARD_PNG, session_dir};
-    let path = session_dir(data_dir, sid)
+    session_dir(data_dir, sid)
         .map(|dir| dir.join(SCOREBOARD_PNG))
         .filter(|p| p.is_file())
-        .ok_or_else(|| "No scoreboard picture saved for this game".to_string())?;
-    std::process::Command::new("xdg-open")
-        .arg(&path)
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("Could not open the scoreboard picture: {e}"))
+        .ok_or_else(|| "No scoreboard picture saved for this game".to_string())
 }
 
 #[cfg(test)]
@@ -965,7 +963,7 @@ mod tests {
     fn a_missing_scoreboard_picture_says_so() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            open_scoreboard(dir.path(), "nope"),
+            scoreboard_picture(dir.path(), "nope"),
             Err("No scoreboard picture saved for this game".into())
         );
     }

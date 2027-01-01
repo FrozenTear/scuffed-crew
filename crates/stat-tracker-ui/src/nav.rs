@@ -164,10 +164,8 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             app.filter_map = None;
             app.filter_outcome = None;
             app.roles = RoleFilter::default();
-            if app.season != SeasonSel::AllTime {
-                app.season = SeasonSel::AllTime;
-                crate::seasons::persist_selection(&app.data_dir, &app.season);
-            }
+            // Not stored: the member did not choose this season.
+            app.season = SeasonSel::AllTime;
             app.needs_look_filter = true;
             app.update(Message::Navigate(Screen::Games))
         }
@@ -412,7 +410,7 @@ pub fn classic_title(app: &TrackerApp, screen: Screen) -> Option<Element<'static
 pub fn top_bar(app: &TrackerApp, width: f32) -> Element<'_, Message> {
     let count = needs_look_for_account(app);
     let status = tracker_status::header_status_for(app);
-    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let last_game = tracker_status::last_game_when(&app.games, crate::games_state::now(app));
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
     let mut right = Row::new().spacing(CHIP_GAP).align_y(Alignment::Center);
     right = right.push(status_element(
@@ -552,7 +550,7 @@ pub(crate) fn status_slot_has_tooltip(app: &TrackerApp, width: f32) -> bool {
     use iced::advanced::widget::Tree;
     let count = needs_look_for_account(app);
     let status = tracker_status::header_status_for(app);
-    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let last_game = tracker_status::last_game_when(&app.games, crate::games_state::now(app));
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
     let slot = status_element(app, width, status, fit, last_game.as_deref());
     let sample: Element<'_, Message> = iced::widget::tooltip(

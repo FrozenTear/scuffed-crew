@@ -132,7 +132,7 @@ pub(crate) fn companion(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
             .width(Fill);
         if !demo {
             input = input
-                .on_input(|v| Message::SettingsText(SettingsField::OverlayHotkey, v))
+                .on_input(|v| Message::SettingsText(SettingsField::OverlayHotkey, v.into()))
                 .on_submit(Message::SettingsPage(Msg::Commit(Commit::Shortcut)));
         }
         shortcut = shortcut.push(

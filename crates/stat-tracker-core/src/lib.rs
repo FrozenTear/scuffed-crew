@@ -10,6 +10,7 @@
 pub mod account;
 pub mod companion_stage;
 pub mod config;
+pub mod data_files;
 pub mod enemy_heroes;
 pub mod fs_mode;
 pub mod hero_auth;

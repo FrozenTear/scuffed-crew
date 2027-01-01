@@ -7,7 +7,7 @@
 //! below is a dotted key, an implicit table or an array of tables
 //! (`merge`).
 
-use super::file::{atomic_write_600, unreadable_config};
+use super::file::{atomic_write_600, read_existing, unreadable_config};
 use super::parse_error::{TomlFailure, describe};
 use super::{CaptureRoute, Config, OcrSetting, ReaderSetting, SyncConfig};
 
@@ -319,36 +319,9 @@ fn patch_reader(
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let doc = toml_edit::Document::parse(existing).map_err(|err| not_parsed(existing, &err))?;
     if doc.get("reader").is_some() {
-        return splice_root_reader(existing, &doc, reader);
+        return splice_root_string(existing, &doc, "reader", reader.as_str());
     }
     insert_root_reader(existing, reader)
-}
-
-fn splice_root_reader(
-    existing: &str,
-    doc: &toml_edit::Document<&str>,
-    reader: ReaderSetting,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let wanted = format!("\"{}\"", reader.as_str());
-    if let Some(item) = doc.get("reader")
-        && let Some(value) = item.as_value()
-        && value.as_str().is_some()
-        && let Some(span) = value.span()
-        && existing.is_char_boundary(span.start)
-        && existing.is_char_boundary(span.end)
-    {
-        let current = &existing[span.start..span.end];
-        if current.starts_with('"') && current.ends_with('"') {
-            let mut out = String::with_capacity(existing.len() + wanted.len());
-            out.push_str(&existing[..span.start]);
-            out.push_str(&wanted);
-            out.push_str(&existing[span.end..]);
-            return Ok(out);
-        }
-    }
-    Err(unreadable_config(
-        "config.toml could not be updated in place, so it was not replaced".to_string(),
-    ))
 }
 
 fn insert_root_reader(
@@ -392,11 +365,7 @@ impl Config {
         {
             std::fs::create_dir_all(dir)?;
         }
-        let existing = if path.exists() {
-            Some(std::fs::read_to_string(path)?)
-        } else {
-            None
-        };
+        let existing = read_existing(path)?;
         let toml = Self::text_for_setup_patch(existing.as_deref(), patch)?;
         if existing.as_deref() != Some(toml.as_str()) {
             atomic_write_600(path, toml.as_bytes())?;
@@ -500,11 +469,11 @@ fn patch_sync_keys(
     sync: &SyncConfig,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let doc = toml_edit::Document::parse(existing).map_err(|err| not_parsed(existing, &err))?;
-    if doc.get("sync").and_then(|item| item.as_table()).is_none() {
+    if doc.get("sync").is_none() {
         return insert_sync_table(existing, sync);
     }
-    let text = upsert_table_string(existing, "sync", "server_url", &sync.server_url)?;
-    upsert_table_string(&text, "sync", "token", &sync.token)
+    let text = upsert_sync_string(existing, "server_url", &sync.server_url)?;
+    upsert_sync_string(&text, "token", &sync.token)
 }
 
 fn insert_sync_table(
@@ -526,76 +495,52 @@ fn insert_sync_table(
     Ok(doc.to_string())
 }
 
-fn upsert_table_string(
+/// Set one string of the `sync` entry the file already has, written as a
+/// `[sync]` table, an inline `sync = {}` or dotted `sync.token = ""` keys.
+fn upsert_sync_string(
     existing: &str,
-    table: &str,
     key: &str,
     raw: &str,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let refused = || {
+        unreadable_config(
+            "config.toml could not be updated in place, so it was not replaced".to_string(),
+        )
+    };
     let doc = toml_edit::Document::parse(existing).map_err(|err| not_parsed(existing, &err))?;
-    let Some(tbl) = doc.get(table).and_then(|item| item.as_table()) else {
-        return Err(unreadable_config(
-            "config.toml could not be updated in place, so it was not replaced".to_string(),
-        ));
-    };
-    let token = toml_edit::Value::from(raw).to_string();
-    if let Some(item) = tbl.get(key) {
-        let Some(value) = item.as_value().filter(|value| value.as_str().is_some()) else {
-            return Err(unreadable_config(
-                "config.toml could not be updated in place, so it was not replaced".to_string(),
-            ));
-        };
-        let Some(span) = value.span() else {
-            return Err(unreadable_config(
-                "config.toml could not be updated in place, so it was not replaced".to_string(),
-            ));
-        };
-        if !existing.is_char_boundary(span.start) || !existing.is_char_boundary(span.end) {
-            return Err(unreadable_config(
-                "config.toml could not be updated in place, so it was not replaced".to_string(),
-            ));
-        }
-        let mut out = String::with_capacity(existing.len() + token.len());
-        out.push_str(&existing[..span.start]);
-        out.push_str(&token);
-        out.push_str(&existing[span.end..]);
-        return Ok(out);
+    let sync = doc.get("sync").ok_or_else(refused)?;
+    let keys = sync.as_table_like().ok_or_else(refused)?;
+    let value = toml_edit::Value::from(raw);
+    if let Some(item) = keys.get(key) {
+        let span = item
+            .as_value()
+            .filter(|value| value.as_str().is_some())
+            .and_then(|value| value.span())
+            .ok_or_else(refused)?;
+        let before = existing.get(..span.start).ok_or_else(refused)?;
+        let after = existing.get(span.end..).ok_or_else(refused)?;
+        return Ok(format!("{before}{value}{after}"));
     }
-    insert_key_after_table_header(existing, table, key, &token)
-}
-
-fn insert_key_after_table_header(
-    existing: &str,
-    table: &str,
-    key: &str,
-    token: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let header = format!("[{table}]");
-    let Some(idx) = existing.find(&header) else {
-        return Err(unreadable_config(
-            "config.toml could not be updated in place, so it was not replaced".to_string(),
-        ));
-    };
-    let line_start = existing[..idx].rfind('\n').map(|n| n + 1).unwrap_or(0);
-    if !existing[line_start..idx].trim().is_empty() {
-        return Err(unreadable_config(
-            "config.toml could not be updated in place, so it was not replaced".to_string(),
-        ));
+    // A table with its own header takes the key on the line under it.
+    if let Some(header) = sync
+        .as_table()
+        .filter(|table| !table.is_implicit() && !table.is_dotted())
+        .and_then(|table| table.span())
+    {
+        let rest = existing.get(header.end..).ok_or_else(refused)?;
+        let under = rest
+            .find('\n')
+            .map_or(existing.len(), |n| header.end + n + 1);
+        let (before, after) = existing.split_at(under);
+        let line_break = if before.ends_with('\n') { "" } else { "\n" };
+        return Ok(format!("{before}{line_break}{key} = {value}\n{after}"));
     }
-    let after = idx + header.len();
-    let line_end = existing[after..]
-        .find('\n')
-        .map(|n| after + n + 1)
-        .unwrap_or(existing.len());
-    let mut out = String::with_capacity(existing.len() + key.len() + token.len() + 8);
-    out.push_str(&existing[..line_end]);
-    if line_end == existing.len() && !existing.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(key);
-    out.push_str(" = ");
-    out.push_str(token);
-    out.push('\n');
-    out.push_str(&existing[line_end..]);
-    Ok(out)
+    let mut doc = existing
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|err| not_parsed(existing, &err))?;
+    doc.get_mut("sync")
+        .and_then(|item| item.as_table_like_mut())
+        .ok_or_else(refused)?
+        .insert(key, toml_edit::Item::Value(value));
+    Ok(doc.to_string())
 }

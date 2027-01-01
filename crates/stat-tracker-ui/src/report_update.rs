@@ -8,7 +8,6 @@ use crate::app::{Message, TrackerApp};
 use crate::report::{
     GameReportCategory, ReportDialog, ReportMessage, ReportUi, SendOutcome, SendState,
 };
-use crate::update;
 
 pub(crate) fn on_report(app: &mut TrackerApp, message: ReportMessage) -> Task<Message> {
     match message {
@@ -260,10 +259,7 @@ pub(crate) fn on_report(app: &mut TrackerApp, message: ReportMessage) -> Task<Me
             }
             Task::none()
         }
-        ReportMessage::OpenMyReports(url) => {
-            update::open_release_page(&url);
-            Task::none()
-        }
+        ReportMessage::OpenMyReports(url) => crate::open_external::link(&url),
     }
 }
 

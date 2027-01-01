@@ -77,6 +77,19 @@ pub struct SessionHead {
     pub summary: String,
 }
 
+/// A sitting's start and end, to the minute: the first game's start and
+/// the last game's end. Overview and Games both read it.
+pub fn session_span<'a>(
+    games: impl IntoIterator<Item = &'a Game>,
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let (first, last) = games
+        .into_iter()
+        .map(|g| (g.started_at(), g.ended_at()))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+    let minute = |t: DateTime<Utc>| t.with_second(0).and_then(|t| t.with_nanosecond(0));
+    minute(first).zip(minute(last))
+}
+
 /// The header for one sitting in `tz`. It spans from the first game's
 /// start to the last game's end (first and last Tab read; a row with no
 /// reads kept counts as one moment). The date is the day the title names,
@@ -97,10 +110,7 @@ where
 {
     // To the minute, as the title prints them, so "23:31 to 00:52" and
     // its span agree.
-    let minute = |t: DateTime<Utc>| t.with_second(0).and_then(|t| t.with_nanosecond(0));
-    let first = games.iter().map(|g| g.started_at()).min().and_then(minute);
-    let last = games.iter().map(|g| g.ended_at()).max().and_then(minute);
-    let (Some(first), Some(last)) = (first, last) else {
+    let Some((first, last)) = session_span(games.iter().copied()) else {
         return SessionHead {
             title: String::new(),
             summary: "0 games".into(),

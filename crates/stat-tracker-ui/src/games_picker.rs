@@ -202,12 +202,7 @@ fn known(field: Field) -> Vec<&'static str> {
             names.sort_unstable();
             names
         }
-        // The names the reader stores (Lúcio, Torbjörn), so one hero
-        // never shows under two names.
-        Field::Hero => scuffed_types::HEROES
-            .iter()
-            .map(|h| scuffed_types::hero_key_to_name(h).unwrap_or(h))
-            .collect(),
+        Field::Hero => scuffed_types::HEROES.to_vec(),
     }
 }
 

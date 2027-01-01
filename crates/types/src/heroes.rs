@@ -9,8 +9,9 @@ use crate::strategy::HeroRole;
 
 use strsim::normalized_levenshtein;
 
-/// All known hero display names (title-case). Single source of truth for
-/// OCR matching and UI selectors.
+/// All known hero display names, spelled as in [`HERO_NAMES`] (and so as a
+/// saved game stores them). Single source of truth for OCR matching and UI
+/// selectors.
 pub const HEROES: &[&str] = &[
     "Ana",
     "Anran",
@@ -38,7 +39,7 @@ pub const HEROES: &[&str] = &[
     "Juno",
     "Kiriko",
     "Lifeweaver",
-    "Lucio",
+    "Lúcio",
     "Mauga",
     "Mei",
     "Mercy",
@@ -57,7 +58,7 @@ pub const HEROES: &[&str] = &[
     "Soldier: 76",
     "Sombra",
     "Symmetra",
-    "Torbjorn",
+    "Torbjörn",
     "Tracer",
     "Vendetta",
     "Venture",
@@ -89,6 +90,12 @@ fn word_boundary_count(text: &str, needle: &str) -> usize {
         .count()
 }
 
+/// A hero name as OCR text spells it: lowercase, without the accents of
+/// Lúcio and Torbjörn.
+fn ocr_name(hero: &str) -> String {
+    hero.to_lowercase().replace('ú', "u").replace('ö', "o")
+}
+
 /// Match a hero from pre-split OCR lines (scoreboard path).
 pub fn find_hero(lines: &[&str]) -> Option<String> {
     let text = lines.join(" ").to_lowercase();
@@ -96,7 +103,7 @@ pub fn find_hero(lines: &[&str]) -> Option<String> {
     // --- Pass 1: exact substring matching (original logic) ---
     let mut found: Vec<(&str, usize)> = Vec::new();
     for &hero in HEROES {
-        let hero_lower = hero.to_lowercase();
+        let hero_lower = ocr_name(hero);
         // Names this short appear inside ordinary words and map labels;
         // longer ones are distinctive enough for plain substring search.
         let count = if hero_lower.len() <= 4 {
@@ -126,7 +133,7 @@ pub fn find_hero(lines: &[&str]) -> Option<String> {
         }
         let panel_keywords = ["accuracy", "critical", "weapon", "kills"];
         for &(hero, _) in &found {
-            let hero_lower = hero.to_lowercase();
+            let hero_lower = ocr_name(hero);
             let short = hero_lower.len() <= 4;
             for line in lines {
                 let line_lower = line.to_lowercase();
@@ -174,7 +181,7 @@ fn fuzzy_match_hero(text: &str) -> Option<String> {
     let mut best_score: f64 = 0.0;
 
     for &hero in HEROES {
-        let hero_lower = hero.to_lowercase();
+        let hero_lower = ocr_name(hero);
         let hero_parts: Vec<&str> = hero_lower.split_whitespace().collect();
 
         if hero_parts.len() == 1 {
@@ -738,7 +745,9 @@ pub fn match_hero_in_text(text: &str) -> Option<String> {
 /// Resolve an HTTP `?hero=` query value to a canonical [`HEROES`] display name.
 ///
 /// - `None` / empty / whitespace → `Ok(None)` (no filter)
-/// - case-insensitive exact match against [`HEROES`] → `Ok(Some(canonical))`
+/// - a known hero in any spelling [`hero_key_to_name`] takes (`lucio` and
+///   `Lucio` are `Lúcio`) → `Ok(Some(canonical))`, the name games are
+///   stored under
 /// - anything else → `Err(())` (caller should 400)
 ///
 /// Shared by public leaderboards + public members list (HS-DR P4a).
@@ -754,13 +763,7 @@ pub fn resolve_hero_query(raw: Option<&str>) -> Result<Option<&'static str>, ()>
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let lower = trimmed.to_lowercase();
-    for &hero in HEROES {
-        if hero.to_lowercase() == lower {
-            return Ok(Some(hero));
-        }
-    }
-    Err(())
+    hero_key_to_name(trimmed).map(Some).ok_or(())
 }
 
 /// Current-season role for a hero name.
@@ -834,6 +837,37 @@ mod tests {
             resolve_hero_query(Some("  doctrine  ")),
             Ok(Some("Doctrine"))
         );
+    }
+
+    /// The selectors and the stored games spell every hero the same way,
+    /// so a `?hero=` filter picked from the list finds its games.
+    #[test]
+    fn heroes_are_spelled_as_games_are_stored() {
+        for name in HEROES {
+            assert_eq!(hero_key_to_name(name), Some(*name));
+            assert_eq!(resolve_hero_query(Some(name)), Ok(Some(*name)));
+        }
+        // Links and app builds from before still send the plain spelling.
+        for (query, stored) in [
+            ("Lucio", "Lúcio"),
+            ("LÚCIO", "Lúcio"),
+            ("Torbjorn", "Torbjörn"),
+        ] {
+            assert_eq!(resolve_hero_query(Some(query)), Ok(Some(stored)));
+        }
+    }
+
+    /// OCR reads the names without accents, also next to another hero's.
+    #[test]
+    fn ocr_text_without_accents_still_matches() {
+        for (text, want) in [
+            ("LUCIO", "Lúcio"),
+            ("Torbjorn: 14 elims", "Torbjörn"),
+            ("LUCI0", "Lúcio"),
+            ("12 34 56 mercy\nLucio accuracy 42%", "Lúcio"),
+        ] {
+            assert_eq!(match_hero_in_text(text).as_deref(), Some(want), "{text}");
+        }
     }
 
     #[test]

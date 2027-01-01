@@ -229,8 +229,9 @@ pub fn reset_in(notice: &mut VisionNotice, data_dir: &Path, size: ScreenSize) {
 }
 
 pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
-    update_with(app, msg, crate::update::open_release_page);
-    Task::none()
+    let mut opened = Task::none();
+    update_with(app, msg, |url| opened = crate::open_external::link(url));
+    opened
 }
 
 /// [`update`] with the link opener given, so tests open no browser.

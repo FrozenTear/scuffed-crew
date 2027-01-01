@@ -640,6 +640,7 @@ impl ReportDialog {
     pub fn bump(&mut self) -> u64 {
         self.generation = next_generation();
         self.confirm_save = false;
+        self.saved = None;
         if !matches!(self.send, SendState::Sending) && !self.sent() {
             self.send = SendState::Idle;
         }
@@ -804,13 +805,7 @@ pub async fn send(server_url: String, token: String, bytes: Arc<ReportZip>) -> S
         Ok(url) => url,
         Err(e) => return SendOutcome::Failed(format!("The report was not sent. {e}")),
     };
-    // The upload carries the sync token and the zip: a redirect is followed
-    // only on the site's own scheme, host and port.
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .redirect(stat_tracker::sync::token_safe_redirects())
-        .build()
-    {
+    let client = match send_client(Duration::from_secs(15)) {
         Ok(client) => client,
         Err(_) => return SendOutcome::Failed(not_sent_unreachable()),
     };
@@ -823,23 +818,44 @@ pub async fn send(server_url: String, token: String, bytes: Arc<ReportZip>) -> S
         .await;
     let response = match response {
         Ok(response) => response,
-        Err(e) => {
-            return SendOutcome::Failed(
-                match stat_tracker::sync::off_site_redirect_message(
-                    &e,
-                    // The report uses the Website URL saved in Settings.
-                    stat_tracker::sync::WebsiteUrlField::Settings,
-                ) {
-                    Some(advice) => format!("The report was not sent. {advice}"),
-                    None => not_sent_unreachable(),
-                },
-            );
-        }
+        Err(e) => return SendOutcome::Failed(send_error(&e)),
     };
     let status = response.status().as_u16();
     let retry_after = retry_after_secs(response.headers());
-    let body = response.text().await.unwrap_or_default();
+    let body = stat_tracker::sync::read_text_capped(response).await;
     outcome_for(status, retry_after, &body, my_reports_url(&server_url))
+}
+
+/// The upload's client. `connect` limits the lookup, the connection and the
+/// TLS handshake. It is shorter than the whole upload's limit, so a stall
+/// there counts as a failed connection, which sent nothing ([`send_error`]).
+fn send_client(connect: Duration) -> reqwest::Result<reqwest::Client> {
+    // The upload carries the sync token and the zip: a redirect is followed
+    // only on the site's own scheme, host and port.
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .timeout(Duration::from_secs(60))
+        .redirect(stat_tracker::sync::token_safe_redirects())
+        .build()
+}
+
+/// What to say when the upload got no answer. Only a failed connection is
+/// sure to have sent nothing: after a timeout or a dropped connection the
+/// site may hold the report.
+fn send_error(e: &reqwest::Error) -> String {
+    // The report uses the Website URL saved in Settings.
+    let field = stat_tracker::sync::WebsiteUrlField::Settings;
+    match stat_tracker::sync::off_site_redirect_message(e, field) {
+        Some(advice) => format!("The report was not sent. {advice}"),
+        None if e.is_connect() || e.is_builder() => not_sent_unreachable(),
+        None => maybe_sent(),
+    }
+}
+
+fn maybe_sent() -> String {
+    "The site did not answer, so the report may have been sent. Check My reports on the site \
+     before sending again, or use Save report."
+        .into()
 }
 
 fn not_sent_unreachable() -> String {
@@ -915,6 +931,8 @@ pub fn outcome_for(
         503 if body.contains("reports_disabled") => SendOutcome::Failed(
             "Reports are off right now. Try Send again later, or use Save report.".into(),
         ),
+        // A proxy in front of the site gave up waiting for it.
+        504 => SendOutcome::Failed(maybe_sent()),
         _ => SendOutcome::Failed(format!(
             "The report was not sent (HTTP {status}). Try again, or use Save report."
         )),
@@ -1033,6 +1051,10 @@ pub async fn save(bytes: Arc<ReportZip>) -> Result<PathBuf, String> {
 /// Physical size of the primary display, in pixels.
 pub fn display_resolution() -> Resolution {
     use gtk::prelude::MonitorExt as _;
+    // Without GTK (no display), `Display::default` panics.
+    if !gtk::is_initialized() {
+        return FALLBACK_RESOLUTION;
+    }
     let Some(display) = gtk::gdk::Display::default() else {
         return FALLBACK_RESOLUTION;
     };
