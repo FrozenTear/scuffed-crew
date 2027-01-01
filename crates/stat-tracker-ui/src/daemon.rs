@@ -100,13 +100,25 @@ pub fn pid_is_live_tracker(pid: u32) -> bool {
 /// When the file records a start time, a recycled PID of the same binary
 /// does not count.
 pub fn daemon_running(data_dir: &Path) -> Option<u32> {
+    running_or_clear(data_dir, |rec| {
+        stat_tracker::proc_id::pid_is_live_tracker_started(rec.pid, rec.start_ticks)
+    })
+}
+
+/// The stale file is read again before it goes: a tracker that started
+/// since the first read has written its own.
+fn running_or_clear(
+    data_dir: &Path,
+    live: impl FnOnce(stat_tracker::proc_id::PidRecord) -> bool,
+) -> Option<u32> {
     let rec = read_pid_record(data_dir)?;
-    if stat_tracker::proc_id::pid_is_live_tracker_started(rec.pid, rec.start_ticks) {
-        Some(rec.pid)
-    } else {
-        let _ = std::fs::remove_file(pid_file(data_dir));
-        None
+    if live(rec) {
+        return Some(rec.pid);
     }
+    if read_pid_record(data_dir) == Some(rec) {
+        let _ = std::fs::remove_file(pid_file(data_dir));
+    }
+    None
 }
 
 pub fn is_daemon_running(data_dir: &Path) -> bool {
@@ -397,10 +409,27 @@ fn last_log_error(data_dir: &Path) -> Option<String> {
         .map(|l| l.trim().to_string())
 }
 
+/// How long a started tracker gets before the app looks whether it stayed up.
+const START_SETTLE: Duration = Duration::from_millis(1500);
+
+/// Under systemd, a tracker that did not stay up.
+const STOPPED_AT_ONCE: &str = "The tracker stopped right after it started. To see why, run: journalctl --user -u scuffed-stat-tracker";
+
+/// Start the unit, then look again: `systemctl start` is done as soon as
+/// the process exists, also when it exits at once.
+async fn start_unit(systemctl: &str) -> Result<(), String> {
+    let _ = systemctl_user(systemctl, &["reset-failed"]).await;
+    systemctl_user(systemctl, &["start"]).await?;
+    tokio::time::sleep(START_SETTLE).await;
+    systemctl_user(systemctl, &["is-active"])
+        .await
+        .map_err(|_| STOPPED_AT_ONCE.to_string())
+}
+
 async fn start_daemon_checked(data_dir: &Path) -> Result<u32, String> {
     let mut child = spawn_daemon(data_dir)?;
     let pid = child.id();
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    tokio::time::sleep(START_SETTLE).await;
     match child.try_wait() {
         Ok(Some(status)) => Err(last_log_error(data_dir).unwrap_or_else(|| {
             format!(
@@ -479,23 +508,11 @@ async fn stop_daemon_result(data_dir: &Path) -> Result<(), StopError> {
 }
 
 fn signal_term(pid: u32) -> Result<(), StopError> {
-    let out = std::process::Command::new("kill")
-        .arg(pid.to_string())
-        .output()
-        .map_err(|e| StopError::Failed(format!("Could not stop the tracker: {e}")))?;
-    if out.status.success() || !pid_is_live_tracker(pid) {
-        return Ok(());
-    }
-    let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if detail.is_empty() {
-        Err(StopError::Failed(format!(
-            "Could not stop the tracker (kill status {})",
-            out.status
-        )))
-    } else {
-        Err(StopError::Failed(format!(
-            "Could not stop the tracker: {detail}"
-        )))
+    match stat_tracker::proc_id::sigterm_if(pid, || pid_is_live_tracker(pid)) {
+        Err(e) if pid_is_live_tracker(pid) => Err(StopError::Failed(format!(
+            "Could not stop the tracker: {e}"
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -633,8 +650,7 @@ pub async fn run_verb(
     match verb {
         DaemonVerb::Start => {
             if installed {
-                let _ = systemd_action("reset-failed").await;
-                systemd_action("start").await?;
+                start_unit("systemctl").await?;
             } else {
                 // No unit: the app is the only starter, so a leftover
                 // tracker has to be stopped here. The unit path does this
@@ -660,8 +676,7 @@ pub async fn run_verb(
                 return Err(err);
             }
             if installed {
-                let _ = systemd_action("reset-failed").await;
-                systemd_action("start").await?;
+                start_unit("systemctl").await?;
             } else {
                 start_daemon_checked(&data_dir).await?;
             }
@@ -697,6 +712,10 @@ async fn toggle_autostart_with(currently_enabled: bool, systemctl: &str) -> Resu
         Ok("Tracker will start when you log in".into())
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_checks_tests.rs"]
+mod checks_tests;
 
 #[cfg(test)]
 mod tests {

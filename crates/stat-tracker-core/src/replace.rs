@@ -280,8 +280,8 @@ pub async fn stop_strays(
         }
     }
     let pids = pids_to_stop(data_dir, policy);
-    for pid in &pids {
-        signal_term(*pid);
+    for pid in pids {
+        signal_term(pid, || pids_to_stop(data_dir, policy).contains(&pid));
     }
     let started = tokio::time::Instant::now();
     loop {
@@ -303,19 +303,14 @@ pub async fn stop_strays(
     }
 }
 
-fn signal_term(pid: u32) {
+/// SIGTERM `pid` while `still_it` says it is a tracker to stop.
+fn signal_term(pid: u32, still_it: impl Fn() -> bool) {
     #[cfg(unix)]
-    {
-        // SAFETY: `kill` sends SIGTERM to one pid. The caller already
-        // checked that pid is the tracker binary, not this process.
-        let rc = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
-        if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            tracing::warn!(pid, error = %err, "could not signal the previous tracker");
-        }
+    if let Err(err) = proc_id::sigterm_if(pid, still_it) {
+        tracing::warn!(pid, error = %err, "could not signal the previous tracker");
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    let _ = (pid, still_it);
 }
 
 /// Identity of an executable inode: device inode, mtime (seconds), length.
