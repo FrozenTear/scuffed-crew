@@ -43,22 +43,24 @@ pub fn normalize_server_url(raw: &str) -> String {
 }
 
 /// `raw` as it may go in a log: without a user name or password in it. Text
-/// with an `@` that does not parse as a web address is left out whole, since
-/// it cannot be told where a password in it ends.
+/// that still has an `@` after that is left out whole. A `/`, `?` or `#`
+/// typed in a password ends the address there, so the host, the port and the
+/// path can all be parts of the login.
 pub fn url_for_log(raw: &str) -> String {
-    match url::Url::parse(raw.trim()) {
-        Ok(mut url) if url.has_host() => {
-            if url.username().is_empty() && url.password().is_none() {
-                return raw.to_string();
-            }
-            // These fail only for a URL without a host.
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            url.to_string()
-        }
-        _ if raw.contains('@') => "[not a web address]".to_string(),
-        _ => raw.to_string(),
+    let mut shown = raw.to_string();
+    if let Ok(mut url) = url::Url::parse(raw.trim())
+        && url.has_host()
+        && !(url.username().is_empty() && url.password().is_none())
+    {
+        // These fail only for a URL without a host.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        shown = url.to_string();
     }
+    if shown.contains('@') {
+        return "[address not shown]".to_string();
+    }
+    shown
 }
 
 /// `[sync]` as written in config.toml, before the "no token means off" rule.

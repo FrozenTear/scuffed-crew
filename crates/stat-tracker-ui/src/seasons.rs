@@ -358,10 +358,12 @@ pub async fn fetch_seasons(url: String) -> Result<Vec<Season>, String> {
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    // The errors go to the log. reqwest's own text has the whole URL in it.
+    let shown = stat_tracker::config::url_for_log(&url);
+    let resp = client.get(&url).send().await;
+    let resp = resp.map_err(|e| format!("GET {shown}: {}", e.without_url()))?;
     if !resp.status().is_success() {
-        let url = stat_tracker::config::url_for_log(&url);
-        return Err(format!("GET {url} → {}", resp.status()));
+        return Err(format!("GET {shown} → {}", resp.status()));
     }
     stat_tracker::sync::read_body_capped(resp, MAX_SEASONS_BYTES)
         .await

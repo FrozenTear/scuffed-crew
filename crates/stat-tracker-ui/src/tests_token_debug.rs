@@ -68,3 +68,14 @@ async fn a_refused_season_list_does_not_name_the_password() {
     );
     assert!(!err.contains("hunter2") && !err.contains("bob"), "{err}");
 }
+
+/// An address the request cannot be built from fails before any answer.
+#[tokio::test]
+async fn an_address_without_https_does_not_put_the_password_in_the_error() {
+    let url = crate::seasons::seasons_url_from_server("bob:hunter2@crew.example");
+    let err = in_time(crate::seasons::fetch_seasons(url))
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("GET "), "{err}");
+    assert!(!err.contains("hunter2") && !err.contains("bob"), "{err}");
+}

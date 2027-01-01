@@ -10,11 +10,15 @@ fn a_logged_url_has_no_user_or_password() {
         ("http://hunter2@10.0.0.5:8080/x", "http://10.0.0.5:8080/x"),
         // No login: as the member wrote it.
         ("http://crew.example", "http://crew.example"),
-        ("https://crew.example/@x", "https://crew.example/@x"),
         ("not a url", "not a url"),
         // It does not parse, so where the password ends is a guess.
-        ("bob:hunter2@crew.example", "[not a web address]"),
-        ("https://bob:hunt/er2@crew.example", "[not a web address]"),
+        ("bob:hunter2@crew.example", "[address not shown]"),
+        ("https://bob:hunt/er2@crew.example", "[address not shown]"),
+        // It parses, with parts of the login as host, port and path.
+        ("http://bob:12/34@crew.example", "[address not shown]"),
+        ("https://bob:?er2@crew.example", "[address not shown]"),
+        ("https://bob:#er2@crew.example", "[address not shown]"),
+        ("https://bob:hunt@er/2@crew.example", "[address not shown]"),
     ] {
         assert_eq!(url_for_log(raw), shown, "{raw}");
     }
