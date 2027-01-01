@@ -79,13 +79,13 @@ pub fn queued_deletes(data_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Show the queued results, hero swap decisions, edits and upload retries on
-/// `snap`'s rows as the tracker will apply them, so a reload before it does
-/// (or with it stopped) does not bring back the old result, Needs a look or
-/// Upload rejected while the command still waits. Edits go through
-/// [`crate::storage::apply_match_edit`] and clear `synced` and
-/// `upload_reject` as `edit_match` does. `cmds` is oldest first, so a later
-/// pick wins.
+/// Show the queued results, hero swap decisions, edits, account moves and
+/// upload retries on `snap`'s rows as the tracker will apply them, so a
+/// reload before it does (or with it stopped) does not bring back the old
+/// result, Needs a look or Upload rejected while the command still waits.
+/// Edits go through [`crate::storage::apply_match_edit`] and clear `synced`
+/// and `upload_reject` as `edit_match` does. `cmds` is oldest first, so a
+/// later pick wins.
 pub fn overlay_queued(snap: &mut Snapshot, cmds: &[crate::storage::StoreCommand]) {
     use crate::storage::StoreCommand;
     let now = surrealdb_types::Datetime::from(chrono::Utc::now());
@@ -139,6 +139,22 @@ pub fn overlay_queued(snap: &mut Snapshot, cmds: &[crate::storage::StoreCommand]
             }
             StoreCommand::RetryRejectedUploads => {
                 for m in &mut snap.matches {
+                    m.upload_reject = None;
+                }
+            }
+            StoreCommand::MoveAccountGames { from, to } => {
+                let rows = snap
+                    .matches
+                    .iter()
+                    .map(|m| (m.session_id.as_str(), m.account.as_deref()));
+                let games = crate::storage::games_under(rows, from);
+                for m in snap
+                    .matches
+                    .iter_mut()
+                    .filter(|m| games.contains(&m.session_id))
+                {
+                    m.account = Some(to.clone());
+                    m.synced = false;
                     m.upload_reject = None;
                 }
             }
@@ -354,6 +370,44 @@ mod tests {
                 assert_ne!(shown, before, "{cmds:?}");
             }
         }
+    }
+
+    /// A waiting account move shows the games as the store will have them,
+    /// and leaves the other games alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_account_move_shows_as_the_store_applies_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::storage::LocalStore::open(dir.path())
+            .await
+            .expect("open");
+        for (sid, account) in [
+            ("old", Some("PlayerOld")),
+            ("old", None),
+            ("mixed", Some("PlayerOld")),
+            ("mixed", Some("PlayerOne")),
+            ("main", Some("PlayerOne")),
+            ("untagged", None),
+        ] {
+            let mut m = pm(sid);
+            m.account = account.map(str::to_string);
+            store.insert_match(m).await.expect("insert");
+        }
+        let cmd = StoreCommand::MoveAccountGames {
+            from: "playerold".into(),
+            to: "PlayerNew".into(),
+        };
+        let mut shown = stored_snapshot(&store, dir.path()).await;
+        overlay_queued(&mut shown, std::slice::from_ref(&cmd));
+        store.apply_command(&cmd).await.expect("apply");
+        let applied = stored_snapshot(&store, dir.path()).await;
+        let shown = games_from_snapshot(&shown);
+        assert_eq!(shown, games_from_snapshot(&applied));
+        let moved: Vec<&str> = shown
+            .iter()
+            .filter(|g| g.account.as_deref() == Some("PlayerNew"))
+            .map(|g| g.session_id.as_str())
+            .collect();
+        assert_eq!(moved, ["old"]);
     }
 
     /// Only the named game changes, and a command without a session id

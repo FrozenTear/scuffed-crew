@@ -87,7 +87,7 @@ pub(crate) async fn apply_queued_commands(
             held.extend(game);
             continue;
         }
-        tracing::info!(target: "scuffed_stat_tracker", ?cmd, "applying GUI command");
+        tracing::info!(target: "scuffed_stat_tracker", cmd = %cmd.for_log(), "applying GUI command");
         match store.apply_command(cmd).await {
             Ok(()) => {
                 note_applied_command(st, data_dir, cmd);
@@ -177,6 +177,7 @@ fn note_applied_command(
         }
         storage::StoreCommand::ResolveSegment { .. }
         | storage::StoreCommand::RetryUpload { .. }
-        | storage::StoreCommand::RetryRejectedUploads => {}
+        | storage::StoreCommand::RetryRejectedUploads
+        | storage::StoreCommand::MoveAccountGames { .. } => {}
     }
 }

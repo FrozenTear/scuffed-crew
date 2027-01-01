@@ -85,6 +85,16 @@ pub(super) fn rewrite_match_log_session(
     session_id: &str,
     update: Option<&dyn Fn(&mut PersonalMatch)>,
 ) {
+    rewrite_match_log(data_dir, |id| id == session_id, update);
+}
+
+/// [`rewrite_match_log_session`] for every session `wanted` picks, in one
+/// pass over the file.
+pub(super) fn rewrite_match_log(
+    data_dir: &Path,
+    wanted: impl Fn(&str) -> bool,
+    update: Option<&dyn Fn(&mut PersonalMatch)>,
+) {
     let path = match_log_path(data_dir);
     let Ok(content) = std::fs::read_to_string(&path) else {
         return;
@@ -96,7 +106,7 @@ pub(super) fn rewrite_match_log_session(
             continue;
         }
         match serde_json::from_str::<PersonalMatch>(line) {
-            Ok(mut m) if m.session_id == session_id => {
+            Ok(mut m) if wanted(&m.session_id) => {
                 changed = true;
                 if let Some(f) = update {
                     f(&mut m);
@@ -127,7 +137,7 @@ pub(super) fn rewrite_match_log_session(
     // The app writes this too, without the tracker's umask.
     crate::fs_mode::tighten_private_file(&tmp);
     if written.is_err() || std::fs::rename(&tmp, &path).is_err() {
-        tracing::debug!(session_id, "failed to rewrite match log");
+        tracing::debug!("failed to rewrite match log");
     }
 }
 

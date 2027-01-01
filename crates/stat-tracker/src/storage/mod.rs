@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod account_move;
 mod bans_picks;
 mod clear;
 mod commands;
@@ -103,6 +104,7 @@ pub use mouse::{
 };
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
+pub(crate) use account_move::games_under;
 use files::{rewrite_match_log_session, snapshot_path};
 pub(crate) use rules::apply_match_edit;
 use rules::{name_recognizer_absent, outcome_is_decided};
@@ -725,6 +727,9 @@ pub(super) async fn lock_released_within_flag(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_account_move;
 
 #[cfg(test)]
 mod tests_bans_picks;

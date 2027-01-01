@@ -69,6 +69,10 @@ pub enum Msg {
     ChipAdd,
     /// Remove chip `index` from a list.
     ChipRemove(ChipList, usize),
+    /// Pick where the games of an old name go: (old name, saved name).
+    PickAccountMove(Option<(String, String)>),
+    /// "Move games", for the pick above ([`crate::account_move`]).
+    MoveAccountGames,
     /// "Show Companion during games".
     CompanionDuringGames(bool),
     /// "Hold the stream page".
@@ -120,6 +124,8 @@ pub struct PageState {
     advanced_open: AdvancedOpen,
     /// The chip input that is open, and its text.
     chip_draft: Option<(ChipList, String)>,
+    /// Where the games of an old name go once "Move games" is pressed.
+    pub(crate) account_move: Option<(String, String)>,
     /// The config the running tracker started with, as far as the GUI
     /// knows: the saved config at launch, then again whenever a tracker
     /// starts. Settings counts the changes waiting against it. A GUI that
@@ -195,6 +201,7 @@ impl PageState {
         Self {
             advanced_open: AdvancedOpen::default(),
             chip_draft: None,
+            account_move: None,
             restart_baseline: saved,
             baseline_unknown: false,
             ours_started: None,
@@ -430,6 +437,8 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
         Msg::Bar(bar) => return crate::settings_bar::update(app, bar),
         Msg::Edit(edit) => return page_save(app, Commit::Control, Some(edit)),
         Msg::PickReader(choice) => return pick_reader(app, choice),
+        Msg::PickAccountMove(pick) => app.page_state.account_move = pick,
+        Msg::MoveAccountGames => crate::account_move::move_games(app),
         Msg::Open(open) => {
             return crate::settings_open::update(app, open, |app| {
                 page_save(app, Commit::Sync, None)

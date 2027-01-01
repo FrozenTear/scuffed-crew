@@ -142,7 +142,8 @@ fn saved_name(saved: &[String], raw: &str) -> Option<String> {
     saved.iter().find(|n| names_eq(n, want)).cloned()
 }
 
-fn names_eq(a: &str, b: &str) -> bool {
+/// Two account names are the same one: case does not count.
+pub fn names_eq(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 

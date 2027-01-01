@@ -7,6 +7,7 @@
 const SOURCES: &[(&str, &str)] = &[
     ("account_card.rs", include_str!("account_card.rs")),
     ("account_filter.rs", include_str!("account_filter.rs")),
+    ("account_move.rs", include_str!("account_move.rs")),
     (
         "bans_picks_setting.rs",
         include_str!("bans_picks_setting.rs"),

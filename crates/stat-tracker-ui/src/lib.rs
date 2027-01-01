@@ -14,6 +14,7 @@
 
 mod account_card;
 mod account_filter;
+mod account_move;
 pub mod aggregate;
 pub mod app;
 mod bans_picks_setting;

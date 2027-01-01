@@ -45,6 +45,9 @@ pub enum StoreCommand {
     RetryUpload { session_id: String },
     /// Clear every quarantined upload and queue those sessions again.
     RetryRejectedUploads,
+    /// Put every game saved under the account name `from` under `to`. Only
+    /// ever the member's own choice in Settings.
+    MoveAccountGames { from: String, to: String },
 }
 
 impl StoreCommand {
@@ -56,7 +59,15 @@ impl StoreCommand {
             | Self::EditMatch { session_id, .. }
             | Self::ResolveSegment { session_id, .. }
             | Self::RetryUpload { session_id } => Some(session_id),
-            Self::RetryRejectedUploads => None,
+            Self::RetryRejectedUploads | Self::MoveAccountGames { .. } => None,
+        }
+    }
+
+    /// The command as the log shows it: account names stay out.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::MoveAccountGames { .. } => "MoveAccountGames".into(),
+            _ => format!("{self:?}"),
         }
     }
 }
@@ -103,6 +114,10 @@ impl LocalStore {
             StoreCommand::RetryRejectedUploads => {
                 let _rev = self.rev_guard_dispatch();
                 self.clear_rejected_uploads().await
+            }
+            StoreCommand::MoveAccountGames { from, to } => {
+                let _rev = self.rev_guard_dispatch();
+                self.move_account_games(from, to).await
             }
         }
     }

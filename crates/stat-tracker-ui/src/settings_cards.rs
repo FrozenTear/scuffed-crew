@@ -88,6 +88,7 @@ pub(crate) fn player(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     if crate::account_filter::saved_names(&app.saved_config).len() >= 2 {
         rows.push(crate::settings_account::main_row(app, demo));
         rows.push(crate::settings_account::playing_row(app, demo));
+        rows.extend(crate::account_move::rows(app));
     }
     rows.push(crate::settings_rows::session_window_row(app));
     divided(rows)
