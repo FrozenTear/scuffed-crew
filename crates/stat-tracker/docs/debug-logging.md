@@ -58,10 +58,12 @@ the run is done.
   Then `systemctl --user restart scuffed-stat-tracker`. The lines go to the journal:
   `journalctl --user -u scuffed-stat-tracker`. Remove the drop-in and restart to go
   back to the default.
-- Tracker started by the desktop app: the app passes its own `RUST_LOG` on to the
-  tracker it starts, and uses the default filter when it has none. Start the app
-  with `RUST_LOG` set; a tracker it starts from then on uses it. The output is
-  appended to `<data_dir>/daemon.log`, so that file grows by the volume above while
-  the filter is on.
+- Tracker started by the desktop app with no systemd unit installed: the app passes
+  its own `RUST_LOG` on to the tracker it starts, and uses the default filter when
+  it has none. Start the app with `RUST_LOG` set; a tracker it starts from then on
+  uses it. The output is appended to `<data_dir>/daemon.log`, so that file grows by
+  the volume above while the filter is on. With the unit installed (the installer
+  and the package both add it), the app starts the tracker through systemd and the
+  app's `RUST_LOG` has no effect: use the drop-in above.
 - Tracker run by hand: set the variable for that one command, for example in bash:
   `RUST_LOG='scuffed_stat_tracker=debug,stat_tracker=info,stat_tracker::detect::match_start=debug,surrealdb=warn' scuffed-stat-tracker`.
