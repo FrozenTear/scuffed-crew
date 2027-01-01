@@ -5,8 +5,9 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use evdev::{Device, EventSummary, KeyCode};
 use tokio::sync::mpsc;
@@ -37,7 +38,91 @@ struct KeyboardState {
     grabbed: bool,
 }
 
-type Registry = Arc<Mutex<HashMap<PathBuf, KeyboardState>>>;
+/// Whether a Tab press can reach the tracker at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardHealth {
+    /// At least one open keyboard is ours to read.
+    Readable,
+    /// Another process holds every open keyboard exclusively.
+    AllGrabbed,
+    /// The last keyboard is gone.
+    NoneLeft,
+}
+
+/// The open keyboards, shared by the device tasks and the scanner.
+struct Keyboards {
+    devices: Mutex<HashMap<PathBuf, KeyboardState>>,
+    /// The health last given to `on_health`. `None` before the first.
+    health: Mutex<Option<KeyboardHealth>>,
+    on_health: Box<dyn Fn(KeyboardHealth) + Send + Sync>,
+    /// A reader task ended since the last scan: scan again.
+    reader_ended: AtomicBool,
+}
+
+impl Keyboards {
+    fn new(on_health: impl Fn(KeyboardHealth) + Send + Sync + 'static) -> Registry {
+        Arc::new(Self {
+            devices: Mutex::new(HashMap::new()),
+            health: Mutex::new(None),
+            on_health: Box::new(on_health),
+            reader_ended: AtomicBool::new(false),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, KeyboardState>> {
+        self.devices.lock().expect("keyboard registry poisoned")
+    }
+
+    /// Work out the health and, when it changed, log it and pass it on. The
+    /// first call always passes it on, so an older notice is cleared.
+    fn report_health(&self) {
+        // Held to the end, so two tasks cannot report out of order.
+        let mut last = self.health.lock().expect("keyboard health poisoned");
+        let (now, names) = {
+            let devices = self.lock();
+            let names: Vec<String> = devices.values().map(|s| s.name.clone()).collect();
+            let now = if devices.is_empty() {
+                KeyboardHealth::NoneLeft
+            } else if devices.values().all(|s| s.grabbed) {
+                KeyboardHealth::AllGrabbed
+            } else {
+                KeyboardHealth::Readable
+            };
+            (now, names)
+        };
+        let was = last.replace(now);
+        if was == Some(now) {
+            return;
+        }
+        match now {
+            KeyboardHealth::AllGrabbed => tracing::warn!(
+                devices = ?names,
+                "EVERY keyboard is grabbed by another process: Tab captures will not fire until the grabber's virtual keyboard appears or the grab is released (gsr-ui: set hotkeys to the no-grab/virtual-devices mode)"
+            ),
+            KeyboardHealth::NoneLeft => {
+                tracing::warn!(
+                    "no keyboard left: Tab captures will not fire until one is connected"
+                )
+            }
+            // A healthy start stays quiet.
+            KeyboardHealth::Readable if was.is_some() => {
+                tracing::info!("a readable keyboard is available again: Tab captures can fire")
+            }
+            KeyboardHealth::Readable => {}
+        }
+        (self.on_health)(now);
+    }
+
+    /// The reader task of `path` ended. A keyboard plugged back in may have
+    /// this path again already, and a scan before this skipped it.
+    fn reader_gone(&self, path: &std::path::Path) {
+        self.lock().remove(path);
+        self.reader_ended.store(true, Ordering::Release);
+        self.report_health();
+    }
+}
+
+type Registry = Arc<Keyboards>;
 
 /// One Tab key event from any keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,8 +149,8 @@ pub const MAX_KEY_EVENT_AGE: Duration = Duration::from_millis(1500);
 /// the worst value: past the stream deadline, and past the draw wait.)
 /// `now_real` and `now_mono` are read together.
 pub fn key_event_instant(
-    event_time: std::time::SystemTime,
-    now_real: std::time::SystemTime,
+    event_time: SystemTime,
+    now_real: SystemTime,
     now_mono: Instant,
 ) -> Instant {
     let age = now_real
@@ -81,8 +166,8 @@ pub fn key_event_instant(
 pub fn tab_key_event(
     code: KeyCode,
     value: i32,
-    event_time: std::time::SystemTime,
-    now_real: std::time::SystemTime,
+    event_time: SystemTime,
+    now_real: SystemTime,
     now_mono: Instant,
 ) -> Option<TabKey> {
     if code != KeyCode::KEY_TAB {
@@ -109,15 +194,20 @@ pub fn tab_key_event(
 /// only the grabbed nodes, received zero events for three hours of play, and
 /// nothing above DEBUG level said why. Now: devices that appear later are
 /// picked up within seconds, and a grabbed device is logged at WARN so the
-/// journal names the cause.
+/// journal names the cause, and the app is told when no keyboard is left to
+/// read ([`KeyboardHealth`]).
 pub struct MultiKeyboardStream {
     rx: mpsc::UnboundedReceiver<TabKey>,
 }
 
 impl MultiKeyboardStream {
-    pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
+    /// Open every keyboard. `on_health` gets the health of the set now, and
+    /// again each time it changes.
+    pub fn open(
+        on_health: impl Fn(KeyboardHealth) + Send + Sync + 'static,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let registry: Registry = Arc::new(Mutex::new(HashMap::new()));
+        let registry = Keyboards::new(on_health);
 
         let count = scan_and_open(&registry, &tx);
         if count == 0 {
@@ -127,7 +217,7 @@ impl MultiKeyboardStream {
             device_count = count,
             "keyboard monitoring active on all devices"
         );
-        log_all_grabbed(&registry, true);
+        registry.report_health();
 
         tokio::spawn(hotplug_scanner(registry, tx));
         Ok(MultiKeyboardStream { rx })
@@ -182,7 +272,7 @@ fn scan_and_open(registry: &Registry, tx: &mpsc::UnboundedSender<TabKey>) -> usi
             continue;
         }
         {
-            let mut reg = registry.lock().expect("keyboard registry poisoned");
+            let mut reg = registry.lock();
             if reg.contains_key(&path) {
                 continue;
             }
@@ -197,7 +287,7 @@ fn scan_and_open(registry: &Registry, tx: &mpsc::UnboundedSender<TabKey>) -> usi
         tokio::spawn(run_device(path, device, registry.clone(), tx.clone()));
     }
 
-    registry.lock().expect("keyboard registry poisoned").len()
+    registry.lock().len()
 }
 
 fn log_grabbed(name: &str, path: &std::path::Path) {
@@ -206,24 +296,6 @@ fn log_grabbed(name: &str, path: &std::path::Path) {
         path = %path.display(),
         "keyboard is exclusively grabbed by another process (global-hotkey daemon such as gsr-ui?): Tab presses on it cannot reach the tracker; its virtual pass-through keyboard will be used if one appears"
     );
-}
-
-/// WARN once when every open keyboard is grabbed (Tab capture is impossible
-/// until a pass-through device shows up); INFO when that clears. `startup`
-/// suppresses the all-clear so a healthy start stays quiet.
-fn log_all_grabbed(registry: &Registry, startup: bool) {
-    static ALL_GRABBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let reg = registry.lock().expect("keyboard registry poisoned");
-    let all = !reg.is_empty() && reg.values().all(|s| s.grabbed);
-    let was = ALL_GRABBED.swap(all, std::sync::atomic::Ordering::Relaxed);
-    if all && !was {
-        tracing::warn!(
-            devices = ?reg.values().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            "EVERY keyboard is grabbed by another process: Tab captures will not fire until the grabber's virtual keyboard appears or the grab is released (gsr-ui: set hotkeys to the no-grab/virtual-devices mode)"
-        );
-    } else if !all && was && !startup {
-        tracing::info!("an ungrabbed keyboard is available again: Tab captures can fire");
-    }
 }
 
 /// Read one device until it disappears, re-probing the exclusive-grab state
@@ -239,10 +311,8 @@ async fn run_device(
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(device = %name, error = %e, "failed to open event stream");
-            registry
-                .lock()
-                .expect("keyboard registry poisoned")
-                .remove(&path);
+            registry.lock().remove(&path);
+            registry.report_health();
             return;
         }
     };
@@ -255,13 +325,15 @@ async fn run_device(
                 Ok(event) => {
                     // Read both clocks together so the event's age converts
                     // cleanly to the monotonic clock the capture uses.
-                    let (now_real, now_mono) = (std::time::SystemTime::now(), Instant::now());
+                    let (now_real, now_mono) = (SystemTime::now(), Instant::now());
                     if let EventSummary::Key(_, code, value) = event.destructure()
                         && let Some(key) =
                             tab_key_event(code, value, event.timestamp(), now_real, now_mono)
                         && tx.send(key).is_err()
                     {
-                        break;
+                        // This stream was dropped. A new one may be open
+                        // already, and its health is the one that counts.
+                        return;
                     }
                 }
                 Err(e) => {
@@ -272,7 +344,7 @@ async fn run_device(
             _ = recheck.tick() => {
                 let grabbed = probe_grabbed(stream.device_mut());
                 let changed = {
-                    let mut reg = registry.lock().expect("keyboard registry poisoned");
+                    let mut reg = registry.lock();
                     match reg.get_mut(&path) {
                         Some(st) if st.grabbed != grabbed => { st.grabbed = grabbed; true }
                         _ => false,
@@ -284,54 +356,82 @@ async fn run_device(
                     } else {
                         tracing::info!(device = %name, "keyboard grab released: Tab presses reach the tracker again");
                     }
-                    log_all_grabbed(&registry, false);
+                    registry.report_health();
                 }
             }
         }
     }
-    registry
-        .lock()
-        .expect("keyboard registry poisoned")
-        .remove(&path);
-    log_all_grabbed(&registry, false);
+    registry.reader_gone(&path);
+}
+
+/// When the scanner looks at the devices again.
+struct ScanClock {
+    /// `/dev/input`'s mtime at the last look.
+    mtime: Option<SystemTime>,
+    last_scan: Instant,
+    /// The set just changed: one more scan, because a new node can be there
+    /// before this user may open it.
+    once_more: bool,
+}
+
+impl ScanClock {
+    /// Whether this tick scans. `reader_ended`: a reader task ended since
+    /// the last tick.
+    fn due(&mut self, mtime: Option<SystemTime>, reader_ended: bool, now: Instant) -> bool {
+        let changed = mtime != self.mtime || reader_ended;
+        let due = changed
+            || self.once_more
+            || now.saturating_duration_since(self.last_scan) >= HOTPLUG_FULL_RESCAN;
+        if due {
+            self.mtime = mtime;
+            self.last_scan = now;
+            self.once_more = changed;
+        }
+        due
+    }
 }
 
 /// Pick up keyboards that appear after startup (USB re-plug, KVM switch, a
 /// hotkey daemon's uinput pass-through device). Cheap: a `stat` of
-/// `/dev/input` per tick, a full enumerate only when its mtime moved or the
-/// slow full-rescan timer fired. A duplicate Tab event (a physical key
+/// `/dev/input` per tick, a full enumerate only when its mtime moved, a
+/// reader ended or the slow full-rescan timer fired ([`ScanClock`]). A
+/// duplicate Tab event (a physical key
 /// echoed by a non-grabbing pass-through device) arrives while the capture
 /// of the first is running: it is queued, and dropped when that capture
 /// takes its board (the 3 s debounce covers one that comes after). Behind
 /// a capture that took no board it runs one more capture.
 async fn hotplug_scanner(registry: Registry, tx: mpsc::UnboundedSender<TabKey>) {
     let dir = std::path::Path::new("/dev/input");
-    let mut last_mtime = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-    let mut last_full = Instant::now();
+    let mtime = || std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let mut clock = ScanClock {
+        mtime: mtime(),
+        last_scan: Instant::now(),
+        once_more: false,
+    };
     let mut ticker = tokio::time::interval(HOTPLUG_SCAN_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
-        let mtime = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-        let due = mtime != last_mtime || last_full.elapsed() >= HOTPLUG_FULL_RESCAN;
-        if !due {
+        let reader_ended = registry.reader_ended.swap(false, Ordering::AcqRel);
+        if !clock.due(mtime(), reader_ended, Instant::now()) {
             continue;
         }
-        last_mtime = mtime;
-        last_full = Instant::now();
-        let before = registry.lock().expect("keyboard registry poisoned").len();
+        let before = registry.lock().len();
         let after = scan_and_open(&registry, &tx);
         if after != before {
             tracing::info!(device_count = after, "keyboard set changed");
-            log_all_grabbed(&registry, false);
         }
+        registry.report_health();
     }
 }
 
 #[cfg(test)]
+#[path = "tests_input_health.rs"]
+mod tests_health;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
 
     /// 2026-10-21 (rc.5, niri): a Tab that landed while the loop was busy
     /// with a poll was stamped when the loop got to it, not when the key

@@ -29,6 +29,7 @@ mod pregame_focus;
 pub(crate) mod query_server;
 pub(crate) mod queue_title;
 pub(crate) mod rank;
+mod rank_crops;
 mod rank_fast;
 mod rank_training;
 mod session;
@@ -51,6 +52,8 @@ mod tests_focus_pause;
 #[cfg(test)]
 mod tests_focus_sources;
 #[cfg(test)]
+mod tests_focus_unknown_window;
+#[cfg(test)]
 mod tests_forbidden_sync;
 #[cfg(test)]
 mod tests_frame_copies;
@@ -60,6 +63,8 @@ mod tests_gui_presence;
 mod tests_hud_own_hero;
 #[cfg(test)]
 mod tests_idle_vacuum;
+#[cfg(test)]
+mod tests_input_notice;
 #[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
@@ -114,6 +119,8 @@ mod tests_roster_cadence;
 mod tests_snapshot_policy;
 #[cfg(test)]
 mod tests_snapshot_writer;
+#[cfg(test)]
+mod tests_tab_save_notice;
 #[cfg(test)]
 mod tests_training_crops;
 #[cfg(test)]

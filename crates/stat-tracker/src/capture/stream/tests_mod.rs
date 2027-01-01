@@ -6,6 +6,9 @@ use super::session::*;
 use super::token::*;
 use super::*;
 
+/// Held by a test that uses the process-wide capture state.
+pub(super) static GLOBALS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn output(name: &str, w: u32, h: u32) -> OutputRect {
     OutputRect {
         name: name.to_string(),
@@ -53,10 +56,10 @@ fn a_desktop_sized_stream_crops_and_a_monitor_sized_one_does_not() {
     dp.x = 1920;
     let outputs = [output("eDP-1", 1920, 1080), dp];
     let desktop = image::DynamicImage::ImageRgb8(image::RgbImage::new(3840, 1080));
-    let cropped = fit_stream_image(desktop, &outputs, Some("DP-1")).unwrap();
+    let cropped = fit_stream_image(desktop, &outputs, Some("DP-1"), false).unwrap();
     assert_eq!((cropped.width(), cropped.height()), (1920, 1080));
     let one = image::DynamicImage::ImageRgb8(image::RgbImage::new(1920, 1080));
-    let kept = fit_stream_image(one, &outputs, Some("eDP-1")).unwrap();
+    let kept = fit_stream_image(one, &outputs, Some("eDP-1"), false).unwrap();
     assert_eq!((kept.width(), kept.height()), (1920, 1080));
 }
 
@@ -718,7 +721,9 @@ fn a_new_game_resets_the_stall_watch_except_the_gap_clock() {
         death_latched: true,
         token_warned: true,
         reopens_this_game: 3,
+        released_dead: true,
     };
+    let _globals = GLOBALS.blocking_lock();
     STALL_RESET.store(false, Ordering::Release);
     assert!(!note_game_edge(true, true));
     apply_stall_reset(&mut watch);
@@ -732,7 +737,7 @@ fn a_new_game_resets_the_stall_watch_except_the_gap_clock() {
     assert_eq!(watch.soft_misses, 0);
     assert!(watch.pending.is_none());
     assert!(!watch.death_latched);
-    assert!(!watch.token_warned);
+    assert!(!watch.token_warned && !watch.released_dead);
     assert_eq!(watch.last_reopen, Some(now));
     STALL_RESET.store(false, Ordering::Release);
 }
@@ -1315,6 +1320,7 @@ fn capture_calls_reopen_step_and_a_poll_waits_one_frame_plus_margin() {
 
 #[test]
 fn a_declined_share_stops_prompts_and_captures_until_overwatch_starts() {
+    let _globals = GLOBALS.blocking_lock();
     let _reset = DeclineReset;
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(decline_notice(false), NO_CAPTURE_DECLINE_NOTICE);

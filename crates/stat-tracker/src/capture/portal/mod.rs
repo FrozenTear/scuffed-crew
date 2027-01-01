@@ -369,11 +369,8 @@ async fn capture_request(
     let geometry = geometry_started.elapsed();
     cpu = cpu.saturating_add(geometry_cpu);
 
-    let crop_started = std::time::Instant::now();
-    let crop_cpu_started = crate::perf::thread_cpu();
-    let fitted = crop_to_output(img, &outputs, output_name);
-    cpu = cpu.saturating_add(crate::perf::thread_cpu().saturating_sub(crop_cpu_started));
-    let crop = crop_started.elapsed();
+    let (fitted, crop, crop_cpu) = crop_off_the_runtime(img, outputs, output_name).await?;
+    cpu = cpu.saturating_add(crop_cpu);
     if fitted.is_ok() {
         crate::perf::record_cpu(crate::perf::Stage::Capture, cpu);
         crate::perf::record_portal_shot(crate::perf::PortalShot {
@@ -385,6 +382,32 @@ async fn capture_request(
         });
     }
     fitted
+}
+
+/// [`crop_to_output`] on the blocking pool, with its wall and CPU time: the
+/// resize of a scaled desktop is too slow for a runtime worker.
+async fn crop_off_the_runtime(
+    img: DynamicImage,
+    outputs: Vec<OutputRect>,
+    output_name: Option<&str>,
+) -> Result<
+    (
+        Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>>,
+        std::time::Duration,
+        std::time::Duration,
+    ),
+    String,
+> {
+    let output_name = output_name.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let cpu_started = crate::perf::thread_cpu();
+        let fitted = crop_to_output(img, &outputs, output_name.as_deref());
+        let cpu = crate::perf::thread_cpu().saturating_sub(cpu_started);
+        (fitted, started.elapsed(), cpu)
+    })
+    .await
+    .map_err(|e| format!("portal screenshot crop task failed: {e}"))
 }
 
 /// Crop a whole-desktop screenshot to the chosen output and scale it to
@@ -464,6 +487,9 @@ pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
     }
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
+
+#[cfg(test)]
+mod tests_crop;
 
 #[cfg(test)]
 mod tests {

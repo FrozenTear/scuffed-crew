@@ -43,6 +43,7 @@ fn every_key_set() -> Config {
         session_window_secs: 900,
         finished_game_close_secs: 240,
         game_process_names: vec!["Overwatch.exe".to_string(), "wine64".to_string()],
+        game_window_ids: vec!["steam_app_0".to_string()],
         debug_ocr: true,
         debug_save_pregame_screens: true,
         report_kit_max_games: Some(80),
@@ -107,6 +108,7 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
         capture_mode,
         window_fullscreen_fallback,
         finished_game_close_secs,
+        game_window_ids,
         report_kit_max_games,
         report_kit_max_mb,
         ocr_threads,
@@ -165,6 +167,7 @@ fn every_config_key_is_owned_by_the_form_or_kept_from_the_file() {
     assert_eq!(capture_mode, file.capture_mode);
     assert_eq!(window_fullscreen_fallback, file.window_fullscreen_fallback);
     assert_eq!(finished_game_close_secs, file.finished_game_close_secs);
+    assert_eq!(game_window_ids, file.game_window_ids);
     assert_eq!(report_kit_max_games, file.report_kit_max_games);
     assert_eq!(report_kit_max_mb, file.report_kit_max_mb);
     assert_eq!(ocr_threads, file.ocr_threads);
@@ -220,6 +223,7 @@ fn a_form_saved_over_its_own_file_keeps_every_key() {
         "name_reader = false",
         "bans_picks_reader = false",
         "finished_game_close_secs = 240",
+        "game_window_ids = [\"steam_app_0\"]",
         "setup_completed = true",
     ] {
         assert!(edited.contains(line), "{line} lost on save:\n{edited}");

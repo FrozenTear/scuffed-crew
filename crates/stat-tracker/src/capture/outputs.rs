@@ -89,6 +89,15 @@ pub(crate) fn invalidate_output_geometry() {
         .read_at = None;
 }
 
+/// Put a layout in the cache, as if it was just read.
+#[cfg(test)]
+pub(crate) fn seed_output_geometry(outputs: Vec<OutputRect>) {
+    *GEOMETRY.lock().unwrap_or_else(|err| err.into_inner()) = GeometryCache {
+        outputs,
+        read_at: Some(std::time::Instant::now()),
+    };
+}
+
 /// True when `outputs` cannot be the layout this image came from: a named
 /// output is missing, or the image is neither one output's real size nor
 /// the whole logical desktop at one scale (2% slack, as compositors round).

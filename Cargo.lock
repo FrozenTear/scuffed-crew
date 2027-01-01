@@ -11029,6 +11029,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
  "x11rb 0.14.0",
  "zeroize",
  "zip",
