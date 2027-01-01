@@ -24,6 +24,8 @@ pub struct MatchMouseSummary {
     pub schema_version: u16,
     pub session_id: String,
     pub bin_ms: u16,
+    /// Time up to the last kept movement, without the time Overwatch was not
+    /// in focus. Stops at [`MAX_BINS`].
     pub captured_ms: u64,
     pub quality: MouseQuality,
     pub flick: FlickStats,
@@ -37,6 +39,8 @@ pub struct MouseQuality {
     pub partial: bool,
     pub focus_unconfirmed_ms: u64,
     pub device_lost: bool,
+    /// The match ran past [`MAX_BINS`]. Its first 30 minutes are complete,
+    /// so this alone does not make it partial.
     pub buffer_overflow: bool,
 }
 

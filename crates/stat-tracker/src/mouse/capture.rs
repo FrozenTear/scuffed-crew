@@ -1,6 +1,6 @@
 //! Dedicated passive evdev capture thread. Never grabs a device.
 
-use super::device::{caps_from_device, is_mouse_device};
+use super::device::{caps_from_device, is_mouse_device, selector_names};
 use super::devices::MatchCapture;
 use super::focus::{FocusSnapshot, MouseFocusSource, evaluate_source, keep_samples};
 use super::packet::{PacketOut, PacketState, keep_report};
@@ -8,9 +8,9 @@ use super::reader::read_event_batch;
 use super::types::{MatchMouseSummary, MouseTelemetryConfig};
 use evdev::raw_stream::RawDevice;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ struct OpenMouse {
     path: String,
     device: RawDevice,
     packet: PacketState,
+    /// The device is gone, even if a new one already has its path.
+    dead: bool,
 }
 
 /// Why opening mice failed, for logs and the Settings status. Never holds
@@ -56,11 +58,19 @@ pub enum MouseOpenIssue {
     Other(String),
 }
 
+/// The mouse in use, or why there is none.
+pub type MouseAccess = Result<String, MouseOpenIssue>;
+
+/// The newest access result, shared with the daemon. Empty until the thread
+/// has looked once.
+type SharedAccess = Arc<Mutex<Option<MouseAccess>>>;
+
 /// Handle for the capture thread. Slice 2 owns daemon wiring.
 pub struct MouseCaptureHandle {
     tx: Sender<Cmd>,
     join: Option<JoinHandle<()>>,
     thread_alive: Arc<AtomicBool>,
+    access: SharedAccess,
 }
 
 impl MouseCaptureHandle {
@@ -80,16 +90,27 @@ impl MouseCaptureHandle {
         let (tx, rx) = mpsc::channel();
         let thread_alive = Arc::new(AtomicBool::new(true));
         let alive = Arc::clone(&thread_alive);
+        let access = SharedAccess::default();
+        let thread_access = Arc::clone(&access);
         let join = thread::Builder::new()
             .name("mouse-telemetry".into())
             .spawn(move || {
-                capture_loop(config, focus, rx, alive);
+                capture_loop(config, focus, rx, alive, thread_access);
             })?;
         Ok(Some(Self {
             tx,
             join: Some(join),
             thread_alive,
+            access,
         }))
+    }
+
+    /// The mouse the thread reads now, or why it has none.
+    pub fn access(&self) -> Option<MouseAccess> {
+        self.access
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn match_started(&self, session_id: impl Into<String>, recovered: bool) -> bool {
@@ -204,12 +225,14 @@ fn capture_loop(
     focus: Option<Arc<dyn MouseFocusSource>>,
     rx: mpsc::Receiver<Cmd>,
     alive: Arc<AtomicBool>,
+    access: SharedAccess,
 ) {
     unsafe {
         libc::nice(THREAD_NICE);
     }
     tracing::info!(target: "scuffed_stat_tracker", "mouse telemetry: capture thread started");
-    let mut devices = open_mice(config.device.as_deref());
+    let (mut devices, issue) = open_mice(config.device.as_deref());
+    publish_access(&access, &devices, issue);
     log_open_result(&devices);
     let mut match_buf: Option<MatchCapture> = None;
     let mut match_start_mono: Option<f64> = None;
@@ -236,16 +259,11 @@ fn capture_loop(
                 }
             }
             Ok(Cmd::MatchEnded { session_id, reply }) => {
-                let summary = match match_buf.take() {
-                    Some(buf) if buf.session_id() == session_id => Some(buf.finish()),
-                    Some(buf) => {
-                        match_buf = Some(buf);
-                        None
-                    }
-                    None => None,
-                };
-                match_start_mono = None;
-                let _ = reply.send(summary);
+                let _ = reply.send(end_match(
+                    &mut match_buf,
+                    &mut match_start_mono,
+                    &session_id,
+                ));
             }
             Ok(Cmd::MatchSnapshot { session_id, reply }) => {
                 let summary = match_buf
@@ -289,7 +307,7 @@ fn capture_loop(
 
         if last_scan.elapsed() >= HOTPLUG {
             // Keep queued focused samples, and leave unchanged devices open.
-            refresh_mice(
+            let issue = refresh_mice(
                 &mut devices,
                 config.device.as_deref(),
                 keep,
@@ -297,6 +315,7 @@ fn capture_loop(
                 match_start_mono,
                 match_buf.as_mut(),
             );
+            publish_access(&access, &devices, issue);
             last_scan = Instant::now();
             if devices.is_empty()
                 && let Some(buf) = match_buf.as_mut()
@@ -348,13 +367,11 @@ fn capture_loop(
                 );
             if gone {
                 lost = true;
-                if let Some(buf) = match_buf.as_mut() {
-                    buf.note_device_lost(&mouse.path);
-                }
+                mouse.dead = true;
             }
         }
         if lost {
-            refresh_mice(
+            let issue = refresh_mice(
                 &mut devices,
                 config.device.as_deref(),
                 keep,
@@ -362,6 +379,7 @@ fn capture_loop(
                 match_start_mono,
                 match_buf.as_mut(),
             );
+            publish_access(&access, &devices, issue);
             log_open_result(&devices);
         }
         // Unkept events were drained above and discarded.
@@ -373,7 +391,27 @@ fn capture_loop(
     alive.store(false, Ordering::SeqCst);
 }
 
-fn open_mice(selector: Option<&str>) -> Vec<OpenMouse> {
+/// Finish the match only when it is `session_id`. The end of another game
+/// leaves the live one and its start time alone.
+pub(super) fn end_match(
+    match_buf: &mut Option<MatchCapture>,
+    match_start_mono: &mut Option<f64>,
+    session_id: &str,
+) -> Option<MatchMouseSummary> {
+    let buf = match_buf.take_if(|buf| buf.session_id() == session_id)?;
+    *match_start_mono = None;
+    Some(buf.finish())
+}
+
+fn publish_access(access: &SharedAccess, devices: &[OpenMouse], issue: Option<MouseOpenIssue>) {
+    let now = match devices.iter().map(|mouse| &mouse.path).min() {
+        Some(path) => Ok(path.clone()),
+        None => Err(issue.unwrap_or(MouseOpenIssue::NoMouse)),
+    };
+    *access.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+}
+
+fn open_mice(selector: Option<&str>) -> (Vec<OpenMouse>, Option<MouseOpenIssue>) {
     let mut out = Vec::new();
     let mut issue = None;
     for path_str in list_event_nodes() {
@@ -386,9 +424,9 @@ fn open_mice(selector: Option<&str>) -> Vec<OpenMouse> {
         }
     }
     if out.is_empty() {
-        log_open_issue(issue.unwrap_or(MouseOpenIssue::NoMouse));
+        log_open_issue(issue.clone().unwrap_or(MouseOpenIssue::NoMouse));
     }
-    out
+    (out, issue)
 }
 
 fn list_event_nodes() -> Vec<String> {
@@ -414,11 +452,7 @@ fn list_event_nodes() -> Vec<String> {
 }
 
 fn open_one_mouse(path_str: &str, selector: Option<&str>) -> std::io::Result<Option<OpenMouse>> {
-    let name = std::path::Path::new(path_str)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    if sysfs_rejects_node(name) {
+    if sysfs_rejects_node(path_str, selector) {
         return Ok(None);
     }
     // `from_fd` only runs ioctls. Capture never asks evdev to buffer events,
@@ -439,6 +473,7 @@ fn open_one_mouse(path_str: &str, selector: Option<&str>) -> std::io::Result<Opt
         path: path_str.to_string(),
         device,
         packet: PacketState::default(),
+        dead: false,
     }))
 }
 
@@ -504,9 +539,9 @@ fn refresh_mice(
     confirmed_since_mono: Option<f64>,
     match_start_mono: Option<f64>,
     mut match_buf: Option<&mut MatchCapture>,
-) {
+) -> Option<MouseOpenIssue> {
     for mouse in devices.iter_mut() {
-        let _ = drain_device(
+        mouse.dead |= drain_device(
             mouse,
             keep,
             confirmed_since_mono,
@@ -517,7 +552,7 @@ fn refresh_mice(
     let present = list_event_nodes();
     let lost: Vec<String> = devices
         .iter()
-        .filter(|mouse| !present.iter().any(|path| path == &mouse.path))
+        .filter(|mouse| !stays_open(&mouse.path, mouse.dead, &present))
         .map(|mouse| mouse.path.clone())
         .collect();
     if let Some(buf) = match_buf.as_mut() {
@@ -525,15 +560,25 @@ fn refresh_mice(
             buf.note_device_lost(path);
         }
     }
-    devices.retain(|mouse| present.iter().any(|path| path == &mouse.path));
+    devices.retain(|mouse| stays_open(&mouse.path, mouse.dead, &present));
+    let mut issue = None;
     for path in present {
         if devices.iter().any(|mouse| mouse.path == path) {
             continue;
         }
-        if let Ok(Some(mouse)) = open_one_mouse(&path, selector) {
-            devices.push(mouse);
+        match open_one_mouse(&path, selector) {
+            Ok(Some(mouse)) => devices.push(mouse),
+            Ok(None) => {}
+            Err(err) => issue = Some(classify_open_error(&err)),
         }
     }
+    issue
+}
+
+/// A dead device never comes back on its old handle, so it is closed even
+/// when its path exists again. The same pass then opens the new one.
+pub(super) fn stays_open(path: &str, dead: bool, present: &[String]) -> bool {
+    !dead && present.iter().any(|p| p == path)
 }
 
 /// Probe read access without opening a device. Used while the toggle is
@@ -541,17 +586,12 @@ fn refresh_mice(
 pub fn probe_mouse_access(selector: Option<&str>) -> Result<String, MouseOpenIssue> {
     let mut permission_denied = false;
     for path in list_event_nodes() {
-        let name = std::path::Path::new(&path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if sysfs_rejects_node(name) {
+        if sysfs_rejects_node(&path, selector) {
             continue;
         }
         if let Some(sel) = selector
             && !sel.is_empty()
-            && path != sel
-            && !path.ends_with(sel)
+            && sysfs_selected(&path, sel) != Some(true)
         {
             continue;
         }
@@ -655,10 +695,41 @@ fn drain_device(
     }
 }
 
-/// Skip keyboard and touchpad nodes from sysfs before opening `/dev/input`.
+fn sysfs_dir(path: &str) -> String {
+    let event_name = path.rsplit('/').next().unwrap_or("");
+    format!("/sys/class/input/{event_name}/device")
+}
+
+/// Does the config name this node? `None` when its path does not match and
+/// sysfs cannot tell its name.
+fn sysfs_selected(path: &str, sel: &str) -> Option<bool> {
+    if selector_names(sel, path, "", None) {
+        return Some(true);
+    }
+    let base = sysfs_dir(path);
+    let name = std::fs::read_to_string(format!("{base}/name")).ok()?;
+    let phys = std::fs::read_to_string(format!("{base}/phys")).unwrap_or_default();
+    let phys = phys.trim_end_matches('\n');
+    Some(selector_names(
+        sel,
+        path,
+        name.trim_end_matches('\n'),
+        Some(phys),
+    ))
+}
+
+/// Skip keyboard and touchpad nodes, and nodes the config does not name,
+/// from sysfs before opening `/dev/input`.
 /// Missing sysfs falls through to the post-open capability filter.
-fn sysfs_rejects_node(event_name: &str) -> bool {
-    let base = format!("/sys/class/input/{event_name}/device");
+fn sysfs_rejects_node(path: &str, selector: Option<&str>) -> bool {
+    let selected = match selector {
+        None | Some("") => false,
+        Some(sel) => match sysfs_selected(path, sel) {
+            Some(false) => return true,
+            known => known == Some(true),
+        },
+    };
+    let base = sysfs_dir(path);
     let keys = read_sysfs_bits(&format!("{base}/capabilities/key"));
     let rel = read_sysfs_bits(&format!("{base}/capabilities/rel"));
     let abs = read_sysfs_bits(&format!("{base}/capabilities/abs"));
@@ -666,22 +737,32 @@ fn sysfs_rejects_node(event_name: &str) -> bool {
     let (Some(keys), Some(rel), Some(abs), Some(props)) = (keys, rel, abs, props) else {
         return false;
     };
-    let has_rel = bit_set(&rel, 0) && bit_set(&rel, 1);
+    sysfs_bits_reject(&keys, &rel, &abs, &props, selected)
+}
+
+/// The same rule as [`is_mouse_device`], on sysfs bitmaps.
+pub(super) fn sysfs_bits_reject(
+    keys: &[u64],
+    rel: &[u64],
+    abs: &[u64],
+    props: &[u64],
+    selected: bool,
+) -> bool {
+    let has_rel = bit_set(rel, 0) && bit_set(rel, 1);
     if !has_rel {
         return true;
     }
-    if (16..=25)
+    let has_keys = (16..=25)
         .chain(30..=38)
         .chain(44..=50)
-        .any(|b| bit_set(&keys, b))
-        || bit_set(&keys, 28)
-        || bit_set(&keys, 15)
-    {
+        .chain([28, 15])
+        .any(|b| bit_set(keys, b));
+    if has_keys && !selected {
         return true;
     }
     // ABS_MT_POSITION_X = 0x35, BTN_TOOL_FINGER = 0x145, INPUT_PROP_DIRECT = 1,
     // INPUT_PROP_BUTTONPAD = 2.
-    bit_set(&abs, 0x35) || bit_set(&keys, 0x145) || bit_set(&props, 1) || bit_set(&props, 2)
+    bit_set(abs, 0x35) || bit_set(keys, 0x145) || bit_set(props, 1) || bit_set(props, 2)
 }
 
 fn read_sysfs_bits(path: &str) -> Option<Vec<u64>> {

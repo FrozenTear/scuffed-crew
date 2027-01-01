@@ -12,7 +12,7 @@ use crate::settings_rows::{setting_row, title_line};
 
 pub(crate) const LABEL: &str = "Local mouse telemetry";
 pub(crate) const HELP: &str = "Post-match mouse movement summaries. Local only.";
-pub(crate) const LOCAL_ONLY: &str = "Local only. Post-match summaries stay on this machine and are never uploaded. No keyboard input is read, mouse samples are discarded after each match, and nothing is shown on the Companion overlay.";
+pub(crate) const LOCAL_ONLY: &str = "Local only. Post-match summaries stay on this machine and are never uploaded. Key presses are never kept, mouse samples are discarded after each match, and nothing is shown on the Companion overlay.";
 
 pub(crate) fn row(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let on = app.saved_config.mouse_telemetry;

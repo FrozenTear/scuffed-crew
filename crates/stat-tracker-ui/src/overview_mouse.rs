@@ -16,6 +16,7 @@ use stat_tracker::storage::{
 };
 
 use crate::app::{Message, TrackerApp};
+use crate::games_mouse::TREMOR_DIGITS;
 use crate::model::Game;
 use crate::mouse_range::{self, local_only, progress_steps, range_bar, verdict_color};
 use crate::theme::{
@@ -331,10 +332,10 @@ pub(crate) fn overview_copy(
         numbers.push((
             format!("Steadiness {session_word} (6 to 12 Hz tremor)"),
             tremor
-                .map(|v| format!("{v:.2}"))
+                .map(|v| format!("{v:.TREMOR_DIGITS$}"))
                 .unwrap_or_else(|| "missing".into()),
             base.and_then(|b| b.tremor)
-                .map(|v| format!("usual {v:.2}"))
+                .map(|v| format!("usual {v:.TREMOR_DIGITS$}"))
                 .unwrap_or_else(|| "usual missing".into()),
         ));
     }
@@ -824,6 +825,22 @@ mod tests {
             assert!(!lower.contains("accuracy"));
             assert!(!lower.contains("overshoot"));
         }
+    }
+
+    #[test]
+    fn the_numbers_show_the_tremor_difference_behind_the_verdict() {
+        let sitting = [summary("now", 80, -1.40, 0.0549, 140.0, false)];
+        let all: Vec<_> = (0..10)
+            .rev()
+            .map(|i| {
+                let id = format!("b{i}");
+                timed(&id, i, summary(&id, 80, -1.40, 0.0451, 140.0, false))
+            })
+            .collect();
+        let copy = overview_copy(&sitting, &all, Some(10), true);
+        assert_eq!(copy.steadiness.verdict, "Less steady than usual");
+        assert_eq!(copy.numbers[1].1, "0.055");
+        assert_eq!(copy.numbers[1].2, "usual 0.045");
     }
 
     #[test]

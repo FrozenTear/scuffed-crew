@@ -25,6 +25,9 @@ use crate::theme::{
 /// before the bars and labels collide.
 const STACK_BELOW: f32 = 760.0;
 
+/// The tremor verdict turns on a difference of 0.005, which two digits hide.
+pub(crate) const TREMOR_DIGITS: usize = 3;
+
 pub(crate) fn view(app: &TrackerApp, session_id: &str) -> Option<Element<'static, Message>> {
     let loaded = view_summaries_before(&app.data_dir, &app.games, session_id);
     let summary: MatchMouseSummary = loaded.get(session_id)?;
@@ -382,11 +385,12 @@ fn metric_card_view(card: &CardCopy) -> Element<'static, Message> {
         .into()
 }
 
-fn numbers_table(
+/// Measure, this game and usual, as the numbers table shows them.
+fn numbers_rows(
     summary: &MatchMouseSummary,
     baseline: Option<&stat_tracker::mouse::MouseBaseline>,
-) -> Element<'static, Message> {
-    let rows = [
+) -> [(&'static str, String, String); 3] {
+    [
         (
             "Smoothness (SPARC)",
             fmt_opt(summary.flick.median_primary_sparc, 2),
@@ -394,15 +398,21 @@ fn numbers_table(
         ),
         (
             "Steadiness (6 to 12 Hz tremor)",
-            fmt_opt(summary.tracking.lateral_tremor_ratio, 2),
-            fmt_opt(baseline.and_then(|b| b.tremor), 2),
+            fmt_opt(summary.tracking.lateral_tremor_ratio, TREMOR_DIGITS),
+            fmt_opt(baseline.and_then(|b| b.tremor), TREMOR_DIGITS),
         ),
         (
             "Corrections",
             correction_pct(correction_share(summary)),
             correction_pct(baseline.and_then(|b| b.corrections)),
         ),
-    ];
+    ]
+}
+
+fn numbers_table(
+    summary: &MatchMouseSummary,
+    baseline: Option<&stat_tracker::mouse::MouseBaseline>,
+) -> Element<'static, Message> {
     let mut col = column![row![
         text("Measure")
             .size(SIZE_META)
@@ -420,7 +430,7 @@ fn numbers_table(
             .color(TEXT_2),
     ]]
     .spacing(8);
-    for (measure, current, usual) in rows {
+    for (measure, current, usual) in numbers_rows(summary, baseline) {
         col = col.push(
             row![
                 text(measure)
@@ -508,6 +518,20 @@ mod tests {
         assert_eq!(cards[1].verdict, "Not enough tracking");
         assert!(cards[1].bar.is_none());
         assert_eq!(cards[2].verdict, "Not enough flicks");
+    }
+
+    #[test]
+    fn the_numbers_table_shows_the_difference_behind_a_verdict() {
+        let game = summary(80, Some(-1.42), Some(0.0549), 8);
+        let base = MouseBaseline {
+            tremor: Some(0.0451),
+            ..baseline()
+        };
+        assert_eq!(cards_copy(&game, Some(&base))[1].tone, Verdict::Worse);
+        let [_, (measure, current, usual), _] = numbers_rows(&game, Some(&base));
+        assert_eq!(measure, "Steadiness (6 to 12 Hz tremor)");
+        assert_eq!(current, "0.055");
+        assert_eq!(usual, "0.045");
     }
 
     #[test]

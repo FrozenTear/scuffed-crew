@@ -388,3 +388,34 @@ fn later_full_match_save_replaces_an_early_snapshot() {
         "a later full-match save must replace an early snapshot"
     );
 }
+
+#[test]
+fn the_status_follows_a_mouse_that_goes_away_after_the_start() {
+    mouse::stop();
+    let dir = tempfile::tempdir().unwrap();
+    mouse::start(&Config {
+        mouse_device: Some("no such mouse for this test".into()),
+        ..mouse_cfg(dir.path())
+    });
+    mouse::report_ready_for_test("/dev/input/event2");
+    let state = || {
+        stat_tracker::storage::load_mouse_status(dir.path())
+            .expect("status file")
+            .state
+    };
+    assert_eq!(state(), "ready");
+    let idle = crate::main_tests::session(None, crate::main_tests::test_now());
+    for _ in 0..500 {
+        mouse::tick(&idle);
+        if state() != "ready" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    mouse::stop();
+    assert_ne!(
+        state(),
+        "ready",
+        "the status must not keep the answer from the start"
+    );
+}

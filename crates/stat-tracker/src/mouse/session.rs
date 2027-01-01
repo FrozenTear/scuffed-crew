@@ -20,6 +20,8 @@ pub struct MatchBuffer {
     by: Vec<f64>,
     quality: MouseQuality,
     captured_bins: usize,
+    /// Time out of focus before the last kept delta.
+    unfocused_ms: u64,
     movement: u64,
 }
 
@@ -34,6 +36,7 @@ impl MatchBuffer {
                 ..MouseQuality::default()
             },
             captured_bins: 0,
+            unfocused_ms: 0,
             movement: 0,
         }
     }
@@ -60,6 +63,14 @@ impl MatchBuffer {
         self.quality.partial = true;
     }
 
+    /// Match time spent out of focus up to the delta just pushed. A full
+    /// buffer stops counting, like its bins.
+    pub fn note_unfocused(&mut self, ms: u64) {
+        if !self.quality.buffer_overflow {
+            self.unfocused_ms = ms;
+        }
+    }
+
     /// Add a relative delta at match-relative time `t` seconds.
     pub fn push_delta(&mut self, t: f64, dx: i32, dy: i32, keep: bool) {
         if !keep {
@@ -70,7 +81,6 @@ impl MatchBuffer {
         }
         let k = (t / DT + 1e-9).floor() as usize;
         if k >= MAX_BINS {
-            self.quality.partial = true;
             self.quality.buffer_overflow = true;
             return;
         }
@@ -100,7 +110,6 @@ impl MatchBuffer {
 
     fn ensure_len(&mut self, n: usize) {
         if n > MAX_BINS {
-            self.quality.partial = true;
             self.quality.buffer_overflow = true;
             return;
         }
@@ -128,7 +137,8 @@ impl MatchBuffer {
 
     /// Build the summary from the live bins. Does not zero or consume them.
     pub fn summarize(&self) -> MatchMouseSummary {
-        let captured_ms = (self.captured_bins as u64) * u64::from(BIN_MS);
+        let captured_ms =
+            ((self.captured_bins as u64) * u64::from(BIN_MS)).saturating_sub(self.unfocused_ms);
         let (flick, tracking) = if self.bx.is_empty() {
             (FlickStats::default(), TrackingStats::default())
         } else {
@@ -164,6 +174,7 @@ impl MatchBuffer {
         self.bx.clear();
         self.by.clear();
         self.captured_bins = 0;
+        self.unfocused_ms = 0;
         self.movement = 0;
     }
 }
