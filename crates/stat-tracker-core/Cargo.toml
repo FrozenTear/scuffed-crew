@@ -40,3 +40,5 @@ surrealdb-types = "3"
 tempfile = "3"
 strsim = "0.11"
 libc = "0.2"
+# setup/download.rs checks the training model it fetches.
+sha2 = "0.10"
