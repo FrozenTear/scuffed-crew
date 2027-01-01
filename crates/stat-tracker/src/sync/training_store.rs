@@ -54,9 +54,9 @@ const DELETED_AT_FILE: &str = "deleted_at";
 const DELETED_OK_FILE: &str = "deleted_ok";
 const PENDING_DELETES_FILE: &str = "pending_deletes.json";
 
-/// Held while the owner is changed, and while a send pass writes what it
-/// learned, so a pass that ran for the old website or token never writes
-/// under the new one.
+/// Held while the owner is changed or forgotten, while a send pass writes
+/// what it learned, and while a crop or a game token is kept, so nothing
+/// that started under the old website or token is written under the new one.
 static OWNER_LOCK: Mutex<()> = Mutex::new(());
 
 /// Most crops kept per kind while they wait. About 20 games of map names.
@@ -298,13 +298,16 @@ pub(super) enum Kept {
     Failed,
 }
 
-/// [`keep_training_crop`], telling a refusal from an error.
+/// [`keep_training_crop`], telling a refusal from an error. The consent is
+/// read and the files are written under `OWNER_LOCK`, so an owner change
+/// either drops this crop or has already turned its consent off.
 pub(super) fn keep_crop(
     data_dir: &Path,
     kind: UploadKind,
     meta: TrainingCropUploadMeta,
     png: Vec<u8>,
 ) -> Kept {
+    let _owner = OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !kind.consented(&cached_training_consent(data_dir)) {
         return Kept::NoConsent;
     }
@@ -488,6 +491,12 @@ pub fn clear_training_outbox(data_dir: &Path) {
 /// new token for the same website does not come here (see
 /// [`adopt_training_owner`]).
 pub fn forget_training_crops(data_dir: &Path) {
+    let _owner = OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    forget_locked(data_dir);
+}
+
+/// [`forget_training_crops`] for a caller that holds `OWNER_LOCK`.
+fn forget_locked(data_dir: &Path) {
     clear_training_outbox(data_dir);
     let _ = std::fs::remove_file(root(data_dir).join(CONSENT_FILE));
     let _ = std::fs::remove_file(root(data_dir).join(STATUS_FILE));
@@ -579,7 +588,7 @@ pub fn adopt_training_owner(data_dir: &Path, server_url: &str, token: &str) -> b
         clear_training_outbox(data_dir);
         let _ = std::fs::remove_file(root(data_dir).join(CONSENT_FILE));
     } else if changed {
-        forget_training_crops(data_dir);
+        forget_locked(data_dir);
     }
     match serde_json::to_vec(&want) {
         Ok(bytes) => {
@@ -680,8 +689,10 @@ struct GameTokens {
 
 /// The game token of `session_id`: the one already drawn for it, else a
 /// new random one. `None` when no random token can be made or the file
-/// cannot be written.
+/// cannot be written. Holds `OWNER_LOCK`, so the tokens of an old owner are
+/// never written back after an owner change dropped them.
 pub fn game_token_for(data_dir: &Path, session_id: &str) -> Option<String> {
+    let _owner = OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = root(data_dir).join(TOKENS_FILE);
     let mut tokens: GameTokens = std::fs::read(&path)
         .ok()

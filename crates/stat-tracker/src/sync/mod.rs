@@ -128,6 +128,9 @@ mod tests_training_collect;
 mod tests_training_http;
 
 #[cfg(test)]
+mod tests_training_owner;
+
+#[cfg(test)]
 mod tests_consent_fetch;
 
 #[cfg(test)]
