@@ -166,8 +166,8 @@ mod tests {
         (dir, app)
     }
 
-    fn key() -> (String, String) {
-        ("https://crew.example".into(), "tok".into())
+    fn key() -> SyncConfig {
+        SyncConfig::new("https://crew.example", "tok")
     }
 
     fn remember(app: &mut TrackerApp, value: Option<StatsVisibility>) {

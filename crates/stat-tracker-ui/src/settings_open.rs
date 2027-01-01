@@ -19,13 +19,13 @@ pub enum OpenMsg {
     /// The website answered for the server URL and token in `key`: the
     /// display name, or `None` when it did not name one.
     AccountChecked {
-        key: (String, String),
+        key: SyncConfig,
         name: Option<String>,
     },
     /// The website answered the stats visibility read for `key`: the value,
     /// or `None` for a failed read or a value this tracker does not know.
     VisibilityChecked {
-        key: (String, String),
+        key: SyncConfig,
         value: Option<StatsVisibility>,
     },
     /// Sign out under Website account: clear the saved token.
@@ -53,15 +53,15 @@ pub struct OpenState {
     pub store_bytes: Option<u64>,
     /// The website's name for the saved token, with the URL and token it
     /// was asked for, so a changed token is never shown an old name.
-    account: Option<((String, String), String)>,
+    account: Option<(SyncConfig, String)>,
     /// The URL and token a check is running for.
-    asking: Option<(String, String)>,
+    asking: Option<SyncConfig>,
     /// Who the website says can see the member's stats, with the URL and
     /// token it was asked for. Kept while the next read runs, so the line
     /// does not flicker; cleared by a failed or unknown answer.
-    visibility: Option<((String, String), StatsVisibility)>,
+    visibility: Option<(SyncConfig, StatsVisibility)>,
     /// The URL and token a visibility read is running for.
-    asking_visibility: Option<(String, String)>,
+    asking_visibility: Option<SyncConfig>,
     /// The "What leaves your PC" dialog is open.
     pub what_leaves_open: bool,
     /// Training crops: the consent read, and the delete action.
@@ -70,7 +70,7 @@ pub struct OpenState {
 
 impl OpenState {
     /// The website's name for `key`, when the last answer was for it.
-    pub fn account_name(&self, key: &(String, String)) -> Option<&str> {
+    pub fn account_name(&self, key: &SyncConfig) -> Option<&str> {
         self.account
             .as_ref()
             .filter(|(k, _)| k == key)
@@ -79,7 +79,7 @@ impl OpenState {
 
     /// Take a visibility answer for `key`. Only the latest read counts: an
     /// older one, from a token since replaced or signed out, is dropped.
-    fn visibility_checked(&mut self, key: (String, String), value: Option<StatsVisibility>) {
+    fn visibility_checked(&mut self, key: SyncConfig, value: Option<StatsVisibility>) {
         if self.asking_visibility.as_ref() == Some(&key) {
             self.asking_visibility = None;
             self.visibility = value.map(|v| (key, v));
@@ -88,13 +88,13 @@ impl OpenState {
 
     /// Record that a visibility read for `key` is the one in flight.
     #[cfg(test)]
-    pub(crate) fn mark_asking_visibility(&mut self, key: (String, String)) {
+    pub(crate) fn mark_asking_visibility(&mut self, key: SyncConfig) {
         self.asking_visibility = Some(key);
     }
 
     /// The last good visibility for `key`, never one read for another
     /// URL or token.
-    pub fn stats_visibility(&self, key: &(String, String)) -> Option<StatsVisibility> {
+    pub fn stats_visibility(&self, key: &SyncConfig) -> Option<StatsVisibility> {
         self.visibility
             .as_ref()
             .filter(|(k, _)| k == key)
@@ -103,12 +103,8 @@ impl OpenState {
 }
 
 /// The saved server URL and token while uploads are on.
-pub(crate) fn sync_key(app: &TrackerApp) -> Option<(String, String)> {
-    app.saved_config
-        .sync
-        .as_ref()
-        .filter(|_| app.sync_on())
-        .map(|s| (s.server_url.clone(), s.token.clone()))
+pub(crate) fn sync_key(app: &TrackerApp) -> Option<SyncConfig> {
+    app.saved_config.sync.clone().filter(|_| app.sync_on())
 }
 
 /// Settings just opened: list the outputs, measure the stored data, and
@@ -127,11 +123,11 @@ pub fn on_open(app: &mut TrackerApp) -> Task<Message> {
         && app.page_state.opened.account_name(&key).is_none()
         && app.page_state.opened.asking.as_ref() != Some(&key)
         // The same check as setup's: never a cleartext or bad URL.
-        && let Ok(base) = crate::setup_guide::normalize_base(&key.0)
+        && let Ok(base) = crate::setup_guide::normalize_base(&key.server_url)
     {
         app.page_state.opened.asking = Some(key.clone());
         tasks.push(Task::perform(
-            check_token(base, key.1.clone()),
+            check_token(base, key.token.clone()),
             move |result| {
                 let name = match result {
                     Ok(TokenCheckResult::Connected { display_name }) => Some(display_name),
@@ -166,10 +162,10 @@ fn ask_visibility(app: &mut TrackerApp) -> Option<Task<Message>> {
         return None;
     }
     // The same check as setup's: never a cleartext or bad URL.
-    let base = crate::setup_guide::normalize_base(&key.0).ok()?;
+    let base = crate::setup_guide::normalize_base(&key.server_url).ok()?;
     let client = SyncClient::try_new(SyncConfig {
         server_url: base,
-        token: key.1.clone(),
+        token: key.token.clone(),
     })
     .ok()?;
     app.page_state.opened.asking_visibility = Some(key.clone());
@@ -253,14 +249,13 @@ mod tests {
 
     #[test]
     fn a_name_is_shown_only_for_the_token_it_was_asked_for() {
-        let key = ("https://a.example".to_string(), "t1".to_string());
+        let t1 = key("t1");
         let state = OpenState {
-            account: Some((key.clone(), "FrozenTear".into())),
+            account: Some((t1.clone(), "FrozenTear".into())),
             ..OpenState::default()
         };
-        assert_eq!(state.account_name(&key), Some("FrozenTear"));
-        let other = ("https://a.example".to_string(), "t2".to_string());
-        assert_eq!(state.account_name(&other), None);
+        assert_eq!(state.account_name(&t1), Some("FrozenTear"));
+        assert_eq!(state.account_name(&key("t2")), None);
     }
 
     #[test]
@@ -270,11 +265,11 @@ mod tests {
         assert!(!OpenMsg::StoreSized(1).acts());
     }
 
-    fn key(token: &str) -> (String, String) {
-        ("https://a.example".to_string(), token.to_string())
+    fn key(token: &str) -> SyncConfig {
+        SyncConfig::new("https://a.example", token)
     }
 
-    fn asked(state: &mut OpenState, k: &(String, String)) {
+    fn asked(state: &mut OpenState, k: &SyncConfig) {
         state.mark_asking_visibility(k.clone());
     }
 

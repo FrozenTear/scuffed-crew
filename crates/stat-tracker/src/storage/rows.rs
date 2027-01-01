@@ -420,6 +420,8 @@ impl LocalStore {
         Ok(matches)
     }
 
+    /// Empty the store and delete every other copy of the games in its data
+    /// folder. An error names what is still there.
     pub async fn clear_all_data(&self) -> Result<(), Box<dyn std::error::Error>> {
         let _rev = self.rev_guard();
         // Local reset only — deliberately does NOT tombstone: clearing a
@@ -431,9 +433,8 @@ impl LocalStore {
              DELETE deleted_session RETURN NONE; DELETE hero_timeline RETURN NONE",
         )
         .await?;
-        super::clear_mouse_summaries(&self.data_dir);
-        super::clear_mouse_status(&self.data_dir);
-        super::idle_vacuum::clear_vacuum_leftovers(&self.data_dir);
+        // After the rows: a refused delete must leave everything in place.
+        super::clear::delete_game_files(&self.data_dir, true)?;
         tracing::info!("cleared all match data from local store");
         Ok(())
     }

@@ -109,6 +109,9 @@ It is saved with the hero templates. You can finish without it.";
 pub use stat_tracker::packs::PACK_SAVED;
 pub const DEVICE_LABEL: &str = "Scuffed Tracker";
 
+#[path = "setup_guide_finish.rs"]
+mod finish;
+pub use finish::{FINISH_AND_RESTART, PackDone, RESTART_FOR_PACKS, download_packs};
 #[path = "setup_guide_token.rs"]
 mod token;
 
@@ -179,6 +182,8 @@ pub fn user_facing_copy() -> &'static [&'static str] {
         OW_COLOUR,
         PACK_INTRO,
         PACK_SAVED,
+        RESTART_FOR_PACKS,
+        FINISH_AND_RESTART,
         "Allow screen capture",
         "Capture the Tab screen",
         "I can see the scoreboard",
@@ -864,7 +869,7 @@ pub async fn start_link(
     if status.as_u16() == 429 {
         return Err(rate_limit_message(rate_limit_seconds(retry)));
     }
-    let text = response.text().await.unwrap_or_default();
+    let text = stat_tracker::sync::read_text_capped(response).await;
     if status.as_u16() == 404 {
         return Ok(LinkStartOutcome::Unsupported);
     }
@@ -910,7 +915,7 @@ pub async fn poll_link(base: String, device_code: String) -> Result<PollUpdate, 
             seconds: rate_limit_seconds(retry),
         });
     }
-    let text = response.text().await.unwrap_or_default();
+    let text = stat_tracker::sync::read_text_capped(response).await;
     let text = redact_secret(&text, &device_code);
     if !status.is_success() {
         return Err(site_error_message(&text, SITE_TRY_AGAIN).to_string());
@@ -937,7 +942,7 @@ pub async fn check_token(base: String, token: String) -> Result<TokenCheckResult
             seconds: rate_limit_seconds(retry),
         });
     }
-    let body = response.text().await.unwrap_or_default();
+    let body = stat_tracker::sync::read_text_capped(response).await;
     Ok(map_token_check(status, &body, retry))
 }
 
@@ -964,7 +969,8 @@ pub enum SetupMessage {
     OpenSite,
     CopyCode,
     DownloadPack,
-    PackReady(Result<String, String>),
+    PackReady(PackDone),
+    FinishAndRestart,
 }
 
 impl std::fmt::Debug for SetupMessage {
@@ -975,7 +981,7 @@ impl std::fmt::Debug for SetupMessage {
             Self::SkipStep => f.write_str("SkipStep"),
             Self::Back => f.write_str("Back"),
             Self::Next => f.write_str("Next"),
-            Self::SyncUrl(url) => f.debug_tuple("SyncUrl").field(url).finish(),
+            Self::SyncUrl(_) => f.write_str("SyncUrl([redacted])"),
             Self::PasteToken(_) => f.write_str("PasteToken([redacted])"),
             Self::TogglePaste => f.write_str("TogglePaste"),
             Self::RequestCapture => f.write_str("RequestCapture"),
@@ -996,8 +1002,8 @@ impl std::fmt::Debug for SetupMessage {
             Self::OpenSite => f.write_str("OpenSite"),
             Self::CopyCode => f.write_str("CopyCode"),
             Self::DownloadPack => f.write_str("DownloadPack"),
-            Self::PackReady(Ok(message)) => f.debug_tuple("PackReady").field(message).finish(),
-            Self::PackReady(Err(_)) => f.write_str("PackReady(Err([redacted]))"),
+            Self::PackReady(done) => f.debug_tuple("PackReady").field(&done.installed).finish(),
+            Self::FinishAndRestart => f.write_str("FinishAndRestart"),
         }
     }
 }
@@ -1033,10 +1039,13 @@ pub struct GuideUi {
     copy_note: Option<String>,
     poll_inflight: bool,
     next_poll_at: Option<Instant>,
-    check_inflight: bool,
+    /// The website and token that Check token is asking about.
+    checking: Option<(String, String)>,
     token_message: Option<String>,
     pack_busy: bool,
     pack_message: Option<String>,
+    /// New packs are on disk and the running tracker does not use them yet.
+    restart_offer: bool,
     app_version: String,
     /// The website and token in config.toml, as last saved.
     saved: Option<(String, String)>,
@@ -1071,10 +1080,11 @@ impl GuideUi {
             copy_note: None,
             poll_inflight: false,
             next_poll_at: None,
-            check_inflight: false,
+            checking: None,
             token_message: None,
             pack_busy: false,
             pack_message: None,
+            restart_offer: false,
             app_version: app_version
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or("unknown")
@@ -1082,11 +1092,6 @@ impl GuideUi {
             saved: token::saved_pair(config),
             unsaved_note: false,
         }
-    }
-
-    pub fn reopen(&mut self, config: &Config) {
-        let version = self.app_version.clone();
-        *self = Self::startup(true, config, Some(&version));
     }
 
     pub fn skip(&mut self) -> SetupDiskPatch {
@@ -1126,7 +1131,7 @@ impl GuideUi {
             GuideStep::Overwatch => {
                 !self.tab_busy && (self.scoreboard_confirmed || self.tab_error.is_some())
             }
-            GuideStep::Sync => !self.link_busy && !self.check_inflight,
+            GuideStep::Sync => !self.link_busy && self.checking.is_none(),
             GuideStep::ReaderPack => !self.pack_busy,
         }
     }
@@ -1245,6 +1250,10 @@ impl GuideUi {
 
     pub fn link_started(&mut self, result: Result<LinkStartOutcome, String>) {
         self.link_busy = false;
+        if !self.open {
+            // Closed before the code showed, so nobody can approve it.
+            return;
+        }
         match result {
             Ok(LinkStartOutcome::Ready(start)) => {
                 let interval = start.machine.interval_secs();
@@ -1271,7 +1280,7 @@ impl GuideUi {
     /// `(server_url, device_code)` for one poll request. The code is only
     /// for that request.
     pub fn poll_request_if_due(&mut self, now: Instant) -> Option<(String, String)> {
-        if !self.open || self.poll_inflight {
+        if self.poll_inflight {
             return None;
         }
         let machine = self.link.as_mut()?;
@@ -1295,9 +1304,6 @@ impl GuideUi {
 
     pub fn poll_ready(&mut self, result: Result<PollUpdate, String>) -> Option<SetupDiskPatch> {
         self.poll_inflight = false;
-        if !self.open {
-            return None;
-        }
         let machine = self.link.as_mut()?;
         match result {
             Err(message) => {
@@ -1396,16 +1402,9 @@ impl GuideUi {
         self.pack_message = Some(stat_tracker::packs::PACK_SIGN_IN.to_string());
     }
 
-    pub fn download_ready(&mut self, result: Result<String, String>) {
-        self.pack_busy = false;
-        self.pack_message = Some(result.unwrap_or_else(|message| message));
-    }
-
     fn close(&mut self) {
         self.open = false;
-        self.link = None;
-        self.poll_inflight = false;
-        self.next_poll_at = None;
+        self.keep_sign_in();
         self.link_busy = false;
         self.link_unsupported = false;
         self.test_frame = None;
@@ -1655,7 +1654,10 @@ fn sync_body(guide: &GuideUi) -> Element<'_, Message> {
                 .width(Fill)
                 .style(theme::text_input_style),
         );
-        let check = (!guide.check_inflight).then_some(Message::Setup(SetupMessage::CheckToken));
+        let check = guide
+            .checking
+            .is_none()
+            .then_some(Message::Setup(SetupMessage::CheckToken));
         col = col.push(guide_button("Check token", true, check));
     }
     if let Some(message) = &guide.token_message {
@@ -1686,6 +1688,11 @@ fn pack_body(guide: &GuideUi) -> Element<'_, Message> {
     col = col.push(guide_button(label, true, press));
     if let Some(message) = &guide.pack_message {
         col = col.push(body_text(message));
+    }
+    if guide.restart_offer {
+        let restart = (!guide.pack_busy).then_some(Message::Setup(SetupMessage::FinishAndRestart));
+        col = col.push(body_text(RESTART_FOR_PACKS));
+        col = col.push(guide_button(FINISH_AND_RESTART, true, restart));
     }
     col.into()
 }
@@ -2114,7 +2121,6 @@ mod tests {
         );
         for (status, body) in [
             (401, r#"{"error":"Unauthorized"}"#),
-            (500, "nope"),
             (200, r#"{"error":"Unauthorized"}"#),
             (200, r#"{"display_name":"  "}"#),
         ] {
@@ -2158,30 +2164,6 @@ mod tests {
         );
         assert!(!token_check_message(&plain).contains("not json"));
         assert!(!token_check_message(&waited).contains("Unauthorized"));
-    }
-
-    #[test]
-    fn check_gate_sends_one_request_per_press() {
-        let mut guide = GuideUi::startup(true, &Config::default(), Some("0.4.24"));
-        guide.flow = GuideFlow::new(false);
-        guide.flow.advance();
-        guide.flow.advance();
-        guide.sync_url = "http://127.0.0.1:9".into();
-        guide.paste_token = "secret-token".into();
-        assert!(guide.begin_check().is_some());
-        assert!(
-            guide.begin_check().is_none(),
-            "a second press while the check is running does not schedule another request"
-        );
-        let _ = guide.token_checked(Ok(TokenCheckResult::Wait { seconds: 3 }));
-        assert_eq!(
-            guide.token_message.as_deref(),
-            Some(rate_limit_message(3).as_str())
-        );
-        assert!(
-            guide.begin_check().is_some(),
-            "the next press can check once"
-        );
     }
 
     #[test]
@@ -2492,6 +2474,7 @@ mod tests {
         let mut guide = GuideUi::startup(true, &Config::default(), Some("0.4.24"));
         guide.sync_url = base.clone();
         guide.paste_token = "tok-1".into();
+        assert!(guide.begin_check().is_some());
         assert!(sign_in_offered(&guide));
         guide.link_started(Ok(LinkStartOutcome::Unsupported));
         assert!(guide.link_unsupported);

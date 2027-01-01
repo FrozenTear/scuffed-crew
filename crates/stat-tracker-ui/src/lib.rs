@@ -36,6 +36,7 @@ mod companion_wiring;
 #[cfg(test)]
 mod copy_rules;
 pub mod daemon;
+mod delete_data;
 mod dialog_focus;
 mod enemy_hero_setting;
 mod filter_chips;
@@ -105,6 +106,7 @@ mod overview_mouse;
 mod overview_page;
 mod overview_side;
 mod per_map;
+mod queued_changes;
 pub mod report;
 mod report_choices;
 mod report_update;
@@ -139,8 +141,8 @@ pub mod theme;
 pub mod tracker_status;
 mod training_card;
 pub mod tray;
+mod typed_text;
 pub mod uninstall;
-mod uninstall_names;
 mod unsure_reads;
 pub mod update;
 mod update_check;
@@ -152,6 +154,8 @@ pub mod widgets;
 mod winrate_bar;
 
 #[cfg(test)]
+mod tests_answer_cap;
+#[cfg(test)]
 mod tests_companion_autojump;
 #[cfg(test)]
 mod tests_companion_fast_page;
@@ -160,9 +164,13 @@ mod tests_dialog_scroll;
 #[cfg(test)]
 mod tests_fake_tracker;
 #[cfg(test)]
+mod tests_season_files;
+#[cfg(test)]
 mod tests_settings_to_config;
 #[cfg(test)]
 mod tests_site_urls;
+#[cfg(test)]
+mod tests_token_debug;
 #[cfg(test)]
 mod tests_uninstall_names;
 #[cfg(test)]

@@ -498,7 +498,7 @@ pub(crate) async fn o8_ctx(dir: &std::path::Path, use_new_reader: bool) -> Daemo
     DaemonCtx {
         backend: capture::CaptureBackend::None,
         store: storage::LocalStore::open(dir).await.unwrap(),
-        sync_client: None,
+        sync_link: Arc::new(SyncLink::off()),
         own_names: Vec::new(),
         playing_on: None,
         capture_output: None,

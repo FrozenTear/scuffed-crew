@@ -19,7 +19,9 @@ use scuffed_types::api::training_crops::{
 
 use crate::config::{SyncConfig, validate_sync_server_url};
 
-use super::client::{SyncClient, retry_after_from_response, send_error_text};
+use super::client::{
+    SyncClient, read_body_capped, read_text_capped, retry_after_from_response, send_error_text,
+};
 use super::errors::shown_reason;
 use super::training::{QueuedCrop, UploadKind, multipart_body};
 use super::training_store::new_boundary;
@@ -28,8 +30,8 @@ pub(super) const CONSENT_PATH: &str = "/api/training-crops/consent";
 pub(super) const UPLOAD_PATH: &str = "/api/training-crops";
 pub(super) const DELETE_MINE_PATH: &str = "/api/training-crops/mine";
 
-/// Largest success answer body accepted from these routes. It is checked
-/// after the body is read; an error body is read for its code only.
+/// Largest success answer body read from these routes. An error body is read
+/// for its code only, with the smaller cap of [`read_text_capped`].
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 
 /// A training crop call that did not work.
@@ -95,20 +97,18 @@ async fn read_json<T: serde::de::DeserializeOwned>(
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
         let retry_after = retry_after_from_response(&resp);
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_text_capped(resp).await;
         return Err(TrainingCallError::Status {
             status,
             code: error_code(&body),
             retry_after,
         });
     }
-    let bytes = resp
-        .bytes()
+    let bytes = read_body_capped(resp, MAX_ANSWER_BYTES)
         .await
-        .map_err(|e| TrainingCallError::Transport(e.to_string()))?;
-    if bytes.len() > MAX_ANSWER_BYTES {
-        return Err(TrainingCallError::Transport("answer too large".into()));
-    }
+        .ok_or_else(|| {
+            TrainingCallError::Transport("the answer was too large or could not be read".into())
+        })?;
     serde_json::from_slice(&bytes).map_err(|e| TrainingCallError::Transport(e.to_string()))
 }
 

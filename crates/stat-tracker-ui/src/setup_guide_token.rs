@@ -11,7 +11,7 @@ pub const TOKEN_NOT_SAVED: &str = "This token is not saved yet. Press Check toke
 /// Shown for Enter in the Website URL field while no token field is open.
 pub const TOKEN_MISSING: &str = "Sign in with the site, or paste a token instead.";
 
-/// Ends the message for a check the website refused with a 403.
+/// Ends the message for a check that failed for another reason than the token.
 const NOT_SAVED: &str = " The token was not saved.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,10 @@ pub enum TokenCheckResult {
     },
     Wait {
         seconds: u64,
+    },
+    /// HTTP 5xx: the website could not say whether the token is good.
+    SiteProblem {
+        status: u16,
     },
     /// HTTP 404: the route is not on this server yet.
     Unchecked,
@@ -46,6 +50,9 @@ pub fn map_token_check(status: u16, body: &str, retry_after_secs: Option<u64>) -
         return TokenCheckResult::Forbidden {
             reason: stat_tracker::sync::forbidden_reason(body),
         };
+    }
+    if status >= 500 {
+        return TokenCheckResult::SiteProblem { status };
     }
     if status == 200
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
@@ -71,12 +78,15 @@ pub fn token_check_message(result: &TokenCheckResult) -> String {
         TokenCheckResult::Forbidden { reason: None } => {
             format!("The website refused the check and gave no reason.{NOT_SAVED}")
         }
+        TokenCheckResult::SiteProblem { status } => format!(
+            "The website has a problem (HTTP {status}). Try again in a few minutes.{NOT_SAVED}"
+        ),
         TokenCheckResult::Wait { seconds } => rate_limit_message(*seconds),
         TokenCheckResult::Unchecked => TOKEN_UNCHECKED.to_string(),
     }
 }
 
-/// The check was refused, so its message is shown as an error.
+/// The check failed, so its message is shown as an error.
 pub(super) fn is_refusal(message: &str) -> bool {
     message == TOKEN_REJECTED || message.ends_with(NOT_SAVED)
 }
@@ -131,7 +141,7 @@ impl GuideUi {
     /// One check per successful call. A second call while one is running
     /// returns `None` and does not schedule another request.
     pub fn begin_check(&mut self) -> Option<(String, String)> {
-        if self.check_inflight {
+        if self.checking.is_some() {
             return None;
         }
         let base = match normalize_base(&self.sync_url) {
@@ -151,7 +161,7 @@ impl GuideUi {
             self.token_message = Some(ask.to_string());
             return None;
         }
-        self.check_inflight = true;
+        self.checking = Some((base.clone(), token.clone()));
         self.token_message = None;
         self.unsaved_note = false;
         Some((base, token))
@@ -161,7 +171,7 @@ impl GuideUi {
         &mut self,
         result: Result<TokenCheckResult, String>,
     ) -> Option<SetupDiskPatch> {
-        self.check_inflight = false;
+        let checked = self.checking.take();
         match result {
             Err(message) => {
                 self.token_message = Some(message);
@@ -171,31 +181,29 @@ impl GuideUi {
                 self.token_message = Some(token_check_message(&result));
                 match result {
                     TokenCheckResult::Connected { .. } | TokenCheckResult::Unchecked => {
-                        self.save_pasted_token()
+                        checked.map(|(server_url, token)| self.save_checked(server_url, token))
                     }
                     TokenCheckResult::Rejected
                     | TokenCheckResult::Forbidden { .. }
+                    | TokenCheckResult::SiteProblem { .. }
                     | TokenCheckResult::Wait { .. } => None,
                 }
             }
         }
     }
 
-    fn save_pasted_token(&mut self) -> Option<SetupDiskPatch> {
-        let server_url = normalize_base(&self.sync_url).ok()?;
-        let token = self.paste_token.trim().to_string();
-        if token.is_empty() {
-            return None;
-        }
+    /// Save the pair the website accepted. The fields may hold something else
+    /// by now: that was not checked.
+    fn save_checked(&mut self, server_url: String, token: String) -> SetupDiskPatch {
         if let Some(machine) = self.link.as_mut() {
             machine.mark_approved(token.clone());
         }
         self.next_poll_at = None;
         self.saved = Some((server_url.clone(), token.clone()));
-        Some(SetupDiskPatch {
+        SetupDiskPatch {
             setup_completed: None,
             sync: Some(SyncConfig { server_url, token }),
-        })
+        }
     }
 }
 

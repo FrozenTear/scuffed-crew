@@ -665,7 +665,7 @@ mod tests {
         ] {
             let _ = app.update(page(msg));
         }
-        assert_eq!(app.settings, form);
+        assert!(app.settings == form);
         assert_eq!(app.saved_config, saved);
         assert!(app.page_state.companion_during_games);
         assert!(app.page_state.chip_draft().is_none());
@@ -735,7 +735,7 @@ mod tests {
         let _ = app.update(page(Msg::Commit(Commit::Sync)));
         assert!(on_disk(&dir).sync.is_some(), "{:?}", app.toast);
         let key = crate::settings_open::sync_key(&app).expect("signed in");
-        assert_eq!(key.1, "tok-new");
+        assert_eq!(key.token, "tok-new");
         assert_eq!(
             app.page_state.opened.training.reading_for(),
             Some(&key),

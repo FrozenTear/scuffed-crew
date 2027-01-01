@@ -100,9 +100,17 @@ pub fn same_name(a: &str, b: &str) -> bool {
 }
 
 /// True when `key` reaches the tracker only after it restarts: the tracker
-/// reads config.toml once, at start.
+/// reads config.toml once, at start. `sync` is the exception, see
+/// [`sync_waits`].
 pub fn needs_restart(key: &str) -> bool {
     !APP_ONLY_KEYS.contains(&key) && !NOT_READ_KEYS.contains(&key)
+}
+
+/// The tracker takes a Sign out or another token by itself, within seconds.
+/// Only a tracker that started with no website still needs a restart after a
+/// sign-in: its games upload, but it starts its reader pack downloads once.
+pub(crate) fn sync_waits(running: &Config, saved: &Config) -> bool {
+    running.sync.is_none() && saved.sync.is_some()
 }
 
 /// Left column, top to bottom.
@@ -556,6 +564,10 @@ pub fn changes_waiting(running: &Config, saved: &Config) -> usize {
             {
                 a.remove(*key);
                 b.remove(*key);
+            }
+            if !sync_waits(&running, &saved) {
+                a.remove("sync");
+                b.remove("sync");
             }
             reader + leaf_diffs(&serde_json::Value::Object(a), &serde_json::Value::Object(b))
         }

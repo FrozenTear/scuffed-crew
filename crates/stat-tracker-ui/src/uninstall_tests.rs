@@ -96,6 +96,7 @@ fn request(
         delete_data,
         origin,
         systemctl,
+        settings_dirs: purge::settings_dirs(home, prefix, None),
     }
 }
 
@@ -442,10 +443,10 @@ fn the_hud_hero_pictures_are_removed_even_when_data_is_kept() {
     // the shell uninstaller removes the same folder, with the same rules
     let sh = include_str!("../../stat-tracker/dist/uninstall.sh");
     assert!(
-        sh.contains("remove_private_folder \"$DATA_DIR\" hud-own-hero"),
+        sh.contains("remove_private_folder \"$dir\" hud-own-hero"),
         "dist/uninstall.sh"
     );
-    assert!(sh.contains("remove_private_folder \"$DATA_DIR\" own-name"));
+    assert!(sh.contains("remove_private_folder \"$dir\" own-name"));
 }
 
 #[test]
@@ -970,7 +971,7 @@ fn permission_denied_from_systemctl_removes_nothing() {
 }
 
 #[test]
-fn missing_systemctl_with_no_unit_file_still_removes_files() {
+fn missing_systemctl_still_removes_files() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let prefix = home.join(".local");
@@ -983,13 +984,13 @@ fn missing_systemctl_with_no_unit_file_still_removes_files() {
         decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
     );
     fs::remove_file(&req.systemctl).unwrap();
-    fs::remove_file(user_unit_file(&home)).unwrap();
     apply(&req).unwrap();
     assert!(!prefix.join("bin/stat-tracker-gui").exists());
 }
 
+/// Q85: without systemd only the process check can see a running tracker.
 #[test]
-fn missing_systemctl_with_a_unit_file_removes_nothing() {
+fn missing_systemctl_with_a_live_tracker_removes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let prefix = home.join(".local");
@@ -1002,10 +1003,9 @@ fn missing_systemctl_with_a_unit_file_removes_nothing() {
         decide(&prefix.join("bin/stat-tracker-gui"), &home, None),
     );
     fs::remove_file(&req.systemctl).unwrap();
-    let err = apply(&req).unwrap_err();
-    assert!(err.contains("Could not stop the tracker"), "{err}");
+    let err = apply_with_tracker_check(&req, tracker_is_alive).unwrap_err();
+    assert_eq!(err, STILL_RUNNING);
     assert!(prefix.join("bin/stat-tracker-gui").is_file());
-    assert!(user_unit_file(&home).is_file());
 }
 
 #[test]
@@ -1108,6 +1108,7 @@ fn unusable_home_deletes_nothing() {
                 prefix: prefix.clone(),
             },
             systemctl: dir.path().join("systemctl"),
+            settings_dirs: Vec::new(),
         })
         .unwrap_err();
         assert!(err.contains("home folder"), "{err}");
@@ -1187,4 +1188,42 @@ fn symlink_parent_is_reported_as_still_there() {
     assert!(err.contains("Still there"), "{err}");
     assert!(!err.contains("Uninstall complete"), "{err}");
     assert!(real_bin.join("stat-tracker-gui").is_file());
+}
+
+/// A link under a tracker name is named at the end, and the rest still goes.
+#[test]
+fn a_link_in_the_data_folder_does_not_stop_the_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let prefix = home.join(".local");
+    fs::create_dir_all(&home).unwrap();
+    layout(&home, &prefix);
+    let outside = dir.path().join("outside.log");
+    write(&outside, "not ours\n");
+    let data = home.join("saved");
+    write(&data.join("stats.surrealkv/db"), "games\n");
+    write(&data.join("screencast-restore-token"), "token\n");
+    for link in ["perf.log", "debug"] {
+        std::os::unix::fs::symlink(&outside, data.join(link)).unwrap();
+    }
+    let config = spec_path(&home, &prefix, PathClass::Config).join("config.toml");
+    write(&config, "sync_token = \"secret\"\n");
+    let origin = decide(&prefix.join("bin/stat-tracker-gui"), &home, None);
+    let mut req = request(&home, &prefix, true, origin);
+    req.data_dir = data.clone();
+    let err = apply(&req).unwrap_err();
+    for link in ["perf.log", "debug"] {
+        assert!(
+            err.contains(&data.join(link).display().to_string()),
+            "{err}"
+        );
+    }
+    let mut left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["debug", "perf.log"]);
+    assert!(!config.exists());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "not ours\n");
 }

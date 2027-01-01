@@ -36,7 +36,7 @@ pub(crate) const CONFIRM: &str = "Delete every training crop you sent, of every 
 pub enum TrainingMsg {
     /// The consent read for `key`: the value, or a short reason.
     ConsentRead {
-        key: (String, String),
+        key: SyncConfig,
         value: Result<TrainingCropConsent, String>,
     },
     /// "Delete my training crops": show the confirm step.
@@ -60,9 +60,9 @@ impl TrainingMsg {
 #[derive(Debug, Clone, Default)]
 pub struct TrainingState {
     /// The last consent answer, with the URL and token it was read for.
-    consent: Option<((String, String), Result<TrainingCropConsent, String>)>,
+    consent: Option<(SyncConfig, Result<TrainingCropConsent, String>)>,
     /// The URL and token a read is running for.
-    asking: Option<(String, String)>,
+    asking: Option<SyncConfig>,
     confirm_delete: bool,
     deleting: bool,
     /// The last delete answer.
@@ -71,10 +71,7 @@ pub struct TrainingState {
 
 impl TrainingState {
     /// The consent read for `key`, never one read for another URL or token.
-    pub(crate) fn consent(
-        &self,
-        key: &(String, String),
-    ) -> Option<&Result<TrainingCropConsent, String>> {
+    pub(crate) fn consent(&self, key: &SyncConfig) -> Option<&Result<TrainingCropConsent, String>> {
         self.consent
             .as_ref()
             .filter(|(k, _)| k == key)
@@ -88,7 +85,7 @@ impl TrainingState {
 
     /// The URL and token a consent read is running for.
     #[cfg(test)]
-    pub(crate) fn reading_for(&self) -> Option<&(String, String)> {
+    pub(crate) fn reading_for(&self) -> Option<&SyncConfig> {
         self.asking.as_ref()
     }
 }
@@ -98,11 +95,11 @@ fn page(msg: TrainingMsg) -> Message {
 }
 
 /// A client for the saved website, refusing what setup refuses.
-fn client_for(key: &(String, String)) -> Option<SyncClient> {
-    let base = crate::setup_guide::normalize_base(&key.0).ok()?;
+fn client_for(key: &SyncConfig) -> Option<SyncClient> {
+    let base = crate::setup_guide::normalize_base(&key.server_url).ok()?;
     SyncClient::try_new(SyncConfig {
         server_url: base,
-        token: key.1.clone(),
+        token: key.token.clone(),
     })
     .ok()
 }
@@ -280,7 +277,7 @@ pub(crate) fn section(app: &TrackerApp) -> Option<Element<'_, Message>> {
         None if !demo => body = body.push(hint("Reading your choices from the website…")),
         None => {}
     }
-    body = body.push(hint(where_to_change(&key.0)));
+    body = body.push(hint(where_to_change(&key.server_url)));
     if let Some(warning) = app.daemon.training_warning.clone() {
         body = body.push(warn_line(warning));
     }
@@ -341,8 +338,8 @@ mod tests {
         (dir, app)
     }
 
-    fn key() -> (String, String) {
-        ("https://crew.example".into(), "tok".into())
+    fn key() -> SyncConfig {
+        SyncConfig::new("https://crew.example", "tok")
     }
 
     fn send(app: &mut TrackerApp, msg: TrainingMsg) {
@@ -409,7 +406,7 @@ mod tests {
         read(&mut app, Ok(consent));
         let state = &app.page_state.opened.training;
         assert_eq!(state.consent(&key()), Some(&Ok(consent)));
-        let other = ("https://crew.example".to_string(), "other".to_string());
+        let other = SyncConfig::new("https://crew.example", "other");
         assert_eq!(state.consent(&other), None);
         // An answer nobody waits for is dropped.
         send(
@@ -550,7 +547,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         queue_one(dir.path());
         let (url, server) = answer_once(http(200, r#"{"deleted":4}"#));
-        let client = client_for(&(url, "tok".into())).unwrap();
+        let client = client_for(&SyncConfig::new(&url, "tok")).unwrap();
         let got = delete_everywhere(client, dir.path().to_path_buf()).await;
         assert_eq!(got, Ok(4));
         assert_eq!(
@@ -576,7 +573,7 @@ mod tests {
         queue_one(dir.path());
         std::thread::sleep(std::time::Duration::from_millis(5));
         let (url, server) = answer_once(http(503, r#"{"error":"hero_icons_disabled"}"#));
-        let client = client_for(&(url, "tok".into())).unwrap();
+        let client = client_for(&SyncConfig::new(&url, "tok")).unwrap();
         let got = delete_everywhere(client, dir.path().to_path_buf()).await;
         server.join().unwrap();
         let reason = got.unwrap_err();

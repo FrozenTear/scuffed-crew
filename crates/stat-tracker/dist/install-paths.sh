@@ -111,6 +111,92 @@ install_path_named() {
     printf '%s\n' "$found"
 }
 
+# The folders that can hold config.toml and session.env, one per line. The
+# tracker and the app follow XDG_CONFIG_HOME when it is an absolute path.
+# session.env, and config.toml of a tracker service without that variable,
+# are in the listed ~/.config folder.
+settings_dirs() {
+    local home="$1" prefix="$2" listed own=""
+    listed="$(install_path_named "$home" "$prefix" config scuffed-stat-tracker)" || return 1
+    if [[ "${XDG_CONFIG_HOME:-}" == /* ]]; then
+        own="${XDG_CONFIG_HOME%/}/scuffed-stat-tracker"
+    fi
+    if [[ -n "$own" && "$own" != "$listed" ]]; then
+        printf '%s\n' "$own"
+    fi
+    printf '%s\n' "$listed"
+}
+
+# The program of the first line `KEY=program` in a unit or desktop file.
+# Quotes, %h and %% are read the way the installer writes them.
+#   $1 = file  $2 = key  $3 = home directory
+program_in_file() {
+    local file="$1" key="$2" home="$3" line="" value=""
+    [[ -f "$file" && -r "$file" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == "$key="* ]]; then
+            value="${line#"$key="}"
+            break
+        fi
+    done < "$file"
+    if [[ "$value" == \"*\" ]]; then
+        value="${value:1:${#value}-2}"
+        value="${value//\\\"/\"}"
+        value="${value//\\\\/\\}"
+    else
+        value="${value%% *}"
+    fi
+    value="${value//%h/"$home"}"
+    value="${value//%%/%}"
+    [[ "$value" == /* ]] || return 1
+    printf '%s\n' "$value"
+}
+
+# True when program $1 is installed and is not $2.
+is_another_program() {
+    local program="$1" ours="$2"
+    [[ -e "$program" && "$program" != "$ours" ]] || return 1
+    [[ ! ( "$(basename -- "$program")" == "$(basename -- "$ours")" \
+        && "$(dirname -- "$program")" -ef "$(dirname -- "$ours")" ) ]]
+}
+
+# User unit folders, the one systemd takes first on top. A test sets
+# SCUFFED_SYSTEM_UNIT_DIRS so it does not see this machine's own package.
+user_unit_dirs() {
+    local home="$1"
+    printf '%s\n' "$home/.config/systemd/user"
+    printf '%s\n' "${SCUFFED_SYSTEM_UNIT_DIRS:-/etc/systemd/user:/usr/local/lib/systemd/user:/usr/lib/systemd/user}" \
+        | tr ':' '\n'
+}
+
+# The tracker program the user service starts now. Fails with no unit.
+service_program() {
+    local home="$1" dir file found=""
+    while IFS= read -r dir; do
+        file="$dir/scuffed-stat-tracker.service"
+        if [[ -z "$found" && -f "$file" ]]; then
+            found="$file"
+        fi
+    done < <(user_unit_dirs "$home")
+    [[ -n "$found" ]] || return 1
+    program_in_file "$found" ExecStart "$home"
+}
+
+# The tracker program of another install that a user unit names, whether or
+# not that unit is the one in use. Fails when there is none.
+#   $1 = home directory  $2 = this install's tracker program
+other_install_program() {
+    local home="$1" ours="$2" dir program found=""
+    while IFS= read -r dir; do
+        program="$(program_in_file "$dir/scuffed-stat-tracker.service" ExecStart "$home")" || continue
+        if [[ -z "$found" ]] && is_another_program "$program" "$ours"; then
+            found="$program"
+        fi
+    done < <(user_unit_dirs "$home")
+    [[ -n "$found" ]] || return 1
+    printf '%s\n' "$found"
+}
+
 # Stop and disable these user units before any installed file is removed.
 # The timer may not exist. disable --now is still attempted.
 systemd_units_to_disable() {

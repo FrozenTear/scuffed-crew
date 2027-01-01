@@ -18,7 +18,7 @@ pub use capture::{
     environment_d_capture_files, screencast_pause_override, winning_env_assignment,
 };
 pub use edit::SetupDiskPatch;
-pub use file::EnvOverlay;
+pub use file::{EnvOverlay, behind_links};
 pub use poll::{
     AutoDetectConfig, CLASSIC_POLL_INTERVAL, LEGACY_DEFAULT_POLL_SECS, NEW_READER_POLL_INTERVAL,
     POLL_INTERVAL_MS_MAX, POLL_INTERVAL_MS_MIN,
@@ -30,7 +30,7 @@ pub use reader::{
 pub use report_kit::{DEFAULT_MAX_GAMES, DEFAULT_MAX_MB, Retention};
 pub use sync::{
     SYNC_URL_HTTPS_REQUIRED, SYNC_URL_INVALID, SyncConfig, SyncUrlReject, normalize_server_url,
-    validate_sync_server_url,
+    url_for_log, validate_sync_server_url,
 };
 
 /// The settings in `config.toml`, in `$XDG_CONFIG_HOME/scuffed-stat-tracker/`
@@ -494,6 +494,9 @@ mod tests_parse_error;
 mod tests_pins;
 
 #[cfg(test)]
+mod tests_save_shapes;
+
+#[cfg(test)]
 mod tests_settings_keys;
 
 #[cfg(test)]
@@ -501,3 +504,6 @@ mod tests_sync_off;
 
 #[cfg(test)]
 mod tests_sync_url;
+
+#[cfg(test)]
+mod tests_sync_log;

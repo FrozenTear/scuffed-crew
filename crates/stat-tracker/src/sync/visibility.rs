@@ -12,8 +12,8 @@
 
 pub use scuffed_types::api::StatsVisibility;
 
-/// A daemon-config or consent body is a few dozen bytes. Anything bigger
-/// is not one.
+/// A daemon-config, consent or upload answer and an error body are a few
+/// dozen bytes. Anything bigger is not one.
 pub(super) const MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// The visibility in a daemon-config response, or `None` for anything that is
