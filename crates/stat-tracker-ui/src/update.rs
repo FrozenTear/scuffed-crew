@@ -21,6 +21,8 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, PAD_INNER, SIZE_BODY, SIZE_META, SIZE_TITLE, TEXT,
     TEXT_2, TEXT_3,
 };
+use crate::update_lock::InstallLock;
+use crate::update_rollback::SavedInstall;
 
 pub(crate) const REPO: &str = "FrozenTear/scuffed-crew";
 const BOOTSTRAP_REPO_PATH: &str = "crates/stat-tracker/dist/bootstrap.sh";
@@ -50,6 +52,28 @@ pub struct UpdateInfo {
     /// GitHub release bodies for versions newer than `current`, newest first.
     /// Empty bodies mean the bundled changelog is the fallback.
     pub release_bodies: Vec<ReleaseBody>,
+}
+
+impl UpdateInfo {
+    /// The release cards under the banner's What's new.
+    pub fn shown_notes(&self) -> Vec<crate::notes::ShownRelease> {
+        use crate::notes;
+        let remote: Vec<notes::RemoteRelease<'_>> = self
+            .release_bodies
+            .iter()
+            .map(|body| notes::RemoteRelease {
+                version: body.version.as_str(),
+                body: body.body.as_str(),
+                published_at: body.published_at.as_deref(),
+            })
+            .collect();
+        notes::render(notes::notes_for_update(
+            notes::BUNDLED_CHANGELOG,
+            &self.current,
+            &self.latest,
+            &remote,
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,8 +293,17 @@ fn cmp_pre(left: &[PreId], right: &[PreId]) -> std::cmp::Ordering {
     left.len().cmp(&right.len())
 }
 
+/// Letters, digits and `-`, as semver has it. A release name ends up in a
+/// shell command and in links, so nothing else may pass.
+fn is_identifier(piece: &str) -> bool {
+    !piece.is_empty()
+        && piece
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 fn pre_id(piece: &str) -> Option<PreId> {
-    if piece.is_empty() || piece.chars().any(|c| c.is_whitespace()) {
+    if !is_identifier(piece) {
         return None;
     }
     if piece.bytes().all(|b| b.is_ascii_digit()) {
@@ -286,7 +319,10 @@ pub fn parse_semver(s: &str) -> Option<SemVer> {
     if raw.is_empty() || raw.split_whitespace().nth(1).is_some() {
         return None;
     }
-    let raw = raw.split('+').next().unwrap_or(raw);
+    let (raw, build) = raw.split_once('+').unwrap_or((raw, "0"));
+    if !build.split('.').all(is_identifier) {
+        return None;
+    }
     let (core, pre) = match raw.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
         None => (raw, None),
@@ -335,6 +371,14 @@ pub enum UpdateChannel {
 pub fn release_tag(latest: &str) -> String {
     let core = latest.trim().trim_start_matches('v');
     format!("stat-tracker-v{core}")
+}
+
+/// The release's page on GitHub.
+fn release_page_url(latest: &str) -> String {
+    format!(
+        "https://github.com/{REPO}/releases/tag/{}",
+        release_tag(latest)
+    )
 }
 
 /// Command shown in the banner / copied to the clipboard.
@@ -416,7 +460,7 @@ fn package_plan(owner: &crate::uninstall::PackageOwner) -> UpdatePlan {
 /// installer, or a developer's shell could redirect the release download.
 pub const BOOTSTRAP_FETCH_HOOK_ENV: &str = "STAT_TRACKER_BOOTSTRAP_FETCH_CMD";
 
-trait InstallerEnv {
+pub(crate) trait InstallerEnv {
     fn remove_env(&mut self, key: &str);
     fn set_env(&mut self, key: &str, value: &str);
 }
@@ -439,7 +483,7 @@ impl InstallerEnv for tokio::process::Command {
     }
 }
 
-fn apply_installer_env(
+pub(crate) fn apply_installer_env(
     cmd: &mut impl InstallerEnv,
     latest: &str,
     prefix: &Path,
@@ -449,6 +493,7 @@ fn apply_installer_env(
     cmd.remove_env(BOOTSTRAP_FETCH_HOOK_ENV);
     // Never inherited: only this update decides it.
     cmd.remove_env(KEEP_STOPPED_ENV);
+    cmd.remove_env(crate::update_installer::STEP_ENV);
     for (key, value) in bootstrap_env(latest, prefix, keep_stopped) {
         cmd.set_env(key, &value);
     }
@@ -461,18 +506,17 @@ fn apply_installer_env(
 
 /// Where bootstrap.sh downloads to: `dl` next to the downloaded script, in
 /// the update's work dir.
-fn installer_download_dir(script: &Path) -> PathBuf {
+pub(crate) fn installer_download_dir(script: &Path) -> PathBuf {
     script.parent().unwrap_or_else(|| Path::new(".")).join("dl")
 }
 
 /// Tells install.sh not to start the tracker service after the install:
-/// the tracker was not running when the update began (the player stopped
-/// it), so an update never starts a tracker the player stopped. bootstrap.sh
+/// the tracker was not running before it (the player stopped it), so an update never starts a tracker the player stopped. bootstrap.sh
 /// passes it through. A GUI before rc.8 does not send it.
 pub const KEEP_STOPPED_ENV: &str = "STAT_TRACKER_KEEP_STOPPED";
 
-/// `keep_stopped` is true when the update began with the tracker not
-/// running (`stop_daemon` false): [`KEEP_STOPPED_ENV`] is set then.
+/// `keep_stopped` is true when the tracker was not running before the install:
+/// [`KEEP_STOPPED_ENV`] is set then.
 pub fn bootstrap_env(
     latest: &str,
     prefix: &Path,
@@ -497,40 +541,6 @@ pub fn bootstrap_env(
 /// not started.
 pub fn should_restart_daemon(stop_daemon: bool, install_ok: bool, rolled_back: bool) -> bool {
     stop_daemon && (install_ok || rolled_back)
-}
-
-/// Binaries the installer replaces under `PREFIX/bin`, saved before an
-/// in-app update so a failed one can put them back.
-const ROLLBACK_BINARIES: &[&str] = &["scuffed-stat-tracker", "stat-tracker-gui"];
-
-/// Copy the installed binaries into `backup`. Returns the names saved. The
-/// daemon binary has to be saved for a rollback to restart anything.
-pub fn backup_binaries(prefix: &Path, backup: &Path) -> std::io::Result<Vec<&'static str>> {
-    std::fs::create_dir_all(backup)?;
-    let mut saved = Vec::new();
-    for name in ROLLBACK_BINARIES {
-        let live = prefix.join("bin").join(name);
-        if live.is_file() {
-            std::fs::copy(&live, backup.join(name))?;
-            saved.push(*name);
-        }
-    }
-    Ok(saved)
-}
-
-/// Put the saved binaries back, each through a temp file and a rename in
-/// `PREFIX/bin`, so a half-written binary is never at the live path.
-pub fn restore_binaries(prefix: &Path, backup: &Path, saved: &[&str]) -> std::io::Result<()> {
-    let bin = prefix.join("bin");
-    for name in saved {
-        let tmp = bin.join(format!(".{name}.rollback"));
-        std::fs::copy(backup.join(name), &tmp)?;
-        if let Err(e) = std::fs::rename(&tmp, bin.join(name)) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    }
-    Ok(())
 }
 
 pub fn default_install_prefix() -> PathBuf {
@@ -726,7 +736,6 @@ pub fn select_newer_release_on(
     struct Parsed {
         ver: SemVer,
         ver_str: String,
-        html: String,
         body: String,
         published_at: Option<String>,
     }
@@ -756,7 +765,6 @@ pub fn select_newer_release_on(
         parsed.push(Parsed {
             ver,
             ver_str: ver_str.to_string(),
-            html: release["html_url"].as_str().unwrap_or_default().to_string(),
             body: release["body"].as_str().unwrap_or_default().to_string(),
             published_at: release["published_at"].as_str().map(str::to_string),
         });
@@ -767,7 +775,8 @@ pub fn select_newer_release_on(
     }
     let latest_ver = best.ver.clone();
     let latest = best.ver_str.clone();
-    let url = best.html.clone();
+    // Not the answer's own `html_url`: this link is opened in a browser.
+    let url = release_page_url(&latest);
     let mut notes: Vec<_> = parsed
         .into_iter()
         .filter(|item| item.ver > cur && item.ver <= latest_ver)
@@ -792,6 +801,12 @@ pub fn select_newer_release_on(
 /// in the tray for days; a check at start only never showed a new rc.
 pub const UPDATE_RECHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// A last check so old that the next one is due.
+pub fn long_ago() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    now.checked_sub(UPDATE_RECHECK_EVERY).unwrap_or(now)
+}
+
 /// True when this Tick should check for an update again. Never in fixture
 /// mode, never while an update runs, and never before the first check
 /// (the one at start) was made.
@@ -813,6 +828,11 @@ pub fn recheck_applies(shown: Option<&UpdateInfo>, fetched: Option<&UpdateInfo>)
         (None, Some(_)) => true,
         (Some(shown), Some(fetched)) => shown.latest != fetched.latest,
     }
+}
+
+/// True when a check found another version than the one shown, or none.
+pub fn offer_changed(shown: Option<&UpdateInfo>, found: Option<&UpdateInfo>) -> bool {
+    shown.map(|i| &i.latest) != found.map(|i| &i.latest)
 }
 
 pub fn open_release_page(url: &str) {
@@ -847,23 +867,12 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn tail_useful(output: &str) -> String {
-    let cleaned = strip_ansi(output);
-    cleaned
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("installer finished")
-        .to_string()
-}
-
-/// The longest an in-app install may run. The tracker is stopped while it
-/// runs, so an installer that hangs is stopped here, the previous binaries
-/// are put back and the tracker is started again. curl already gives up on
-/// a stalled download (bootstrap.sh `curl_https`), so this is a backstop for
-/// other hangs. It must stay well above a slow but working download: the
-/// rc.5 tarball is about 91 MB, 12 minutes at 1 Mbit/s.
+/// The longest each half of an in-app update (download, install) may run. The
+/// tracker is stopped for the install, so an installer that hangs is stopped
+/// here, the previous binaries are put back and the tracker is started again.
+/// curl already gives up on a stalled download (bootstrap.sh `curl_https`), so
+/// this is a backstop for other hangs. It must stay well above a slow but
+/// working download: the rc.5 tarball is about 91 MB, 12 minutes at 1 Mbit/s.
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// The installer's stdout and stderr go to this file in the data dir, not to
@@ -871,7 +880,7 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// writes kills it with SIGPIPE, mid-install.
 pub const INSTALL_LOG: &str = "update-install.log";
 
-trait UpdateIo {
+pub(crate) trait UpdateIo {
     async fn control_daemon(
         &self,
         data_dir: &Path,
@@ -880,20 +889,37 @@ trait UpdateIo {
     ) -> Result<String, String>;
     /// Sleep between checks for a game in progress.
     async fn pause(&self, d: std::time::Duration);
-    /// `keep_stopped`: the tracker was not running when the update began,
-    /// so the installer must not start it ([`KEEP_STOPPED_ENV`]).
+    /// Whether the tracker runs now. `at_start`: whether it did when the
+    /// update began.
+    fn tracker_running(&self, _data_dir: &Path, at_start: bool) -> bool {
+        at_start
+    }
+    /// Download and check the release next to `script`, installing nothing.
+    /// The tracker may be running.
+    async fn download(
+        &self,
+        url: &str,
+        script: &Path,
+        latest: &str,
+        prefix: &Path,
+        log: &Path,
+    ) -> Result<(), String>;
+    /// Install what [`UpdateIo::download`] put next to `script`.
+    /// `keep_stopped`: the tracker was not running, so the installer must
+    /// not start it ([`KEEP_STOPPED_ENV`]).
     #[allow(clippy::too_many_arguments)]
     async fn install(
         &self,
-        url: &str,
         script: &Path,
         latest: &str,
         prefix: &Path,
         tag: &str,
         log: &Path,
         keep_stopped: bool,
+        lock: &InstallLock,
     ) -> Result<String, String>;
-    /// How long [`UpdateIo::install`] may run before it is dropped.
+    /// How long [`UpdateIo::download`] and [`UpdateIo::install`] may each run
+    /// before they are dropped.
     fn install_timeout(&self) -> Duration {
         INSTALL_TIMEOUT
     }
@@ -915,17 +941,32 @@ impl UpdateIo for LiveUpdateIo {
         tokio::time::sleep(d).await;
     }
 
-    async fn install(
+    fn tracker_running(&self, data_dir: &Path, _at_start: bool) -> bool {
+        crate::daemon::daemon_running(data_dir).is_some()
+    }
+
+    async fn download(
         &self,
         url: &str,
+        script: &Path,
+        latest: &str,
+        prefix: &Path,
+        log: &Path,
+    ) -> Result<(), String> {
+        crate::update_installer::download(url, script, latest, prefix, log).await
+    }
+
+    async fn install(
+        &self,
         script: &Path,
         latest: &str,
         prefix: &Path,
         tag: &str,
         log: &Path,
         keep_stopped: bool,
+        lock: &InstallLock,
     ) -> Result<String, String> {
-        download_and_run_bootstrap(url, script, latest, prefix, tag, log, keep_stopped).await
+        crate::update_installer::install(script, latest, prefix, tag, log, keep_stopped, lock).await
     }
 }
 
@@ -943,18 +984,50 @@ pub const GAME_FILE_STALE: std::time::Duration = std::time::Duration::from_secs(
 /// Shown on the update button while the update waits for the open game.
 pub const WAITING_FOR_GAME: &str = "Waiting for your game to finish before updating";
 
-/// Where an in-app update is, as far as quitting the app goes. While it
-/// waits for the open game nothing has been stopped yet, so a quit may
-/// cancel it and exit at once. Once it goes ahead (stop, install, start)
-/// a quit has to wait for it. The switch from waiting to going ahead and a
-/// quit's cancel are one atomic step each, so exactly one of them wins.
+/// Where an in-app update is, for the banner and for quitting the app. While
+/// it waits for the open game or downloads, nothing has been stopped yet, so a
+/// quit may cancel it and exit at once. Once it goes ahead (stop, install,
+/// start) a quit has to wait for it. The switch to going ahead and a quit's
+/// cancel are one atomic step each, so exactly one of them wins.
 #[derive(Debug, Default)]
 pub struct UpdateGate(std::sync::atomic::AtomicU8);
 
 const GATE_IDLE: u8 = 0;
 const GATE_WAITING: u8 = 1;
 const GATE_CANCELLED: u8 = 2;
-const GATE_PROCEEDING: u8 = 3;
+pub(crate) const GATE_PROCEEDING: u8 = 3;
+const GATE_DOWNLOADING: u8 = 4;
+
+/// What a running update is doing now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStep {
+    /// Waiting for the open game to be saved. The tracker runs.
+    Waiting,
+    /// About to download, or downloading. The tracker runs.
+    Downloading,
+    /// The tracker is stopped and the files are replaced.
+    Installing,
+}
+
+impl UpdateStep {
+    /// The banner button's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => WAITING_FOR_GAME,
+            Self::Downloading => "Downloading…",
+            Self::Installing => "Installing…",
+        }
+    }
+
+    /// The banner's line: what happens now, and whether the tracker runs.
+    pub fn line(self) -> &'static str {
+        match self {
+            Self::Waiting => "The tracker keeps running until your game is saved.",
+            Self::Downloading => "Downloading the release… This does not stop the tracker.",
+            Self::Installing => "Installing… The tracker is stopped while files are replaced.",
+        }
+    }
+}
 
 impl UpdateGate {
     pub const fn new() -> Self {
@@ -966,21 +1039,30 @@ impl UpdateGate {
         self.0.load(std::sync::atomic::Ordering::SeqCst) == GATE_WAITING
     }
 
-    /// Cancel an update that is still waiting for the game. True when it
-    /// was cancelled before it stopped or changed anything.
-    pub fn cancel_waiting(&self) -> bool {
-        self.0
-            .compare_exchange(
-                GATE_WAITING,
-                GATE_CANCELLED,
-                std::sync::atomic::Ordering::SeqCst,
-                std::sync::atomic::Ordering::SeqCst,
-            )
-            .is_ok()
+    pub fn step(&self) -> UpdateStep {
+        match self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            GATE_WAITING => UpdateStep::Waiting,
+            GATE_PROCEEDING => UpdateStep::Installing,
+            _ => UpdateStep::Downloading,
+        }
     }
 
-    /// Move to `to` from idle or waiting. False when a quit cancelled it.
-    fn advance(&self, to: u8) -> bool {
+    /// Cancel an update that is still waiting for the game or downloading.
+    /// True when it was cancelled before it stopped or changed anything.
+    pub fn cancel_waiting(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut now = self.0.load(SeqCst);
+        while matches!(now, GATE_WAITING | GATE_DOWNLOADING) {
+            match self.0.compare_exchange(now, GATE_CANCELLED, SeqCst, SeqCst) {
+                Ok(_) => return true,
+                Err(seen) => now = seen,
+            }
+        }
+        false
+    }
+
+    /// Move to `to`. False when a quit cancelled the update.
+    pub(crate) fn advance(&self, to: u8) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         let mut now = self.0.load(SeqCst);
         loop {
@@ -1008,43 +1090,46 @@ pub(crate) fn test_set_waiting(gate: &UpdateGate) {
 /// The app's update gate. Tests give each run its own.
 pub static LIVE_GATE: UpdateGate = UpdateGate::new();
 
-/// True while an update is waiting for the open game to be saved.
-pub fn waiting_for_game() -> bool {
-    LIVE_GATE.waiting()
-}
-
-/// Returned when a quit cancelled the update while it waited for the game.
-pub const UPDATE_CANCELLED: &str =
-    "Update cancelled while it waited for your game. Nothing was changed.";
+/// Returned when a quit cancelled the update before it went ahead.
+pub const UPDATE_CANCELLED: &str = "Update cancelled. Nothing was changed.";
 
 /// How often the update checks whether the open game was saved.
 pub const GAME_WAIT_STEP: std::time::Duration = std::time::Duration::from_secs(10);
 /// The longest the update waits for an open game before it goes ahead.
 pub const GAME_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-/// Wait (up to [`GAME_WAIT_MAX`]) until no game is open, so stopping the
-/// tracker for the install never cuts a game that is not saved yet.
-/// Returns whether it had to wait, or `Err` when a quit cancelled the
-/// update meanwhile.
+/// Wait (up to [`GAME_WAIT_MAX`]) while the tracker has a game open, so
+/// stopping it for the install never cuts a game that is not saved yet. Then
+/// moves the gate to `next`. `Err` when a quit cancelled the update meanwhile.
 async fn wait_for_game_saved(
-    data_dir: &Path,
+    req: &UpdateRunRequest,
     io: &impl UpdateIo,
     gate: &UpdateGate,
-) -> Result<bool, ()> {
+    next: u8,
+) -> Result<(), String> {
+    let cancelled = || {
+        tracing::info!("update cancelled by a quit before it changed anything");
+        UPDATE_CANCELLED.to_string()
+    };
     let mut waited = std::time::Duration::ZERO;
-    let mut any = false;
-    while game_in_progress(data_dir) && waited < GAME_WAIT_MAX {
-        any = true;
+    while io.tracker_running(&req.data_dir, req.stop_daemon)
+        && game_in_progress(&req.data_dir)
+        && waited < GAME_WAIT_MAX
+    {
         if !gate.advance(GATE_WAITING) {
-            return Err(());
+            return Err(cancelled());
         }
         io.pause(GAME_WAIT_STEP).await;
         waited += GAME_WAIT_STEP;
     }
-    if !gate.advance(GATE_PROCEEDING) {
-        return Err(());
+    if !waited.is_zero() {
+        tracing::info!("update waited for the game in progress to be saved");
     }
-    Ok(any)
+    if gate.advance(next) {
+        Ok(())
+    } else {
+        Err(cancelled())
+    }
 }
 
 pub async fn run_in_app_update(
@@ -1064,7 +1149,7 @@ impl Drop for GateReset<'_> {
     }
 }
 
-async fn run_planned_update(
+pub(crate) async fn run_planned_update(
     req: &UpdateRunRequest,
     plan: UpdatePlan,
     io: &impl UpdateIo,
@@ -1079,105 +1164,50 @@ async fn run_planned_update(
         return Err(format!("{reason} {hint}"));
     };
 
-    if req.stop_daemon {
-        // alpha.8: the restart waits until the open game is saved.
-        match wait_for_game_saved(&req.data_dir, io, gate).await {
-            Ok(true) => tracing::info!("update waited for the game in progress to be saved"),
-            Ok(false) => {}
-            Err(()) => {
-                tracing::info!("update cancelled by a quit while it waited for the game");
-                return Err(UPDATE_CANCELLED.into());
-            }
-        }
-        if let Err(e) = io
+    // Once before the download, which would slow the game down, and again
+    // before the stop: a new game may have begun.
+    wait_for_game_saved(req, io, gate, GATE_DOWNLOADING).await?;
+    let work = crate::update_installer::work_dir()
+        .map_err(|e| format!("Could not create a temp dir for the update: {e}"))?;
+    let script = work.path().join("bootstrap.sh");
+    let log = install_log_path(&req.data_dir, work.path());
+    let limit = io.install_timeout();
+    let url = bootstrap_raw_url(&tag);
+    let download = io.download(&url, &script, &req.latest, &prefix, &log);
+    within(limit, "download", download)
+        .await
+        .map_err(|e| format!("{e} Nothing was changed."))?;
+
+    // Held until this returns, so the files saved and put back below are
+    // never another install's. Taken before the last look for a game: one
+    // may begin while another install holds it.
+    let lock = InstallLock::take(&prefix).await?;
+    wait_for_game_saved(req, io, gate, GATE_PROCEEDING).await?;
+    let saved = SavedInstall::take(&prefix, &work.path().join("previous")).map_err(|e| {
+        format!("Could not save the current version before updating, so nothing was changed: {e}")
+    })?;
+    // Asked again: the player may have stopped or started it meanwhile.
+    let stop_daemon = io.tracker_running(&req.data_dir, req.stop_daemon);
+    if stop_daemon
+        && let Err(e) = io
             .control_daemon(&req.data_dir, DaemonVerb::Stop, req.service_installed)
             .await
-        {
-            tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
-        }
-    }
-
-    // The sequence number keeps two runs in the same millisecond (parallel
-    // tests) from sharing, and then deleting, one backup folder.
-    static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let work = std::env::temp_dir().join(format!(
-        "sst-gui-update-{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0),
-        RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    if let Err(e) = std::fs::create_dir_all(&work) {
-        return note_daemon_left_stopped(
-            req.stop_daemon,
-            Err(format!("Could not create a temp dir for the update: {e}")),
-        );
-    }
-    let backup = work.join("previous");
-    let saved = match backup_binaries(&prefix, &backup) {
-        Ok(saved) => saved,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&work);
-            let mut msg = format!(
-                "Could not save the current version before updating, so nothing was changed: {e}"
-            );
-            if req.stop_daemon {
-                let start = io
-                    .control_daemon(&req.data_dir, DaemonVerb::Start, req.service_installed)
-                    .await;
-                append_start_failure(&mut msg, start);
-            }
-            return Err(msg);
-        }
-    };
-    let script = work.join("bootstrap.sh");
-    let url = bootstrap_raw_url(&tag);
-    let log = install_log_path(&req.data_dir, &work);
-    let limit = io.install_timeout();
-    // Dropping the install future on timeout kills the installer and its
-    // children (kill_on_drop plus a process-group kill in the live IO), so
-    // nothing is still writing to PREFIX/bin when the rollback below runs.
-    let install = match tokio::time::timeout(
-        limit,
-        io.install(
-            &url,
-            &script,
-            &req.latest,
-            &prefix,
-            &tag,
-            &log,
-            !req.stop_daemon,
-        ),
-    )
-    .await
     {
-        Ok(result) => result,
-        Err(_) => {
-            tracing::warn!(?limit, "update: installer timed out and was stopped");
-            Err(install_timeout_message(limit))
-        }
-    };
-    let mut rolled_back = false;
-    let install = match install {
-        Ok(msg) => Ok(msg),
-        Err(msg) if saved.contains(&"scuffed-stat-tracker") => {
-            match restore_binaries(&prefix, &backup, &saved) {
-                Ok(()) => {
-                    rolled_back = true;
-                    tracing::warn!(error = %msg, "update failed: previous binaries restored");
-                    Err(format!("{msg} The previous version was put back."))
-                }
-                Err(e) => Err(format!(
-                    "{msg} Putting the previous version back failed too: {e}."
-                )),
-            }
-        }
-        Err(msg) => Err(msg),
-    };
-    let _ = std::fs::remove_dir_all(&work);
-    let start = if should_restart_daemon(req.stop_daemon, install.is_ok(), rolled_back) {
+        tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
+    }
+    let install = io.install(
+        &script,
+        &req.latest,
+        &prefix,
+        &tag,
+        &log,
+        !stop_daemon,
+        &lock,
+    );
+    let install = within(limit, "installer", install).await;
+    let (install, rolled_back) = saved.restore_if_failed(&prefix, install);
+    drop(work);
+    let start = if should_restart_daemon(stop_daemon, install.is_ok(), rolled_back) {
         Some(
             io.control_daemon(&req.data_dir, DaemonVerb::Start, req.service_installed)
                 .await,
@@ -1204,7 +1234,21 @@ async fn run_planned_update(
     if rolled_back {
         return install;
     }
-    note_daemon_left_stopped(req.stop_daemon, install)
+    note_daemon_left_stopped(stop_daemon, install)
+}
+
+/// Dropping `run` at the limit kills the script and its children
+/// (kill_on_drop plus a process-group kill in the live IO), so nothing is
+/// still writing to PREFIX/bin when a rollback runs.
+async fn within<T>(
+    limit: Duration,
+    what: &str,
+    run: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
+        tracing::warn!(?limit, "update: the {what} timed out and was stopped");
+        Err(timeout_message(what, limit))
+    })
 }
 
 /// The installer log in the data dir, or in the update's temp dir when the
@@ -1217,14 +1261,14 @@ fn install_log_path(data_dir: &Path, work: &Path) -> PathBuf {
     }
 }
 
-pub fn install_timeout_message(limit: Duration) -> String {
+fn timeout_message(what: &str, limit: Duration) -> String {
     let secs = limit.as_secs();
     let took = if secs >= 60 && secs.is_multiple_of(60) {
         format!("{} minutes", secs / 60)
     } else {
         format!("{secs} seconds")
     };
-    format!("The installer did not finish within {took}, so it was stopped.")
+    format!("The {what} did not finish within {took}, so it was stopped.")
 }
 
 /// A Start that failed after an update is said in the result, so the
@@ -1247,109 +1291,6 @@ fn note_daemon_left_stopped(
             "{msg} The tracker service was left stopped so a failed install is not started."
         )),
         other => other,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn download_and_run_bootstrap(
-    url: &str,
-    script: &Path,
-    latest: &str,
-    prefix: &Path,
-    tag: &str,
-    log: &Path,
-    keep_stopped: bool,
-) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("scuffed-stat-tracker-gui")
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("Could not start the downloader: {e}"))?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Could not download bootstrap.sh: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "Could not download bootstrap.sh (HTTP {}). Copy the command and run it in a terminal.",
-            response.status()
-        ));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("Could not read bootstrap.sh: {e}"))?;
-    std::fs::write(script, &bytes).map_err(|e| format!("Could not write bootstrap.sh: {e}"))?;
-
-    let mut cmd = tokio::process::Command::new("bash");
-    cmd.arg(script);
-    apply_installer_env(
-        &mut cmd,
-        latest,
-        prefix,
-        &installer_download_dir(script),
-        keep_stopped,
-    );
-    let status = run_logged(cmd, log).await?;
-    let combined = std::fs::read_to_string(log).unwrap_or_default();
-    if !status.success() {
-        return Err(format!(
-            "Installer failed ({tag}): {}. Copy the command and run it in a terminal if this keeps failing.",
-            tail_useful(&combined)
-        ));
-    }
-    // The restart hint is added where the message is shown, once the GUI
-    // knows whether this install changed the app (G3).
-    Ok(format!("Installed {tag}. {}", tail_useful(&combined)))
-}
-
-/// Runs `cmd` with stdout and stderr appended to a fresh `log` and stdin
-/// closed. The child gets its own process group. Dropping the returned
-/// future (the install timeout) kills the whole group, so a curl that bash
-/// started does not keep running. A clean exit leaves the group alone.
-async fn run_logged(
-    mut cmd: tokio::process::Command,
-    log: &Path,
-) -> Result<std::process::ExitStatus, String> {
-    let out = std::fs::File::create(log)
-        .map_err(|e| format!("Could not create the installer log {}: {e}", log.display()))?;
-    let err = out
-        .try_clone()
-        .map_err(|e| format!("Could not open the installer log: {e}"))?;
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(err)
-        .process_group(0)
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not run bootstrap.sh: {e}"))?;
-    let mut group = KillGroupOnDrop(child.id());
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Could not wait for bootstrap.sh: {e}"));
-    group.0 = None;
-    status
-}
-
-/// SIGKILLs a process group when dropped while armed. The leader is not
-/// reaped before this runs (the drop happens before `Child`'s), so its pid,
-/// which is the group id, cannot have been reused.
-struct KillGroupOnDrop(Option<u32>);
-
-impl Drop for KillGroupOnDrop {
-    fn drop(&mut self) {
-        if let Some(pgid) = self.0.take().and_then(|p| i32::try_from(p).ok())
-            && pgid > 0
-        {
-            // SAFETY: kill(2) with a negative pid signals that group; no
-            // memory is touched.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
     }
 }
 
@@ -1460,8 +1401,7 @@ pub fn primary_action(
     need: RestartNeed,
 ) -> (&'static str, Option<Message>) {
     match progress {
-        UpdateProgress::Running if waiting_for_game() => (WAITING_FOR_GAME, None),
-        UpdateProgress::Running => ("Installing…", None),
+        UpdateProgress::Running => (LIVE_GATE.step().label(), None),
         UpdateProgress::Succeeded(_) if need == RestartNeed::NotNeeded => (NO_RESTART_LABEL, None),
         UpdateProgress::Succeeded(_) => ("Restart now", Some(Message::RestartGui)),
         _ if can_run => ("Update now", Some(Message::RunUpdate)),
@@ -1566,7 +1506,7 @@ pub fn banner<'a>(
         UpdateProgress::Idle => {}
         UpdateProgress::Running => {
             body = body.push(
-                text("Downloading the release and running the installer… The tracker service is stopped for the install.")
+                text(LIVE_GATE.step().line())
                     .size(SIZE_META)
                     .font(FONT_MEDIUM)
                     .color(TEXT_3),
@@ -1717,6 +1657,7 @@ fn update_notes_block<'a>(
 mod tests {
     use super::*;
     use crate::daemon::DaemonVerb;
+    use crate::update_rollback::ROLLBACK_BINARIES;
     use std::path::PathBuf;
 
     #[test]
@@ -1753,7 +1694,11 @@ mod tests {
         let info = select_newer_release("0.4.21", &releases).expect("update");
         assert_eq!(info.latest, "0.4.23");
         assert_eq!(info.current, "0.4.21");
-        assert_eq!(info.url, "https://example.com/23");
+        assert_eq!(
+            info.url,
+            "https://github.com/FrozenTear/scuffed-crew/releases/tag/stat-tracker-v0.4.23",
+            "the project's page, whatever the answer's own link says"
+        );
         assert_eq!(
             info.release_bodies
                 .iter()
@@ -2709,23 +2654,33 @@ mod tests {
             }
         }
 
-        async fn install(
+        async fn download(
             &self,
             url: &str,
+            script: &Path,
+            _latest: &str,
+            _prefix: &Path,
+            _log: &Path,
+        ) -> Result<(), String> {
+            self.urls.lock().expect("urls").push(url.to_string());
+            let dl = installer_download_dir(script);
+            std::fs::create_dir_all(&dl).unwrap();
+            std::fs::write(dl.join("partial.tar.gz"), b"half").unwrap();
+            Ok(())
+        }
+
+        async fn install(
+            &self,
             script: &Path,
             _latest: &str,
             prefix: &Path,
             _tag: &str,
             _log: &Path,
             keep_stopped: bool,
+            _lock: &InstallLock,
         ) -> Result<String, String> {
             *self.keep_stopped.lock().expect("keep_stopped") = Some(keep_stopped);
-            self.urls.lock().expect("urls").push(url.to_string());
             *self.script.lock().expect("script") = Some(script.to_path_buf());
-            // bootstrap.sh's download, in the folder the app gives it.
-            let dl = installer_download_dir(script);
-            std::fs::create_dir_all(&dl).unwrap();
-            std::fs::write(dl.join("partial.tar.gz"), b"half").unwrap();
             // The installer got as far as replacing the binaries.
             for name in ROLLBACK_BINARIES {
                 let live = prefix.join("bin").join(name);
@@ -2733,6 +2688,7 @@ mod tests {
                     std::fs::write(&live, b"new").unwrap();
                 }
             }
+            let _ = std::fs::write(prefix.join(TEST_LIB), b"new");
             if self.install_hangs {
                 std::future::pending::<()>().await;
             }
@@ -2915,12 +2871,17 @@ mod tests {
         assert!(io.verbs.lock().expect("verbs").is_empty());
     }
 
+    const TEST_LIB: &str = "lib/scuffed-stat-tracker/ocr/liblept.so.5";
+
     fn prefix_with_binaries() -> tempfile::TempDir {
         let prefix = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(prefix.path().join("bin")).unwrap();
         for name in ROLLBACK_BINARIES {
             std::fs::write(prefix.path().join("bin").join(name), b"old").unwrap();
         }
+        let lib = prefix.path().join(TEST_LIB);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(lib, b"old").unwrap();
         prefix
     }
 
@@ -2947,6 +2908,8 @@ mod tests {
                 "{name} restored"
             );
         }
+        let lib = std::fs::read(prefix.path().join(TEST_LIB)).unwrap();
+        assert_eq!(lib, b"old", "library restored");
         assert_eq!(
             io.verbs.lock().expect("verbs").as_slice(),
             &[DaemonVerb::Stop, DaemonVerb::Start],
@@ -3098,7 +3061,7 @@ mod tests {
             io.verbs.lock().unwrap().is_empty(),
             "the tracker was not touched"
         );
-        assert!(io.urls.lock().unwrap().is_empty(), "nothing was installed");
+        assert!(io.urls.lock().unwrap().is_empty(), "nothing was downloaded");
         for name in ROLLBACK_BINARIES {
             assert_eq!(
                 std::fs::read(prefix.path().join("bin").join(name)).unwrap(),
@@ -3116,6 +3079,9 @@ mod tests {
         assert!(gate.advance(GATE_PROCEEDING));
         assert!(!gate.cancel_waiting(), "stop and install are under way");
         gate.reset();
+        assert!(gate.advance(GATE_DOWNLOADING));
+        assert!(gate.cancel_waiting(), "a download changes nothing");
+        gate.reset();
         assert!(gate.advance(GATE_WAITING));
         assert!(gate.cancel_waiting());
         assert!(
@@ -3125,14 +3091,14 @@ mod tests {
     }
 
     #[test]
-    fn install_timeout_message_names_the_limit() {
+    fn the_timeout_message_names_the_step_and_the_limit() {
         assert_eq!(
-            install_timeout_message(INSTALL_TIMEOUT),
+            timeout_message("installer", INSTALL_TIMEOUT),
             "The installer did not finish within 60 minutes, so it was stopped."
         );
         assert_eq!(
-            install_timeout_message(Duration::from_secs(45)),
-            "The installer did not finish within 45 seconds, so it was stopped."
+            timeout_message("download", Duration::from_secs(45)),
+            "The download did not finish within 45 seconds, so it was stopped."
         );
     }
 
@@ -3181,72 +3147,6 @@ mod tests {
             err.contains("Starting the tracker again failed (unit failed)"),
             "{err}"
         );
-    }
-
-    #[tokio::test]
-    async fn installer_output_goes_to_the_log_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let log = dir.path().join(INSTALL_LOG);
-        let mut cmd = tokio::process::Command::new("bash");
-        cmd.arg("-c").arg("echo to-stdout; echo to-stderr >&2");
-        let status = run_logged(cmd, &log).await.expect("ran");
-        assert!(status.success());
-        let text = std::fs::read_to_string(&log).expect("log");
-        assert!(text.contains("to-stdout"), "{text}");
-        assert!(text.contains("to-stderr"), "{text}");
-    }
-
-    fn process_gone(pid: u32) -> bool {
-        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => true,
-            // `pid (comm) Z ...`: dead, waiting to be reaped.
-            Ok(stat) => stat
-                .rsplit_once(") ")
-                .is_some_and(|(_, rest)| rest.starts_with('Z')),
-        }
-    }
-
-    /// The timeout drops the install future. That must kill the installer's
-    /// children too (curl), not only bash.
-    #[tokio::test]
-    async fn dropping_the_installer_kills_its_children() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let log = dir.path().join(INSTALL_LOG);
-        let pidfile = dir.path().join("child.pid");
-        let mut cmd = tokio::process::Command::new("bash");
-        cmd.arg("-c").arg(format!(
-            "sleep 60 & echo $! > '{}'; wait",
-            pidfile.display()
-        ));
-        // Boxed so `drop` below really drops the future (a stack pin would
-        // only drop the reference).
-        let mut run = Box::pin(run_logged(cmd, &log));
-        let mut child_pid = None;
-        for _ in 0..200 {
-            tokio::select! {
-                _ = &mut run => panic!("the installer exited early"),
-                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
-            }
-            if let Some(pid) = std::fs::read_to_string(&pidfile)
-                .ok()
-                .and_then(|t| t.trim().parse::<u32>().ok())
-            {
-                child_pid = Some(pid);
-                break;
-            }
-        }
-        let pid = child_pid.expect("the child wrote its pid");
-        assert!(!process_gone(pid), "the child runs before the drop");
-        drop(run);
-        let mut gone = false;
-        for _ in 0..300 {
-            if process_gone(pid) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(gone, "child {pid} outlived the dropped installer");
     }
 
     #[test]
@@ -3306,19 +3206,5 @@ mod tests {
             Some(&info("0.5.0-rc.7"))
         ));
         assert!(recheck_applies(None, Some(&info("0.5.0-rc.6"))));
-    }
-
-    #[test]
-    fn restore_binaries_replaces_the_live_files() {
-        let prefix = prefix_with_binaries();
-        let backup = tempfile::tempdir().expect("tempdir");
-        let saved = backup_binaries(prefix.path(), backup.path()).unwrap();
-        assert_eq!(saved, ROLLBACK_BINARIES.to_vec());
-        std::fs::write(prefix.path().join("bin/scuffed-stat-tracker"), b"broken").unwrap();
-        restore_binaries(prefix.path(), backup.path(), &saved).unwrap();
-        assert_eq!(
-            std::fs::read(prefix.path().join("bin/scuffed-stat-tracker")).unwrap(),
-            b"old"
-        );
     }
 }

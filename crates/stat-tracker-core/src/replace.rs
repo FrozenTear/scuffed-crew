@@ -280,8 +280,8 @@ pub async fn stop_strays(
         }
     }
     let pids = pids_to_stop(data_dir, policy);
-    for pid in &pids {
-        signal_term(*pid);
+    for pid in pids {
+        signal_term(pid, || pids_to_stop(data_dir, policy).contains(&pid));
     }
     let started = tokio::time::Instant::now();
     loop {
@@ -303,19 +303,14 @@ pub async fn stop_strays(
     }
 }
 
-fn signal_term(pid: u32) {
+/// SIGTERM `pid` while `still_it` says it is a tracker to stop.
+fn signal_term(pid: u32, still_it: impl Fn() -> bool) {
     #[cfg(unix)]
-    {
-        // SAFETY: `kill` sends SIGTERM to one pid. The caller already
-        // checked that pid is the tracker binary, not this process.
-        let rc = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
-        if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            tracing::warn!(pid, error = %err, "could not signal the previous tracker");
-        }
+    if let Err(err) = proc_id::sigterm_if(pid, still_it) {
+        tracing::warn!(pid, error = %err, "could not signal the previous tracker");
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    let _ = (pid, still_it);
 }
 
 /// Identity of an executable inode: device inode, mtime (seconds), length.
@@ -476,7 +471,8 @@ pub fn release_own_pid_file(data_dir: &Path) -> bool {
     std::fs::remove_file(&path).is_ok()
 }
 
-/// What Restart now in the app should do.
+/// What Restart now in the app should do. Only a tracker that has to be
+/// restarted too waits for the open game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartGuiPlan {
     Wait,
@@ -485,12 +481,12 @@ pub enum RestartGuiPlan {
 }
 
 pub fn plan_restart_gui(game_open: bool, binary_replaced: bool) -> RestartGuiPlan {
-    if game_open {
-        RestartGuiPlan::Wait
-    } else if binary_replaced {
-        RestartGuiPlan::RestartTracker
-    } else {
+    if !binary_replaced {
         RestartGuiPlan::RelaunchGui
+    } else if game_open {
+        RestartGuiPlan::Wait
+    } else {
+        RestartGuiPlan::RestartTracker
     }
 }
 
@@ -1020,7 +1016,12 @@ not a lock line
             plan_restart_gui(false, true),
             RestartGuiPlan::RestartTracker
         );
-        assert_eq!(plan_restart_gui(false, false), RestartGuiPlan::RelaunchGui);
+        for game_open in [false, true] {
+            assert_eq!(
+                plan_restart_gui(game_open, false),
+                RestartGuiPlan::RelaunchGui
+            );
+        }
     }
 
     #[test]

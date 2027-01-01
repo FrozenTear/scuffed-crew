@@ -388,8 +388,8 @@ fn uninstall_wraps_an_unbreakable_path_clear_of_the_bar() {
     let (long, short) = (confirm(&unbreakable()), confirm(SHORT));
     assert_token_wraps(
         "uninstall",
-        || crate::uninstall::view(&long, false),
-        || crate::uninstall::view(&short, false),
+        || crate::uninstall::view(&long, None),
+        || crate::uninstall::view(&short, None),
     );
 }
 
@@ -1040,7 +1040,7 @@ fn dialog_backdrops_keep_wheel_and_hover_off_the_page() {
                 TopDialog::WhatLeaves => crate::what_leaves::layer(&app).expect("open").content,
                 TopDialog::Report => crate::report::view(app.report.as_ref().expect("open")),
                 TopDialog::Uninstall => {
-                    crate::uninstall::view(app.uninstall_dialog.as_ref().expect("open"), false)
+                    crate::uninstall::view(app.uninstall_dialog.as_ref().expect("open"), None)
                 }
                 TopDialog::Guide => crate::setup_guide::view(&app.setup),
                 TopDialog::Notes => app.notes_layer().expect("open"),

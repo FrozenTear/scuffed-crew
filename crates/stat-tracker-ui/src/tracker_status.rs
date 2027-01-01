@@ -43,7 +43,8 @@ pub enum HeaderStatus {
     Restarting,
     /// A Stop runs and has not answered yet (it can take up to 90 s).
     Stopping,
-    /// The last Start or Restart failed. It stays until the next verb.
+    /// The last Start or Restart failed. It stays until the next verb, or
+    /// until the tracker came up and stayed up.
     StartFailed,
 }
 

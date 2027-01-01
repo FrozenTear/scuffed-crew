@@ -14,8 +14,8 @@ REPO_ROOT="$(cd "$CRATE_DIR/../.." && pwd)"
 # shellcheck source=../dist/systemd-unit.sh
 source "$CRATE_DIR/dist/systemd-unit.sh"
 PREFIX="${PREFIX:-$HOME/.local}"
-BIN_DIR="${BIN_DIR:-$PREFIX/bin}"
-LIB_DIR="${LIB_DIR:-$PREFIX/lib}"
+BIN_DIR="${SCUFFED_BIN_DIR:-$PREFIX/bin}"
+LIB_DIR="${SCUFFED_LIB_DIR:-$PREFIX/lib}"
 UNIT_DIR="${HOME}/.config/systemd/user"
 UNIT="scuffed-stat-tracker.service"
 

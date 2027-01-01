@@ -13,6 +13,7 @@
 //! `/proc/<pid>/stat`, clock ticks since boot). A recycled PID fails that
 //! check even when the new process has the same binary name.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub const DAEMON_BIN: &str = "scuffed-stat-tracker";
@@ -127,6 +128,60 @@ fn cmdline_argv0(pid: u32) -> Option<String> {
     Some(String::from_utf8_lossy(argv0).into_owned())
 }
 
+/// SIGTERM `pid` when `still_it` says the pid is the process to stop. The
+/// check and the signal go through one pidfd, so a pid that exits and is
+/// reused after the check is not signalled. Without pidfds (kernel before
+/// 5.3) it falls back to a check and `kill`.
+#[cfg(unix)]
+pub fn sigterm_if(pid: u32, still_it: impl Fn() -> bool) -> io::Result<()> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let raw =
+        libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    if raw <= 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: pidfd_open takes a pid and flags and returns a new fd or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw, 0) };
+    if fd < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ENOSYS) {
+            return Err(err);
+        }
+        if !still_it() {
+            return Err(io::Error::other("the process changed before the signal"));
+        }
+        // SAFETY: kill only sends a signal to one positive pid.
+        return if unsafe { libc::kill(raw, libc::SIGTERM) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+    }
+    // SAFETY: `fd` is a pidfd this function owns from here on.
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) };
+    // The signal goes only to the process the pidfd refers to. If that
+    // process died and the pid was reused before this check, the check
+    // reads the new process, but the signal then fails with ESRCH.
+    if !still_it() {
+        return Err(io::Error::other("the process changed before the signal"));
+    }
+    // SAFETY: pidfd_send_signal on an owned pidfd with no siginfo.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            libc::SIGTERM,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if sent == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Read `/proc/<pid>/exe` for tests and callers that want the path itself.
 pub fn proc_exe(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
@@ -210,6 +265,30 @@ mod tests {
         );
         assert_eq!(format_pid_record(7, Some(8)), "7\n8\n");
         assert!(parse_pid_record("nope").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_that_is_another_process_now_is_not_signalled() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep");
+        let refused = sigterm_if(child.id(), || false);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let alive = child.try_wait().unwrap().is_none();
+        let sent = sigterm_if(child.id(), || true);
+        if sent.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        assert!(refused.is_err() && alive, "{refused:?}");
+        sent.unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+        for none in [0, u32::MAX] {
+            assert!(sigterm_if(none, || true).is_err());
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::settings_model::{
     without_chip,
 };
 use crate::settings_save::{Commit, SaveFrom};
-use crate::update::UpdateInfo;
+use crate::update::{UpdateInfo, UpdateProgress};
 use crate::update_check::CheckFailed;
 
 /// Toast for a control used in demo mode.
@@ -543,7 +543,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             }
         }
         Msg::CheckUpdates => {
-            if app.page_state.update_checking {
+            // An install keeps the banner on its own version.
+            let installing = matches!(app.update_progress, UpdateProgress::Running);
+            if app.page_state.update_checking || installing {
                 return Task::none();
             }
             app.page_state.update_checking = true;
