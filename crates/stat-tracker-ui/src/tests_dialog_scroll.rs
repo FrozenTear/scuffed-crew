@@ -793,7 +793,7 @@ fn is_close(messages: &[Message]) -> bool {
 fn what_leaves_card_clicks_do_not_close() {
     let (_dir, mut app) = crate::fixtures::test_app();
     let _ = app.update(Message::SettingsPage(Msg::Open(OpenMsg::WhatLeaves(true))));
-    const BODY: &str = "Game uploads, while Upload games is on";
+    const BODY: &str = "Game uploads, while a website is connected";
     for window in WINDOWS {
         let layer = || what_leaves_top(&app);
         let card = card_bounds(layer(), window);
