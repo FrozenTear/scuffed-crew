@@ -13,8 +13,8 @@ PREFIX="${PREFIX:-$HOME/.local}"
 _named() {
     install_path_named "$HOME" "$PREFIX" "$1" "$2"
 }
-BIN_DIR="${BIN_DIR:-$(dirname "$(_named bin scuffed-stat-tracker)")}"
-LIB_DIR="${LIB_DIR:-$(dirname "$(_named libdir scuffed-stat-tracker)")}"
+BIN_DIR="${SCUFFED_BIN_DIR:-$(dirname "$(_named bin scuffed-stat-tracker)")}"
+LIB_DIR="${SCUFFED_LIB_DIR:-$(dirname "$(_named libdir scuffed-stat-tracker)")}"
 DESKTOP_DIR="$(dirname "$(_named desktop scuffed-stat-tracker.desktop)")"
 SYSTEMD_DIR="$(dirname "$(_named unit scuffed-stat-tracker.service)")"
 MANIFEST="$(_named manifest install-manifest.txt)"
@@ -240,7 +240,9 @@ else
     )
     if [[ -n "${DATA_DIR_DROPIN:-}" && -f "$DATA_DIR_DROPIN" ]]; then
         MANIFEST_ENTRIES+=("$DATA_DIR_DROPIN")
-        info "Custom data_dir is outside the unit sandbox: wrote $DATA_DIR_DROPIN"
+        if [[ "$DATA_DIR_DROPIN_WRITTEN" -eq 1 ]]; then
+            info "Custom data_dir is outside the unit sandbox: wrote $DATA_DIR_DROPIN"
+        fi
     fi
     SYSTEMCTL_BIN="${SCUFFED_SYSTEMCTL:-systemctl}"
     if [[ -x "$SYSTEMCTL_BIN" ]] || command -v "$SYSTEMCTL_BIN" &>/dev/null; then
