@@ -1269,30 +1269,16 @@ fn ocr_end_reel_phrase(prepared: GrayImage, context: &'static str) -> bool {
     }
 }
 
-/// Cheap nameplate gate: lower-left battletag plus white title glyphs.
-/// Two 1440p vertical positions; either pair may open the gate.
+/// Cheap nameplate gate: lower-left battletag plus white title glyphs, then
+/// the vetoes. The vetoes scan several times the playfield, and no frame
+/// without the two bands can wake, so the bands are read first.
 fn nameplate_potg_signal(rgb: &RgbImage) -> bool {
-    // Victory banner saturates the whole playfield with the same gold
-    // family as the nameplate. Reject that flood; the white-title check
-    // alone is usually enough, this is the belt.
-    if playfield_hit_ratio(rgb, 0, 0, 1000, 1000, is_potg_orange) > 0.30 {
-        return false;
-    }
-    // Tab scoreboard crop (FrozenTear accepted_020455): mustard team *slab*
-    // (often muted — fails is_potg_orange) plus a burgundy team above.
-    // Group-count of 3+ and neon-gold hot strips miss that; a battletag
-    // is a short left-aligned run, not a full-width slab.
-    if nameplate_looks_like_scoreboard(rgb) {
-        return false;
-    }
-    // Tab scoreboard: stacked gold team rows (highlighted mustard ≠ a
-    // single battletag). Three or more gold-heavy bands in the lower-left
-    // are a board, not PLAY OF THE GAME + name.
-    if nameplate_gold_row_groups(rgb) >= 3 {
-        return false;
-    }
-    // Either observed 1440p vertical position is enough. Orange is a
-    // glyph run; a scoreboard row fill in the same ROI is typically >0.35.
+    nameplate_bands_match(rgb) && !nameplate_is_vetoed(rgb)
+}
+
+/// Either observed 1440p vertical position is enough. Orange is a glyph
+/// run; a scoreboard row fill in the same ROI is typically >0.35.
+fn nameplate_bands_match(rgb: &RgbImage) -> bool {
     NAMEPLATE_PAIRS
         .iter()
         .any(|&(white_y, white_h, orange_y, orange_h)| {
@@ -1315,6 +1301,18 @@ fn nameplate_potg_signal(rgb: &RgbImage) -> bool {
             (NAMEPLATE_ORANGE_MIN..=NAMEPLATE_ORANGE_MAX).contains(&orange)
                 && white >= NAMEPLATE_WHITE_MIN
         })
+}
+
+/// Three frames with the same bands that are no nameplate:
+/// - the victory banner, which floods the playfield with the same gold;
+/// - a Tab scoreboard crop (FrozenTear accepted_020455): a mustard team
+///   *slab*, often too muted for is_potg_orange, under a burgundy team;
+/// - a Tab scoreboard with stacked gold rows: three or more gold-heavy
+///   bands in the lower-left are a board, not PLAY OF THE GAME + name.
+fn nameplate_is_vetoed(rgb: &RgbImage) -> bool {
+    playfield_hit_ratio(rgb, 0, 0, 1000, 1000, is_potg_orange) > 0.30
+        || nameplate_looks_like_scoreboard(rgb)
+        || nameplate_gold_row_groups(rgb) >= 3
 }
 
 const NAMEPLATE_ORANGE_MIN: f32 = 0.035;
@@ -1455,6 +1453,8 @@ fn playfield_hit_ratio(
             }
         }
     }
+    #[cfg(test)]
+    tests_nameplate::order::note_scan(total);
     if total == 0 {
         0.0
     } else {

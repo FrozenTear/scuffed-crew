@@ -9,6 +9,9 @@
 use super::*;
 use image::{Rgb, RgbImage};
 
+#[path = "tests_nameplate_order.rs"]
+pub(super) mod order;
+
 fn pair_ratios(frame: &RgbImage, pair: (u32, u32, u32, u32)) -> (f32, f32) {
     let orange = playfield_hit_ratio(
         frame,
