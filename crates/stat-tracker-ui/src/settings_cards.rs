@@ -301,8 +301,16 @@ pub(crate) fn website_account(app: &TrackerApp) -> Element<'_, Message> {
 pub(crate) fn updates(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let version = crate::settings_model::strip_version(app.installed_version.as_deref());
     let mut help: Vec<Element<'_, Message>> = Vec::new();
-    match app.offered_update() {
-        Some(info) => {
+    // Installed while this app ran. It runs the old version until a restart.
+    let installed = app
+        .restart_watch
+        .other_version()
+        .filter(|v| Some(*v) != app.installed_version.as_deref());
+    let offer = app
+        .offered_update()
+        .filter(|info| Some(info.latest.as_str()) != installed);
+    match (offer, installed) {
+        (Some(info), _) => {
             help.push(
                 text(format!("Version {} is available.", info.latest))
                     .size(SIZE_LABEL)
@@ -320,9 +328,12 @@ pub(crate) fn updates(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 help.push(link("Copy command", Some(Message::CopyUpdateCmd)));
             }
         }
+        (None, Some(installed)) => help.push(hint(format!(
+            "Version {installed} is installed. Restart Stat Tracker to use it."
+        ))),
         // After a failed Check now only the failure line shows.
-        None if app.page_state.update_check_failed_at.is_some() => {}
-        None => help.push(crate::account_card::up_to_date_line(
+        (None, None) if app.page_state.update_check_failed_at.is_some() => {}
+        (None, None) => help.push(crate::account_card::up_to_date_line(
             app.page_state.update_checked_at.as_deref(),
         )),
     }

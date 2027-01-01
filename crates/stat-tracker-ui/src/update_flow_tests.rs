@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::app::{Message, TrackerApp};
+use crate::chrome::texts_of;
 use crate::daemon::DaemonVerb;
 use crate::restart_prompt::{BinStamp, RestartNeed, RestartWatch, probe_installed};
 use crate::settings_update::Msg;
@@ -18,6 +19,7 @@ struct FlowIo {
     data: tempfile::TempDir,
     steps: Mutex<Vec<(&'static str, UpdateStep)>>,
     download: Result<(), String>,
+    download_hangs: bool,
     /// A game begins while the release downloads.
     game_begins: bool,
     /// The player stops the tracker while the release downloads.
@@ -33,6 +35,7 @@ impl FlowIo {
             data: tempfile::tempdir().unwrap(),
             steps: Mutex::default(),
             download: Ok(()),
+            download_hangs: false,
             game_begins: false,
             player_stops: false,
             running: Mutex::new(true),
@@ -48,9 +51,18 @@ impl FlowIo {
         self.data.path().join("active_game.json")
     }
 
+    fn steps(&self) -> Vec<(&'static str, UpdateStep)> {
+        self.steps.lock().unwrap().clone()
+    }
+
     async fn update(&self) -> (Result<String, String>, Vec<(&'static str, UpdateStep)>) {
         let prefix = tempfile::tempdir().unwrap();
         std::fs::create_dir(prefix.path().join("bin")).unwrap();
+        let result = self.update_in(prefix.path()).await;
+        (result, self.steps())
+    }
+
+    async fn update_in(&self, prefix: &Path) -> Result<String, String> {
         let req = UpdateRunRequest {
             latest: "0.9.0".into(),
             data_dir: self.data.path().to_path_buf(),
@@ -59,11 +71,10 @@ impl FlowIo {
             package: None,
         };
         let plan = UpdatePlan::Ready {
-            prefix: prefix.path().to_path_buf(),
+            prefix: prefix.to_path_buf(),
             tag: release_tag("0.9.0"),
         };
-        let result = run_planned_update(&req, plan, self, &self.gate).await;
-        (result, self.steps.lock().unwrap().clone())
+        run_planned_update(&req, plan, self, &self.gate).await
     }
 }
 
@@ -99,6 +110,9 @@ impl UpdateIo for FlowIo {
         _log: &Path,
     ) -> Result<(), String> {
         self.note("download");
+        if self.download_hangs {
+            std::future::pending::<()>().await;
+        }
         if self.game_begins {
             std::fs::write(self.game(), "{}").unwrap();
         }
@@ -121,6 +135,10 @@ impl UpdateIo for FlowIo {
         self.note("install");
         *self.keep_stopped.lock().unwrap() = Some(keep_stopped);
         Ok("Installed.".into())
+    }
+
+    fn install_timeout(&self) -> Duration {
+        Duration::from_secs(if self.download_hangs { 1 } else { 60 })
     }
 }
 
@@ -168,6 +186,47 @@ async fn a_game_that_began_during_the_download_is_saved_first() {
             ("stop", Installing)
         ]
     );
+}
+
+/// Another install holds the folder when the download ends, and a game begins
+/// before it lets go.
+#[tokio::test]
+async fn a_game_that_began_during_another_install_is_saved_first() {
+    let io = FlowIo::new();
+    let prefix = tempfile::tempdir().unwrap();
+    let bin = prefix.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let other = std::fs::File::open(&bin).unwrap();
+    other.try_lock().unwrap();
+    let other_install = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(io.steps(), [("download", Downloading)]);
+        assert_ne!(io.gate.step(), Installing, "the tracker still runs");
+        std::fs::write(io.game(), "{}").unwrap();
+        drop(other);
+    };
+    let (result, ()) = tokio::join!(io.update_in(prefix.path()), other_install);
+    result.unwrap();
+    assert_eq!(
+        io.steps()[1..3],
+        [("wait", Waiting), ("stop", Installing)],
+        "{:?}",
+        io.steps()
+    );
+}
+
+#[tokio::test]
+async fn a_download_that_takes_too_long_is_not_called_an_installer() {
+    let io = FlowIo {
+        download_hangs: true,
+        ..FlowIo::new()
+    };
+    let (result, steps) = io.update().await;
+    assert_eq!(
+        result.unwrap_err(),
+        "The download did not finish within 1 seconds, so it was stopped. Nothing was changed."
+    );
+    assert_eq!(steps, [("download", Downloading)]);
 }
 
 #[tokio::test]
@@ -309,6 +368,36 @@ fn later_does_not_bring_back_the_offer_for_the_installed_version() {
 
     app.set_restart_watch(after_later("0.8.5"));
     assert!(app.update_banner_visible(), "0.8.5 is older");
+}
+
+/// Settings, under Updates, while the old version still runs.
+#[test]
+fn settings_says_that_an_installed_version_waits_for_a_restart() {
+    const WAITS: &str = "Version 0.9.0 is installed. Restart Stat Tracker to use it.";
+    let lines = |app: &TrackerApp| {
+        let lines = texts_of(crate::settings_cards::updates(app, false));
+        let has = |part: &str| lines.iter().any(|line| line.contains(part));
+        (has(WAITS), has("is available"), has("Up to date"))
+    };
+    let (_dir, mut app) = app();
+    app.installed_version = Some("0.8.0".into());
+    app.page_state.update_checked_at = Some("14:05".into());
+    assert_eq!(lines(&app), (false, true, false));
+    app.set_restart_watch(after_later("0.9.0"));
+    assert_eq!(lines(&app), (true, false, false));
+    // Installed by the app itself.
+    app.update_progress = UpdateProgress::Succeeded("Installed.".into());
+    assert_eq!(lines(&app), (true, false, false));
+    app.update_progress = UpdateProgress::Idle;
+    // The last check ran before 0.9.0 was out.
+    app.update = None;
+    assert_eq!(lines(&app), (true, false, false));
+    // Another build of the same version.
+    app.set_restart_watch(after_later("0.8.0"));
+    assert_eq!(lines(&app), (false, false, true));
+    app.update = Some(offer("0.9.1"));
+    app.set_restart_watch(after_later("0.9.0"));
+    assert_eq!(lines(&app), (false, true, false));
 }
 
 #[tokio::test]

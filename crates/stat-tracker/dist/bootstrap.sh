@@ -98,7 +98,7 @@ bootstrap_url_for_ref() {
 
 assert_safe_tag() {
     local tag="$1"
-    if [[ -z "$tag" || ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    if [[ -z "$tag" || ! "$tag" =~ ^[A-Za-z0-9._+-]+$ ]]; then
         error "refusing unsafe release tag '${tag}'"
         return 1
     fi
@@ -107,8 +107,11 @@ assert_safe_tag() {
 # Release files come from the project's own downloads, by https.
 assert_release_url() {
     local url="$1" want="https://github.com/${REPO}/releases/download/"
+    # After it: TAG/FILE. Neither may start with a dot, plain or as %2e: curl
+    # would follow `..` out of the project.
+    local rest='^[A-Za-z0-9][A-Za-z0-9._+%-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
     # Any case: GitHub ignores it, and STAT_TRACKER_REPO is typed by hand.
-    if [[ "${url,,}" != "${want,,}"* || "$url" == *[[:space:]]* ]]; then
+    if [[ "${url,,}" != "${want,,}"* || ! "${url:${#want}}" =~ $rest ]]; then
         error "refusing a release file that is not from ${want}: '${url}'"
         return 1
     fi

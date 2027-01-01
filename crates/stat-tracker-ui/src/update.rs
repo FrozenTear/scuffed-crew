@@ -1173,17 +1173,16 @@ pub(crate) async fn run_planned_update(
     let log = install_log_path(&req.data_dir, work.path());
     let limit = io.install_timeout();
     let url = bootstrap_raw_url(&tag);
-    within(
-        limit,
-        io.download(&url, &script, &req.latest, &prefix, &log),
-    )
-    .await
-    .map_err(|e| format!("{e} Nothing was changed."))?;
-    wait_for_game_saved(req, io, gate, GATE_PROCEEDING).await?;
+    let download = io.download(&url, &script, &req.latest, &prefix, &log);
+    within(limit, "download", download)
+        .await
+        .map_err(|e| format!("{e} Nothing was changed."))?;
 
     // Held until this returns, so the files saved and put back below are
-    // never another install's.
+    // never another install's. Taken before the last look for a game: one
+    // may begin while another install holds it.
     let lock = InstallLock::take(&prefix).await?;
+    wait_for_game_saved(req, io, gate, GATE_PROCEEDING).await?;
     let saved = SavedInstall::take(&prefix, &work.path().join("previous")).map_err(|e| {
         format!("Could not save the current version before updating, so nothing was changed: {e}")
     })?;
@@ -1196,19 +1195,16 @@ pub(crate) async fn run_planned_update(
     {
         tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
     }
-    let install = within(
-        limit,
-        io.install(
-            &script,
-            &req.latest,
-            &prefix,
-            &tag,
-            &log,
-            !stop_daemon,
-            &lock,
-        ),
-    )
-    .await;
+    let install = io.install(
+        &script,
+        &req.latest,
+        &prefix,
+        &tag,
+        &log,
+        !stop_daemon,
+        &lock,
+    );
+    let install = within(limit, "installer", install).await;
     let (install, rolled_back) = saved.restore_if_failed(&prefix, install);
     drop(work);
     let start = if should_restart_daemon(stop_daemon, install.is_ok(), rolled_back) {
@@ -1246,11 +1242,12 @@ pub(crate) async fn run_planned_update(
 /// still writing to PREFIX/bin when a rollback runs.
 async fn within<T>(
     limit: Duration,
+    what: &str,
     run: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
-        tracing::warn!(?limit, "update: installer timed out and was stopped");
-        Err(install_timeout_message(limit))
+        tracing::warn!(?limit, "update: the {what} timed out and was stopped");
+        Err(timeout_message(what, limit))
     })
 }
 
@@ -1264,14 +1261,14 @@ fn install_log_path(data_dir: &Path, work: &Path) -> PathBuf {
     }
 }
 
-pub fn install_timeout_message(limit: Duration) -> String {
+fn timeout_message(what: &str, limit: Duration) -> String {
     let secs = limit.as_secs();
     let took = if secs >= 60 && secs.is_multiple_of(60) {
         format!("{} minutes", secs / 60)
     } else {
         format!("{secs} seconds")
     };
-    format!("The installer did not finish within {took}, so it was stopped.")
+    format!("The {what} did not finish within {took}, so it was stopped.")
 }
 
 /// A Start that failed after an update is said in the result, so the
@@ -3094,14 +3091,14 @@ mod tests {
     }
 
     #[test]
-    fn install_timeout_message_names_the_limit() {
+    fn the_timeout_message_names_the_step_and_the_limit() {
         assert_eq!(
-            install_timeout_message(INSTALL_TIMEOUT),
+            timeout_message("installer", INSTALL_TIMEOUT),
             "The installer did not finish within 60 minutes, so it was stopped."
         );
         assert_eq!(
-            install_timeout_message(Duration::from_secs(45)),
-            "The installer did not finish within 45 seconds, so it was stopped."
+            timeout_message("download", Duration::from_secs(45)),
+            "The download did not finish within 45 seconds, so it was stopped."
         );
     }
 

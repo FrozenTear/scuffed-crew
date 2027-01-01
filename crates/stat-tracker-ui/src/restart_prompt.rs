@@ -282,6 +282,12 @@ impl RestartWatch {
             .is_some_and(|installed| !crate::update::is_newer(latest, installed))
     }
 
+    /// Version of another build that was installed while this app ran.
+    pub fn other_version(&self) -> Option<&str> {
+        let other = self.verdict == Verdict::Differs;
+        self.version.as_deref().filter(|_| other)
+    }
+
     /// Whether the installed binary needs a restart, as far as known now.
     pub fn need(&self) -> RestartNeed {
         if self.latest.is_none() || self.latest != self.checked {

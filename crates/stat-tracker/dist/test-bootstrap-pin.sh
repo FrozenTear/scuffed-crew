@@ -677,11 +677,17 @@ pass "bootstrap logging survives a closed stderr"
 # A release file must be the project's own https download.
 repo_files="https://github.com/FrozenTear/scuffed-crew/releases/download"
 assert_release_url "$repo_files/stat-tracker-v0.9.0/x.tar.gz" || fail "the project's own file was refused"
+assert_release_url "$repo_files/stat-tracker-v0.9.0%2Bbuild.7/x.tar.gz" || fail "a file of a +build release was refused"
+assert_safe_tag "stat-tracker-v0.9.0+build.7" || fail "a +build release name was refused"
 for bad in \
-    "http://github.com/FrozenTear/scuffed-crew/releases/download/x" \
-    "https://github.com/other/scuffed-crew/releases/download/x" \
-    "https://github.com.example.invalid/FrozenTear/scuffed-crew/releases/download/x" \
-    "$repo_files/a b" \
+    "http://github.com/FrozenTear/scuffed-crew/releases/download/t/f" \
+    "https://github.com/other/scuffed-crew/releases/download/t/f" \
+    "https://github.com.example.invalid/FrozenTear/scuffed-crew/releases/download/t/f" \
+    "$repo_files/t/a b" \
+    "$repo_files/../../../../other/repo/releases/download/t/f" \
+    "$repo_files/%2e%2E/f" \
+    "$repo_files/t/.." \
+    "$repo_files/t/../f" \
     ""; do
     (assert_release_url "$bad") 2>/dev/null && fail "'$bad' was accepted as a release file"
 done
