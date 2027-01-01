@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use image::{DynamicImage, Rgb, RgbImage};
 
@@ -46,15 +47,27 @@ async fn the_crop_is_the_same_picture_as_on_the_runtime_thread() {
     assert_eq!((resized.width(), resized.height()), (192, 108));
 }
 
-/// One runtime thread: the other task gets a turn during the crop only when
-/// the crop is not done on that thread.
-#[tokio::test]
-async fn other_tasks_run_during_the_crop() {
+/// One runtime thread and one blocking thread. The blocking thread is held
+/// until the other task ran, so a crop sent there cannot end before that.
+/// A crop on the runtime thread ends with the other task still waiting.
+#[test]
+fn other_tasks_run_during_the_crop() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
     let ran = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&ran);
-    tokio::spawn(async move { seen.store(true, Ordering::SeqCst) });
-    let _ = crop_off_the_runtime(desktop(), outputs(), Some("DP-1"))
-        .await
-        .unwrap();
-    assert!(ran.load(Ordering::SeqCst), "the crop held the runtime");
+    runtime.block_on(async move {
+        let (tell, told) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || told.recv_timeout(Duration::from_secs(60)));
+        tokio::spawn(async move {
+            seen.store(true, Ordering::SeqCst);
+            let _ = tell.send(());
+        });
+        let _ = crop_off_the_runtime(desktop(), outputs(), Some("DP-1"))
+            .await
+            .unwrap();
+        assert!(ran.load(Ordering::SeqCst), "the crop held the runtime");
+    });
 }
