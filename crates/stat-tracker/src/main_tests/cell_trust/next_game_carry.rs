@@ -1060,3 +1060,44 @@ async fn a_finished_board_read_on_another_map_is_the_next_games_first_row() {
     assert_eq!(rows, vec![A_FINAL], "the board on Busan is C's own");
     assert_eq!(gate, Some(A_FINAL), "C's gate is its first row");
 }
+
+/// The quiet timer hands the board held on finished game A to an empty game,
+/// and the next Tab, 54 minutes later, closes that one: no Tab compared the
+/// board (Q14). The last board of an older game is dropped there. Any other
+/// is the empty game's own, and is stored on it with an unknown result.
+#[tokio::test]
+async fn a_held_board_no_tab_compared_is_stored_unless_it_is_a_finished_games() {
+    const OLDER: [u32; 6] = [4, 2, 3, 2500, 700, 1100];
+    const HELD: [u32; 6] = [4, 2, 2, 2500, 700, 1100];
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    for (held, kept) in [(OLDER, false), (HELD, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = o8_ctx(dir.path(), true).await;
+        stored_game(&ctx.store, "older", "Runasapi", OLDER, 90).await;
+        let (mut st, now, a_rows) = game_a(&ctx).await;
+        defer_a_final(&mut st);
+        st.active_game.as_mut().unwrap().deferred = Some(counters_from_cols(held));
+        let quiet = now + Duration::from_secs(600);
+        let closed = close_quiet_session_and_sync(
+            &mut st,
+            &ctx.store,
+            &ctx.data_dir,
+            quiet,
+            ctx.finished_game_close,
+            || std::future::ready(()),
+        )
+        .await;
+        assert!(closed, "A closes quietly");
+        let empty = game_b_id(&st);
+        tab_b(&ctx, &mut st, quiet + B_GAP, all_sure(B_REAL), None).await;
+        let b = game_b_id(&st);
+        assert_ne!(b, empty, "the Tab opens a game of its own");
+
+        let stored = ctx.store.get_session_snapshots(&empty).await.unwrap();
+        let boards: Vec<_> = stored.iter().map(o10_stats).collect();
+        assert_eq!(boards, if kept { vec![held] } else { vec![] });
+        assert!(stored.iter().all(|row| row.outcome == "unknown"));
+        assert_eq!(o10_rows(&ctx, &b).await, vec![B_REAL]);
+        assert_eq!(o10_rows(&ctx, "o10").await, a_rows, "A's rows kept");
+    }
+}

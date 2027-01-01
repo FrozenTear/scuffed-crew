@@ -476,7 +476,8 @@ pub(crate) fn apply_best_guess(
 
 /// A game that closes stores the board it still has and never wrote: its best
 /// guess, else the one it took over from the game before
-/// ([`write_imported_hold`]). Returns whether it stored.
+/// ([`write_imported_hold`]). A taken-over board that is another game's last
+/// one is dropped ([`finished_game_held`]). Returns whether it stored.
 pub(crate) async fn store_own_board_on_close(
     store: &storage::LocalStore,
     data_dir: &std::path::Path,
@@ -486,6 +487,16 @@ pub(crate) async fn store_own_board_on_close(
         return true;
     }
     if !g.deferred_imported || g.deferred.is_none() {
+        return false;
+    }
+    if let Some(shown) = finished_game_held(store, g).await {
+        tracing::warn!(
+            target: "scuffed_stat_tracker",
+            session_id = %g.session_id,
+            finished_session = %shown,
+            board = ?g.deferred,
+            "game closed with only a finished game's last board: not stored"
+        );
         return false;
     }
     if let Err(e) = write_imported_hold(g, store, data_dir).await {
@@ -506,6 +517,28 @@ pub(crate) async fn store_own_board_on_close(
     true
 }
 
+/// The row a closing game stores from its best guess, with the game's
+/// outcome and map. The map can be newer than the guess: an end screen names
+/// it, and there was no stored row to write it on. `None` when the game has
+/// a stored row or no guess.
+fn take_best_guess(g: &mut ActiveGame) -> Option<storage::PersonalMatch> {
+    if g.session_created {
+        return None;
+    }
+    let mut row = g.best_guess.take()?;
+    row.session_id = g.session_id.clone();
+    if let Some(map) = g.map.as_ref().filter(|map| !map.is_empty()) {
+        row.map_name = map.clone();
+        row.game_mode = parse::stored_game_mode(map);
+    }
+    if g.finished() {
+        row.outcome = g.outcome.to_string();
+        row.outcome_source = g.outcome_source.clone();
+        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
+    }
+    Some(row)
+}
+
 /// alpha.8: a game that closes with no stored row but a best guess stores
 /// the guess, with the game's outcome and map. Returns whether it stored.
 pub(crate) async fn store_best_guess_on_close(
@@ -513,18 +546,9 @@ pub(crate) async fn store_best_guess_on_close(
     data_dir: &std::path::Path,
     g: &mut ActiveGame,
 ) -> bool {
-    if g.session_created {
-        return false;
-    }
-    let Some(mut row) = g.best_guess.take() else {
+    let Some(mut row) = take_best_guess(g) else {
         return false;
     };
-    row.session_id = g.session_id.clone();
-    if g.finished() {
-        row.outcome = g.outcome.to_string();
-        row.outcome_source = g.outcome_source.clone();
-        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
-    }
     storage::append_match_log(data_dir, &row);
     match daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await {
         Ok(_) => {
@@ -558,18 +582,9 @@ pub(crate) async fn store_best_guess_on_close_with(
     g: &mut ActiveGame,
     feed: Option<&daemon::board_heroes::BoardHeroFeed>,
 ) -> bool {
-    if g.session_created {
-        return false;
-    }
-    let Some(mut row) = g.best_guess.take() else {
+    let Some(mut row) = take_best_guess(g) else {
         return false;
     };
-    row.session_id = g.session_id.clone();
-    if g.finished() {
-        row.outcome = g.outcome.to_string();
-        row.outcome_source = g.outcome_source.clone();
-        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
-    }
     storage::append_match_log(data_dir, &row);
     let stored = match feed {
         Some(feed) => {

@@ -167,6 +167,46 @@ pub(crate) async fn finished_game_shown(
     if map.is_empty() {
         return None;
     }
+    recent_game_showing(store, &req.session_id, Some(&map), facts).await
+}
+
+/// The other game whose last stored board is the one `game` took over from
+/// the game before it, when nothing else is known of `game`: no result and
+/// no map. With no map to compare, the numbers decide alone. No Tab of
+/// `game` compared the board either ([`carried_board_fits`]), so its close
+/// does ([`store_own_board_on_close`]).
+pub(crate) async fn finished_game_held(
+    store: &storage::LocalStore,
+    game: &ActiveGame,
+) -> Option<String> {
+    if game.finished() || game.map.is_some() {
+        return None;
+    }
+    // Every stat of a held board was read for sure.
+    let facts = BoardFacts {
+        counters: game.deferred?,
+        suspect: [false; capture_gate::GATE_COLS],
+        trusted_cells: true,
+        held: [false; capture_gate::GATE_COLS],
+        suspect_row: false,
+        row_id: None,
+        hero: "",
+        map_from_panel: None,
+        panel_from_banner: false,
+        parsed_map: "",
+        frame_outcome: detect::MatchOutcome::Unknown,
+    };
+    recent_game_showing(store, &game.session_id, None, &facts).await
+}
+
+/// The most recent game other than `own_session` whose last stored board is
+/// the one in `facts`, and which was played on `map` when one is given.
+async fn recent_game_showing(
+    store: &storage::LocalStore,
+    own_session: &str,
+    map: Option<&str>,
+    facts: &BoardFacts<'_>,
+) -> Option<String> {
     let sessions = match store.recent_sessions(FINISHED_BOARDS_CHECKED + 1).await {
         Ok(sessions) => sessions,
         Err(e) => {
@@ -176,7 +216,7 @@ pub(crate) async fn finished_game_shown(
     };
     for session in sessions
         .iter()
-        .filter(|s| s.session_id != req.session_id)
+        .filter(|s| s.session_id != own_session)
         .take(FINISHED_BOARDS_CHECKED)
     {
         let rows = match store.get_session_snapshots(&session.session_id).await {
@@ -192,7 +232,7 @@ pub(crate) async fn finished_game_shown(
             }
         };
         if rows.split_last().is_some_and(|(last, earlier)| {
-            row_on_map(last, &map)
+            map.is_none_or(|map| row_on_map(last, map))
                 && (shows_finished_board(facts, row_counters(last), row_unsure(last))
                     || earlier
                         .iter()

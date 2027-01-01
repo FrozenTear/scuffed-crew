@@ -542,13 +542,14 @@ pub(crate) fn admit_persisted_game(data_dir: &std::path::Path) -> ActiveAdmissio
 }
 
 /// A stale game with a best guess and no stored row, with what its close
-/// stores: the guess, the result and the times.
+/// stores: the guess, the result, the map and the times.
 fn game_with_only_a_best_guess(p: &PersistedGame) -> Option<ActiveGame> {
     if p.session_created || p.best_guess.is_none() {
         return None;
     }
     let mut g = ActiveGame::open_at(p.session_id.clone(), p.outcome, Vec::new(), Instant::now());
     g.best_guess = p.best_guess.clone();
+    g.map = p.map.clone();
     g.outcome_source = p.outcome_source.clone();
     g.outcome_locked = p.outcome.is_decided();
     g.match_times = p.match_times.clone();

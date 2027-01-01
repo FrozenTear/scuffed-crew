@@ -78,6 +78,46 @@ async fn a_stale_game_with_a_stored_row_stores_no_guess() {
     assert!(rows_after_stale_start(p).await.is_empty());
 }
 
+/// The map came after the guess, from an end screen: with no stored row it
+/// is only on the game, and the guess takes it. On a close and on a stale
+/// restart.
+#[tokio::test]
+async fn a_best_guess_takes_the_map_the_game_read_later() {
+    let mut blank = guess_row();
+    blank.map_name = String::new();
+
+    let mut p = day_old_guess(detect::MatchOutcome::Unknown);
+    p.deferred = None;
+    p.best_guess = Some(blank.clone());
+    let restarted = rows_after_stale_start(p).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let now = test_now();
+    let mut g = game(detect::MatchOutcome::Unknown, None, now);
+    g.session_created = false;
+    g.best_guess = Some(blank);
+    let mut st = session(Some(g), now);
+    let end_screen = boundary::PollDecision::Update(boundary::UpdateCurrent {
+        record_outcome: Some(detect::MatchOutcome::Victory),
+        adopt_map: Some("Busan".into()),
+        result: None,
+        arm_pending: false,
+        arm_reset: false,
+        clear_awaiting: false,
+    });
+    apply_poll_decision(&mut st, &store, dir.path(), end_screen, now, true, None).await;
+    apply_poll_decision(&mut st, &store, dir.path(), map_vote(), now, true, None).await;
+    let closed = store.get_all_matches().await.unwrap();
+
+    for rows in [restarted, closed] {
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].elims, 21);
+        assert_eq!(rows[0].map_name, "Busan");
+        assert_eq!(rows[0].game_mode, "Control");
+    }
+}
+
 /// A decided game whose only board was taken over from the game before.
 fn game_with_only_an_imported_board(now: Instant) -> SessionState {
     let mut g = game(detect::MatchOutcome::Victory, Some(600), now);
