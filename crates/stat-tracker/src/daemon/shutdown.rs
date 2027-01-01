@@ -253,6 +253,18 @@ pub(crate) async fn shutdown_from_signal(
     // an in-progress swap is serialized by the engine write lock. Do not
     // wait here: the stages below need the shutdown deadline.
     store.abort_idle_compact();
+    // Stopped right after a wake, before the run loop saw the sleep: the
+    // open game is from before it, and a save now would make it look recent.
+    // `active_game.json` has its true times, so it stays as it is and the
+    // next start decides, as it does after a crash.
+    let slept = slept_since_check(st);
+    if let Some(gap) = slept {
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            gap_secs = gap.as_secs(),
+            "stopping right after a sleep: the saved game file is left as it was"
+        );
+    }
     let at = std::sync::atomic::AtomicUsize::new(0);
     let stopped = tokio::select! {
         _ = async {
@@ -265,10 +277,16 @@ pub(crate) async fn shutdown_from_signal(
                             stat_tracker::replace::shutdown_time_left(),
                         )
                         .await;
-                        apply_landed_capture_reports(st, capture_rx, store, data_dir).await;
+                        // Applying a report saves the game too. A board it
+                        // stored is in the store already.
+                        if slept.is_none() {
+                            apply_landed_capture_reports(st, capture_rx, store, data_dir).await;
+                        }
                     }
                     ShutdownStage::SessionSave => {
-                        close_session_on_shutdown(st, store, data_dir).await;
+                        if slept.is_none() {
+                            close_session_on_shutdown(st, store, data_dir).await;
+                        }
                     }
                     ShutdownStage::ScreencastClose => close_screencast_on_shutdown().await,
                     ShutdownStage::FinalUpload => {

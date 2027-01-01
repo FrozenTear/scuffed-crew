@@ -42,11 +42,10 @@ async fn a_wake_drops_the_old_game_before_it_can_be_saved_again() {
     );
 }
 
-/// Every arm of the run loop that can save the game checks for a sleep
-/// before it does: the Tab, the capture report, the poll (again after its
-/// read) and the command tick.
+/// The Tab, the capture report, the poll (again after its read) and the
+/// command tick check for a sleep before they can save the game.
 #[test]
-fn every_arm_that_saves_the_game_checks_for_a_sleep_first() {
+fn the_run_loop_checks_for_a_sleep_before_it_saves_the_game() {
     let body = fn_source("run_loop");
     const CHECK: &str = "reset_if_suspended(";
     assert_eq!(body.matches(CHECK).count(), 5);
@@ -60,6 +59,47 @@ fn every_arm_that_saves_the_game_checks_for_a_sleep_first() {
         let from = body.find(arm).unwrap_or_else(|| panic!("{arm}"));
         let to = from + body[from..].find(save).unwrap_or_else(|| panic!("{save}"));
         assert!(body[from..to].contains(CHECK), "{arm} .. {save}");
+    }
+}
+
+/// The PC woke and the tracker is stopped before the run loop saw the sleep.
+/// The saved file keeps its true times, so the next start does not resume
+/// the old game, and a waiting report does not save it either.
+#[tokio::test]
+async fn a_stop_right_after_a_wake_leaves_the_saved_game_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    let old = restart_skeleton(Some("Busan"), chrono::Duration::hours(8));
+    let saved = serde_json::to_vec(&old).unwrap();
+    for (slept, resumes) in [(true, false), (false, true)] {
+        std::fs::write(active_game_path(dir.path()), &saved).unwrap();
+        let mut g = game(detect::MatchOutcome::Unknown, None, test_now());
+        g.session_id = old.session_id.clone();
+        g.map = Some("Busan".into());
+        let mut st = session(Some(g), Instant::now());
+        if slept {
+            st.suspend_probe.1 -= chrono::Duration::hours(8);
+        }
+        let mut report = rejected_report(&old.session_id);
+        report.recorded = true;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send((old.session_id.clone(), Ok(report))).unwrap();
+        let stopped = shutdown_from_signal(
+            &mut st,
+            &mut None,
+            &mut rx,
+            &mut None,
+            None,
+            &std::sync::Mutex::new(sync::SyncBackoff::default()),
+            &store,
+            dir.path(),
+        )
+        .await;
+        assert_eq!(stopped, None);
+        let left = std::fs::read(active_game_path(dir.path())).unwrap();
+        assert_eq!(left == saved, slept, "the file is left alone after a sleep");
+        let next = startup_session(dir.path()).active_game;
+        assert_eq!(next.is_some(), resumes, "slept: {slept}");
     }
 }
 
