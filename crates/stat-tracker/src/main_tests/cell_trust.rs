@@ -4,6 +4,7 @@ use super::*;
 
 mod elims_no_fallback;
 mod elims_unsure_base;
+mod member_edits;
 mod next_game_carry;
 
 #[test]

@@ -158,6 +158,13 @@ fn note_applied_command(
             if let Some(outcome) = &edit.outcome {
                 member_outcome(session_id, outcome);
             }
+            let tab_running = st.tab_press.is_some();
+            if let Some(g) = st.active_game.as_mut()
+                && g.session_id == *session_id
+            {
+                follow_member_stats(g, edit, tab_running);
+                persist_active_game(data_dir, Some(g));
+            }
         }
         storage::StoreCommand::DeleteSession { session_id } => {
             // A deleted game's report kit goes too (QC1-6).

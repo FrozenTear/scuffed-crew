@@ -475,10 +475,14 @@ async fn a_later_capture_after_a_map_pick_does_not_keep_stale_state() {
     writer.write_after_commands().await;
     let mut later = crate::main_tests::test_match("g1", "victory");
     later.map_name = "King's Row".into();
+    later.damage = 4321;
     store.insert_match(later).await.unwrap();
     writer.mark(false);
     writer.flush_dirty(Duration::from_secs(2)).await;
-    assert_eq!(map_of(&dir, "g1"), "King's Row");
+    // The new board is shown, under the member's map.
+    let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
+    assert_eq!(snap.matches[0].damage, 4321);
+    assert_eq!(map_of(&dir, "g1"), "Ilios");
 }
 
 #[tokio::test]

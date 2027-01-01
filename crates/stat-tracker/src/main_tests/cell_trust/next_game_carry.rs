@@ -807,6 +807,27 @@ async fn a_finished_row_is_compared_at_the_members_edit() {
     assert_eq!(after.as_deref(), Some("a"), "after the edit");
 }
 
+/// An edit made during A is still on A's last row when the last board had no
+/// sure read of that stat. A's board shown again is known by the other columns.
+#[tokio::test]
+async fn a_finished_board_with_an_edit_from_earlier_in_the_game_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    stored_game(&store, "a", "Runasapi", [0, 0, 1, 500, 200, 400], 9).await;
+    let edit = storage::MatchEdit {
+        damage: Some(501),
+        ..Default::default()
+    };
+    store.edit_match("a", &edit).await.unwrap();
+    stored_game_unsure(&store, "a", "Runasapi", A_FINAL, 5, &["dmg"]).await;
+    let rows = store.get_session_snapshots("a").await.unwrap();
+    assert_eq!(rows.last().unwrap().display_damage(), 501);
+    let none = [false; 6];
+    let facts = board_facts(A_FINAL, none, none, Some("Runasapi"));
+    let shown = finished_game_shown(&store, &first_board_req("b"), &facts).await;
+    assert_eq!(shown.as_deref(), Some("a"));
+}
+
 /// An older row's `rN.field` suspect name marks that column unsure too:
 /// A's last row stored damage 2907, marked unsure as `r0.dmg`, and A's
 /// board read sure with 2007 still matches on the other columns.
