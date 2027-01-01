@@ -106,7 +106,7 @@ pub use mouse::{
 };
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
-pub(crate) use account_move::games_under;
+pub(crate) use account_move::{games_under, set_row_account};
 use files::{rewrite_match_log_session, snapshot_path};
 pub(crate) use rules::apply_match_edit;
 use rules::{name_recognizer_absent, outcome_is_decided};

@@ -75,6 +75,34 @@ where
     chosen
 }
 
+/// The name in `PersonalMatch::edited_fields` that marks a row whose account
+/// the member set in Edit, "no account" included.
+pub const ACCOUNT_FIELD: &str = "account";
+
+/// What one stored row says about its game's account.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountTag {
+    pub name: Option<String>,
+    /// The member set it ([`ACCOUNT_FIELD`]); otherwise a Tab read did.
+    pub set_by_member: bool,
+}
+
+/// One account for a whole game from its rows. The member's own choice wins
+/// over every read, including reads made after it, and may be no account.
+/// Without one this is [`resolve_game_account`].
+pub fn resolve_account_tags<'a, I>(tags: I) -> Option<String>
+where
+    I: IntoIterator<Item = &'a AccountTag>,
+{
+    let tags: Vec<&AccountTag> = tags.into_iter().collect();
+    let chosen = tags.iter().any(|t| t.set_by_member);
+    resolve_game_account(
+        tags.iter()
+            .filter(|t| t.set_by_member == chosen)
+            .map(|t| t.name.as_deref()),
+    )
+}
+
 /// The local main account: the saved `main_account` when it still names a
 /// saved name, otherwise the first saved name. `None` when no name is saved.
 pub fn resolved_main(config: &Config) -> Option<String> {
@@ -162,6 +190,30 @@ mod tests {
 
     fn names() -> Vec<String> {
         vec!["PlayerOne".into(), "PlayerTwo".into()]
+    }
+
+    #[test]
+    fn the_members_choice_wins_over_reads_before_and_after_it() {
+        let tag = |name: Option<&str>, set_by_member| AccountTag {
+            name: name.map(str::to_string),
+            set_by_member,
+        };
+        let read = tag(Some("PlayerOne"), false);
+        let set = tag(Some("PlayerTwo"), true);
+        assert_eq!(
+            resolve_account_tags([&read, &set, &read]).as_deref(),
+            Some("PlayerTwo")
+        );
+        // "No account" is a choice too.
+        assert_eq!(resolve_account_tags([&read, &tag(None, true)]), None);
+        assert_eq!(
+            resolve_account_tags([&read, &tag(None, false)]).as_deref(),
+            Some("PlayerOne")
+        );
+        assert_eq!(
+            resolve_account_tags([&read, &tag(Some("PlayerTwo"), false)]),
+            None
+        );
     }
 
     fn config_with(player: &str, extra: &[&str]) -> Config {

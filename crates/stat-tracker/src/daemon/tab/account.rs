@@ -28,13 +28,12 @@ pub(crate) async fn should_read_account(
         store
             .get_session_snapshots(session_id)
             .await
-            .ok()
-            .and_then(|snaps| {
-                stat_tracker::account::resolve_game_account(
-                    snaps.iter().map(|row| row.account.as_deref()),
-                )
+            .is_ok_and(|snaps| {
+                // The member's own choice wins over any read, "no account"
+                // included, so another read has nothing to add.
+                snaps.iter().any(|row| row.account_tag().set_by_member)
+                    || stat_tracker::storage::resolve_upload_account(&snaps).is_some()
             })
-            .is_some()
     };
     may_attempt(session_id, already)
 }

@@ -20,6 +20,9 @@ pub fn queue(data_dir: &Path, cmd: &StoreCommand) -> Result<(), String> {
 pub(crate) const NO_SESSION_ID: &str =
     "This imported game has no session id, so it can't be changed in the app";
 
+/// A save with nothing in it.
+pub(crate) const NO_CHANGES: &str = "No changes to save";
+
 /// A save whose game is no longer in the list.
 pub(crate) const GAME_GONE: &str = "Could not save: this game is no longer in the list";
 
@@ -55,7 +58,7 @@ pub fn delete_session(data_dir: &Path, session_id: &str) -> Result<(), String> {
 
 pub fn edit_match(data_dir: &Path, session_id: &str, edit: MatchEdit) -> Result<(), String> {
     if edit.is_empty() {
-        return Err("No changes to save".into());
+        return Err(NO_CHANGES.into());
     }
     require_session(session_id)?;
     queue(
@@ -63,6 +66,21 @@ pub fn edit_match(data_dir: &Path, session_id: &str, edit: MatchEdit) -> Result<
         &StoreCommand::EditMatch {
             session_id: session_id.to_string(),
             edit,
+        },
+    )
+}
+
+pub fn set_game_account(
+    data_dir: &Path,
+    session_id: &str,
+    account: Option<String>,
+) -> Result<(), String> {
+    require_session(session_id)?;
+    queue(
+        data_dir,
+        &StoreCommand::SetGameAccount {
+            session_id: session_id.to_string(),
+            account,
         },
     )
 }

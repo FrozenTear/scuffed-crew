@@ -12,14 +12,14 @@ pub fn games_from_snapshot(snap: &Snapshot) -> Vec<Game> {
     // Snapshot is already newest-first / latest-per-game; keep first row per session.
     // Deathmatch stays in the local store and is never part of the totals or
     // the history list. The mode or the map (Château Guillard) is enough.
-    let mut accounts: std::collections::HashMap<String, Vec<Option<String>>> =
+    let mut accounts: std::collections::HashMap<String, Vec<crate::account::AccountTag>> =
         std::collections::HashMap::new();
     for m in &snap.matches {
         if !m.session_id.is_empty() {
             accounts
                 .entry(m.session_id.clone())
                 .or_default()
-                .push(m.account.clone());
+                .push(m.account_tag());
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -39,8 +39,7 @@ pub fn games_from_snapshot(snap: &Snapshot) -> Vec<Game> {
         if seen.insert(m.session_id.clone()) {
             let mut game = Game::from_match(m);
             if let Some(tags) = accounts.get(&m.session_id) {
-                game.account =
-                    crate::account::resolve_game_account(tags.iter().map(|t| t.as_deref()));
+                game.account = crate::account::resolve_account_tags(tags);
             }
             out.push(game);
         }
@@ -79,7 +78,7 @@ pub fn queued_deletes(data_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Show the queued results, hero swap decisions, edits, account moves and
+/// Show the queued results, hero swap decisions, edits, account changes and
 /// upload retries on `snap`'s rows as the tracker will apply them, so a
 /// reload before it does (or with it stopped) does not bring back the old
 /// result, Needs a look or Upload rejected while the command still waits.
@@ -142,11 +141,24 @@ pub fn overlay_queued(snap: &mut Snapshot, cmds: &[crate::storage::StoreCommand]
                     m.upload_reject = None;
                 }
             }
+            StoreCommand::SetGameAccount {
+                session_id,
+                account,
+            } if !session_id.is_empty() => {
+                for m in snap
+                    .matches
+                    .iter_mut()
+                    .filter(|m| &m.session_id == session_id)
+                {
+                    crate::storage::set_row_account(m, account.as_deref());
+                    m.synced = false;
+                }
+            }
             StoreCommand::MoveAccountGames { from, to } => {
                 let rows = snap
                     .matches
                     .iter()
-                    .map(|m| (m.session_id.as_str(), m.account.as_deref()));
+                    .map(|m| (m.session_id.as_str(), m.account_tag()));
                 let games = crate::storage::games_under(rows, from);
                 for m in snap
                     .matches
@@ -408,6 +420,49 @@ mod tests {
             .map(|g| g.session_id.as_str())
             .collect();
         assert_eq!(moved, ["old"]);
+    }
+
+    /// The member's choice shows as the store applies it, on a game whose
+    /// captures disagree, and "no account" on one that had a name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_account_choice_shows_as_the_store_applies_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::storage::LocalStore::open(dir.path())
+            .await
+            .expect("open");
+        for (sid, account) in [
+            ("mixed", Some("PlayerOne")),
+            ("mixed", Some("PlayerTwo")),
+            ("named", Some("PlayerOne")),
+            ("other", Some("PlayerOne")),
+        ] {
+            let mut m = pm(sid);
+            m.account = account.map(str::to_string);
+            store.insert_match(m).await.expect("insert");
+        }
+        let cmds = [("mixed", Some("PlayerTwo")), ("named", None)].map(|(sid, account)| {
+            StoreCommand::SetGameAccount {
+                session_id: sid.into(),
+                account: account.map(str::to_string),
+            }
+        });
+        let mut shown = stored_snapshot(&store, dir.path()).await;
+        overlay_queued(&mut shown, &cmds);
+        for cmd in &cmds {
+            store.apply_command(cmd).await.expect("apply");
+        }
+        let applied = stored_snapshot(&store, dir.path()).await;
+        let shown = games_from_snapshot(&shown);
+        assert_eq!(shown, games_from_snapshot(&applied));
+        for (sid, account) in [
+            ("mixed", Some("PlayerTwo")),
+            ("named", None),
+            ("other", Some("PlayerOne")),
+        ] {
+            let game = shown.iter().find(|g| g.session_id == sid).expect(sid);
+            assert_eq!(game.account.as_deref(), account, "{sid}");
+            assert!(!game.edited, "{sid}");
+        }
     }
 
     /// Only the named game changes, and a command without a session id

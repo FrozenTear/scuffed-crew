@@ -6,6 +6,7 @@
 /// The modules the 0.6 top tabs and Settings page added or rewrote.
 const SOURCES: &[(&str, &str)] = &[
     ("account_card.rs", include_str!("account_card.rs")),
+    ("account_edit.rs", include_str!("account_edit.rs")),
     ("account_filter.rs", include_str!("account_filter.rs")),
     ("account_move.rs", include_str!("account_move.rs")),
     (

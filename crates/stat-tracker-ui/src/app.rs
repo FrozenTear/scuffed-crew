@@ -114,6 +114,7 @@ pub enum Message {
     DeleteSession(String),
     ToggleEdit,
     EditField(EditField, String),
+    EditAccount(Option<String>),
     SaveEdit,
     PickMap {
         session_id: String,
@@ -929,14 +930,13 @@ impl TrackerApp {
                 self.edit.set(field, value);
                 Task::none()
             }
+            Message::EditAccount(account) => {
+                self.edit.account = Some(account);
+                Task::none()
+            }
             Message::SaveEdit => {
                 let sid = self.expanded.clone();
-                let saved = sid.as_ref().and_then(|sid| {
-                    self.games
-                        .iter()
-                        .find(|g| g.row_key() == *sid)
-                        .map(|g| crate::commands::save_edit_for(self, g, &self.edit))
-                });
+                let saved = crate::account_edit::save(self, sid.as_deref());
                 if let Some(sid) = sid {
                     match &saved {
                         Some(Ok(saved)) => {

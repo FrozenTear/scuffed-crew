@@ -142,6 +142,9 @@ pub fn panel<'a>(
         .spacing(16)
     };
     if editing {
+        if let Some(account) = crate::account_edit::row(app, g) {
+            body = body.push(account);
+        }
         body = body.push(widgets::edit_form(&app.edit, &g.session_id));
     }
     if let Some(block) = crate::games_bans_view::view(g) {

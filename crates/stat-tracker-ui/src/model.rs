@@ -59,6 +59,9 @@ pub struct EditForm {
     /// The fields typed in since then. Typing the opening value again is a
     /// change too: it puts back a stat that a later Tab misread.
     pub typed: Vec<EditField>,
+    /// The account picked in the form, `Some(None)` for no account. `None`
+    /// while the member has not picked one.
+    pub account: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +92,7 @@ impl EditForm {
             mitigation: g.mitigation.to_string(),
             opened: Some(Box::new(g.clone())),
             typed: Vec::new(),
+            account: None,
         }
     }
 

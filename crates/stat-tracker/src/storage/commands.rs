@@ -45,6 +45,12 @@ pub enum StoreCommand {
     RetryUpload { session_id: String },
     /// Clear every quarantined upload and queue those sessions again.
     RetryRejectedUploads,
+    /// Put one game under the account the member picked in Edit, or under
+    /// none. It wins over every read of the game, earlier or later.
+    SetGameAccount {
+        session_id: String,
+        account: Option<String>,
+    },
     /// Put every game saved under the account name `from` under `to`. Only
     /// ever the member's own choice in Settings.
     MoveAccountGames { from: String, to: String },
@@ -58,6 +64,7 @@ impl StoreCommand {
             | Self::DeleteSession { session_id }
             | Self::EditMatch { session_id, .. }
             | Self::ResolveSegment { session_id, .. }
+            | Self::SetGameAccount { session_id, .. }
             | Self::RetryUpload { session_id } => Some(session_id),
             Self::RetryRejectedUploads | Self::MoveAccountGames { .. } => None,
         }
@@ -67,6 +74,9 @@ impl StoreCommand {
     pub fn for_log(&self) -> String {
         match self {
             Self::MoveAccountGames { .. } => "MoveAccountGames".into(),
+            Self::SetGameAccount { session_id, .. } => {
+                format!("SetGameAccount {{ session_id: {session_id:?} }}")
+            }
             _ => format!("{self:?}"),
         }
     }
@@ -114,6 +124,13 @@ impl LocalStore {
             StoreCommand::RetryRejectedUploads => {
                 let _rev = self.rev_guard_dispatch();
                 self.clear_rejected_uploads().await
+            }
+            StoreCommand::SetGameAccount {
+                session_id,
+                account,
+            } => {
+                let _rev = self.rev_guard_session(session_id);
+                self.set_game_account(session_id, account.as_deref()).await
             }
             StoreCommand::MoveAccountGames { from, to } => {
                 let _rev = self.rev_guard_dispatch();

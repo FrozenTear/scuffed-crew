@@ -13,6 +13,7 @@
 //! installed version changes, and from About.
 
 mod account_card;
+mod account_edit;
 mod account_filter;
 mod account_move;
 pub mod aggregate;

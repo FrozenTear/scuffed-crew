@@ -354,7 +354,9 @@ pub struct PersonalMatch {
     /// never raw OCR text and never another player's name. `None` when the
     /// match was missing, tied or disagreed across captures, and on games
     /// recorded before this field existed. Later snapshots and edits keep
-    /// the value. Omitted from JSON when absent, so older local data loads
+    /// the value. With `account` in [`Self::edited_fields`] it is the
+    /// member's own choice and wins over the other captures' names
+    /// ([`crate::account::resolve_account_tags`]). Omitted from JSON when absent, so older local data loads
     /// unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[surreal(default)]
@@ -663,9 +665,21 @@ pub struct SegmentResolution {
 }
 
 impl PersonalMatch {
-    /// True when at least one field carries a manual correction.
+    /// True when at least one field carries a manual correction. Which
+    /// account the game is under is no correction of what was read from it,
+    /// so that mark alone does not count (and does not upload as edited).
     pub fn is_edited(&self) -> bool {
-        !self.edited_fields.is_empty()
+        self.edited_fields
+            .iter()
+            .any(|f| f != crate::account::ACCOUNT_FIELD)
+    }
+
+    /// What this row says about its game's account.
+    pub fn account_tag(&self) -> crate::account::AccountTag {
+        crate::account::AccountTag {
+            name: self.account.clone(),
+            set_by_member: self.field_edited(crate::account::ACCOUNT_FIELD),
+        }
     }
 
     /// Id sent on upload. A missing column is `ocr-v1`.

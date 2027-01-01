@@ -100,6 +100,7 @@ fn sitting_cards<'a>(games: &[Game], app: &'a TrackerApp, cols: usize) -> Elemen
                 confirm,
                 in_progress,
                 app.sessions_with_kit.contains(&g.session_id),
+                crate::account_edit::row(app, g),
             ));
         } else {
             pending.push(g);

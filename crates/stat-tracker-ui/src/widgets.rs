@@ -716,6 +716,7 @@ pub fn expanded_game_card<'a>(
     confirm_delete: bool,
     in_progress: bool,
     has_kit: bool,
+    account: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let sid = game.session_id.clone();
     let result = if in_progress {
@@ -777,6 +778,9 @@ pub fn expanded_game_card<'a>(
     }
 
     if editing {
+        if let Some(account) = account {
+            body = body.push(account);
+        }
         body = body.push(edit_form(edit, &sid));
     }
 

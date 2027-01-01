@@ -91,8 +91,9 @@ pub(crate) fn forget_command_waits(data_dir: &Path) {
 /// growing wait ([`RETRY_FIRST`]). Until it lands, the later commands of the
 /// same game wait behind it: applied first, the newer edit would lose to the
 /// older one. A delete does not wait, and leaves the older ones nothing to
-/// change. Account moves wait behind each other the same way, and for a
-/// restart while [`RunNames::holds`] them.
+/// change. An account move waits behind an older move or an older account
+/// choice the same way (it picks its games by account), and for a restart
+/// while [`RunNames::holds`] it.
 pub(crate) async fn apply_queued_commands(
     st: &mut SessionState,
     store: &storage::LocalStore,
@@ -109,12 +110,13 @@ pub(crate) async fn apply_queued_commands(
     for (cmd_file, cmd) in &cmds {
         let game = cmd.session_id();
         let is_move = matches!(cmd, storage::StoreCommand::MoveAccountGames { .. });
+        let sets_account = matches!(cmd, storage::StoreCommand::SetGameAccount { .. });
         let behind = game.is_some_and(|sid| held.contains(sid))
             && !matches!(cmd, storage::StoreCommand::DeleteSession { .. })
             || is_move && moves_held;
         if behind || run_names.holds(cmd_file, cmd) || command_waits(cmd_file, Instant::now()) {
             held.extend(game);
-            moves_held |= is_move;
+            moves_held |= is_move || sets_account;
             continue;
         }
         tracing::info!(target: "scuffed_stat_tracker", cmd = %cmd.for_log(), "applying GUI command");
@@ -148,7 +150,7 @@ pub(crate) async fn apply_queued_commands(
             Err(e) => {
                 let wait = note_command_failure(cmd_file, Instant::now());
                 held.extend(game);
-                moves_held |= is_move;
+                moves_held |= is_move || sets_account;
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
                     error = %e,
@@ -209,6 +211,7 @@ fn note_applied_command(
         storage::StoreCommand::ResolveSegment { .. }
         | storage::StoreCommand::RetryUpload { .. }
         | storage::StoreCommand::RetryRejectedUploads
+        | storage::StoreCommand::SetGameAccount { .. }
         | storage::StoreCommand::MoveAccountGames { .. } => {}
     }
 }

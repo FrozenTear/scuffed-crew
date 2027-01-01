@@ -67,7 +67,7 @@ pub(super) struct Keep {
     /// Session id to "a tracked row is kept".
     seen: std::collections::HashMap<String, bool>,
     /// Each capture's own account tag, newest first, keyed by session.
-    accounts: std::collections::HashMap<String, Vec<Option<String>>>,
+    accounts: std::collections::HashMap<String, Vec<crate::account::AccountTag>>,
     pub(super) rows: Vec<PersonalMatch>,
 }
 
@@ -81,7 +81,7 @@ impl Keep {
         self.accounts
             .entry(m.session_id.clone())
             .or_default()
-            .push(m.account.clone());
+            .push(m.account_tag());
         match self.seen.get(&m.session_id).copied() {
             None => {
                 self.seen.insert(m.session_id.clone(), row_is_tracked(&m));
@@ -102,8 +102,7 @@ impl Keep {
                 continue;
             }
             if let Some(tags) = self.accounts.get(&row.session_id) {
-                row.account =
-                    crate::account::resolve_game_account(tags.iter().map(|t| t.as_deref()));
+                row.account = crate::account::resolve_account_tags(tags);
             }
         }
     }
