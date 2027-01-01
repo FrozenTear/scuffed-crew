@@ -9,7 +9,9 @@
 //! | [`GamePhase::PreferredHero`] | navy chrome (with dimmed-overlay fallback), center-only ban-red veto, 3 role-icon NCC, Row-0 gutters and nameplate contrast ([`super::preferred_hero`]); or select gate | `PREFERRED HERO`, or `SELECT` and `HERO` on dark navy chrome | layout check (language-independent) or words-v1 `select_a_preferred_hero` |
 //! | [`GamePhase::HeroSelect`] | dark ≥ 0.50 in the top eighth and grid variance ≥ 2000 | `ASSEMBLE`, or `SELECT` and `HERO` without dark navy chrome | OCR fallback when `select_a_preferred_hero` mask is unloaded |
 //!
-//! The order is vote, ban, preferred, select; the first confirmed detector wins.
+//! The ratios are measured on the centred 16:9 play area, so side or top bars
+//! do not count. The order is vote, ban, preferred, select; the first confirmed
+//! detector wins.
 //! `reader = "new"` confirms a loaded mask and runs no OCR for the title.
 //! Map names on a confirmed vote use card art first; OCR text is asked only
 //! when a card is low-margin. A detector with no mask keeps its OCR phrases.
@@ -20,6 +22,7 @@ use image::{DynamicImage, RgbImage};
 use super::GamePhase;
 use super::preferred_hero;
 use super::stability::FrameStability;
+use crate::frame::geometry::game_rect_16_9;
 use crate::shadow::result::phrase::{Phrase, PhraseRead};
 
 /// Detect map-vote / preferred-hero / hero-ban / hero-select phase (ocr-v1).
@@ -296,15 +299,15 @@ pub fn gate_metrics(rgb: &RgbImage) -> GateMetrics {
     }
 }
 
-/// Dark-navy background ratio in the top quarter of the frame (map-vote gate).
+/// Dark-navy background ratio in the top quarter of the play area (map-vote gate).
 fn navy_ratio(rgb: &RgbImage) -> f32 {
-    let (w, h) = rgb.dimensions();
+    let (gx, gy, w, h) = game_rect_16_9(rgb.width(), rgb.height());
     let mut navy_count = 0u32;
     let mut total = 0u32;
 
     // Sample the top quarter and side margins (avoiding the map cards in center)
-    for y in (0..(h / 4)).step_by(SCAN_STRIDE as usize) {
-        for x in (0..w).step_by(SCAN_STRIDE as usize) {
+    for y in (gy..gy + h / 4).step_by(SCAN_STRIDE as usize) {
+        for x in (gx..gx + w).step_by(SCAN_STRIDE as usize) {
             let pixel = rgb.get_pixel(x, y);
             let [r, g, b] = pixel.0;
             total += 1;
@@ -382,16 +385,16 @@ pub fn passes_ban_gate(rgb: &RgbImage) -> bool {
     red >= BAN_RED_MIN && dark >= BAN_DARK_MIN
 }
 
-/// (red-accent, dark) ratios in the top sixth of the frame (hero-ban gates).
+/// (red-accent, dark) ratios in the top sixth of the play area (hero-ban gates).
 fn ban_ratios(rgb: &RgbImage) -> (f32, f32) {
-    let (w, h) = rgb.dimensions();
+    let (gx, gy, w, h) = game_rect_16_9(rgb.width(), rgb.height());
     let header_h = h / 6;
     let mut red_accent = 0u32;
     let mut dark_count = 0u32;
     let mut total = 0u32;
 
-    for y in (0..header_h).step_by(SCAN_STRIDE as usize) {
-        for x in (0..w).step_by(SCAN_STRIDE as usize) {
+    for y in (gy..gy + header_h).step_by(SCAN_STRIDE as usize) {
+        for x in (gx..gx + w).step_by(SCAN_STRIDE as usize) {
             let pixel = rgb.get_pixel(x, y);
             let [r, g, b] = pixel.0;
             total += 1;
@@ -507,13 +510,13 @@ pub(crate) fn ban_screen_layout(rgb: &RgbImage) -> bool {
 /// Red-accent fraction in a thin mid-frame band (the `VOTE TO BAN HEROES`
 /// bar sits around y 44–56% and spans the playfield).
 fn center_red_banner_ratio(rgb: &RgbImage) -> f32 {
-    let (w, h) = rgb.dimensions();
-    let y0 = h * 440 / 1000;
-    let y1 = (h * 560 / 1000).max(y0 + 1);
+    let (gx, gy, w, h) = game_rect_16_9(rgb.width(), rgb.height());
+    let y0 = gy + h * 440 / 1000;
+    let y1 = (gy + h * 560 / 1000).max(y0 + 1);
     let mut red = 0u32;
     let mut total = 0u32;
-    for y in (y0..y1.min(h)).step_by(SCAN_STRIDE as usize) {
-        for x in (0..w).step_by(SCAN_STRIDE as usize) {
+    for y in (y0..y1.min(gy + h)).step_by(SCAN_STRIDE as usize) {
+        for x in (gx..gx + w).step_by(SCAN_STRIDE as usize) {
             let [r, g, b] = rgb.get_pixel(x, y).0;
             total += 1;
             if r > 140 && (i16::from(r) - i16::from(g)) > 50 && (i16::from(r) - i16::from(b)) > 50 {
@@ -528,15 +531,15 @@ fn center_red_banner_ratio(rgb: &RgbImage) -> f32 {
     }
 }
 
-/// Dark ratio in the top eighth of the frame (hero-select header gate).
+/// Dark ratio in the top eighth of the play area (hero-select header gate).
 fn select_header_dark_ratio(rgb: &RgbImage) -> f32 {
-    let (w, h) = rgb.dimensions();
+    let (gx, gy, w, h) = game_rect_16_9(rgb.width(), rgb.height());
     let header_h = h / 8;
     let mut dark_header = 0u32;
     let mut header_total = 0u32;
 
-    for y in (0..header_h).step_by(SCAN_STRIDE as usize) {
-        for x in (0..w).step_by(SCAN_STRIDE as usize) {
+    for y in (gy..gy + header_h).step_by(SCAN_STRIDE as usize) {
+        for x in (gx..gx + w).step_by(SCAN_STRIDE as usize) {
             let pixel = rgb.get_pixel(x, y);
             let [r, g, b] = pixel.0;
             header_total += 1;
@@ -554,7 +557,7 @@ fn select_header_dark_ratio(rgb: &RgbImage) -> f32 {
 
 /// Color variance across a sample grid of the lower half (hero-grid gate).
 fn select_grid_variance(rgb: &RgbImage) -> f64 {
-    let (w, h) = rgb.dimensions();
+    let (gx, gy, w, h) = game_rect_16_9(rgb.width(), rgb.height());
     let bottom_start = h / 2;
     let step_x = (w / 50).max(1);
     let step_y = ((h - bottom_start) / 20).max(1);
@@ -565,7 +568,7 @@ fn select_grid_variance(rgb: &RgbImage) -> f64 {
             let x = sx * step_x;
             let y = bottom_start + sy * step_y;
             if x < w && y < h {
-                let pixel = rgb.get_pixel(x, y);
+                let pixel = rgb.get_pixel(gx + x, gy + y);
                 colors.push(pixel.0);
             }
         }
