@@ -53,8 +53,12 @@ pub struct EditForm {
     pub healing: String,
     pub mitigation: String,
     /// The game as it was when the form opened. A field that still holds
-    /// its value was not touched, whatever a Tab read since.
+    /// its value and was not typed in was not touched, whatever a Tab read
+    /// since.
     pub opened: Option<Box<Game>>,
+    /// The fields typed in since then. Typing the opening value again is a
+    /// change too: it puts back a stat that a later Tab misread.
+    pub typed: Vec<EditField>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,25 +88,31 @@ impl EditForm {
             healing: g.healing.to_string(),
             mitigation: g.mitigation.to_string(),
             opened: Some(Box::new(g.clone())),
+            typed: Vec::new(),
         }
     }
 
     pub fn set(&mut self, field: EditField, value: String) {
-        match field {
-            EditField::Hero => self.hero = value,
-            EditField::Role => self.role = value,
-            EditField::Map => self.map_name = value,
-            EditField::Elims => self.elims = value,
-            EditField::Deaths => self.deaths = value,
-            EditField::Assists => self.assists = value,
-            EditField::Damage => self.damage = value,
-            EditField::Healing => self.healing = value,
-            EditField::Mitigation => self.mitigation = value,
+        let held = match field {
+            EditField::Hero => &mut self.hero,
+            EditField::Role => &mut self.role,
+            EditField::Map => &mut self.map_name,
+            EditField::Elims => &mut self.elims,
+            EditField::Deaths => &mut self.deaths,
+            EditField::Assists => &mut self.assists,
+            EditField::Damage => &mut self.damage,
+            EditField::Healing => &mut self.healing,
+            EditField::Mitigation => &mut self.mitigation,
+        };
+        // Backspace in an empty field reports the same text again.
+        if *held != value {
+            *held = value;
+            self.typed.push(field);
         }
     }
 
-    /// Only fields the member changed since the form opened, and that
-    /// differ from the game's current effective values.
+    /// Only fields the member changed or typed in since the form opened,
+    /// and that differ from the game's current effective values.
     /// With `confirm`, also any stat the reader was unsure of ("Check
     /// first") that the form shows at its current value: saving it confirms
     /// the read and clears the mark. [`crate::commands::save_edit`] asks for
@@ -110,28 +120,64 @@ impl EditForm {
     pub fn diff(&self, g: &Game, confirm: bool) -> stat_tracker::storage::MatchEdit {
         let was = self.opened.as_deref().unwrap_or(g);
         let mut e = stat_tracker::storage::MatchEdit::default();
-        let txt = |cur: &str, was: &str, disp: &str| {
+        let typed = |field: EditField| self.typed.contains(&field);
+        let txt = |cur: &str, was: &str, disp: &str, field: EditField| {
             let t = cur.trim();
-            (!t.is_empty() && t != was && t != disp).then(|| t.to_string())
+            (!t.is_empty() && (typed(field) || t != was) && t != disp).then(|| t.to_string())
         };
-        e.hero = txt(&self.hero, &was.hero, &g.hero);
-        e.role = txt(&self.role, was.role.label(), g.role.label());
-        e.map_name = txt(&self.map_name, &was.map_name, &g.map_name);
-        let num = |cur: &str, was: u32, disp: u32, field: &str| {
+        e.hero = txt(&self.hero, &was.hero, &g.hero, EditField::Hero);
+        e.role = txt(
+            &self.role,
+            was.role.label(),
+            g.role.label(),
+            EditField::Role,
+        );
+        e.map_name = txt(&self.map_name, &was.map_name, &g.map_name, EditField::Map);
+        let num = |cur: &str, was: u32, disp: u32, name: &str, field: EditField| {
             cur.trim().parse::<u32>().ok().filter(|v| {
                 if *v == disp {
-                    confirm && g.unsure_now(field)
+                    confirm && g.unsure_now(name)
                 } else {
-                    *v != was
+                    typed(field) || *v != was
                 }
             })
         };
-        e.elims = num(&self.elims, was.elims, g.elims, "elims");
-        e.deaths = num(&self.deaths, was.deaths, g.deaths, "deaths");
-        e.assists = num(&self.assists, was.assists, g.assists, "assists");
-        e.damage = num(&self.damage, was.damage, g.damage, "damage");
-        e.healing = num(&self.healing, was.healing, g.healing, "healing");
-        e.mitigation = num(&self.mitigation, was.mitigation, g.mitigation, "mitigation");
+        e.elims = num(&self.elims, was.elims, g.elims, "elims", EditField::Elims);
+        e.deaths = num(
+            &self.deaths,
+            was.deaths,
+            g.deaths,
+            "deaths",
+            EditField::Deaths,
+        );
+        e.assists = num(
+            &self.assists,
+            was.assists,
+            g.assists,
+            "assists",
+            EditField::Assists,
+        );
+        e.damage = num(
+            &self.damage,
+            was.damage,
+            g.damage,
+            "damage",
+            EditField::Damage,
+        );
+        e.healing = num(
+            &self.healing,
+            was.healing,
+            g.healing,
+            "healing",
+            EditField::Healing,
+        );
+        e.mitigation = num(
+            &self.mitigation,
+            was.mitigation,
+            g.mitigation,
+            "mitigation",
+            EditField::Mitigation,
+        );
         e
     }
 

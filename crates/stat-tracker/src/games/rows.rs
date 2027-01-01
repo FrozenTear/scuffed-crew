@@ -82,9 +82,10 @@ pub fn queued_deletes(data_dir: &Path) -> Vec<String> {
 /// Show the queued results, hero swap decisions, edits and upload retries on
 /// `snap`'s rows as the tracker will apply them, so a reload before it does
 /// (or with it stopped) does not bring back the old result, Needs a look or
-/// Upload rejected while the command still waits. Edits go through [`crate::storage::apply_match_edit`]
-/// and clear `synced` and `upload_reject` as `edit_match` does. `cmds` is
-/// oldest first, so a later pick wins.
+/// Upload rejected while the command still waits. Edits go through
+/// [`crate::storage::apply_match_edit`] and clear `synced` and
+/// `upload_reject` as `edit_match` does. `cmds` is oldest first, so a later
+/// pick wins.
 pub fn overlay_queued(snap: &mut Snapshot, cmds: &[crate::storage::StoreCommand]) {
     use crate::storage::StoreCommand;
     let now = surrealdb_types::Datetime::from(chrono::Utc::now());
@@ -280,6 +281,7 @@ mod tests {
         assert!(!m.synced);
         assert_eq!(m.upload_reject, None);
     }
+
     /// A stored game read as Mercy twice and Ana once, and as a loss.
     async fn stored_game(dir: &Path) -> crate::storage::LocalStore {
         let store = crate::storage::LocalStore::open(dir).await.expect("open");
