@@ -383,7 +383,10 @@ data_dir = "/home/<you>/.local/share/scuffed-stat-tracker"
 ocr_threads = 1
 ```
 
-The daemon reads config once at startup. Restart it after changes.
+The daemon reads config once at startup. Restart it after changes. The website
+URL and token are the exception: a running tracker takes a Sign out or another
+token within seconds. A tracker that started with no website still needs a
+restart after the first sign-in for its background reader pack downloads.
 Changing `capture_route` or `capture_output` in Settings restarts a running
 tracker for you.
 

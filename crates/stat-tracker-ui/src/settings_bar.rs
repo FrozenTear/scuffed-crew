@@ -205,6 +205,9 @@ pub(crate) struct Pending {
     pub(crate) waiting: usize,
     /// The tracker runs.
     pub(crate) running: bool,
+    /// A typed website or token would wait for a restart
+    /// ([`crate::settings_model::sync_waits`]).
+    pub(crate) sync_waits: bool,
 }
 
 impl Pending {
@@ -220,9 +223,12 @@ impl Pending {
     /// start, with a plain Save beside it ([`Self::plain_save`]).
     pub(crate) fn primary(&self) -> Option<Primary> {
         let unsaved = !self.drafts.is_empty();
-        let tracker_reads = self.drafts.iter().any(|draft| draft.tracker_reads());
+        let needs_restart = self
+            .drafts
+            .iter()
+            .any(|draft| draft.waits_for_restart(self.sync_waits));
         Some(match (unsaved, self.running) {
-            (true, true) if tracker_reads || self.waiting > 0 => Primary::SaveAndRestart,
+            (true, true) if needs_restart || self.waiting > 0 => Primary::SaveAndRestart,
             (true, true) => Primary::Save,
             (true, false) => Primary::SaveAndStart,
             (false, true) if self.waiting > 0 => Primary::RestartTracker,
@@ -297,12 +303,14 @@ pub(crate) fn pending(app: &TrackerApp) -> Pending {
             drafts: Vec::new(),
             waiting: 0,
             running: false,
+            sync_waits: false,
         };
     }
     Pending {
         drafts: drafts(app),
         waiting: app.changes_waiting(),
         running: app.daemon.running(),
+        sync_waits: app.page_state.restart_baseline().sync.is_none(),
     }
 }
 

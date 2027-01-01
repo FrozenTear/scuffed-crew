@@ -88,6 +88,9 @@ impl TrainingClock {
 #[derive(Debug, Default)]
 pub(crate) struct TrainingSched {
     task: Option<tokio::task::JoinHandle<()>>,
+    /// The website and token the task sends with. `None` while it only drops
+    /// files.
+    sends_as: Option<config::SyncConfig>,
     pub(crate) clock: Arc<Mutex<TrainingClock>>,
     /// Waiting crops were dropped since sync went off.
     forgot_without_sync: bool,
@@ -97,9 +100,11 @@ impl TrainingSched {
     /// One look on the command tick. Returns at once and reads no file:
     /// all file work runs on the spawned task, on blocking threads.
     ///
-    /// - No sync client (uploads off, or signed out): stop a running pass,
-    ///   then drop every waiting crop and the cached consent once, since
-    ///   nothing may be sent.
+    /// - A running pass for another website or token than `client`'s, or
+    ///   after Sign out: stop it. The next tick goes on from there.
+    /// - No sync client (uploads off, or signed out): drop every waiting
+    ///   crop and the cached consent once, since nothing may be sent. The
+    ///   waits end too, so a later sign-in starts a pass at once.
     /// - `sync_paused`: stats sync is paused on a refused token or a
     ///   stats delete. Wait.
     /// - Otherwise, when no task runs, start one. It drops crops and
@@ -113,7 +118,8 @@ impl TrainingSched {
         now: Instant,
     ) {
         if let Some(task) = self.task.as_ref().filter(|t| !t.is_finished()) {
-            if client.is_none() && !self.forgot_without_sync {
+            let pair = client.map(sync::SyncClient::credentials);
+            if self.sends_as.is_some() && self.sends_as != pair {
                 task.abort();
             }
             return;
@@ -121,6 +127,8 @@ impl TrainingSched {
         let Some(client) = client else {
             if !self.forgot_without_sync {
                 let data_dir = data_dir.to_path_buf();
+                *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = TrainingClock::default();
+                self.sends_as = None;
                 self.task = Some(tokio::task::spawn_blocking(move || {
                     sync::forget_training_crops(&data_dir);
                 }));
@@ -135,8 +143,9 @@ impl TrainingSched {
         let client = client.clone();
         let data_dir = data_dir.to_path_buf();
         let clock = Arc::clone(&self.clock);
+        let creds = client.credentials();
+        self.sends_as = Some(creds.clone());
         self.task = Some(tokio::spawn(async move {
-            let creds = client.credentials();
             let dir = data_dir.clone();
             let looked = tokio::task::spawn_blocking(move || {
                 // Crops and consent kept for another website or token are
@@ -177,8 +186,13 @@ impl TrainingSched {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_task(&mut self, task: tokio::task::JoinHandle<()>) {
+    pub(crate) fn set_pass(
+        &mut self,
+        task: tokio::task::JoinHandle<()>,
+        sends_as: config::SyncConfig,
+    ) {
         self.task = Some(task);
+        self.sends_as = Some(sends_as);
     }
 }
 

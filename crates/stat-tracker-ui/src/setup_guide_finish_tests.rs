@@ -90,14 +90,47 @@ fn opening_the_guide_again_keeps_the_waiting_code() {
     let mut guide = guide();
     waiting_for_approval(&mut guide);
     guide.skip();
-    guide.reopen(&Config::default());
+    // Another website may be saved. The code is not valid there.
+    guide.reopen(&Config {
+        sync: Some(SyncConfig::new("https://other.example", "tok")),
+        ..Config::default()
+    });
     assert!(guide.open);
     assert_eq!(guide.code_to_copy().as_deref(), Some("ABCD-EFGH"));
+    assert_eq!(
+        guide.prepare_site_url(),
+        site_link_url("https://crew.example").ok()
+    );
     assert!(guide.poll_request_if_due(soon()).is_some());
     assert!(guide.poll_ready(approved()).is_some());
     // A finished one is not carried over.
     guide.reopen(&Config::default());
     assert_eq!(guide.code_to_copy(), None);
+}
+
+/// The answer to a check belongs to the pair it asked about, also when the
+/// guide was closed and opened again meanwhile.
+#[test]
+fn opening_the_guide_again_keeps_the_running_check() {
+    let mut guide = guide();
+    guide.set_sync_url("https://crew.example".into());
+    guide.set_paste_token("first".into());
+    assert!(guide.begin_check().is_some());
+    guide.skip();
+    guide.reopen(&Config::default());
+    guide.set_sync_url("https://crew.example".into());
+    guide.set_paste_token("second".into());
+    assert!(guide.begin_check().is_none(), "one check at a time");
+    let patch = guide
+        .token_checked(Ok(TokenCheckResult::Connected {
+            display_name: "FrozenTear".into(),
+        }))
+        .expect("the checked token is saved");
+    assert_eq!(
+        patch.sync,
+        Some(SyncConfig::new("https://crew.example", "first"))
+    );
+    assert!(guide.begin_check().is_some(), "now the second one");
 }
 
 #[test]

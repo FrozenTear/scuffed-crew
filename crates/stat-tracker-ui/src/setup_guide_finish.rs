@@ -55,12 +55,15 @@ impl GuideUi {
     }
 
     /// Open the guide from its first step. A sign-in that is still waiting
-    /// keeps its code.
+    /// keeps its code and its website, and a token check that is still
+    /// running keeps the pair it asks about.
     pub fn reopen(&mut self, config: &Config) {
         self.keep_sign_in();
         let mut fresh = Self::startup(true, config, Some(&self.app_version));
-        if self.link.is_some() {
-            fresh.link = self.link.take();
+        fresh.checking = self.checking.take();
+        if let Some(link) = self.link.take() {
+            fresh.sync_url = link.server_url().to_string();
+            fresh.link = Some(link);
             fresh.link_message = self.link_message.take();
             fresh.poll_inflight = self.poll_inflight;
             fresh.next_poll_at = self.next_poll_at;

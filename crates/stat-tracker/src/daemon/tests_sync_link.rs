@@ -246,18 +246,33 @@ fn read_http_request(sock: &mut std::net::TcpStream) -> String {
     }
 }
 
-/// A training crop pass does not go on after Sign out either.
+/// A training crop pass does not go on after Sign out, or with the old pair
+/// after another website or token was saved.
 #[tokio::test]
-async fn sign_out_stops_a_running_training_pass() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut training = TrainingSched::default();
-    training.set_task(tokio::spawn(std::future::pending()));
-    training.tick(None, false, dir.path(), Instant::now());
-    let pass = training.take_task().expect("the pass");
-    let ended = tokio::time::timeout(Duration::from_secs(5), pass)
-        .await
-        .expect("stopped");
-    assert!(ended.unwrap_err().is_cancelled());
+async fn sign_out_or_another_pair_stops_a_running_training_pass() {
+    let client =
+        |url: &str, token: &str| sync::SyncClient::new(config::SyncConfig::new(url, token));
+    for (now, stops) in [
+        (None, true),
+        (Some(client(SITE, "new")), true),
+        (Some(client("https://other.example", "old")), true),
+        (Some(client(SITE, "old")), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut training = TrainingSched::default();
+        training.set_pass(
+            tokio::spawn(std::future::pending()),
+            config::SyncConfig::new(SITE, "old"),
+        );
+        // Also while stats sync is paused on the old token.
+        training.tick(now.as_ref(), true, dir.path(), Instant::now());
+        let pass = training.take_task().expect("the pass");
+        let wait = Duration::from_millis(if stops { 5000 } else { 100 });
+        match tokio::time::timeout(wait, pass).await {
+            Ok(ended) => assert!(stops && ended.unwrap_err().is_cancelled()),
+            Err(_) => assert!(!stops, "stopped, not waited out"),
+        }
+    }
 }
 
 /// The loop looks on every command tick and before an upload at exit, and
