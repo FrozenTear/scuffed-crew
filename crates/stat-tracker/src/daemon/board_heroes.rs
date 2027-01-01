@@ -14,15 +14,15 @@
 //! logs a warning and the game is still recorded.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
 use image::{DynamicImage, RgbImage};
+use tokio::sync::mpsc::{Sender, error::TrySendError};
 
 use stat_tracker::board_hero_setting::BoardHeroSetting;
 use stat_tracker::board_heroes_game::GameBoardHeroes;
 use stat_tracker::enemy_heroes_game::GameEnemyHeroes;
-use stat_tracker::shadow::board_heroes::read_board_heroes;
+use stat_tracker::shadow::board_heroes::{BoardHeroRead, read_board_heroes};
 use stat_tracker::shadow::heroes::{HeroDirs, LiveHeroSet};
 use stat_tracker::teammate_heroes::BoardHeroes;
 
@@ -60,14 +60,17 @@ fn live_of(feed: &BoardHeroFeed) -> LivePersist {
 struct Job {
     session: String,
     image: RgbImage,
+    /// The Tab's own team size. A board read at another size is dropped.
+    team_size: usize,
     own_hero: Option<String>,
+    /// `None` when the Tab was not sure which row is the member's.
     own_row: Option<usize>,
 }
 
 /// Handle to the running reader. `None` on [`DaemonCtx`] when the switch is
 /// off: no thread, no pack load, no frame read.
 pub(crate) struct BoardHeroFeed {
-    tx: SyncSender<Job>,
+    tx: Sender<Job>,
     games: Arc<Mutex<HashMap<String, GameBoardHeroes>>>,
     enemy_games: Arc<Mutex<HashMap<String, GameEnemyHeroes>>>,
     persist: Arc<tokio::sync::Mutex<()>>,
@@ -126,7 +129,7 @@ impl BoardHeroFeed {
         store: storage::LocalStore,
         save_enemy: bool,
     ) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Job>(1);
         let games = Arc::new(Mutex::new(HashMap::new()));
         let enemy_games = Arc::new(Mutex::new(HashMap::new()));
         let persist = Arc::new(tokio::sync::Mutex::new(()));
@@ -139,7 +142,7 @@ impl BoardHeroFeed {
             .name("board-heroes".into())
             .spawn(move || {
                 let live = LiveHeroSet::load(HeroDirs::in_data_dir(&data_dir));
-                while let Ok(job) = rx.recv() {
+                while let Some(job) = rx.blocking_recv() {
                     run_job(&live, &worker_games, &worker_enemy, save_enemy, &job);
                     if let Some(handle) = handle.as_ref() {
                         let store = store.clone();
@@ -186,31 +189,20 @@ impl BoardHeroFeed {
         }
     }
 
-    /// Queue a board without blocking. A busy worker drops the frame and
-    /// the game still records.
-    pub(crate) fn submit(
-        &self,
-        frame: &DynamicImage,
-        session: &str,
-        own_hero: Option<&str>,
-        own_row: Option<usize>,
-    ) {
-        let job = Job {
-            session: session.to_string(),
-            image: frame.to_rgb8(),
-            own_hero: own_hero.map(str::to_string),
-            own_row,
-        };
-        match self.tx.try_send(job) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
+    /// Queue a board without blocking. A busy worker drops the board and
+    /// the game still records. `job` copies the whole frame, so it runs only
+    /// once the queue has room.
+    fn submit(&self, session: &str, job: impl FnOnce() -> Job) {
+        match self.tx.try_reserve() {
+            Ok(slot) => slot.send(job()),
+            Err(TrySendError::Full(())) => {
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
                     session_id = %session,
                     "board hero reader busy, board dropped, game still recorded"
                 );
             }
-            Err(TrySendError::Disconnected(_)) => {
+            Err(TrySendError::Closed(())) => {
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
                     session_id = %session,
@@ -429,6 +421,29 @@ fn run_job(
         );
         return current_of(games, &job.session);
     };
+    fold_read(games, enemy_games, save_enemy, job, &read)
+}
+
+/// Add one board read to the job's game. A read at another team size than
+/// the Tab's has its rows in the wrong places: it is dropped, so it cannot
+/// fix the game at that size either.
+fn fold_read(
+    games: &Mutex<HashMap<String, GameBoardHeroes>>,
+    enemy_games: &Mutex<HashMap<String, GameEnemyHeroes>>,
+    save_enemy: bool,
+    job: &Job,
+    read: &BoardHeroRead,
+) -> Option<BoardHeroes> {
+    if usize::from(read.team_size) != job.team_size {
+        tracing::warn!(
+            target: "scuffed_stat_tracker",
+            session_id = %job.session,
+            read = read.team_size,
+            tab = job.team_size,
+            "board hero reader: team size differs from the Tab's, board dropped, game still recorded"
+        );
+        return current_of(games, &job.session);
+    }
     let mut map = games.lock().unwrap_or_else(|e| e.into_inner());
     const MAX_BOARD_GAMES: usize = 32;
     if map.len() >= MAX_BOARD_GAMES
@@ -438,7 +453,7 @@ fn run_job(
         map.remove(&old);
     }
     let game = map.entry(job.session.clone()).or_default();
-    let stored = game.push(&read, job.own_hero.as_deref(), job.own_row);
+    let stored = game.push(read, job.own_hero.as_deref(), job.own_row);
     if stored.is_none() {
         tracing::warn!(
             target: "scuffed_stat_tracker",
@@ -450,7 +465,7 @@ fn run_job(
     // Enemy slots stay labelled Enemy on the board read, so a missing own
     // row (which skips the teammate list) still stores enemy heroes.
     if save_enemy {
-        fold_enemy(enemy_games, job, &read);
+        fold_enemy(enemy_games, job, read);
     }
     stored
 }
@@ -458,7 +473,7 @@ fn run_job(
 fn fold_enemy(
     enemy_games: &Mutex<HashMap<String, GameEnemyHeroes>>,
     job: &Job,
-    read: &stat_tracker::shadow::board_heroes::BoardHeroRead,
+    read: &BoardHeroRead,
 ) {
     let folded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut map = enemy_games.lock().unwrap_or_else(|e| e.into_inner());
@@ -491,18 +506,30 @@ fn fold_enemy(
     }
 }
 
-/// Queue this Tab when the reader is on. Capture never waits.
+/// Queue this Tab when the reader is on. Capture never waits. `own_row` is
+/// `None` when the row may be another player's.
 pub(crate) fn submit_tab(
     feed: Option<&BoardHeroFeed>,
     frame: &DynamicImage,
+    team_size: usize,
     session: &str,
     own_hero: Option<&str>,
     own_row: Option<usize>,
 ) {
     if let Some(feed) = feed {
-        feed.submit(frame, session, own_hero, own_row);
+        feed.submit(session, || Job {
+            session: session.to_string(),
+            image: frame.to_rgb8(),
+            team_size,
+            own_hero: own_hero.map(str::to_string),
+            own_row,
+        });
     }
 }
+
+#[cfg(test)]
+#[path = "tests_board_heroes.rs"]
+mod queue_tests;
 
 #[cfg(test)]
 mod feed_tests {
@@ -526,7 +553,7 @@ mod feed_tests {
     }
 
     fn feed_for_test() -> BoardHeroFeed {
-        let (tx, _rx) = std::sync::mpsc::sync_channel::<Job>(1);
+        let (tx, _rx) = tokio::sync::mpsc::channel::<Job>(1);
         BoardHeroFeed {
             tx,
             games: Arc::new(Mutex::new(HashMap::new())),

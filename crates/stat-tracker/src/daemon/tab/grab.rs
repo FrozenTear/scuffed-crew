@@ -387,7 +387,7 @@ pub(crate) async fn handle_capture(
         ocr_fallback,
         portrait_hero,
         career_hero,
-        pack_hero,
+        mut pack_hero,
         career_portrait,
         map_from_panel,
         map_panel_raw,
@@ -718,8 +718,9 @@ pub(crate) async fn handle_capture(
             // OCR text names the hero.
             let portrait = portrait_hero
                 .as_ref()
+                .filter(|_| !own_row_suspect)
                 .map(|(name, conf)| (name.as_str(), *conf));
-            let (hero, source, next_auth) = if ctx.use_new_reader {
+            let (hero, mut source, next_auth) = if ctx.use_new_reader {
                 hero_auth::resolve_hero_new_reader(
                     pack_hero.as_deref(),
                     portrait,
@@ -774,7 +775,7 @@ pub(crate) async fn handle_capture(
                 career_panel,
                 collect_portraits,
                 slot_replaceable,
-                player_row_idx.is_some(),
+                player_row_idx.is_some() && !own_row_suspect,
                 detect::hero_portrait::portrait_seed_layout_known(team_size, name_match.as_ref()),
             );
             if save_portrait && career_panel {
@@ -895,17 +896,29 @@ pub(crate) async fn handle_capture(
                     captured_at,
                 ));
             }
-            daemon::board_heroes::submit_tab(
-                ctx.board_heroes.as_ref(),
-                &frame_img,
-                &staged.target_session,
-                Some(parsed.hero.as_str()),
-                player_row_idx,
-            );
             let split = staged.split;
             // The plan used the original read. A split whose row was sure
             // only by the previous game's last sure row stores as suspect.
             let stats_suspect = own_row_suspect || (split && continuity_only_sure);
+            if split && continuity_only_sure {
+                drop_row_hero_on_split(
+                    career_portrait.as_ref(),
+                    &req.hero_auth,
+                    &mut pack_hero,
+                    &mut parsed,
+                    &mut source,
+                    &mut hero_auth,
+                );
+            }
+            // On an unsure row only this Tab's own hero read can find the member.
+            daemon::board_heroes::submit_tab(
+                ctx.board_heroes.as_ref(),
+                &frame_img,
+                team_size,
+                &staged.target_session,
+                (!stats_suspect || source.is_authority()).then_some(parsed.hero.as_str()),
+                player_row_idx.filter(|_| !stats_suspect),
+            );
             outcome = staged.outcome;
             let mut outcome_source = outcome_source_for_report(
                 outcome,
@@ -1460,37 +1473,13 @@ pub(crate) async fn handle_capture(
             );
             save_rejected_frame(ctx.debug_ocr, data_dir, frame_img, reason);
             Ok(CaptureReport {
-                best_guess: None,
-                recorded: false,
-                outcome,
-                map: None,
-                map_source: None,
-                session_id: session_id.to_string(),
-                split: false,
-                armed_reset: false,
                 ignore_row: true,
-                reset_streak: req.reset_streak,
-                reset_baseline: req.reset_baseline,
-                baseline_row: req.baseline_row,
-                refresh_baseline: false,
-                clear_hint: false,
-                count_progress: false,
-                career_panel: false,
-                held_counters: None,
-                held_hero: None,
-                gate_state: None,
-                hero_auth,
-                seal: None,
-                close_reason: None,
-                held_at: None,
-                map_replaces_text_fallback: false,
-                rejoin_carry: None,
-                finished_game_tab: None,
                 // The frame's own read. An inherited pending result stays
                 // on `outcome` and does not name this frame.
                 outcome_source: frame_source
                     .filter(|_| outcome == frame_outcome && frame_outcome.is_decided())
                     .and_then(stat_tracker::model::canonical_outcome_source),
+                ..blank_rejected_report(outcome, session_id, hero_auth, &req)
             })
         }
     }

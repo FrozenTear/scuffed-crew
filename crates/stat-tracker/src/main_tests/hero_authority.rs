@@ -108,3 +108,113 @@ async fn a_resumed_5v5_game_keeps_the_earlier_confident_hero_when_the_next_tab_d
     let shown: Vec<String> = rows.iter().map(|m| m.display_hero().to_string()).collect();
     assert!(shown.iter().all(|h| h == "Zenyatta"), "{shown:?}");
 }
+
+/// One Tab's icons: the own row (row 0) and the career panel's portrait.
+fn icons(row: &str, panel: Option<&str>) -> shadow::TabHeroes {
+    let read = |hero: &str| shadow::heroes::HeroRead {
+        row: 0,
+        class: shadow::heroes::RowClass::Hero,
+        hero: Some(hero.into()),
+        best: hero.into(),
+        score: 0.97,
+        lead: 0.4,
+        second: "dva".into(),
+        suspect: false,
+    };
+    shadow::TabHeroes {
+        team_size: 5,
+        read: Some(shadow::heroes::HeroFrameRead {
+            board: shadow::heroes::HeroBoard {
+                rows: vec![read(row)],
+                elapsed_us: 1,
+            },
+            pack: shadow::heroes::HeroPack::V2,
+            pad_px: None,
+        }),
+        panel: panel.map(|hero| shadow::heroes::PanelRead {
+            read: read(hero),
+            pack: shadow::heroes::HeroPack::V2,
+            box_px: (0, 0, 1, 1),
+            rel: (0.03, -0.03, 0.16),
+        }),
+    }
+}
+
+/// Q17: an unsure own row may be a teammate's, so its icon alone names no
+/// hero. The career panel still does, and the two can still disagree.
+#[test]
+fn an_unsure_own_row_does_not_name_the_hero() {
+    let hero = |row, panel, unsure| {
+        read_own_hero(true, || None, Some(icons(row, panel)), Some(0), unsure).pack_hero
+    };
+    assert_eq!(hero("mercy", None, false).as_deref(), Some("mercy"));
+    assert_eq!(hero("mercy", None, true), None);
+    assert_eq!(hero("ana", Some("ana"), true).as_deref(), Some("ana"));
+    assert_eq!(hero("mercy", Some("ana"), true), None);
+}
+
+/// Q17: the portrait matcher looks at the same unsure row, so its streak
+/// must not switch the hero either.
+#[tokio::test]
+async fn an_unsure_own_row_does_not_switch_the_hero_by_portrait() {
+    use detect::own_row::{OwnRow, Source, Trust};
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    for (trust, want) in [(Trust::Suspect, None), (Trust::Sure, Some("Mercy"))] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = o8_ctx(dir.path(), true).await;
+        let now = test_now();
+        let mut active = game(detect::MatchOutcome::Unknown, None, now);
+        active.map = Some("Busan".into());
+        active.session_created = false;
+        for _ in 0..hero_auth::PORTRAIT_SWITCH_STREAK {
+            let (mut analysis, board) = guard_tab(None, None);
+            analysis.portrait_hero = Some(("mercy".into(), 0.95));
+            analysis.own_row = Some(OwnRow {
+                row: Some(0),
+                trust,
+                source: Source::SeedOnly,
+            });
+            *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture { analysis, board });
+            let req = build_capture_request(&active, false, now);
+            active.hero_auth = handle_capture(&ctx, req).await.unwrap().hero_auth;
+        }
+        assert_eq!(active.hero_auth.accepted_hero.as_deref(), want, "{trust:?}");
+    }
+}
+
+/// Q17: on an unsure row the hero comes from elsewhere, so the row's
+/// portrait is not saved as that hero's reference (`collect_portraits`).
+#[tokio::test]
+async fn an_unsure_own_row_does_not_seed_a_portrait_reference() {
+    use detect::own_row::{OwnRow, Source, Trust};
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    for (trust, saved) in [(Trust::Suspect, false), (Trust::Sure, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = DaemonCtx {
+            collect_portraits: true,
+            ..o8_ctx(dir.path(), true).await
+        };
+        let now = test_now();
+        let mut active = game(detect::MatchOutcome::Unknown, None, now);
+        active.map = Some("Busan".into());
+        active.session_created = false;
+        active.hero_auth.accepted_hero = Some("Mercy".into());
+        let (mut analysis, mut board) = guard_tab(None, None);
+        analysis.team_size = 6;
+        analysis.scoreboard = std::sync::Arc::new(image::DynamicImage::new_rgb8(1600, 900));
+        analysis.own_row = Some(OwnRow {
+            row: Some(0),
+            trust,
+            source: Source::SeedOnly,
+        });
+        board.as_mut().unwrap().team_size = Some(6);
+        *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture { analysis, board });
+        let req = build_capture_request(&active, false, now);
+        handle_capture(&ctx, req).await.unwrap();
+        let path = detect::hero_portrait::portrait_reference_path(
+            &detect::hero_portrait::portraits_dir(dir.path()),
+            "Mercy",
+        );
+        assert_eq!(path.exists(), saved, "{trust:?}");
+    }
+}

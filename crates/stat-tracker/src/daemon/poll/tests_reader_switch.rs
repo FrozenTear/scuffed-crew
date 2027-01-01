@@ -1073,7 +1073,7 @@ fn the_hero_authority_goes_through_the_reader_switch() {
     assert!(body.contains(
         "let tab_heroes = read_tab_heroes(use_new_reader, || { shadow::read_heroes(&img, &portrait_board, team_size) });"
     ));
-    assert!(body.contains("tab_heroes, row_idx, );"));
+    assert!(body.contains("tab_heroes, row_idx, own_row_suspect, );"));
     assert!(
         body.find("read_tab_heroes(").unwrap() < body.find("} = find_own_row(").unwrap(),
         "the icons are read before the own row"
