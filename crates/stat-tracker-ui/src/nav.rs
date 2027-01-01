@@ -164,10 +164,8 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> Task<Message> {
             app.filter_map = None;
             app.filter_outcome = None;
             app.roles = RoleFilter::default();
-            if app.season != SeasonSel::AllTime {
-                app.season = SeasonSel::AllTime;
-                crate::seasons::persist_selection(&app.data_dir, &app.season);
-            }
+            // Not stored: the member did not choose this season.
+            app.season = SeasonSel::AllTime;
             app.needs_look_filter = true;
             app.update(Message::Navigate(Screen::Games))
         }

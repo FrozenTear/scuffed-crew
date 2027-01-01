@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod bans_picks;
+mod clear;
 mod commands;
 mod edits;
 mod enemy_heroes;
@@ -43,12 +44,10 @@ mod mouse {
         None
     }
     pub fn delete_mouse_summary(_data_dir: &Path, _session_id: &str) {}
-    pub fn clear_mouse_summaries(_data_dir: &Path) {}
     pub fn save_mouse_status(_data_dir: &Path, _status: &MouseStatus) {}
     pub fn load_mouse_status(_data_dir: &Path) -> Option<MouseStatus> {
         None
     }
-    pub fn clear_mouse_status(_data_dir: &Path) {}
     impl MouseStatus {
         pub fn off() -> Self {
             Self {
@@ -84,11 +83,9 @@ pub use crate::model::{
     primary_hero_role,
 };
 
+pub use clear::{NotDeleted, delete_learned_pictures, force_clear_data_dir};
 pub use commands::{StoreCommand, queue_command, read_commands, remove_command_file};
-pub use files::{
-    Snapshot, SnapshotReadError, append_match_log, clear_match_log, force_clear_data_dir,
-    read_match_log, read_snapshot,
-};
+pub use files::{Snapshot, SnapshotReadError, append_match_log, read_match_log, read_snapshot};
 pub use rules::{
     MatchEdit, apply_segment_action, carry_member_hero_edit, collect_segment_resolutions,
     derive_hero_segments, latest_per_game, majority_hero, majority_map, member_hero_edit,
@@ -98,13 +95,11 @@ pub use snapshot_cache::{FULL_REBUILD_AFTER as FULL_SNAPSHOT_REBUILD_AFTER, Snap
 
 pub use migrate_timeline::{
     PRE_TIMELINE_BACKUP_PREFIX, TimelineBackup, prepare_timeline_migration,
-    remove_pre_timeline_backups,
 };
 pub use mouse::{
     MouseStatus, STATUS_FILE as MOUSE_STATUS_FILE, SUMMARIES_DIR as MOUSE_SUMMARIES_DIR,
-    clear_mouse_status, clear_mouse_summaries, delete_mouse_summary, list_mouse_summary_ids,
-    load_mouse_status, load_mouse_summary, mouse_summaries_dir_mtime, save_mouse_status,
-    save_mouse_summary,
+    delete_mouse_summary, list_mouse_summary_ids, load_mouse_status, load_mouse_summary,
+    mouse_summaries_dir_mtime, save_mouse_status, save_mouse_summary,
 };
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
@@ -810,3 +805,6 @@ mod tests_writes;
 
 #[cfg(test)]
 mod tests_failed_edits;
+
+#[cfg(test)]
+mod tests_clear;

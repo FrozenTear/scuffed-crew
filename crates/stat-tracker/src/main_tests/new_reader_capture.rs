@@ -244,7 +244,7 @@ async fn handle_capture_new_reader_keeps_11_when_the_next_read_is_1() {
     let ctx = DaemonCtx {
         backend: capture::CaptureBackend::None,
         store: store.clone(),
-        sync_client: None,
+        sync_link: Arc::new(SyncLink::off()),
         own_names: Vec::new(),
         playing_on: None,
         capture_output: None,
@@ -418,7 +418,7 @@ async fn result_evidence_is_saved_only_with_the_new_reader() {
         let ctx = DaemonCtx {
             backend: capture::CaptureBackend::None,
             store: store.clone(),
-            sync_client: None,
+            sync_link: Arc::new(SyncLink::off()),
             own_names: Vec::new(),
             playing_on: None,
             capture_output: None,

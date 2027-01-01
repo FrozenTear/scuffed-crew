@@ -81,10 +81,15 @@ pub(crate) enum Draft {
 const DRAFTS: [Draft; 3] = [Draft::Timings, Draft::Sync, Draft::Shortcut];
 
 impl Draft {
-    /// The tracker reads this group at start, so saving it while the
-    /// tracker runs leaves a change waiting. The shortcut is this app's.
-    pub(crate) fn tracker_reads(self) -> bool {
-        self != Draft::Shortcut
+    /// Saving this group while the tracker runs leaves a change waiting.
+    /// The shortcut is this app's, and a running tracker takes a website or
+    /// token by itself unless `sync_waits`.
+    pub(crate) fn waits_for_restart(self, sync_waits: bool) -> bool {
+        match self {
+            Draft::Timings => true,
+            Draft::Sync => sync_waits,
+            Draft::Shortcut => false,
+        }
     }
 
     /// The group's typed text differs between `typed` and `saved`.

@@ -17,6 +17,7 @@
 mod common;
 
 mod accolade_fixtures;
+mod data_dir_flag;
 mod dorado_dim_zero_fixtures;
 mod end_reel_fixtures;
 mod end_title_fixtures;

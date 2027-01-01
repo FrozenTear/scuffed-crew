@@ -127,55 +127,50 @@ where
     result.ok()
 }
 
-/// The tray click the tick acts on: [`poll`] on the real tray, or one a
-/// test put in [`TEST_CLICK`]. The tick sends it through
+/// The tray clicks the tick acts on, oldest first: [`poll`] on the real
+/// tray, or any a test put in [`TEST_CLICK`]. The tick sends each through
 /// `TrackerApp::update`, so a Quit with unsaved Settings text asks first
 /// (#776, B1 of the #921 QA).
-pub(crate) fn poll_app(handle: Option<&TrayHandle>) -> Option<TrayAction> {
+pub(crate) fn poll_app(handle: Option<&TrayHandle>) -> Vec<TrayAction> {
+    let mut clicks = handle.map(poll).unwrap_or_default();
     #[cfg(test)]
-    if let Some(action) = TEST_CLICK.with(std::cell::Cell::take) {
-        return Some(action);
-    }
-    handle.and_then(poll)
+    clicks.extend(TEST_CLICK.with(std::cell::Cell::take));
+    // Show pressed again while it waited is one Show.
+    clicks.dedup_by(|a, b| a == b && *a == TrayAction::Show);
+    clicks
 }
 
 #[cfg(test)]
 thread_local! {
-    /// A tray click for the next tick, in a test (no GTK tray there).
-    pub(crate) static TEST_CLICK: std::cell::Cell<Option<TrayAction>> =
-        const { std::cell::Cell::new(None) };
+    /// Tray clicks for the next tick, in a test (no GTK tray there).
+    pub(crate) static TEST_CLICK: std::cell::Cell<Vec<TrayAction>> =
+        const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// Drain pending tray events. Call from the UI tick after pumping GTK.
-pub fn poll(handle: &TrayHandle) -> Option<TrayAction> {
-    let menu_rx = MenuEvent::receiver();
-    while let Ok(event) = menu_rx.try_recv() {
-        if event.id == handle.quit_id {
-            return Some(TrayAction::Quit);
-        }
-        if event.id == handle.show_id {
-            return Some(TrayAction::Show);
-        }
-        if event.id == handle.hide_id {
-            return Some(TrayAction::Hide);
-        }
-        if event.id == handle.overlay_id {
-            return Some(TrayAction::ToggleOverlay);
-        }
-    }
-
-    let tray_rx = TrayIconEvent::receiver();
-    while let Ok(event) = tray_rx.try_recv() {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            return Some(TrayAction::Show);
-        }
-    }
-    None
+pub fn poll(handle: &TrayHandle) -> Vec<TrayAction> {
+    let menu = MenuEvent::receiver().try_iter().filter_map(|event| {
+        [
+            (&handle.quit_id, TrayAction::Quit),
+            (&handle.show_id, TrayAction::Show),
+            (&handle.hide_id, TrayAction::Hide),
+            (&handle.overlay_id, TrayAction::ToggleOverlay),
+        ]
+        .into_iter()
+        .find_map(|(id, action)| (event.id == *id).then_some(action))
+    });
+    let icon = TrayIconEvent::receiver().try_iter().filter_map(|event| {
+        matches!(
+            event,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        )
+        .then_some(TrayAction::Show)
+    });
+    menu.chain(icon).collect()
 }
 
 /// Pump GTK so tray-icon menu events arrive (Linux). No-op if GTK is not up.
