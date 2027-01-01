@@ -464,7 +464,7 @@ pub(crate) fn view<'a>(app: &'a TrackerApp, settled: &[&Game]) -> Option<Element
         .unwrap_or_default();
     let tonight = sitting
         .as_ref()
-        .is_some_and(|s| crate::overview_main::is_tonight(s, app.clock));
+        .is_some_and(|s| crate::overview_main::is_tonight(s, crate::games_state::now(app)));
     let extra: Vec<&str> = sitting_games
         .iter()
         .map(|g| g.session_id.as_str())

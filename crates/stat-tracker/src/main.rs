@@ -23,7 +23,9 @@ use daemon::*;
 struct DaemonCtx {
     backend: capture::CaptureBackend,
     store: storage::LocalStore,
-    sync_client: Option<sync::SyncClient>,
+    /// The website link. It follows `[sync]` in config.toml while the daemon
+    /// runs ([`daemon::SyncLink`]).
+    sync_link: Arc<SyncLink>,
     /// Every saved in-game name ([`config::Config::own_player_names`]):
     /// `player_name` first, then `player_names`. The Tab name match tries
     /// each one.

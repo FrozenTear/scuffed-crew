@@ -91,6 +91,7 @@ fn p(drafts: &[Draft], waiting: usize, running: bool) -> Pending {
         drafts: drafts.to_vec(),
         waiting,
         running,
+        sync_waits: true,
     }
 }
 
@@ -104,6 +105,16 @@ fn the_primary_button_follows_spec_2_3_and_2_4() {
         Some(Primary::SaveAndRestart)
     );
     assert_eq!(p(&[Sync], 0, true).primary(), Some(Primary::SaveAndRestart));
+    // A tracker that started with a website takes another token by itself.
+    let live = |drafts: &[Draft]| Pending {
+        sync_waits: false,
+        ..p(drafts, 0, true)
+    };
+    assert_eq!(live(&[Sync]).primary(), Some(Primary::Save));
+    assert_eq!(
+        live(&[Sync, Timings]).primary(),
+        Some(Primary::SaveAndRestart)
+    );
     assert_eq!(
         p(&[Shortcut], 2, true).primary(),
         Some(Primary::SaveAndRestart),
@@ -256,6 +267,27 @@ fn save_writes_every_typed_group_in_one_go() {
     assert_eq!(app.pill.in_flight, Some(DaemonVerb::Restart));
 }
 
+/// Another token for a tracker that started with a website is a plain Save.
+/// A first website still needs the restart.
+#[test]
+fn another_token_is_saved_without_a_restart() {
+    for (started_with, primary) in [
+        (Some(("https://crew.example", "old")), Primary::Save),
+        (None, Primary::SaveAndRestart),
+    ] {
+        let (_dir, mut app) = live_app();
+        app.saved_config.sync =
+            started_with.map(|(url, token)| stat_tracker::config::SyncConfig::new(url, token));
+        app.settings = app.form_from_saved();
+        app.page_state = PageState::new(app.saved_config.clone(), None, true);
+        pretend_running(&mut app);
+        type_text(&mut app, SettingsField::SyncUrl, "https://crew.example");
+        type_text(&mut app, SettingsField::SyncToken, "new");
+        assert_eq!(drafts(&app), [Draft::Sync]);
+        assert_eq!(pending(&app).primary(), Some(primary));
+    }
+}
+
 #[test]
 fn a_stopped_tracker_can_save_without_starting() {
     let (dir, mut app) = live_app();
@@ -285,7 +317,7 @@ fn discard_puts_typed_text_back_and_leaves_switches_alone() {
     type_text(&mut app, SettingsField::SyncUrl, "https://crew.example");
     type_text(&mut app, SettingsField::OverlayHotkey, "Super+Shift+K");
     let _ = app.update(bar(Msg::Discard));
-    assert_eq!(app.settings, saved);
+    assert!(app.settings == saved);
     assert!(app.settings.debug_ocr, "the switch stays");
     assert!(on_disk(&dir).debug_ocr);
     assert!(!app.daemon_busy, "Discard never restarts");
@@ -772,7 +804,7 @@ fn the_after_restart_tag_follows_the_waiting_change() {
 fn a_tray_quit_polled_on_the_tick_asks_first() {
     let (_dir, mut app) = live_app();
     type_text(&mut app, SettingsField::Cooldown, "45");
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Quit)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Quit]));
     let _ = app.update(Message::Tick);
     assert_eq!(
         app.page_state.bar.leave.map(|c| c.after),
@@ -782,12 +814,12 @@ fn a_tray_quit_polled_on_the_tick_asks_first() {
     assert_eq!(app.settings.cooldown_secs, "45");
     // Polled Hide never asks (D8): the text stays in memory.
     let _ = app.update(bar(Msg::LeaveCancel));
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Hide)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Hide]));
     let _ = app.update(Message::Tick);
     assert!(app.page_state.bar.leave.is_none());
     // With nothing typed, a polled Quit does not ask.
     let _ = app.update(bar(Msg::Discard));
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Quit)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Quit]));
     let _ = app.update(Message::Tick);
     assert!(app.page_state.bar.leave.is_none());
 }
@@ -799,7 +831,7 @@ fn a_tray_quit_during_an_update_asks_first() {
     let (_dir, mut app) = live_app();
     app.update_progress = crate::update::UpdateProgress::Running;
     type_text(&mut app, SettingsField::Cooldown, "45");
-    crate::tray::TEST_CLICK.with(|c| c.set(Some(crate::tray::TrayAction::Quit)));
+    crate::tray::TEST_CLICK.with(|c| c.set(vec![crate::tray::TrayAction::Quit]));
     let _ = app.update(Message::Tick);
     assert_eq!(app.page_state.bar.leave.map(|c| c.after), Some(Leave::Quit));
 }

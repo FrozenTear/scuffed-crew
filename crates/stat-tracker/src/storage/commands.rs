@@ -45,6 +45,15 @@ pub enum StoreCommand {
     RetryUpload { session_id: String },
     /// Clear every quarantined upload and queue those sessions again.
     RetryRejectedUploads,
+    /// Put one game under the account the member picked in Edit, or under
+    /// none. It wins over every read of the game, earlier or later.
+    SetGameAccount {
+        session_id: String,
+        account: Option<String>,
+    },
+    /// Put every game saved under the account name `from` under `to`. Only
+    /// ever the member's own choice in Settings.
+    MoveAccountGames { from: String, to: String },
 }
 
 impl StoreCommand {
@@ -55,8 +64,20 @@ impl StoreCommand {
             | Self::DeleteSession { session_id }
             | Self::EditMatch { session_id, .. }
             | Self::ResolveSegment { session_id, .. }
+            | Self::SetGameAccount { session_id, .. }
             | Self::RetryUpload { session_id } => Some(session_id),
-            Self::RetryRejectedUploads => None,
+            Self::RetryRejectedUploads | Self::MoveAccountGames { .. } => None,
+        }
+    }
+
+    /// The command as the log shows it: account names stay out.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::MoveAccountGames { .. } => "MoveAccountGames".into(),
+            Self::SetGameAccount { session_id, .. } => {
+                format!("SetGameAccount {{ session_id: {session_id:?} }}")
+            }
+            _ => format!("{self:?}"),
         }
     }
 }
@@ -104,6 +125,17 @@ impl LocalStore {
                 let _rev = self.rev_guard_dispatch();
                 self.clear_rejected_uploads().await
             }
+            StoreCommand::SetGameAccount {
+                session_id,
+                account,
+            } => {
+                let _rev = self.rev_guard_session(session_id);
+                self.set_game_account(session_id, account.as_deref()).await
+            }
+            StoreCommand::MoveAccountGames { from, to } => {
+                let _rev = self.rev_guard_dispatch();
+                self.move_account_games(from, to).await
+            }
         }
     }
 }
@@ -119,7 +151,7 @@ pub fn queue_command(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = commands_dir(data_dir);
     std::fs::create_dir_all(&dir)?;
-    crate::fs_mode::tighten_private_dir(data_dir);
+    crate::data_files::tighten_data_dir_root(data_dir);
     crate::fs_mode::tighten_private_dir(&dir);
     let name = format!(
         "cmd_{}_{}.json",
@@ -164,6 +196,14 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
         }
     }
     cmds
+}
+
+/// When the command in `path` was queued, from the name [`queue_command`]
+/// gave it. `None` for a file named another way.
+pub fn command_queued_at(path: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
+    let name = path.file_stem()?.to_str()?;
+    let nanos = name.strip_prefix("cmd_")?.split('_').next()?;
+    Some(chrono::DateTime::from_timestamp_nanos(nanos.parse().ok()?))
 }
 
 /// Second phase of the command queue: drop a command file once its command has

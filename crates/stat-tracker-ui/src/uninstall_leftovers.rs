@@ -108,6 +108,7 @@ mod tests {
                 prefix: prefix.to_path_buf(),
             },
             systemctl,
+            settings_dirs: Vec::new(),
         }
     }
 

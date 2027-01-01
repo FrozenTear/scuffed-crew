@@ -86,7 +86,7 @@ fn sitting_cards<'a>(games: &[Game], app: &'a TrackerApp, cols: usize) -> Elemen
     let mut col = column![].spacing(GRID_GAP).width(Fill);
     let mut pending: Vec<&Game> = Vec::new();
     for g in games {
-        let selected = app.expanded.as_deref() == Some(g.session_id.as_str());
+        let selected = app.expanded.as_deref() == Some(&*g.row_key());
         if selected {
             if !pending.is_empty() {
                 col = col.push(flush_compact(&mut pending, cols, live));
@@ -100,6 +100,7 @@ fn sitting_cards<'a>(games: &[Game], app: &'a TrackerApp, cols: usize) -> Elemen
                 confirm,
                 in_progress,
                 app.sessions_with_kit.contains(&g.session_id),
+                crate::account_edit::row(app, g),
             ));
         } else {
             pending.push(g);

@@ -12,7 +12,7 @@ use super::tests::client;
 use super::visibility::MAX_BODY_BYTES;
 
 /// How long a fetch may take here.
-const DEADLINE: Duration = Duration::from_secs(5);
+pub(super) const DEADLINE: Duration = Duration::from_secs(5);
 /// How long a server keeps the connection open after its reply when the
 /// client does not hang up. Longer than [`DEADLINE`].
 const HOLD: Duration = Duration::from_secs(10);
@@ -20,7 +20,7 @@ const HOLD: Duration = Duration::from_secs(10);
 /// Serve one connection: read the request head, write `reply`, then keep
 /// the connection open (a body that is not finished stays unfinished) until
 /// the client hangs up or [`HOLD`] passes. Returns the request head.
-fn serve_and_hold(reply: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+pub(super) fn serve_and_hold(reply: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let handle = std::thread::spawn(move || {

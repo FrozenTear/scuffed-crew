@@ -304,7 +304,22 @@ const STAT_FLATS: [&str; 6] = ["e", "a", "d", "dmg", "h", "mit"];
 /// Label for a game the server refused. The detail line is the server message.
 pub const UPLOAD_REJECTED_LABEL: &str = "Upload rejected";
 
+/// How the row key of a game with no session id starts ([`Game::row_key`]).
+pub const IMPORTED_ROW: &str = "imported:";
+
 impl Game {
+    /// What tells this game's row from the others: the session id, or for an
+    /// imported game without one its time, hero and map. It names a row in
+    /// the app only, never a game in the store.
+    pub fn row_key(&self) -> std::borrow::Cow<'_, str> {
+        if self.session_id.is_empty() {
+            let at = self.played_at.to_rfc3339();
+            format!("{IMPORTED_ROW}{at}:{}:{}", self.hero, self.map_name).into()
+        } else {
+            self.session_id.as_str().into()
+        }
+    }
+
     pub fn from_match(m: &PersonalMatch) -> Self {
         Self {
             session_id: m.session_id.clone(),

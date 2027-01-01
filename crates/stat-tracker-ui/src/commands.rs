@@ -20,11 +20,16 @@ pub fn queue(data_dir: &Path, cmd: &StoreCommand) -> Result<(), String> {
 pub(crate) const NO_SESSION_ID: &str =
     "This imported game has no session id, so it can't be changed in the app";
 
+/// A save with nothing in it.
+pub(crate) const NO_CHANGES: &str = "No changes to save";
+
 /// A save whose game is no longer in the list.
 pub(crate) const GAME_GONE: &str = "Could not save: this game is no longer in the list";
 
+/// Refuses an imported game, by its empty session id or its row key
+/// ([`Game::row_key`]), which the Games tab keeps for the open row.
 fn require_session(session_id: &str) -> Result<(), String> {
-    if session_id.is_empty() {
+    if session_id.is_empty() || session_id.starts_with(crate::model::IMPORTED_ROW) {
         return Err(NO_SESSION_ID.into());
     }
     Ok(())
@@ -53,7 +58,7 @@ pub fn delete_session(data_dir: &Path, session_id: &str) -> Result<(), String> {
 
 pub fn edit_match(data_dir: &Path, session_id: &str, edit: MatchEdit) -> Result<(), String> {
     if edit.is_empty() {
-        return Err("No changes to save".into());
+        return Err(NO_CHANGES.into());
     }
     require_session(session_id)?;
     queue(
@@ -61,6 +66,21 @@ pub fn edit_match(data_dir: &Path, session_id: &str, edit: MatchEdit) -> Result<
         &StoreCommand::EditMatch {
             session_id: session_id.to_string(),
             edit,
+        },
+    )
+}
+
+pub fn set_game_account(
+    data_dir: &Path,
+    session_id: &str,
+    account: Option<String>,
+) -> Result<(), String> {
+    require_session(session_id)?;
+    queue(
+        data_dir,
+        &StoreCommand::SetGameAccount {
+            session_id: session_id.to_string(),
+            account,
         },
     )
 }
@@ -362,21 +382,7 @@ fn release_toast(after: &Game, in_progress: bool, sync_on: bool) -> &'static str
 /// and "Torbjörn" all find their hero. The result is the name the reader
 /// stores (Lúcio, Torbjörn), so one hero never gets two rows.
 fn hero_from_typed(typed: &str) -> Option<&'static str> {
-    let typed = typed.trim();
-    let want = scuffed_types::hero_key_to_name(typed);
-    scuffed_types::HEROES
-        .iter()
-        .copied()
-        .find(|h| {
-            h.eq_ignore_ascii_case(typed)
-                || want.is_some_and(|w| scuffed_types::hero_key_to_name(h) == Some(w))
-        })
-        .map(stored_hero)
-}
-
-/// The name the reader stores for a HEROES name.
-fn stored_hero(h: &'static str) -> &'static str {
-    scuffed_types::hero_key_to_name(h).unwrap_or(h)
+    scuffed_types::hero_key_to_name(typed)
 }
 
 /// Queue a map picked from [`stat_tracker::parse::known_map_names`].
@@ -398,12 +404,7 @@ pub fn pick_map(data_dir: &Path, session_id: &str, map: &str) -> Result<(), Stri
 /// Queue a hero picked from the canonical hero list.
 /// The daemon derives the role. `Unknown` is not in the list.
 pub fn pick_hero(data_dir: &Path, session_id: &str, hero: &str) -> Result<(), String> {
-    let Some(hero) = scuffed_types::HEROES
-        .iter()
-        .copied()
-        .find(|h| *h == hero || stored_hero(h) == hero)
-        .map(stored_hero)
-    else {
+    let Some(hero) = hero_from_typed(hero) else {
         return Err("Pick a hero from the list".into());
     };
     edit_match(

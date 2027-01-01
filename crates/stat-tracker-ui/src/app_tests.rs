@@ -456,10 +456,12 @@ fn failed_ui_state_write_keeps_the_version_seen_for_the_session() {
 }
 
 #[test]
-fn show_opens_when_hidden_and_focuses_when_visible() {
+fn show_opens_when_hidden_and_raises_when_visible() {
     let id = window::Id::unique();
-    assert_eq!(tray_show_op(None), TrayWindowOp::Open);
-    assert_eq!(tray_show_op(Some(id)), TrayWindowOp::Focus(id));
+    assert_eq!(tray_show_op(None, false), TrayWindowOp::Open);
+    assert_eq!(tray_show_op(None, true), TrayWindowOp::Open);
+    assert_eq!(tray_show_op(Some(id), false), TrayWindowOp::Focus(id));
+    assert_eq!(tray_show_op(Some(id), true), TrayWindowOp::Reopen(id));
 }
 
 #[test]

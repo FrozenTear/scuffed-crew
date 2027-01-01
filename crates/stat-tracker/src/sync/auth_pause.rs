@@ -148,7 +148,7 @@ fn write_auth_pause_file(
 ) -> std::io::Result<()> {
     if let Some(parent) = auth_pause_path(data_dir).parent() {
         std::fs::create_dir_all(parent)?;
-        crate::fs_mode::tighten_private_dir(parent);
+        crate::data_files::tighten_data_dir_root(parent);
     }
     let detail = detail
         .map(str::trim)

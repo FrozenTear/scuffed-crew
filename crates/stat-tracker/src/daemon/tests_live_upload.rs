@@ -35,35 +35,36 @@ fn default_config_keeps_uploads_on() {
 }
 
 /// The daemon's one upload client goes through the gate. Every upload path
-/// (`try_sync` callers and the shutdown drain) reads `ctx.sync_client`.
+/// (`try_sync` callers and the shutdown drain) reads `SyncLink::uploads`.
 #[test]
 fn the_daemon_context_takes_the_gated_client() {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let run = norm(fn_source("run"));
     assert!(
-        run.contains("sync_client: upload_client(sync_client, config.live_upload),"),
-        "DaemonCtx must hold the client gated on live_upload"
+        run.contains(
+            "SyncLink::new( sync_client.clone(), config.sync.clone(), config.live_upload, )"
+        ),
+        "the link must be gated on live_upload"
     );
-    assert_eq!(run.matches("upload_client(").count(), 1);
+    for loop_or_tab in ["run_loop", "start_tab_capture"] {
+        let source = fn_source(loop_or_tab);
+        assert!(source.contains("ctx.sync_link.uploads()"), "{loop_or_tab}");
+        assert!(!source.contains("sync_link.client()"), "{loop_or_tab}");
+    }
 }
 
 /// Uploads off still leaves the install linked: the bans and picks reader
-/// is told about the site client from before the gate, so its missing pack
+/// is told about the site client that did not go through the gate, so its missing pack
 /// notice says the pack is on its way, not that no account is linked.
 #[test]
 fn bans_and_picks_see_the_link_before_the_gate() {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let run = norm(fn_source("run"));
-    let linked = run
-        .find("let site_linked = sync_client.is_some();")
-        .expect("the link is read from the ungated client");
-    let gated = run
-        .find("sync_client: upload_client(sync_client, config.live_upload),")
-        .expect("DaemonCtx takes the gated client");
+    assert!(run.contains("let sync_client = open_sync_client(config.sync.as_ref());"));
     assert!(
-        linked < gated,
-        "the link must be read before the client moves into the gate"
+        run.contains("let site_linked = sync_client.is_some();"),
+        "the link is read from the ungated client"
     );
     assert!(run.contains("&ctx.data_dir, site_linked, );"));
-    assert!(!run.contains("ctx.sync_client.is_some()"));
+    assert!(!run.contains("sync_link.uploads()"));
 }

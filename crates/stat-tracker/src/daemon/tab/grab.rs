@@ -460,19 +460,13 @@ pub(crate) async fn handle_capture(
     };
 
     tracing::info!(target: "scuffed_stat_tracker", ?outcome, "frame analysis");
-    let preview_end = ocr_result
-        .raw_text
-        .char_indices()
-        .map(|(i, _)| i)
-        .take_while(|&i| i <= 120)
-        .last()
-        .unwrap_or(0);
     // With classic OCR off the board text is not asked for: nothing to log.
+    // The text holds other players' names, so only its length is logged.
     if !ocr::gate::is_off() {
         tracing::info!(
             target: "scuffed_stat_tracker",
             confidence = ocr_result.confidence,
-            text_preview = &ocr_result.raw_text[..preview_end],
+            text_len = ocr_result.raw_text.len(),
             "OCR result"
         );
     }

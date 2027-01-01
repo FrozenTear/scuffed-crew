@@ -815,10 +815,6 @@ pub fn recheck_applies(shown: Option<&UpdateInfo>, fetched: Option<&UpdateInfo>)
     }
 }
 
-pub fn open_release_page(url: &str) {
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-}
-
 pub struct UpdateRunRequest {
     pub latest: String,
     pub data_dir: PathBuf,

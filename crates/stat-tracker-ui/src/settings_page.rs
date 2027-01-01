@@ -798,7 +798,7 @@ mod tests {
         let _ = crate::settings_open::on_open(&mut page);
         let _ = page.update(Message::SettingsPage(Msg::Open(
             crate::settings_open::OpenMsg::Training(TrainingMsg::ConsentRead {
-                key: ("https://crew.example".into(), "tok".into()),
+                key: stat_tracker::config::SyncConfig::new("https://crew.example", "tok"),
                 value: Ok(TrainingCropConsent {
                     map_name: true,
                     ..TrainingCropConsent::default()

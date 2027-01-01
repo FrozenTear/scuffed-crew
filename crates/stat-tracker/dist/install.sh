@@ -735,6 +735,12 @@ else
     source "$UNIT_LIB"
     DAEMON_EXEC="$(absolute_install_path "$BIN_DIR/scuffed-stat-tracker")"
     HELPER_DEST="$(absolute_install_path "$LIB_DIR/scuffed-stat-tracker/import-session-env.sh")"
+    # Read before our unit takes the place of the other one.
+    if OTHER_INSTALL="$(other_install_program "$HOME" "$DAEMON_EXEC")"; then
+        warn "Another install of the tracker is on this computer: $OTHER_INSTALL"
+        warn "The tracker service now starts $DAEMON_EXEC instead of it."
+        warn "Keep one of the two. To remove this one: $BIN_DIR/scuffed-stat-tracker-uninstall"
+    fi
     install_user_units "$ASSETS_DIR" "$SYSTEMD_DIR" "$DAEMON_EXEC" "$HELPER_SRC" "$HELPER_DEST"
     MANIFEST_ENTRIES+=(
         "$HELPER_DEST"

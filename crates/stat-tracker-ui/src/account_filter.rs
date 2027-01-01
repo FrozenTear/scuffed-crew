@@ -3,7 +3,7 @@
 //! Default view is main. Untagged games count toward main. The switcher
 //! is hidden when fewer than two names are saved.
 
-use iced::widget::{row, text};
+use iced::widget::{column, row, text};
 use iced::{Alignment, Element};
 use stat_tracker::account::{AccountView, game_in_view, resolved_main, switcher_visible};
 use stat_tracker::config::Config;
@@ -141,17 +141,20 @@ pub fn switcher(app: &TrackerApp) -> Option<Element<'_, Message>> {
     }
     options.push(AccountPick::new(AccountView::All, main_name));
     let selected = AccountPick::new(effective_view(app), main_name);
-    Some(
-        row![
-            text("Account").size(SIZE_META).color(TEXT_2),
-            dropdown(options, Some(selected), |pick: AccountPick| {
-                Message::SelectAccount(pick.view)
-            }),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
-    )
+    let pick = row![
+        text("Account").size(SIZE_META).color(TEXT_2),
+        dropdown(options, Some(selected), |pick: AccountPick| {
+            Message::SelectAccount(pick.view)
+        }),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    Some(match crate::account_move::left_out_note(app) {
+        Some(note) => column![pick, crate::form_widgets::hint(note)]
+            .spacing(6)
+            .into(),
+        None => pick.into(),
+    })
 }
 
 #[cfg(test)]
