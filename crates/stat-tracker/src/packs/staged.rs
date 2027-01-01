@@ -11,9 +11,10 @@ use crate::shadow::{banner, bans_picks, heroes, queue_title, rank, result};
 
 /// A staged pack must load in its own reader, or it is refused before the
 /// swap and the pack in place stays. Hero and bans-picks packs must also
-/// hold only pngs that open: their readers skip one that does not.
-/// bans-v1 has no reader, so it passes.
-pub(super) fn check_staged(spec: &PackSpec, staging: &Path) -> Result<(), String> {
+/// hold only pngs that open: their readers skip one that does not. A v2
+/// hero pack must also have every class of the installed heroes-v1, or the
+/// reader would not use it. bans-v1 has no reader, so it passes.
+pub(super) fn check_staged(data_dir: &Path, spec: &PackSpec, staging: &Path) -> Result<(), String> {
     match spec.name {
         RANK_PACK_NAME => rank::templates::TemplateSet::load_dir(staging)
             .map(drop)
@@ -24,10 +25,14 @@ pub(super) fn check_staged(spec: &PackSpec, staging: &Path) -> Result<(), String
         HEROES_PACK_NAME | HEROES_PORTRAIT_PACK_NAME | HEROES_PORTRAIT_1080_PACK_NAME => {
             pngs_open(staging)?;
             pngs_open(&staging.join("special"))?;
-            loaded(
-                heroes::HeroTemplates::load_dir(staging),
-                "no hero picture loaded",
-            )
+            let pack = heroes::HeroTemplates::load_dir(staging).ok_or("no hero picture loaded")?;
+            let v1 = (spec.name != HEROES_PACK_NAME)
+                .then(|| heroes::HeroTemplates::dir_in(data_dir))
+                .and_then(|dir| heroes::HeroTemplates::load_dir(&dir));
+            if v1.is_some_and(|v1| !pack.covers(&v1)) {
+                return Err("a hero or special picture of heroes-v1 is missing".to_string());
+            }
+            Ok(())
         }
         BANS_PICKS_PACK_NAME => {
             pngs_open(staging)?;

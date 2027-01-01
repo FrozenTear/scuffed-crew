@@ -237,13 +237,13 @@ It depends on the pack.
   matches the site list and the file is present, the folder is left as
   it is. Remove the folder to get the official file back, as in
   [Get back to the official pack](#get-back-to-the-official-pack).
-- **A new official pack the site sends.** Before it is swapped in, a
-  `rank-v1` or `queue-title-v1` pack is loaded with that reader's
-  template loader. If it does not load, it is not saved. The message is
-  "The reader pack did not load, so it was not saved." The live folder
-  stays as it was. Other packs are not load-checked this way before the
-  swap; a bad official download is still refused if its size, sha256 or
-  layout is wrong.
+- **A new official pack the site sends.** Before it is swapped in, every
+  pack except `bans-v1` is loaded with its own reader. A `heroes-v2` or
+  `heroes-v2-1080` pack must also have every hero and special class your
+  `heroes-v1` folder has. If the pack does not load, it is not saved. The
+  message is "The reader pack did not load, so it was not saved." The
+  live folder stays as it was. `bans-v1` has no reader yet, so only its
+  size, sha256 and layout are checked.
 
 ## How the tracker treats a hand edit
 

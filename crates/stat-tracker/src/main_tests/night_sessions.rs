@@ -95,16 +95,19 @@ async fn an_identified_row_can_still_be_an_untrusted_fallback() {
 #[tokio::test]
 async fn multi_tick_vote_ban_and_select_keep_one_session_and_its_candidates() {
     let mut night = Night::new().await;
-    let candidates = ["Junkertown", "Ilios"];
+    let candidates = ["Junkertown", "Ilios", "Oasis"];
     night.screen(vote(&candidates)).await;
     let id = night.id();
-    assert_eq!(night.game().map_candidates, vec!["Junkertown", "Ilios"]);
+    assert_eq!(
+        night.game().map_candidates,
+        vec!["Junkertown", "Ilios", "Oasis"]
+    );
     night.screen(boundary::StartScreen::HeroBan).await;
     night.screen(boundary::StartScreen::HeroSelect).await;
     assert_eq!(night.id(), id, "a stable start screen must not re-split");
     assert_eq!(
         night.game().map_candidates,
-        vec!["Junkertown", "Ilios"],
+        vec!["Junkertown", "Ilios", "Oasis"],
         "ban and select keep the vote candidates"
     );
     assert!(night.game().awaiting_first_board);
@@ -128,7 +131,7 @@ async fn board_one_defeat_then_vote_seals_a_and_opens_b_with_no_tab() {
     night.word_once(detect::MatchOutcome::Defeat).await;
     let a = night.id();
     night.advance(Duration::from_secs(20));
-    night.screen(vote(&["Junkertown", "Ilios"])).await;
+    night.screen(vote(&["Junkertown", "Ilios", "Oasis"])).await;
     night.screen(boundary::StartScreen::HeroBan).await;
     night.screen(boundary::StartScreen::HeroSelect).await;
     assert_ne!(night.id(), a, "the vote opens B");
@@ -654,7 +657,7 @@ async fn a_vote_session_keeps_its_first_tab_and_its_candidates() {
         .await;
     let a = night.id();
     night.advance(Duration::from_secs(130));
-    night.screen(vote(&["Junkertown", "Ilios"])).await;
+    night.screen(vote(&["Junkertown", "Ilios", "Oasis"])).await;
     let b = night.id();
     assert_ne!(b, a);
     assert!(night.game().awaiting_first_board);
@@ -677,7 +680,7 @@ async fn a_vote_session_keeps_its_first_tab_and_its_candidates() {
     assert_eq!(night.elims(&a).await, vec![14]);
     assert_eq!(
         night.game().map_candidates,
-        vec!["Junkertown".to_string(), "Ilios".to_string()]
+        ["Junkertown", "Ilios", "Oasis"]
     );
     let unrecorded = std::fs::read_to_string(
         night
@@ -691,6 +694,50 @@ async fn a_vote_session_keeps_its_first_tab_and_its_candidates() {
         !unrecorded.contains(&b),
         "the vote session was recorded: {unrecorded}"
     );
+}
+
+/// One vote card was not read. The two names still show that the King's Row
+/// game is over, and they do not reject the third card's map.
+#[tokio::test]
+async fn a_partly_read_vote_splits_the_open_game_and_rejects_no_map() {
+    let mut night = Night::new().await;
+    night.begin_on("King's Row", "Zenyatta");
+    night
+        .tab_once(
+            night_counters(14, 22, 6, 2400, 9800, 400),
+            "Zenyatta",
+            Some(2),
+            Some("King's Row"),
+            NIGHT_CLEAN,
+        )
+        .await;
+    let first = night.id();
+    night.advance(Duration::from_secs(130));
+    night.screen(vote(&["Ilios", "Nepal"])).await;
+    let second = night.id();
+    assert_ne!(second, first, "a vote without King's Row is the next game");
+    assert!(night.game().map_candidates.is_empty());
+
+    night.advance(Duration::from_secs(130));
+    night
+        .tab_once(
+            night_counters(2, 1, 0, 350, 60, 800),
+            "Zenyatta",
+            Some(2),
+            Some("Oasis"),
+            NIGHT_CLEAN,
+        )
+        .await;
+    assert_eq!(night.id(), second);
+    assert_eq!(night.game().map.as_deref(), Some("Oasis"));
+}
+
+/// With no game open the same list opens one and is not stored either.
+#[tokio::test]
+async fn a_partly_read_vote_opens_a_game_without_candidates() {
+    let mut night = Night::new().await;
+    night.screen(vote(&["Ilios", "Nepal", "Nepal"])).await;
+    assert!(night.game().map_candidates.is_empty());
 }
 
 #[tokio::test]
@@ -711,9 +758,12 @@ async fn a_normal_night_is_one_session_per_game() {
         .await;
     let busan = night.id();
     night.advance(Duration::from_secs(20));
-    night.screen(vote(&["Junkertown", "Ilios"])).await;
+    night.screen(vote(&["Junkertown", "Ilios", "Oasis"])).await;
     assert_ne!(night.id(), busan);
-    assert_eq!(night.game().map_candidates, vec!["Junkertown", "Ilios"]);
+    assert_eq!(
+        night.game().map_candidates,
+        vec!["Junkertown", "Ilios", "Oasis"]
+    );
     let vote_session = night.id();
     night.advance(Duration::from_secs(150));
     night.screen(boundary::StartScreen::HeroSelect).await;
@@ -724,7 +774,10 @@ async fn a_normal_night_is_one_session_per_game() {
         vote_session,
         "a hero swap before the first Tab, after the debounce, stays"
     );
-    assert_eq!(night.game().map_candidates, vec!["Junkertown", "Ilios"]);
+    assert_eq!(
+        night.game().map_candidates,
+        vec!["Junkertown", "Ilios", "Oasis"]
+    );
     night.advance(Duration::from_secs(30));
     night
         .tab_held(
@@ -739,7 +792,10 @@ async fn a_normal_night_is_one_session_per_game() {
         junkertown, vote_session,
         "the vote session keeps its first Tab"
     );
-    assert_eq!(night.game().map_candidates, vec!["Junkertown", "Ilios"]);
+    assert_eq!(
+        night.game().map_candidates,
+        vec!["Junkertown", "Ilios", "Oasis"]
+    );
     let unrecorded = std::fs::read_to_string(
         night
             .dir

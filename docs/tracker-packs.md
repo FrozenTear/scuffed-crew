@@ -639,7 +639,9 @@ More detail on a sync, for the tracker on main:
   `templates/` by a killed sync are removed by the next sync once they are
   an hour old. A `rank-v1` or `queue-title-v1` staging folder that holds
   files and is not exactly the recorded official `templates.json` (an old
-  tree a keep could not move out) is moved to `templates-kept/` instead.
+  tree a keep could not move out) is moved to `templates-kept/` instead. A
+  download that was unpacked and never went live is no such tree and is
+  removed.
 
 ### The daemon's background job
 
@@ -852,9 +854,10 @@ any one top-level file, or one file in `special/`.
 
 Each pack is checked on its own. A file outside its pack's layout, a bad
 sha256, or a failed download refuses that pack only. The other packs still
-install, and the refused pack's folder is left as it was. A `rank-v1.tar` or
-`queue-title-v1.tar` whose `templates.json` its reader does not load is
-refused the same way, before the swap.
+install, and the refused pack's folder is left as it was. A pack its own
+reader does not load is refused the same way, before the swap. A v2 hero
+pack is also refused when it misses a hero or special class the installed
+`heroes-v1` has. `bans-v1.tar` has no reader yet and is not load-checked.
 
 A short member guide to editing a pack on your own PC, including how
 these two packs are kept, is in

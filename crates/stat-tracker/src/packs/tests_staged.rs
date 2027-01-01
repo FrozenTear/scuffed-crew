@@ -130,6 +130,50 @@ async fn a_pack_its_reader_cannot_load_does_not_replace_a_good_one() {
     }
 }
 
+/// The reader drops a v2 hero pack that misses a class heroes-v1 has, so
+/// such a pack must not take the place of a complete one.
+#[tokio::test]
+async fn a_v2_hero_pack_that_misses_a_v1_class_does_not_replace_a_full_one() {
+    for name in [
+        layout::HEROES_PORTRAIT_PACK_NAME,
+        layout::HEROES_PORTRAIT_1080_PACK_NAME,
+    ] {
+        let (good, good_tar) = sample_pack(name, "1");
+        let (_, v1_tar) = sample_pack(HEROES_PACK_NAME, "1");
+        let site = |version: &str, v2: Vec<u8>| {
+            serve(
+                vec![
+                    entry_json(HEROES_PACK_NAME, "1", &v1_tar),
+                    entry_json(name, version, &v2),
+                ],
+                BTreeMap::from([
+                    (HEROES_PACK_NAME.to_string(), (200, v1_tar.clone())),
+                    (name.to_string(), (200, v2)),
+                ]),
+            )
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let report = sync(&site("1", good_tar), dir.path()).await;
+        assert_eq!(outcome(&report, name), &PackSync::Installed, "{name}");
+
+        // One pack misses the skull, one misses Ana.
+        for gone in ["special/skull_01.png", "ana.png"] {
+            let mut files = good.clone();
+            files.retain(|(path, _)| path != gone);
+            assert_eq!(files.len() + 1, good.len());
+            let report = sync(&site("2", build_pack(name, "2", &files)), dir.path()).await;
+            assert_eq!(
+                outcome(&report, name),
+                &PackSync::Failed(PACK_BAD_TEMPLATES.into()),
+                "{name} without {gone}"
+            );
+            let live = pack_spec(name).unwrap().dir_in(dir.path());
+            assert!(live.join(gone).exists(), "{name}: the full pack stays");
+        }
+        assert_eq!(stored_versions(dir.path())[name], "1");
+    }
+}
+
 /// A download the tracker was stopped in, just before the swap, is not a
 /// member's own folder: the sweep removes it and keeps nothing.
 #[test]

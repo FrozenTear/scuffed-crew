@@ -36,7 +36,7 @@ pub(super) fn after_failed_load(
         tracing::warn!(
             error = %error,
             "the game-font reading model did not load; reading with eng. \
-             Install or Rebuild reading model in Settings, then restart the tracker"
+             Press Install reading model in Settings, then restart the tracker"
         );
     }
     Ok(ENGLISH)

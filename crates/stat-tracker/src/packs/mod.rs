@@ -1483,7 +1483,7 @@ fn install_pack(
                 return Err(PackSync::Failed(message.to_string()));
             }
         };
-    if let Err(message) = staged::check_staged(spec, &staging) {
+    if let Err(message) = staged::check_staged(data_dir, spec, &staging) {
         let _ = std::fs::remove_dir_all(&staging);
         tracing::warn!(pack = spec.name, error = %message, "reader pack did not load; it was not installed");
         return Err(PackSync::Failed(PACK_BAD_TEMPLATES.to_string()));

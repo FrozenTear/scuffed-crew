@@ -28,7 +28,8 @@ pub(super) fn sample_files(name: &str) -> Vec<(String, Vec<u8>)> {
     match name {
         "heroes-v1.tar" => icons(&["ana.png", "special/skull_01.png"]),
         "heroes-v2.tar" | "heroes-v2-1080.tar" => {
-            icons(&["ana.png", "wrecking-ball.png", "special/placeholder_01.png"])
+            // Every class of the heroes-v1 sample, as the reader asks.
+            icons(&["ana.png", "wrecking-ball.png", "special/skull_01.png"])
         }
         "bans-v1.tar" => icons(&["ana.png", "soldier-76.png"]),
         BANS_PICKS_PACK_NAME => bans_picks::full_pack_files(),
