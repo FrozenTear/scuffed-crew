@@ -361,8 +361,13 @@ impl LocalStore {
         &self,
         backup: &TimelineBackup,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        // Before the guard: it would mark every game as changed for the next
+        // snapshot, at every start.
+        if self.timeline_migrated() {
+            return Ok(0);
+        }
         let _rev = self.rev_guard();
-        if self.timeline_migrated() || self.timeline_marker().await? {
+        if self.timeline_marker().await? {
             self.set_timeline_migrated(true);
             return Ok(0);
         }

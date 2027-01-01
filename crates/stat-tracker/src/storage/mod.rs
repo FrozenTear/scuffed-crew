@@ -313,6 +313,12 @@ pub(super) fn lock_store_dir(
     }
 }
 
+/// This build's version, as `--version` prints it.
+const TRACKER_VERSION: &str = match option_env!("SST_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// The store schema, run on every open. Idempotent (`IF NOT EXISTS`).
 const STORE_SCHEMA: &str = "
             DEFINE TABLE IF NOT EXISTS personal_match SCHEMALESS;
@@ -421,7 +427,9 @@ impl LocalStore {
         if pack_keys {
             // First: the rows it renames must take an UPDATE.
             store.fill_row_defaults().await;
-            store.migrate_pack_key_heroes().await?;
+            store
+                .migrate_pack_key_heroes_once_per_version(TRACKER_VERSION)
+                .await?;
         }
         Ok(store)
     }
@@ -794,6 +802,9 @@ mod tests_rules;
 mod tests_migrate;
 
 #[cfg(test)]
+mod tests_pack_key_marker;
+
+#[cfg(test)]
 mod tests_commands;
 
 #[cfg(test)]
@@ -821,6 +832,9 @@ mod tests_snapshot_dirty;
 
 #[cfg(test)]
 mod tests_snapshot_cache;
+
+#[cfg(test)]
+mod tests_snapshot_stop;
 
 #[cfg(test)]
 mod tests_schema;

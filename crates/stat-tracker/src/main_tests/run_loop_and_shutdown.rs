@@ -718,7 +718,12 @@ async fn close_store_within_closes_a_sole_owner() {
         .await
         .unwrap();
     assert_eq!(
-        close_store_within(ctx, Duration::from_secs(5)).await,
+        close_store_within(
+            ctx,
+            &daemon::snapshot_writer::SnapshotWriter::new(),
+            Duration::from_secs(5)
+        )
+        .await,
         StoreClose::Closed
     );
     let reopened = storage::LocalStore::open(dir.path())
@@ -735,7 +740,12 @@ async fn close_store_within_leaves_a_shared_context_at_once() {
     let held = std::sync::Arc::clone(&ctx);
     let started = std::time::Instant::now();
     assert_eq!(
-        close_store_within(ctx, Duration::from_secs(5)).await,
+        close_store_within(
+            ctx,
+            &daemon::snapshot_writer::SnapshotWriter::new(),
+            Duration::from_secs(5)
+        )
+        .await,
         StoreClose::Shared
     );
     assert!(started.elapsed() < Duration::from_secs(1), "no wait");
@@ -754,7 +764,12 @@ async fn close_store_within_runs_out_while_a_store_clone_lives() {
     let ctx = std::sync::Arc::new(o8_ctx(dir.path(), false).await);
     let clone = ctx.store.clone();
     assert_eq!(
-        close_store_within(ctx, Duration::from_millis(50)).await,
+        close_store_within(
+            ctx,
+            &daemon::snapshot_writer::SnapshotWriter::new(),
+            Duration::from_millis(50)
+        )
+        .await,
         StoreClose::NotClosed
     );
     drop(clone);

@@ -262,7 +262,7 @@ async fn both_vacuums_copy_every_row_field_and_table() {
     let (dir, store) = later_store(true).await;
     let before = store.raw_rows().await.unwrap();
     assert_eq!(before.count("later_table"), 1);
-    assert_eq!(before.count("store_meta"), 3);
+    assert_eq!(before.count("store_meta"), 4);
     let outcome = idle_vacuum::compact_open_store(&store, &AtomicBool::new(false), || async {})
         .await
         .expect("idle vacuum");

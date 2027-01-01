@@ -378,7 +378,7 @@ async fn a_refused_session_or_delete_write_is_an_error() {
     assert!(store.get_all_matches().await.unwrap().is_empty());
 }
 
-/// The hero names are fixed on every open. A write that fails there must not
+/// The hero names are fixed when the store opens. A write that fails there must not
 /// lock the member out of all their games, and the next open tries again and
 /// still queues the game for the site.
 #[tokio::test]
@@ -397,6 +397,7 @@ async fn a_refused_hero_rename_still_opens_and_is_tried_again() {
                 store.fill_timelines(None).await.unwrap();
                 store.write_timeline_marker().await.unwrap();
             }
+            store.forget_pack_key_pass().await;
             mark_current(&store).await;
             refuse(
                 &store,

@@ -584,6 +584,7 @@ async fn pack_key_heroes_are_renamed_in_rows_and_in_the_record() {
             .query("UPDATE personal_match SET synced = true")
             .await
             .unwrap();
+        store.forget_pack_key_pass().await;
     }
     assert!(
         crate::storage::wait_for_engine_close(dir.path(), std::time::Duration::from_secs(10)).await
@@ -595,11 +596,7 @@ async fn pack_key_heroes_are_renamed_in_rows_and_in_the_record() {
     let rows = store.get_session_snapshots_raw_for_test("wb").await;
     assert!(rows.iter().all(|m| m.hero != "wrecking-ball"));
     assert!(rows.iter().all(|m| !m.synced), "the uploaded hero changed");
-    drop(store);
-    assert!(
-        crate::storage::wait_for_engine_close(dir.path(), std::time::Duration::from_secs(10)).await
-    );
-    let store = LocalStore::open(dir.path()).await.unwrap();
+    store.migrate_pack_key_heroes().await.unwrap();
     let again = store.get_timeline("wb").await.unwrap().unwrap();
     assert_eq!(again, t, "a second pass changes nothing");
 }

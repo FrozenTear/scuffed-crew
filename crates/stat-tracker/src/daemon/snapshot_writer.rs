@@ -117,6 +117,12 @@ impl SnapshotWriter {
         *self.gui.lock().unwrap_or_else(|e| e.into_inner()) = gui;
     }
 
+    /// Let go of the store handle, so the store can close. Nothing is
+    /// written after this; a write already running ends with its own handle.
+    pub(crate) fn release_store(&self) {
+        *self.store.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn store(&self) -> Option<stat_tracker::storage::LocalStore> {
         self.store.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -271,11 +277,11 @@ impl SnapshotWriter {
 
     /// Shutdown: write a dirty snapshot whatever the GUI or the debounce.
     /// Skip only while a vacuum swap has the live engine closed. An aborted
-    /// compact that is still copying is waited out within `budget`. The
-    /// shutdown write is a full rebuild.
+    /// compact that is still copying is waited out within `budget`. Only the
+    /// games that changed are read again: every start rebuilds the whole file.
     pub(crate) async fn flush_dirty(&self, budget: Duration) {
         if let Some(store) = self.store() {
-            store.force_snapshot_full_rebuild();
+            store.stop_periodic_snapshot_rebuilds();
         }
         self.mark(false);
         self.wait_idle().await;
@@ -298,7 +304,7 @@ impl SnapshotWriter {
         }
     }
 
-    async fn run_loop(self: Arc<Self>) {
+    pub(crate) async fn run_loop(self: Arc<Self>) {
         loop {
             if self.gui_present()
                 && self

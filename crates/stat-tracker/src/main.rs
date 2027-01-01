@@ -985,9 +985,9 @@ async fn flush_snapshot_if_due(_store: &storage::LocalStore, _data_dir: &std::pa
 }
 
 /// Shutdown: write a dirty snapshot whatever the GUI or the debounce, so the
-/// next GUI start shows the final state.
+/// next GUI start shows the final state. Only the changed games are read.
 async fn flush_snapshot_if_dirty(store: &storage::LocalStore, data_dir: &std::path::Path) {
-    store.force_snapshot_full_rebuild();
+    store.stop_periodic_snapshot_rebuilds();
     if daemon::snapshot_writer::started() {
         daemon::snapshot_writer::flush_if_dirty().await;
         return;
