@@ -1088,8 +1088,12 @@ EOF
     SIG_PKG="$TMP/pkg-smoke-sig"
     mkdir -p "$SIG_PKG/bin"
     smoke_pkg "$SIG_PKG"
+    # The signal goes out once this stub runs, not once the stage exists. A
+    # signal sent while bash forks for the load check is lost in the new
+    # subshell, and install.sh then acts on it only when the check ends.
     cat > "$SIG_PKG/bin/scuffed-stat-tracker" << 'EOF'
 #!/bin/sh
+: > "$PREFIX/check-running"
 exec sleep 30
 EOF
     chmod +x "$SIG_PKG/bin/scuffed-stat-tracker"
@@ -1108,8 +1112,8 @@ EOF
             "$TMP/signal-reset" "$SIG_PKG/install.sh" >"$TMP/sig-$sig_name.out" 2>"$TMP/sig-$sig_name.err" &
         sig_pid=$!
         sig_seen=0
-        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-            if [[ -d "$SIG_PREFIX/lib/.scuffed-stat-tracker-smoke" ]]; then
+        for _ in {1..300}; do
+            if [[ -e "$SIG_PREFIX/check-running" && -d "$SIG_PREFIX/lib/.scuffed-stat-tracker-smoke" ]]; then
                 sig_seen=1
                 break
             fi
