@@ -144,8 +144,10 @@ mod uninstall_names;
 mod unsure_reads;
 pub mod update;
 mod update_check;
+mod update_lock;
 #[cfg(test)]
 mod update_pretag06_tests;
+mod update_rollback;
 pub mod vision_size_notice;
 mod what_leaves;
 pub mod widgets;

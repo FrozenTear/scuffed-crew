@@ -21,6 +21,8 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, PAD_INNER, SIZE_BODY, SIZE_META, SIZE_TITLE, TEXT,
     TEXT_2, TEXT_3,
 };
+use crate::update_lock::InstallLock;
+use crate::update_rollback::SavedInstall;
 
 pub(crate) const REPO: &str = "FrozenTear/scuffed-crew";
 const BOOTSTRAP_REPO_PATH: &str = "crates/stat-tracker/dist/bootstrap.sh";
@@ -499,40 +501,6 @@ pub fn should_restart_daemon(stop_daemon: bool, install_ok: bool, rolled_back: b
     stop_daemon && (install_ok || rolled_back)
 }
 
-/// Binaries the installer replaces under `PREFIX/bin`, saved before an
-/// in-app update so a failed one can put them back.
-const ROLLBACK_BINARIES: &[&str] = &["scuffed-stat-tracker", "stat-tracker-gui"];
-
-/// Copy the installed binaries into `backup`. Returns the names saved. The
-/// daemon binary has to be saved for a rollback to restart anything.
-pub fn backup_binaries(prefix: &Path, backup: &Path) -> std::io::Result<Vec<&'static str>> {
-    std::fs::create_dir_all(backup)?;
-    let mut saved = Vec::new();
-    for name in ROLLBACK_BINARIES {
-        let live = prefix.join("bin").join(name);
-        if live.is_file() {
-            std::fs::copy(&live, backup.join(name))?;
-            saved.push(*name);
-        }
-    }
-    Ok(saved)
-}
-
-/// Put the saved binaries back, each through a temp file and a rename in
-/// `PREFIX/bin`, so a half-written binary is never at the live path.
-pub fn restore_binaries(prefix: &Path, backup: &Path, saved: &[&str]) -> std::io::Result<()> {
-    let bin = prefix.join("bin");
-    for name in saved {
-        let tmp = bin.join(format!(".{name}.rollback"));
-        std::fs::copy(backup.join(name), &tmp)?;
-        if let Err(e) = std::fs::rename(&tmp, bin.join(name)) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    }
-    Ok(())
-}
-
 pub fn default_install_prefix() -> PathBuf {
     if let Ok(p) = std::env::var("STAT_TRACKER_PREFIX") {
         let t = p.trim();
@@ -871,7 +839,7 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// writes kills it with SIGPIPE, mid-install.
 pub const INSTALL_LOG: &str = "update-install.log";
 
-trait UpdateIo {
+pub(crate) trait UpdateIo {
     async fn control_daemon(
         &self,
         data_dir: &Path,
@@ -892,6 +860,7 @@ trait UpdateIo {
         tag: &str,
         log: &Path,
         keep_stopped: bool,
+        lock: &InstallLock,
     ) -> Result<String, String>;
     /// How long [`UpdateIo::install`] may run before it is dropped.
     fn install_timeout(&self) -> Duration {
@@ -924,8 +893,9 @@ impl UpdateIo for LiveUpdateIo {
         tag: &str,
         log: &Path,
         keep_stopped: bool,
+        lock: &InstallLock,
     ) -> Result<String, String> {
-        download_and_run_bootstrap(url, script, latest, prefix, tag, log, keep_stopped).await
+        download_and_run_bootstrap(url, script, latest, prefix, tag, log, keep_stopped, lock).await
     }
 }
 
@@ -1064,7 +1034,7 @@ impl Drop for GateReset<'_> {
     }
 }
 
-async fn run_planned_update(
+pub(crate) async fn run_planned_update(
     req: &UpdateRunRequest,
     plan: UpdatePlan,
     io: &impl UpdateIo,
@@ -1089,12 +1059,16 @@ async fn run_planned_update(
                 return Err(UPDATE_CANCELLED.into());
             }
         }
-        if let Err(e) = io
+    }
+    // Held until this returns, so the files saved and put back below are
+    // never another install's.
+    let lock = InstallLock::take(&prefix).await?;
+    if req.stop_daemon
+        && let Err(e) = io
             .control_daemon(&req.data_dir, DaemonVerb::Stop, req.service_installed)
             .await
-        {
-            tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
-        }
+    {
+        tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
     }
 
     // The sequence number keeps two runs in the same millisecond (parallel
@@ -1115,8 +1089,7 @@ async fn run_planned_update(
             Err(format!("Could not create a temp dir for the update: {e}")),
         );
     }
-    let backup = work.join("previous");
-    let saved = match backup_binaries(&prefix, &backup) {
+    let saved = match SavedInstall::take(&prefix, &work.join("previous")) {
         Ok(saved) => saved,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&work);
@@ -1149,6 +1122,7 @@ async fn run_planned_update(
             &tag,
             &log,
             !req.stop_daemon,
+            &lock,
         ),
     )
     .await
@@ -1159,23 +1133,7 @@ async fn run_planned_update(
             Err(install_timeout_message(limit))
         }
     };
-    let mut rolled_back = false;
-    let install = match install {
-        Ok(msg) => Ok(msg),
-        Err(msg) if saved.contains(&"scuffed-stat-tracker") => {
-            match restore_binaries(&prefix, &backup, &saved) {
-                Ok(()) => {
-                    rolled_back = true;
-                    tracing::warn!(error = %msg, "update failed: previous binaries restored");
-                    Err(format!("{msg} The previous version was put back."))
-                }
-                Err(e) => Err(format!(
-                    "{msg} Putting the previous version back failed too: {e}."
-                )),
-            }
-        }
-        Err(msg) => Err(msg),
-    };
+    let (install, rolled_back) = saved.restore_if_failed(&prefix, install);
     let _ = std::fs::remove_dir_all(&work);
     let start = if should_restart_daemon(req.stop_daemon, install.is_ok(), rolled_back) {
         Some(
@@ -1259,6 +1217,7 @@ async fn download_and_run_bootstrap(
     tag: &str,
     log: &Path,
     keep_stopped: bool,
+    lock: &InstallLock,
 ) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .user_agent("scuffed-stat-tracker-gui")
@@ -1291,6 +1250,7 @@ async fn download_and_run_bootstrap(
         &installer_download_dir(script),
         keep_stopped,
     );
+    lock.share_with(&mut cmd);
     let status = run_logged(cmd, log).await?;
     let combined = std::fs::read_to_string(log).unwrap_or_default();
     if !status.success() {
@@ -1717,6 +1677,7 @@ fn update_notes_block<'a>(
 mod tests {
     use super::*;
     use crate::daemon::DaemonVerb;
+    use crate::update_rollback::ROLLBACK_BINARIES;
     use std::path::PathBuf;
 
     #[test]
@@ -2718,6 +2679,7 @@ mod tests {
             _tag: &str,
             _log: &Path,
             keep_stopped: bool,
+            _lock: &InstallLock,
         ) -> Result<String, String> {
             *self.keep_stopped.lock().expect("keep_stopped") = Some(keep_stopped);
             self.urls.lock().expect("urls").push(url.to_string());
@@ -2733,6 +2695,7 @@ mod tests {
                     std::fs::write(&live, b"new").unwrap();
                 }
             }
+            let _ = std::fs::write(prefix.join(TEST_LIB), b"new");
             if self.install_hangs {
                 std::future::pending::<()>().await;
             }
@@ -2915,12 +2878,17 @@ mod tests {
         assert!(io.verbs.lock().expect("verbs").is_empty());
     }
 
+    const TEST_LIB: &str = "lib/scuffed-stat-tracker/ocr/liblept.so.5";
+
     fn prefix_with_binaries() -> tempfile::TempDir {
         let prefix = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(prefix.path().join("bin")).unwrap();
         for name in ROLLBACK_BINARIES {
             std::fs::write(prefix.path().join("bin").join(name), b"old").unwrap();
         }
+        let lib = prefix.path().join(TEST_LIB);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(lib, b"old").unwrap();
         prefix
     }
 
@@ -2947,6 +2915,8 @@ mod tests {
                 "{name} restored"
             );
         }
+        let lib = std::fs::read(prefix.path().join(TEST_LIB)).unwrap();
+        assert_eq!(lib, b"old", "library restored");
         assert_eq!(
             io.verbs.lock().expect("verbs").as_slice(),
             &[DaemonVerb::Stop, DaemonVerb::Start],
@@ -3306,19 +3276,5 @@ mod tests {
             Some(&info("0.5.0-rc.7"))
         ));
         assert!(recheck_applies(None, Some(&info("0.5.0-rc.6"))));
-    }
-
-    #[test]
-    fn restore_binaries_replaces_the_live_files() {
-        let prefix = prefix_with_binaries();
-        let backup = tempfile::tempdir().expect("tempdir");
-        let saved = backup_binaries(prefix.path(), backup.path()).unwrap();
-        assert_eq!(saved, ROLLBACK_BINARIES.to_vec());
-        std::fs::write(prefix.path().join("bin/scuffed-stat-tracker"), b"broken").unwrap();
-        restore_binaries(prefix.path(), backup.path(), &saved).unwrap();
-        assert_eq!(
-            std::fs::read(prefix.path().join("bin/scuffed-stat-tracker")).unwrap(),
-            b"old"
-        );
     }
 }

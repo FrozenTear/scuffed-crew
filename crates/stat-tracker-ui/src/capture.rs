@@ -254,7 +254,7 @@ mod tests {
         // The live path reads the prefix and the user tessdata dir; this
         // runs the same pieces on temp dirs.
         let prefix = tempfile::tempdir().unwrap();
-        let bundle = prefix.path().join("share/scuffed-stat-tracker/tessdata");
+        let bundle = prefix.path().join("lib/scuffed-stat-tracker/tessdata");
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::write(bundle.join("koverwatch.traineddata"), b"ci").unwrap();
         let user = tempfile::tempdir().unwrap();

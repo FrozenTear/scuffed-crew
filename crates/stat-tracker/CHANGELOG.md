@@ -91,6 +91,35 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed
 
 Or extract the tarball and run `./install.sh`.
 
+## 0.7.1
+
+0.7.1 is the stable release of the tracker and desktop app for Overwatch. With Read my rank after Comp games on, the rank screen is read at 1920x1080 as well as 2560x1440. Companion Bans and picks now fills in per-map hints when hero bans start, and Heroes cards can show teammate hero pills.
+
+### Highlights
+
+- After a Competitive result, Games Rank keeps "-" until the rank screen settles. A Competitive game can also keep a rank from one sure late read when the rank screen never gave two matching reads.
+- Read teammate heroes from the Tab board and Read my hero from the HUD are opt-in and start off. Pairings name heroes only, never player names.
+- Heroes > Played > Cards keeps each hero card visible. When Random wins the map vote, a sure map read is kept, including with OCR off.
+- A stale Preferred Hero screen no longer blocks the jump to Bans and picks. Settings help for Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440.
+
+New since 0.7.1-alpha.4:
+
+- Settings help for Read my rank after Comp games now says the rank screen is read at 1920x1080 or 2560x1440 (#1388, #968).
+- Mechanical Clippy fixes for rustc 1.101. They do not change tracker behaviour (#1385).
+- Vision docs and the board hero reader example picked up review nits from #1285. No tracker install change (#1372, #1291).
+
+Also in 0.7.1, from 0.7.1-alpha.1 to 0.7.1-alpha.4: Heroes cards can show teammate hero pills (#1298). Heroes > Played > Cards keeps a real card height (#1306). A Competitive game can keep a rank from one sure late read (#749). Stats no longer drop below a higher value already stored in the same game (#1287). The digit reader is cv-v9 (#774). Read my hero from the HUD is an opt-in setting, off by default (#1278, #1280, #1282, #1290). Read teammate heroes from the Tab board is an opt-in setting, off by default (#1309, #1311). With New reader on, map vote cards can be named from card art (#1318). Companion Bans and picks now draws the locked map and per-map hints (#1354, #1357, #1361). The tracker records Quick Play, Unranked, Stadium and other non-arcade queues when the title is read. Stadium maps still upload as Stadium. Live Quick Play, Unranked and Stadium title reads wait on the 0.8 queue-title-v1 templates (#901, #1336). A Tab on a rank or end screen no longer opens an empty game (#923, #1326). With Read my rank after Comp games on, rank-v1 reads 16:9 frames at 1080p as well as 1440p (#1319).
+
+The notes for each step, from 0.7.1-alpha.1 to 0.7.1-alpha.4, are in the full CHANGELOG. If you stayed on the stable channel, this is the first 0.7.1 build the app and bootstrap.sh offer you.
+
+### Install
+
+```sh
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/FrozenTear/scuffed-crew/stat-tracker-v0.7.1/crates/stat-tracker/dist/bootstrap.sh | STAT_TRACKER_TAG=stat-tracker-v0.7.1 bash
+```
+
+Or extract the tarball and run `./install.sh`.
+
 ## 0.7.1-alpha.4
 
 0.7.1-alpha.4 is a test build of the tracker and desktop app for Overwatch, dated 2026-12-24. Companion Bans and picks now fills in real per-map ban and hero pick hints when hero bans start, including when OCR is off and when Random wins the map vote. Queue tracking now covers Quick Play, Stadium, and other non-arcade modes alongside Competitive.

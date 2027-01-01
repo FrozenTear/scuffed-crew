@@ -109,6 +109,11 @@ bare="$(systemd_exec_token "/home/user/.local/bin/scuffed-stat-tracker")"
 quoted="$(systemd_exec_token "/home/user/my prefix/bin/scuffed-stat-tracker")"
 [[ "$quoted" == '"/home/user/my prefix/bin/scuffed-stat-tracker"' ]] \
     || fail "spaced path not quoted: $quoted"
+# `%` is a specifier in ExecStart. `$` is not expanded in the program path,
+# and doubling it would name another file.
+odd="$(systemd_exec_token '/opt/50%h $HOME/bin/scuffed-stat-tracker')"
+[[ "$odd" == '"/opt/50%%h $HOME/bin/scuffed-stat-tracker"' ]] \
+    || fail "percent or dollar in the ExecStart path: $odd"
 pct="$(systemd_read_write_token "/var/lib/scuffed%stats")"
 [[ "$pct" == "-/var/lib/scuffed%%stats" ]] \
     || fail "percent was not escaped: $pct"
@@ -621,11 +626,12 @@ run_install() {
     local home="$1" prefix="$2"
     rm -f "$LOG"
     env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE \
-        -u XDG_RUNTIME_DIR \
+        -u XDG_RUNTIME_DIR -u XDG_CONFIG_HOME \
         HOME="$home" \
         PREFIX="$prefix" \
         SCUFFED_PROC_ROOT="$PROC" \
         SCUFFED_SYSTEMCTL="$FAKE_CTL" \
+        ${INSTALL_ENV:+"$INSTALL_ENV"} \
         bash "$PKG/install.sh"
 }
 
@@ -956,6 +962,20 @@ want_space="ExecStart=\"$PREFIX_SPACE/bin/scuffed-stat-tracker\""
     || fail "spaced PREFIX ExecStart not quoted. got: ${space_exec:-<missing>} want: $want_space"
 pass "spaced PREFIX ExecStart quoted"
 
+# systemd itself finds the program when the path has `%` and `$` in it.
+if command -v systemd-analyze > /dev/null 2>&1 \
+    && printf '[Service]\nExecStart=/bin/true\n' > "$TMP/probe.service" \
+    && systemd-analyze verify "$TMP/probe.service" > /dev/null 2>&1; then
+    ODD_BIN="$TMP/50%h \$HOME/bin/scuffed-stat-tracker"
+    mkdir -p "$(dirname "$ODD_BIN")"
+    cp /bin/true "$ODD_BIN"
+    printf '[Service]\nExecStart=/bin/true\n' > "$TMP/odd.src"
+    install_systemd_unit "$TMP/odd.src" "$TMP/odd.service" "$ODD_BIN"
+    systemd-analyze verify "$TMP/odd.service" > "$ERR" 2>&1 \
+        || fail "systemd does not find a program in a folder with % and \$: $(cat "$ERR")"
+    pass "systemd starts a program from a folder with % and \$ in its name"
+fi
+
 # Relative PREFIX becomes an absolute ExecStart.
 REL_HOME="$TMP/home-rel"
 mkdir -p "$REL_HOME"
@@ -1028,6 +1048,91 @@ if grep -q '^PrivateDevices=' "$DROP_UNIT" || grep -q '^DeviceAllow=' "$DROP_UNI
 fi
 DROP_MANIFEST="$DROP_PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
 grep -qx "$DROP" "$DROP_MANIFEST" || fail "drop-in missing from manifest: $(cat "$DROP_MANIFEST")"
+
+# An update that cannot read the config keeps the drop-in, or the tracker
+# cannot write its data. An old python3 has no tomllib.
+DROP_CFG="$DROP_HOME/.config/scuffed-stat-tracker/config.toml"
+assert_drop_kept() {
+    grep -qx 'ReadWritePaths=-/var/lib/scuffed-outside' "$DROP" 2>/dev/null \
+        || fail "$1: the drop-in was not kept"
+    grep -qx "$DROP" "$DROP_MANIFEST" || fail "$1: the drop-in is not in the manifest"
+}
+mkdir -p "$TMP/no-tomllib"
+echo 'raise ImportError("no tomllib")' > "$TMP/no-tomllib/tomllib.py"
+rm -f "$DROP_MANIFEST"
+OLD_PYTHON="PYTHONPATH=$TMP/no-tomllib"
+INSTALL_ENV="$OLD_PYTHON" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "python3 without tomllib"
+printf '%s\n' 'data_dir = "/var/lib/scuffed-outside' > "$DROP_CFG"
+for py in "" "$OLD_PYTHON"; do
+    rm -f "$DROP_MANIFEST"
+    INSTALL_ENV="$py" run_install "$DROP_HOME" "$DROP_PREFIX" 2> "$ERR"
+    assert_drop_kept "config that does not parse"
+    grep -q "could not read data_dir from $DROP_CFG" "$ERR" || fail "kept drop-in not explained: $(cat "$ERR")"
+    grep -q 'Custom data_dir is outside' "$ERR" && fail "install claims it wrote a drop-in it only kept"
+done
+# With no drop-in to keep, the member still hears about it.
+mv "$DROP" "$TMP/drop.saved"
+run_install "$DROP_HOME" "$DROP_PREFIX" 2> "$ERR"
+grep -q "could not read data_dir from $DROP_CFG" "$ERR" || fail "unread config not named: $(cat "$ERR")"
+[[ ! -e "$DROP" ]] || fail "a drop-in was written from a config that was not read"
+mkdir -p "$(dirname "$DROP")"
+mv "$TMP/drop.saved" "$DROP"
+# The config the tracker reads is the one in XDG_CONFIG_HOME.
+printf '%s\n' 'capture_mode = "auto"' > "$DROP_CFG"
+mkdir -p "$TMP/xdg/scuffed-stat-tracker"
+printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
+INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "config in XDG_CONFIG_HOME"
+# Or this shell has the variable and the service does not.
+printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$DROP_CFG"
+printf '%s\n' 'capture_mode = "auto"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
+INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "config in ~/.config with XDG_CONFIG_HOME set"
+printf '%s\n' 'data_dir = "/var/lib/scuffed-xdg"' > "$TMP/xdg/scuffed-stat-tracker/config.toml"
+INSTALL_ENV="XDG_CONFIG_HOME=$TMP/xdg" run_install "$DROP_HOME" "$DROP_PREFIX"
+assert_drop_kept "a folder in both configs"
+grep -qx 'ReadWritePaths=-/var/lib/scuffed-xdg' "$DROP" || fail "the XDG_CONFIG_HOME folder is missing: $(cat "$DROP")"
+pass "a data_dir drop-in is kept when the config cannot be read"
+printf '%s\n' 'capture_mode = "auto"' > "$DROP_CFG"
+# A config that was read and uses the default folder removes it.
+run_install "$DROP_HOME" "$DROP_PREFIX"
+[[ ! -e "$DROP" ]] || fail "back on the default folder, but the drop-in stayed"
+write_drop() {
+    printf '%s\n' 'data_dir = "/var/lib/scuffed-outside"' > "$DROP_CFG"
+    run_install "$DROP_HOME" "$DROP_PREFIX"
+    [[ -f "$DROP" ]] || fail "drop-in was not written again"
+}
+write_drop
+rm -f "$DROP_CFG"
+run_install "$DROP_HOME" "$DROP_PREFIX"
+[[ ! -e "$DROP" ]] || fail "no config means the default folder, but the drop-in stayed"
+write_drop
+printf 'data_dir = "%s/.local/share/scuffed-stat-tracker"\n' "$DROP_HOME" > "$DROP_CFG"
+INSTALL_ENV="$OLD_PYTHON" run_install "$DROP_HOME" "$DROP_PREFIX"
+[[ ! -e "$DROP" ]] || fail "back on the default folder with an old python3, but the drop-in stayed"
+write_drop
+pass "a config that uses the default folder, or no config, removes the drop-in"
+
+# Without tomllib the line is read as text. Each case: config, then the
+# answer ("none", "unread" or a path).
+text_case() {
+    local got status=0
+    printf '%b' "$1" > "$TMP/text.toml"
+    got="$(data_dir_from_config_text "$TMP/text.toml")" || status=$?
+    case "$status" in 2) got=unread ;; 3) got=none ;; esac
+    [[ "$got" == "$2" ]] || fail "read as text, expected $2, got $got: $1"
+}
+text_case 'data_dir = "/a b/#c/" # note\n[sync]\n' '/a b/#c'
+text_case "  data_dir='/a'\\r\\n" /a
+text_case 'data_dir = "rel/a"\n' none
+text_case '# data_dir = "/a"\nreader = "new"\n' none
+text_case '' none
+text_case 'data_dir = "/a\\\\b"\n' unread
+text_case '"data_dir" = "/a"\n' unread
+text_case 'data_dir = """/a"""\n' unread
+text_case 'x = [\n["a"],\n]\ndata_dir = "/a"\n' unread
+pass "data_dir is read without tomllib, or reported as not readable"
 env -u WAYLAND_DISPLAY \
     HOME="$DROP_HOME" \
     PREFIX="$DROP_PREFIX" \

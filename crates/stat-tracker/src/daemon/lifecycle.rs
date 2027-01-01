@@ -633,8 +633,9 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         );
     }
 
-    // Tessdata generation is triggered manually via --generate-tessdata or the GUI button.
-    // Don't run it at daemon startup, it can take minutes and blocks Tab capture.
+    // Training the game-font model is manual (--generate-tessdata). Don't run
+    // it at daemon startup, it can take minutes and blocks Tab capture. The
+    // app's Install reading model only copies the model the release ships.
 
     capture::set_prefs(capture::CapturePrefs::from_config(
         config.data_dir.clone(),
@@ -1053,6 +1054,9 @@ pub(crate) fn handle_preinit_flags() -> bool {
              \x20 --collect-portraits   only fills missing portraits and the Doctrine stand-in; it never overwrites an existing reference\n\
              \x20 --dump-poll-frames    dev: save every polled frame while running\n\
              \x20 --ocr-threads N       OCR workers 1..=8 (RAM vs speed; also config/env)\n\
+             \x20 --server URL          website to sync with, used with a token\n\
+             \x20 --token TOKEN         sync token; shows in the shell history and the process list,\n\
+             \x20                       so put it in config.toml instead (see README)\n\
              \x20 --print-omp-limit     print the OpenMP thread limit OCR runs with and exit\n\n\
              With no flags, runs the capture daemon (see README).",
             package_version()

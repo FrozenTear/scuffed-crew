@@ -6,7 +6,7 @@
 //! - `scoreboard.png`: the newest accepted scoreboard of the session, blanked
 //!   at capture time ([`super::blank::blanked_scoreboard`]). No unblanked
 //!   frame is written for reports, and a board the blanker keeps nothing of
-//!   writes no kit.
+//!   writes no picture, only the reads.
 //! - `outcome.png`: the result word box of the competitive rank screen
 //!   ([`super::blank::outcome_band`]), when the tracker saw that screen.
 //! - `rank.png` and `rank_banner.png`: the rank update screen and its
@@ -318,6 +318,27 @@ mod tests {
     /// A 2560x1440 frame with a synthetic 6v6 scoreboard.
     fn frame() -> DynamicImage {
         synth::frame(Layout::L1, &synth::VALUES)
+    }
+
+    /// A later board that blanks to nothing (an unknown team size) changes
+    /// nothing: new reads beside the old picture would not match it.
+    #[test]
+    fn a_board_with_no_picture_leaves_an_earlier_picture_and_its_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = reads();
+        record_scoreboard(tmp.path(), "s1", &frame(), Some(6), &first).unwrap();
+        let before = load(tmp.path(), "s1");
+        assert!(before.scoreboard_png.is_some());
+
+        let mut later = reads();
+        later.captured_at = first.captured_at + chrono::Duration::minutes(5);
+        later.map = Some("Nepal".into());
+        record_scoreboard(tmp.path(), "s1", &frame(), None, &later).unwrap();
+        let after = load(tmp.path(), "s1");
+        assert_eq!(after.scoreboard_png, before.scoreboard_png);
+        let kept = after.reads.expect("the first reads stay");
+        assert_eq!(kept.captured_at, first.captured_at);
+        assert_eq!(kept.map, first.map);
     }
 
     /// [`frame`] with the stat values of row 0 changed, so its blanked board
