@@ -237,6 +237,9 @@ pub struct LocalStore {
     write_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Test hold: an export waits here after it reads, before it clears dirty.
     export_clear_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// Test count of reads of whole rows ([`LocalStore::hydrate_rows`]).
+    #[cfg(test)]
+    row_reads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
@@ -418,6 +421,8 @@ impl LocalStore {
             swap_hold: Arc::new(std::sync::Mutex::new(None)),
             write_hold: Arc::new(std::sync::Mutex::new(None)),
             export_clear_hold: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            row_reads: Arc::default(),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.

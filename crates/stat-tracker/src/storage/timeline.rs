@@ -89,6 +89,9 @@ impl LocalStore {
         &self,
         rows: &mut [PersonalMatch],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        #[cfg(test)]
+        self.row_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Before the marker the rows are the truth: a record left by an
         // interrupted move must not hide a row edit made meanwhile.
         if !self.timeline_migrated() {

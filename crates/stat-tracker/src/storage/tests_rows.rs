@@ -127,6 +127,32 @@ async fn a_result_with_no_source_is_stored_unread_and_the_game_stays() {
     );
 }
 
+/// P12: one insert reads the game's stored rows once, for the carried
+/// fields, a member's edit and the hero lists together.
+#[tokio::test]
+async fn an_insert_reads_the_games_rows_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalStore::open(dir.path()).await.expect("open store");
+    let mut first = snap("s1", 4);
+    first.team_size = Some(5);
+    store.insert_match(first).await.unwrap();
+    let edit = MatchEdit {
+        map_name: Some("Ilios".into()),
+        ..Default::default()
+    };
+    store.edit_match("s1", &edit).await.unwrap();
+
+    let reads = || store.row_reads.load(std::sync::atomic::Ordering::Relaxed);
+    let before = reads();
+    store.insert_match(snap("s1", 5)).await.unwrap();
+    assert_eq!(reads() - before, 1);
+
+    let rows = store.get_session_snapshots("s1").await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|m| m.team_size == Some(5)));
+    assert!(rows.iter().all(|m| m.display_map_name() == "Ilios"));
+}
+
 #[tokio::test]
 async fn recognizer_and_suspects_survive_reopen_and_an_edit_clears_one_field() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -54,18 +54,20 @@ impl LocalStore {
                 }
             }
         }
-        // The game's fields a later snapshot did not read itself, read once
-        // for all of them ([`carry_game_fields`]).
-        if !match_data.session_id.is_empty() && lacks_game_fields(&match_data) {
-            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
-            carry_game_fields(&mut match_data, &snaps);
-        }
+        // The game's stored rows, read once for everything below. The edit
+        // lock is held, so no member's edit lands in between.
+        let snaps = if match_data.session_id.is_empty() {
+            Vec::new()
+        } else {
+            self.get_session_snapshots(&match_data.session_id).await?
+        };
+        // The game's fields a later snapshot did not read itself.
+        carry_game_fields(&mut match_data, &snaps);
         match_data.teammate_heroes =
             crate::teammate_heroes::keep_valid_teammate_heroes(match_data.teammate_heroes);
         match_data.enemy_heroes =
             crate::enemy_heroes::keep_valid_enemy_heroes(match_data.enemy_heroes);
         if !match_data.session_id.is_empty() {
-            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
             carry_member_edits(&snaps, &mut match_data);
             let stored_teammates = snaps
                 .iter()
@@ -417,19 +419,6 @@ impl LocalStore {
                 .to_string()
         })
     }
-}
-
-/// A new snapshot is missing one of the fields that belong to the whole
-/// game ([`carry_game_fields`]).
-fn lacks_game_fields(m: &PersonalMatch) -> bool {
-    name_recognizer_absent(&m.name_recognizer)
-        || m.bans_picks.is_none()
-        || m.bans_picks_status.is_none()
-        || m.queue_title.is_none()
-        || m.rank_update.is_none()
-        || m.match_times.is_none()
-        || m.team_size.is_none()
-        || m.teammate_heroes.is_none()
 }
 
 /// Fill the fields that belong to the whole game, and that a later snapshot
