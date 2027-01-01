@@ -15,12 +15,12 @@
 //! reads the page file on its tick.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use iced::{Subscription, Task};
 
 use crate::app::{Message, TrackerApp};
-use crate::hotkey::{self, HotkeyAction};
+use crate::hotkey::{self, HotkeyAction, Keybind, OverlayHotkey, TriggerSeen};
 use crate::overlay_pages::{self, PageState, Stage, vote_maps_read};
 use crate::seasons;
 
@@ -120,9 +120,9 @@ impl PageCmd {
 /// Last seen mtimes of the three page-file triggers.
 #[derive(Debug, Clone, Default)]
 pub struct TriggerMtimes {
-    pub next: Option<SystemTime>,
-    pub prev: Option<SystemTime>,
-    pub safe: Option<SystemTime>,
+    pub next: TriggerSeen,
+    pub prev: TriggerSeen,
+    pub safe: TriggerSeen,
 }
 
 pub fn page_file(data_dir: &Path) -> PathBuf {
@@ -196,7 +196,7 @@ pub fn save_page_keys(data_dir: &Path, keys: &PageKeys) -> std::io::Result<()> {
 }
 
 /// Hide bind plus the three page binds, when the companion is enabled.
-pub fn hotkey_subscriptions(app: &TrackerApp) -> Vec<Subscription<Message>> {
+pub fn hotkey_binds(app: &TrackerApp) -> Vec<(Keybind, HotkeyAction)> {
     let mut out = Vec::new();
     if !app.companion_enabled() {
         return out;
@@ -204,10 +204,15 @@ pub fn hotkey_subscriptions(app: &TrackerApp) -> Vec<Subscription<Message>> {
     if app.overlay_hotkey.enabled
         && let Ok(bind) = hotkey::parse_bind(&app.overlay_hotkey.bind)
     {
-        out.push(hotkey::subscription(bind));
+        out.push((bind, HotkeyAction::Toggle));
     }
-    out.extend(page_subscriptions(&app.page_keys));
+    out.extend(parsed_page_binds(&app.page_keys));
     out
+}
+
+/// One evdev listener for all of [`hotkey_binds`].
+pub fn hotkey_subscription(app: &TrackerApp) -> Option<Subscription<Message>> {
+    hotkey::subscription(hotkey_binds(app))
 }
 
 /// The three page binds and the action each one fires, in next, previous,
@@ -220,49 +225,24 @@ pub fn page_binds(keys: &PageKeys) -> [(&str, HotkeyAction); 3] {
     ]
 }
 
-/// Evdev subscriptions for the three page binds. A bind that does not
-/// parse subscribes nothing.
-pub fn page_subscriptions(keys: &PageKeys) -> Vec<Subscription<Message>> {
-    let mut out = Vec::new();
-    for (bind, action) in page_binds(keys) {
-        if let Ok(parsed) = hotkey::parse_bind(bind) {
-            out.push(hotkey::subscription_with(parsed, action));
-        }
-    }
-    out
+/// The page binds that parse. One that does not is not listened to.
+pub fn parsed_page_binds(keys: &PageKeys) -> Vec<(Keybind, HotkeyAction)> {
+    page_binds(keys)
+        .into_iter()
+        .filter_map(|(bind, action)| Some((hotkey::parse_bind(bind).ok()?, action)))
+        .collect()
 }
 
-/// True when `path` mtime advanced since `last`. An existing file at first
-/// sight does not fire (startup), same as [`hotkey::consume_toggle`].
-pub fn consume_trigger(path: &Path, last: &mut Option<SystemTime>) -> bool {
-    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    match (mtime, *last) {
-        (Some(now), Some(prev)) if now > prev => {
-            *last = Some(now);
-            true
-        }
-        (Some(now), None) => {
-            *last = Some(now);
-            false
-        }
-        (None, _) => {
-            *last = None;
-            false
-        }
-        _ => false,
-    }
-}
-
-/// The first page trigger whose file mtime advanced, in next, previous,
+/// The first page trigger file that was touched, in next, previous,
 /// safe-page order.
 pub fn consume_page_triggers(data_dir: &Path, last: &mut TriggerMtimes) -> Option<PageCmd> {
-    if consume_trigger(&trigger_path(data_dir, NEXT_TRIGGER), &mut last.next) {
+    if last.next.fired(&trigger_path(data_dir, NEXT_TRIGGER)) {
         return Some(PageCmd::Next);
     }
-    if consume_trigger(&trigger_path(data_dir, PREV_TRIGGER), &mut last.prev) {
+    if last.prev.fired(&trigger_path(data_dir, PREV_TRIGGER)) {
         return Some(PageCmd::Prev);
     }
-    if consume_trigger(&trigger_path(data_dir, SAFE_TRIGGER), &mut last.safe) {
+    if last.safe.fired(&trigger_path(data_dir, SAFE_TRIGGER)) {
         return Some(PageCmd::Safe);
     }
     None
@@ -485,6 +465,24 @@ pub fn commit_page_bind(
     Ok(next)
 }
 
+/// Why `next` cannot be stored as the hide bind: a page key has it. An
+/// unchanged hide bind is not a problem, so a clash from an older version
+/// does not block the other settings, and turning the hide bind off is
+/// always allowed.
+pub fn hide_bind_problem(
+    next: &OverlayHotkey,
+    stored: &OverlayHotkey,
+    keys: &PageKeys,
+) -> Option<&'static str> {
+    let bind = bind_key(&next.bind)?;
+    let clash = next.enabled
+        && next != stored
+        && page_binds(keys)
+            .iter()
+            .any(|(page, _)| bind_key(page).as_deref() == Some(bind.as_str()));
+    clash.then_some("That shortcut is already used by a page key.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn file_triggers_fire_on_a_later_mtime() {
+    fn file_triggers_fire_on_every_touch() {
         // The README documents these names for compositor binds
         // (`touch <data_dir>/companion_safe`), so a rename would silently
         // break user setups.
@@ -535,37 +533,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut last = TriggerMtimes::default();
         assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
-        let next = trigger_path(dir.path(), NEXT_TRIGGER);
-        std::fs::write(&next, b"").unwrap();
-        // First sight of an existing file does not fire.
-        assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&next, b"").unwrap();
-        assert_eq!(
-            consume_page_triggers(dir.path(), &mut last),
-            Some(PageCmd::Next)
-        );
-        assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
-
-        let prev = trigger_path(dir.path(), PREV_TRIGGER);
-        std::fs::write(&prev, b"").unwrap();
-        assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&prev, b"").unwrap();
-        assert_eq!(
-            consume_page_triggers(dir.path(), &mut last),
-            Some(PageCmd::Prev)
-        );
-
-        let safe = trigger_path(dir.path(), SAFE_TRIGGER);
-        std::fs::write(&safe, b"").unwrap();
-        assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&safe, b"").unwrap();
-        assert_eq!(
-            consume_page_triggers(dir.path(), &mut last),
-            Some(PageCmd::Safe)
-        );
+        // The first touch creates the file, and counts like a later one.
+        for (name, cmd) in [
+            (NEXT_TRIGGER, PageCmd::Next),
+            (PREV_TRIGGER, PageCmd::Prev),
+            (SAFE_TRIGGER, PageCmd::Safe),
+        ] {
+            let path = trigger_path(dir.path(), name);
+            for _ in 0..2 {
+                std::fs::write(&path, b"").unwrap();
+                assert_eq!(consume_page_triggers(dir.path(), &mut last), Some(cmd));
+                assert_eq!(consume_page_triggers(dir.path(), &mut last), None);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        // Files that are there at start do not fire.
+        let mut restarted = TriggerMtimes::default();
+        assert_eq!(consume_page_triggers(dir.path(), &mut restarted), None);
+        assert_eq!(consume_page_triggers(dir.path(), &mut restarted), None);
     }
 
     /// A page key press should show on the companion within a quarter
@@ -603,13 +588,13 @@ mod tests {
             })
             .collect();
         assert_eq!(cmds, [PageCmd::Next, PageCmd::Prev, PageCmd::Safe]);
-        assert_eq!(page_subscriptions(&keys).len(), 3);
+        assert_eq!(parsed_page_binds(&keys).len(), 3);
         // A letter with no modifier is not a valid bind: no listener.
         let bad = PageKeys {
             next_bind: "N".into(),
             ..keys
         };
-        assert_eq!(page_subscriptions(&bad).len(), 2);
+        assert_eq!(parsed_page_binds(&bad).len(), 2);
     }
 
     #[test]

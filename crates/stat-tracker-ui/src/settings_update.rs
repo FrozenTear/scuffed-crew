@@ -1340,4 +1340,34 @@ mod tests {
         );
         assert_eq!(app.changes_waiting(), 0);
     }
+
+    /// The hide bind cannot take a page key's bind, and a clash stored by an
+    /// older version blocks neither other settings nor turning it off.
+    #[test]
+    fn the_hide_bind_cannot_take_a_page_key() {
+        let (dir, mut app) = live_app();
+        app.overlay_hotkey.enabled = true;
+        app.settings.overlay_hotkey_enabled = true;
+        let stored = app.overlay_hotkey.clone();
+        app.settings.overlay_hotkey = " super+shift+n ".into();
+        let _ = app.update(page(Msg::Commit(Commit::Shortcut)));
+        assert_eq!(app.overlay_hotkey, stored);
+        assert_eq!(crate::seasons::load_overlay_hotkey(dir.path()), stored);
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|t| t.contains("used by a page key")),
+            "{:?}",
+            app.toast
+        );
+
+        app.toast = None;
+        app.overlay_hotkey.bind = crate::companion_keys::DEFAULT_NEXT_BIND.into();
+        app.settings.overlay_hotkey = app.overlay_hotkey.bind.clone();
+        let _ = app.update(page(Msg::Commit(Commit::Control)));
+        assert_eq!(app.toast, None, "an unchanged clash blocked another save");
+        app.settings.overlay_hotkey_enabled = false;
+        let _ = app.update(page(Msg::Commit(Commit::Shortcut)));
+        assert!(!app.overlay_hotkey.enabled);
+    }
 }

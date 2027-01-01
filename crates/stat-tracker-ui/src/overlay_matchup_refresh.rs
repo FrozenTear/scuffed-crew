@@ -4,19 +4,19 @@
 //! the page, the live companion stage, whether that stage is still
 //! current, the live unfinished game, the season selection in
 //! `ui_state.json`, `seasons.json`, the bans reader switch, the confirmed
-//! HUD hero file, and the lock-to-session file.
+//! HUD hero file, and the lock-to-session file. The live files are looked
+//! at only while the page is on show.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 
-use crate::overlay::DEFAULT_SESSION_WINDOW_SECS;
 use crate::overlay_bans_refresh::StageKey;
 use crate::overlay_pages::{Page, PageState};
 
 /// Inputs that change what Matchup draws.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchupRefreshKey {
     pub snapshot_mtime: Option<SystemTime>,
     pub page: Page,
@@ -41,7 +41,16 @@ impl MatchupRefreshKey {
         now: i64,
         poll: Duration,
         reader_on: bool,
+        window_secs: u64,
     ) -> Self {
+        if pages.page != Page::Matchup {
+            return Self {
+                snapshot_mtime,
+                page: pages.page,
+                reader_on,
+                ..Self::default()
+            };
+        }
         let stage = live_stage(data_dir);
         let stage_current = stage
             .as_ref()
@@ -63,7 +72,7 @@ impl MatchupRefreshKey {
             active_game_mtime: file_mtime(&data_dir.join("active_game.json")),
             active_game_live: crate::overlay::live_active_game_key(
                 data_dir,
-                DEFAULT_SESSION_WINDOW_SECS,
+                window_secs,
                 Utc::now(),
             )
             .is_some(),

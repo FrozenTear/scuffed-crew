@@ -453,8 +453,16 @@ impl TrackerApp {
                 ) {
                     return Err(reason);
                 }
-                let hotkey = OverlayHotkey::normalized(hotkey_enabled, &hotkey_bind);
-                stored_hotkey = Some(hotkey.validate_for_save()?);
+                let hotkey =
+                    OverlayHotkey::normalized(hotkey_enabled, &hotkey_bind).validate_for_save()?;
+                if let Some(problem) = crate::companion_keys::hide_bind_problem(
+                    &hotkey,
+                    &self.overlay_hotkey,
+                    &self.page_keys,
+                ) {
+                    return Err(problem.to_string());
+                }
+                stored_hotkey = Some(hotkey);
                 Ok(())
             },
         );

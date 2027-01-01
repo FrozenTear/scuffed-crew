@@ -168,6 +168,11 @@ pub(crate) fn hold_locked_map(
     slot.map.clone()
 }
 
+/// True while two lock screens of this game named different maps.
+fn locked_map_disputed(data_dir: &Path) -> bool {
+    held().get(data_dir).is_some_and(|slot| slot.poisoned)
+}
+
 /// This tick's locked-map read from a focused frame. Unfocused ticks and
 /// non-lock phases return `None` and do not invent a name.
 pub(crate) fn read_locked_map_frame(
@@ -250,6 +255,8 @@ pub(crate) fn publish(
 }
 
 /// Record Map vote and Bans and picks memory after the session boundary.
+/// A disputed locked map is forgotten there too, or the Companion would fall
+/// back to it.
 pub(crate) fn note_game_memory(
     data_dir: &Path,
     phase: &GamePhase,
@@ -261,6 +268,9 @@ pub(crate) fn note_game_memory(
     let now = chrono::Utc::now().timestamp();
     let ended = match_ended(tick);
     let held_map = hold_locked_map(data_dir, phase, ended, locked_read, now);
+    if locked_map_disputed(data_dir) {
+        stat_tracker::companion_game::forget_locked_map(data_dir);
+    }
     stat_tracker::companion_game::note_tick(
         data_dir,
         phase,

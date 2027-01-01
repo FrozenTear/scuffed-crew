@@ -74,6 +74,7 @@ mod heroes_page;
 mod heroes_teammates;
 mod heroes_teammates_view;
 pub mod hotkey;
+mod hotkey_listen;
 mod hud_own_hero_setting;
 pub mod icons;
 #[cfg(test)]
@@ -90,6 +91,7 @@ pub mod notes;
 pub mod overlay;
 mod overlay_bans;
 mod overlay_bans_refresh;
+mod overlay_inputs;
 mod overlay_map_vote;
 mod overlay_marks;
 mod overlay_matchup;
@@ -155,6 +157,8 @@ mod winrate_bar;
 mod tests_companion_autojump;
 #[cfg(test)]
 mod tests_companion_fast_page;
+#[cfg(test)]
+mod tests_companion_inputs;
 #[cfg(test)]
 mod tests_dialog_scroll;
 #[cfg(test)]

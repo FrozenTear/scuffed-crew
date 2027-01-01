@@ -5,8 +5,8 @@
 use crate::app::Message;
 use crate::cli::{Cli, FixtureKind};
 use crate::companion_keys::{
-    NEXT_TRIGGER, PageCmd, PageKeys, hotkey_subscriptions, load_page_state, save_page_keys,
-    save_page_state, trigger_path,
+    NEXT_TRIGGER, PageCmd, PageKeys, hotkey_binds, hotkey_subscription, load_page_state,
+    save_page_keys, save_page_state, trigger_path,
 };
 use crate::fixtures::test_app;
 use crate::overlay::OverlayApp;
@@ -97,25 +97,32 @@ fn live_refresh_loads_the_page_file() {
     assert_eq!(app.model.pages.page, Page::MapVote);
 }
 
-/// The hide bind and the three page binds listen only while the companion
-/// is on. With it off there is no evdev listener at all.
+/// The hide bind and the three page binds share one listener, and only
+/// while the companion is on. With it off there is no evdev listener at all.
 #[test]
-fn hotkey_subscriptions_follow_the_companion_switch() {
+fn the_hotkey_listener_follows_the_companion_switch() {
+    use crate::hotkey::HotkeyAction;
+    let actions = |app: &crate::app::TrackerApp| -> Vec<_> {
+        hotkey_binds(app).iter().map(|b| b.1).collect()
+    };
+    let pages = [
+        HotkeyAction::NextPage,
+        HotkeyAction::PrevPage,
+        HotkeyAction::SafePage,
+    ];
     let (_dir, mut app) = test_app();
     app.nav_style = crate::nav::NavStyle::TopTabs;
     app.overlay_hotkey = crate::hotkey::OverlayHotkey::default();
     app.page_state.companion_during_games = false;
     assert!(!app.companion_enabled());
-    assert!(hotkey_subscriptions(&app).is_empty());
+    assert!(hotkey_subscription(&app).is_none());
     app.page_state.companion_during_games = true;
     assert!(app.companion_enabled());
-    assert_eq!(
-        hotkey_subscriptions(&app).len(),
-        4,
-        "hide bind and three page binds"
-    );
+    assert!(hotkey_subscription(&app).is_some());
+    assert_eq!(actions(&app)[0], HotkeyAction::Toggle);
+    assert_eq!(actions(&app)[1..], pages);
     app.overlay_hotkey.enabled = false;
-    assert_eq!(hotkey_subscriptions(&app).len(), 3, "the three page binds");
+    assert_eq!(actions(&app), pages);
 }
 
 /// A safe-page bind saved in Settings reaches the companion's hold

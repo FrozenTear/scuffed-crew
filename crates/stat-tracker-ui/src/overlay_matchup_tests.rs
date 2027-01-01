@@ -701,6 +701,7 @@ fn refresh_rebuilds_when_season_files_or_live_inputs_change() {
         now,
         poll,
         true,
+        1800,
     );
     crate::seasons::save_ui_state(dir.path(), &crate::model::SeasonSel::AllTime).unwrap();
     let after_season = crate::overlay_matchup_refresh::MatchupRefreshKey::read(
@@ -710,6 +711,7 @@ fn refresh_rebuilds_when_season_files_or_live_inputs_change() {
         now,
         poll,
         true,
+        1800,
     );
     assert_ne!(
         first, after_season,
@@ -731,6 +733,7 @@ fn refresh_rebuilds_when_season_files_or_live_inputs_change() {
         now,
         poll,
         true,
+        1800,
     );
     assert_ne!(after_season, after_cache, "seasons.json is a refresh input");
 
@@ -749,6 +752,7 @@ fn refresh_rebuilds_when_season_files_or_live_inputs_change() {
         now,
         poll,
         true,
+        1800,
     );
     assert_ne!(after_cache, after_stage);
 
@@ -760,6 +764,7 @@ fn refresh_rebuilds_when_season_files_or_live_inputs_change() {
         later,
         poll,
         true,
+        1800,
     );
     assert_ne!(
         after_stage.stage_current, after_stale.stage_current,
@@ -1023,6 +1028,7 @@ fn hud_hero_file_is_a_matchup_refresh_input() {
         now,
         poll,
         true,
+        1800,
     );
     write_hud_hero(dir.path(), daemon.pid, "live-1", "ana");
     let after = crate::overlay_matchup_refresh::MatchupRefreshKey::read(
@@ -1032,6 +1038,7 @@ fn hud_hero_file_is_a_matchup_refresh_input() {
         now,
         poll,
         true,
+        1800,
     );
     assert_ne!(first, after, "companion_hud_hero.json is a refresh input");
 }
