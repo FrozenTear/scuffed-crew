@@ -1,4 +1,5 @@
-//! The totals from before a crash, on the new reader's own row.
+//! The totals from before a crash: on the new reader's own row, and not on
+//! the next game's board.
 
 use crate::*;
 use capture_gate::GATE_COLS;
@@ -42,4 +43,18 @@ pub(crate) fn add_rejoin_totals(
             *value = value.saturating_add(before);
         }
     }
+}
+
+/// The next game has no part from before the crash: its board, split off now
+/// or held for the split (`deferred_counters`), goes on as `raw`, this Tab's
+/// own read. Changes nothing on a game no rejoin continued.
+pub(crate) fn next_game_board_as_read(
+    plan: &mut boundary::CapturePlan,
+    facts: &mut BoardFacts<'_>,
+    raw: Counters,
+) {
+    if plan.split {
+        facts.counters = raw;
+    }
+    plan.deferred_counters = plan.deferred_counters.and(Some(raw));
 }

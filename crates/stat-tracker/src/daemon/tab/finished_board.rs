@@ -14,6 +14,10 @@
 //! every cell both boards read for sure, is that game's board shown again,
 //! not this game's: it is not stored, and it gives this game no gate, so
 //! this game's own next board is its first.
+//!
+//! A game that went on after a crash and a rejoin stores the totals from
+//! before the crash plus the board, so its last row is never on the screen.
+//! Its board is known by what the row gained since an earlier one (Q11).
 
 use crate::*;
 use stat_tracker::games::stat_reads::STATS;
@@ -93,6 +97,32 @@ fn row_unsure(row: &storage::PersonalMatch) -> [bool; capture_gate::GATE_COLS] {
     })
 }
 
+/// Whether this Tab shows exactly what `last` gained since `before`, an
+/// earlier row of its game: the last board of a game whose scoreboard
+/// started again from zero after `before` ([`rejoin_board`]). Which row that
+/// was is not stored, so the caller tries each one. The rules of
+/// [`shows_finished_board`] hold for the difference: a small one never
+/// counts, and every sure cell has to be equal to the exact number.
+fn shows_board_since(
+    facts: &BoardFacts<'_>,
+    last: &storage::PersonalMatch,
+    before: &storage::PersonalMatch,
+) -> bool {
+    let (total, start) = (
+        gate_cols(row_counters(last)),
+        gate_cols(row_counters(before)),
+    );
+    if (0..capture_gate::GATE_COLS).any(|col| total[col] < start[col]) {
+        return false;
+    }
+    let (last_unsure, before_unsure) = (row_unsure(last), row_unsure(before));
+    shows_finished_board(
+        facts,
+        counters_from_cols(std::array::from_fn(|col| total[col] - start[col])),
+        std::array::from_fn(|col| last_unsure[col] || before_unsure[col]),
+    )
+}
+
 /// Whether `row` was stored on `map`, as read or as the member set it.
 fn row_on_map(row: &storage::PersonalMatch, map: &str) -> bool {
     std::iter::once(row.map_name.as_str())
@@ -161,9 +191,12 @@ pub(crate) async fn finished_game_shown(
                 continue;
             }
         };
-        if rows.last().is_some_and(|last| {
+        if rows.split_last().is_some_and(|(last, earlier)| {
             row_on_map(last, &map)
-                && shows_finished_board(facts, row_counters(last), row_unsure(last))
+                && (shows_finished_board(facts, row_counters(last), row_unsure(last))
+                    || earlier
+                        .iter()
+                        .any(|before| shows_board_since(facts, last, before)))
         }) {
             return Some(session.session_id.clone());
         }

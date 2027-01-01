@@ -850,7 +850,8 @@ pub(crate) async fn handle_capture(
             {
                 return Ok(report);
             }
-            let plan = plan_with_member_fixes(&req, &mut facts, &mut held_cols);
+            let mut plan = plan_with_member_fixes(&req, &mut facts, &mut held_cols);
+            next_game_board_as_read(&mut plan, &mut facts, raw_counters);
             if plan.skip_store {
                 if plan.defer {
                     tracing::info!(
