@@ -166,3 +166,35 @@ fn load_a_local_cache_from_env() {
         assert!(cache.variant_count(&hero) <= MAX_VARIANTS_PER_HERO);
     }
 }
+
+#[test]
+fn forgetting_a_look_keeps_the_others_and_drops_an_empty_hero() {
+    let mut cache = HudPortraitCache::default();
+    for (k, hero) in [(0, "D.Mon"), (1, "D.Mon"), (2, "Ana")] {
+        cache.learn(&hero_1440(k), hero);
+    }
+    let looks = [0, 1, 2].map(|k| cache.portrait(&hero_1440(k)));
+    assert_eq!(cache.forget_look(&looks[0], "Ana"), 0);
+    assert_eq!(cache.forget_look(&looks[0], "D.Mon"), 1);
+    assert_eq!(cache.match_frame(&hero_1440(0)).hero(), None);
+    assert_eq!(cache.match_frame(&hero_1440(1)).hero(), Some(hk_dmon()));
+    assert_eq!(cache.forget_look(&looks[2], "Ana"), 1);
+    assert_eq!(cache.heroes().len(), 1);
+}
+
+/// The edge library finds its features by the template's address, so a
+/// dropped template's address must not be free for the next one.
+#[test]
+fn the_edge_library_holds_a_template_the_cache_dropped() {
+    let mut cache = HudPortraitCache::default();
+    let look = cache.portrait(&hero_1440(0));
+    cache.learn_read(&look, "Ana");
+    let template = {
+        let (_, _, masked) = cache.each_template().next().unwrap();
+        std::sync::Arc::downgrade(masked)
+    };
+    let mut library = EdgeLibrary::default();
+    library.score_cache(&cache, &look.masked, None);
+    assert_eq!(cache.forget_look(&look, "Ana"), 1);
+    assert!(template.upgrade().is_some());
+}

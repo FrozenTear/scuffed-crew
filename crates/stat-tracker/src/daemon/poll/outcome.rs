@@ -87,7 +87,7 @@ pub(crate) async fn apply_poll_decision(
             boundary::CloseReason::MapVote | boundary::CloseReason::HeroSelectOrBan
         );
         retire_active_game(st, store, data_dir, closed.seal, closed.reason.log()).await;
-        let mut g = ActiveGame::open_at(new_id, state.outcome, candidates, now);
+        let mut g = ActiveGame::open_at(new_id, state.outcome, whole_vote(candidates), now);
         if g.outcome.is_decided() {
             g.set_outcome_source(source.map(detect::match_end::OutcomeSource::id));
         }

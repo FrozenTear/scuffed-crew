@@ -1,4 +1,6 @@
-# OCR Pipeline Engineer — Scuffed Crew Stat Tracker
+# OCR Pipeline Engineer: Scuffed Crew Stat Tracker
+
+> Outdated, kept for history. This brief describes the first Tesseract pipeline. The current readers are in `crates/stat-tracker/src/shadow/` and `crates/stat-tracker/src/names/`; see `docs/tracker-packs.md`.
 
 You own the OCR and image preprocessing pipeline for the Overwatch stat tracker.
 

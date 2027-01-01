@@ -68,6 +68,12 @@ pub const HEROES_PORTRAIT_PACK_NAME: &str = "heroes-v2.tar";
 /// File name of the hero portrait pack the new reader reads at 1080p.
 pub const HEROES_PORTRAIT_1080_PACK_NAME: &str = "heroes-v2-1080.tar";
 
+/// Map name pictures.
+pub(super) const MAPS_PACK_NAME: &str = "maps-v1.tar";
+
+/// Result word pictures.
+pub(super) const WORDS_PACK_NAME: &str = "words-v1.tar";
+
 /// What may sit inside one pack. Paths are checked before anything is
 /// written, and a path outside the layout refuses that pack only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,13 +154,13 @@ pub const PACKS: &[PackSpec] = &[
         required: false,
     },
     PackSpec {
-        name: "maps-v1.tar",
+        name: MAPS_PACK_NAME,
         dir: |data_dir| data_dir.join("templates").join("maps-v1"),
         layout: PackLayout::MapGlyphs,
         required: false,
     },
     PackSpec {
-        name: "words-v1.tar",
+        name: WORDS_PACK_NAME,
         dir: |data_dir| data_dir.join("templates").join("words-v1"),
         layout: PackLayout::Words,
         required: false,
@@ -206,6 +212,30 @@ pub(super) fn unique_suffix() -> String {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0)
     )
+}
+
+/// Make the folder one download of the pack at `live` is unpacked into:
+/// `.<pack>-next-<pid>-<nanos>-<inode>`, with the folder's own inode. The
+/// swap leaves the old tree under that name, and that tree has another
+/// inode, so the sweep can tell a download that never went live from an
+/// old tree ([`is_unused_download`]).
+pub(super) fn make_staging(parent: &Path, live: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let first = parent.join(format!(".{}-next-{}", dir_label(live), unique_suffix()));
+    std::fs::create_dir(&first)?;
+    let mut named = first.clone().into_os_string();
+    named.push(format!("-{}", first.symlink_metadata()?.ino()));
+    std::fs::rename(&first, &named)?;
+    Ok(named.into())
+}
+
+/// The folder found at a `-next-` name is the download itself, not an old
+/// tree a swap left there. `tail` is the name from `-next-` on. A name
+/// from a tracker before [`make_staging`] has no inode and is never this.
+fn is_unused_download(tail: &str, meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let parts: Vec<&str> = tail.split('-').collect();
+    matches!(parts[..], ["", "next", _, _, ino] if ino.parse() == Ok(meta.ino()))
 }
 
 pub(crate) fn swap_dir(staging: &Path, live: &Path) -> Result<(), String> {
@@ -536,7 +566,8 @@ pub(super) const STALE_STAGING: std::time::Duration = std::time::Duration::from_
 /// a kept folder beside a live one (no leading dot). A `-next-` folder that
 /// is not empty and that [`needs_keep`] would keep (an old tree a keep left
 /// at its staging name, [`KeepSwap::Stranded`]) is moved out with
-/// [`keep_left_tree`], not removed.
+/// [`keep_left_tree`], not removed. A download that never went live
+/// ([`is_unused_download`]) is no old tree and is removed.
 pub(super) fn sweep_stale_staging(data_dir: &Path) {
     let templates = data_dir.join("templates");
     let Ok(entries) = std::fs::read_dir(&templates) else {
@@ -560,15 +591,15 @@ pub(super) fn sweep_stale_staging(data_dir: &Path) {
             PACKS.iter().find_map(|spec| {
                 let tail = rest.strip_prefix(dir_label(&spec.dir_in(data_dir)).as_str())?;
                 if tail.starts_with("-next-") {
-                    Some((spec, false))
+                    Some((spec, tail, false))
                 } else if tail.starts_with("-prev-") {
-                    Some((spec, true))
+                    Some((spec, tail, true))
                 } else {
                     None
                 }
             })
         });
-        let Some((spec, backup)) = owner else {
+        let Some((spec, tail, backup)) = owner else {
             continue;
         };
         // A `-prev-` folder is the old live folder renamed, so its mtime is
@@ -591,7 +622,8 @@ pub(super) fn sweep_stale_staging(data_dir: &Path) {
             // [`needs_keep`] keeps: move it out, never remove it. An empty
             // folder holds nothing to keep.
             let empty = std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none());
-            if !backup && !empty && needs_keep(data_dir, spec, &path) {
+            let old_tree = !backup && !empty && !is_unused_download(tail, &meta);
+            if old_tree && needs_keep(data_dir, spec, &path) {
                 keep_left_tree(data_dir, spec, &path);
                 continue;
             }

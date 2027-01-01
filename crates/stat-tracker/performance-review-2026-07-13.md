@@ -1,5 +1,7 @@
 # Stat Tracker performance review
 
+> **ARCHIVED.** Review of the tracker as it was on 2026-07-13. H1, H2, H3, H6 and M2 were fixed in b639ee03, and the GUI it covers has been replaced. Line numbers and measurements are from that date.
+
 Date: 2026-07-13  
 Scope: `crates/stat-tracker` daemon, OCR/capture pipeline, local storage/sync, and the optional desktop GUI  
 Focus: CPU and I/O behavior that can interfere with Overwatch frame pacing

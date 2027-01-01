@@ -9,6 +9,7 @@ pub mod outcome_read;
 pub mod own_row;
 pub mod phase_quiet;
 pub mod preferred_hero;
+mod result_word;
 pub(crate) mod role_icons;
 pub mod roster_screen;
 #[cfg(test)]

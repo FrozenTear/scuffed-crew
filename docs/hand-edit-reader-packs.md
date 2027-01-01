@@ -162,8 +162,9 @@ you start the app from, then restart the tracker.
 
 1. Stop the tracker first (see [Stop and start the tracker](#stop-and-start-the-tracker)).
    Most readers load a pack only when the tracker starts. A download of
-   an official pack only runs on the next pack sync: a tracker start, or
-   the setup guide's **Download reader pack** step. Open the setup guide
+   an official pack runs on a pack sync: a tracker start, the setup
+   guide's **Download reader pack** step, and, from 0.7.0-alpha.2, about
+   once an hour while the tracker runs (not during a game). Open the setup guide
    from Settings, **Run setup again** (**Open setup guide** on the older
    layout). That step is the last one. Use **Skip this step** on the
    Capture and Overwatch steps, and **Continue** on Sign in. The footer
@@ -237,18 +238,19 @@ It depends on the pack.
   matches the site list and the file is present, the folder is left as
   it is. Remove the folder to get the official file back, as in
   [Get back to the official pack](#get-back-to-the-official-pack).
-- **A new official pack the site sends.** Before it is swapped in, a
-  `rank-v1` or `queue-title-v1` pack is loaded with that reader's
-  template loader. If it does not load, it is not saved. The message is
-  "The reader pack did not load, so it was not saved." The live folder
-  stays as it was. Other packs are not load-checked this way before the
-  swap; a bad official download is still refused if its size, sha256 or
-  layout is wrong.
+- **A new official pack the site sends.** Before it is swapped in, every
+  pack except `bans-v1` is loaded with its own reader. A `heroes-v2` or
+  `heroes-v2-1080` pack must also have every hero and special class your
+  `heroes-v1` folder has. If the pack does not load, it is not saved. The
+  message is "The reader pack did not load, so it was not saved." The
+  live folder stays as it was. `bans-v1` has no reader yet, so only its
+  size, sha256 and layout are checked.
 
 ## How the tracker treats a hand edit
 
-Pack sync runs when the tracker starts, and when the setup guide runs its
-reader pack step. A pack is downloaded again only when its live folder is
+Pack sync runs when the tracker starts, when the setup guide runs its
+reader pack step, and, from 0.7.0-alpha.2, about once an hour while the
+tracker runs (not during a game). A pack is downloaded again only when its live folder is
 not in place, or when the version on the site list differs from the one
 in `pack-versions.json`. "In place" means the folder is there. For
 `names-v1` it also needs `manifest.json`. For `rank-v1` and
@@ -359,8 +361,10 @@ pack.
   - Any change inside `special/` does not change the hero folder's
     stamp. It is used from the next start.
   - The classic hero portrait matcher and the shadow hero log load the
-    hero packs once per start. They use any hero edit only from the next
-    start.
+    hero packs when the tracker starts, so a hero edit is used from the
+    next start. From 0.7.0-alpha.2 the portrait matcher also loads all
+    three hero folders again, edits included, after the running tracker
+    installs a newer hero pack.
 
   A folder that changes while it is loading is not used; the load is
   tried again later.
@@ -372,12 +376,14 @@ pack.
   `manifest.json` still matches the files.
 - **Rank and queue title.** Only when that reader is on (see
   [Rank and queue title readers are off by default](#rank-and-queue-title-readers-are-off-by-default)).
-  The pack is loaded once when the tracker starts. An edit, or a pack
-  that arrived while the tracker was running, is used from the next
-  start.
+  The pack is loaded when the tracker starts. From 0.7.0-alpha.2 a newer
+  pack the running tracker downloads is loaded between games, without a
+  restart. An edit of yours, or a pack the setup guide downloaded while
+  the tracker was running, is used from the next start.
 - **Bans and picks.** The pack is loaded on the first game read of that
   run, then kept. An edit after that first load is used from the next
-  start.
+  start. From 0.7.0-alpha.2 a newer pack the running tracker downloads is
+  loaded between games, without a restart.
 
 ## Get back to the official pack
 
@@ -385,11 +391,10 @@ Do this when your edited files are still in the live folder and you want
 the site's pack again. The pack must still be on the site's list, or
 nothing is installed.
 
-1. Stop the tracker. The background pack job ends once every pack is
-   current, and it does not look again until the next tracker start or
-   the setup guide's reader pack step. Deleting a folder while the
-   tracker is already idle will not fetch the official pack until one of
-   those runs.
+1. Stop the tracker. A running tracker from 0.7.0-alpha.2 looks for
+   missing and newer packs only about once an hour, and not during a
+   game; an older one looks again only at its next start. With the tracker
+   stopped, the pack is fetched when you do step 3.
 2. Remove the whole live pack folder, for example
    `<data_dir>/templates/rank-v1/`. Move it outside `templates/` first if
    you want to keep your copy. For `rank-v1` and `queue-title-v1`, do not
@@ -408,12 +413,11 @@ nothing is installed.
      The footer **Skip setup** closes the whole guide. Then start the tracker.
      The pack is in place before the tracker starts, so every reader
      loads it at that start.
-   - Or start the tracker, wait for the `reader pack installed` line for
-     that pack in the tracker log, then restart the tracker once more. At
-     start the tracker downloads only `heroes-v1` before the readers load.
-     The other packs come from a background job, and the rank and queue
-     title readers load before that job can finish, so they use the
-     official `templates.json` only from the restart.
+   - Or start the tracker and wait for the `reader pack installed` line
+     for that pack in the tracker log. The readers can load before that
+     download is done. From 0.7.0-alpha.2 the tracker then takes the pack
+     without a restart (rank, queue title, and bans and picks between
+     games). On an older tracker, restart it once more after that line.
 
 With `ocr = "off"`, removing a pack the tracker needs to turn OCR off
 (see [Edit a template safely](#edit-a-template-safely)) means the next

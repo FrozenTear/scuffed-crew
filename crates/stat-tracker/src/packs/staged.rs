@@ -4,56 +4,81 @@ use std::path::Path;
 
 use super::layout::{
     BANS_PICKS_PACK_NAME, HEROES_PACK_NAME, HEROES_PORTRAIT_1080_PACK_NAME,
-    HEROES_PORTRAIT_PACK_NAME, PackSpec, QUEUE_TITLE_PACK_NAME, RANK_PACK_NAME,
+    HEROES_PORTRAIT_PACK_NAME, MAPS_PACK_NAME, NAMES_PACK_NAME, PackSpec, QUEUE_TITLE_PACK_NAME,
+    RANK_PACK_NAME, WORDS_PACK_NAME,
 };
+use crate::shadow::{banner, bans_picks, heroes, queue_title, rank, result};
 
-/// A staged pack its reader must load, or it is refused before the swap.
-/// Rank and queue-title load `templates.json`. Hero and bans-picks packs
-/// must hold pngs that open. Other packs pass.
-pub(super) fn check_staged(spec: &PackSpec, staging: &Path) -> Result<(), String> {
+/// A staged pack must load in its own reader, or it is refused before the
+/// swap and the pack in place stays. Hero and bans-picks packs must also
+/// hold only pngs that open: their readers skip one that does not. A v2
+/// hero pack must also have every class of the installed heroes-v1, or the
+/// reader would not use it. bans-v1 has no reader, so it passes.
+pub(super) fn check_staged(data_dir: &Path, spec: &PackSpec, staging: &Path) -> Result<(), String> {
     match spec.name {
-        RANK_PACK_NAME => crate::shadow::rank::templates::TemplateSet::load_dir(staging)
+        RANK_PACK_NAME => rank::templates::TemplateSet::load_dir(staging)
             .map(drop)
             .map_err(|err| err.to_string()),
-        QUEUE_TITLE_PACK_NAME => {
-            crate::shadow::queue_title::templates::TemplateSet::load_dir(staging)
+        QUEUE_TITLE_PACK_NAME => queue_title::templates::TemplateSet::load_dir(staging)
+            .map(drop)
+            .map_err(|err| err.to_string()),
+        HEROES_PACK_NAME | HEROES_PORTRAIT_PACK_NAME | HEROES_PORTRAIT_1080_PACK_NAME => {
+            pngs_open(staging)?;
+            pngs_open(&staging.join("special"))?;
+            let pack = heroes::HeroTemplates::load_dir(staging).ok_or("no hero picture loaded")?;
+            let v1 = (spec.name != HEROES_PACK_NAME)
+                .then(|| heroes::HeroTemplates::dir_in(data_dir))
+                .and_then(|dir| heroes::HeroTemplates::load_dir(&dir));
+            if v1.is_some_and(|v1| !pack.covers(&v1)) {
+                return Err("a hero or special picture of heroes-v1 is missing".to_string());
+            }
+            Ok(())
+        }
+        BANS_PICKS_PACK_NAME => {
+            pngs_open(staging)?;
+            bans_picks::TemplateSet::load_dir(staging)
                 .map(drop)
                 .map_err(|err| err.to_string())
         }
-        HEROES_PACK_NAME | HEROES_PORTRAIT_PACK_NAME | HEROES_PORTRAIT_1080_PACK_NAME => {
-            pngs_open(staging, true)
+        MAPS_PACK_NAME => loaded(
+            banner::MapTemplates::load_dir(staging).filter(|maps| maps.template_count() > 0),
+            "no map name loaded",
+        ),
+        WORDS_PACK_NAME => {
+            loaded(
+                result::ResultTemplates::load_dir(staging),
+                "no result words loaded",
+            )?;
+            // The first words-v1 pack had no phrases, so none is fine.
+            if !staging.join(result::phrase::PHRASES_FILE).exists() {
+                return Ok(());
+            }
+            loaded(
+                result::phrase::PhraseTemplates::load_dir(staging),
+                "no phrase loaded",
+            )
         }
-        BANS_PICKS_PACK_NAME => pngs_open(staging, false),
+        NAMES_PACK_NAME => crate::names::NamePack::load(staging)
+            .map(drop)
+            .map_err(|err| err.to_string()),
         _ => Ok(()),
     }
 }
 
-/// Every `.png` in `dir` (and `special/` when `special`) opens as an image,
-/// and at least one opened.
-fn pngs_open(dir: &Path, special: bool) -> Result<(), String> {
-    let mut opened = 0usize;
-    opened += open_pngs_in(dir)?;
-    if special {
-        opened += open_pngs_in(&dir.join("special"))?;
-    }
-    if opened == 0 {
-        return Err("no png in the pack opened".to_string());
-    }
-    Ok(())
+fn loaded<T>(pack: Option<T>, why: &str) -> Result<(), String> {
+    pack.map(drop).ok_or_else(|| why.to_string())
 }
 
-fn open_pngs_in(dir: &Path) -> Result<usize, String> {
+/// Every `.png` in `dir` opens as an image. No folder is no fault.
+fn pngs_open(dir: &Path) -> Result<(), String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(0);
+        return Ok(());
     };
-    let mut opened = 0usize;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("png") {
-            continue;
+        if path.extension().and_then(|e| e.to_str()) == Some("png") {
+            image::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        image::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        opened += 1;
     }
-    Ok(opened)
+    Ok(())
 }
