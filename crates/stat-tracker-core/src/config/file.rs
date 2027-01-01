@@ -336,9 +336,7 @@ pub(super) fn read_existing(
 
 /// The file `path` stands for: where its symlinks lead (the last one may
 /// point at a file that is not there yet), or `path` itself.
-fn behind_links(
-    path: &std::path::Path,
-) -> Result<std::path::PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+pub fn behind_links(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let mut file = path.to_path_buf();
     // Linux itself follows at most 40.
     for _ in 0..40 {
@@ -350,9 +348,10 @@ fn behind_links(
             None => target,
         };
     }
-    Err(unreadable_config(
-        "config.toml is a symlink that leads nowhere".to_string(),
-    ))
+    Err(std::io::Error::other(format!(
+        "{} is a symlink that leads nowhere",
+        path.display()
+    )))
 }
 
 /// Write `bytes` by creating a 0600 temp file in the same directory, fsyncing

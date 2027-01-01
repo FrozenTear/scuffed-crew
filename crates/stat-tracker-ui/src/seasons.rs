@@ -126,9 +126,11 @@ pub fn write_cache(data_dir: &Path, seasons: &[Season]) -> std::io::Result<()> {
 }
 
 /// Write a private temp file beside `path` and rename it over `path`, so a
-/// write cut short leaves the old file whole.
+/// write cut short leaves the old file whole. When `path` is a symlink, the
+/// file behind it is replaced and the link stays.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    let path = stat_tracker::config::behind_links(path)?;
     let tmp = path.with_extension("json.tmp");
     // Left by a write cut short.
     let _ = std::fs::remove_file(&tmp);
@@ -139,7 +141,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let written = options.open(&tmp).and_then(|mut file| {
         file.write_all(bytes)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, &path)
     });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -311,23 +313,28 @@ pub fn resolve_selection(persisted: Option<SeasonSel>, seasons: &[Season]) -> Se
     }
 }
 
-/// The season to show after a fetch. `shown` stays unless it is gone, or it is
-/// only the default of the `before` list and the member chose none. Nothing is
-/// stored, so a default never turns into a choice.
-pub fn selection_after_fetch(
-    data_dir: &Path,
-    shown: &SeasonSel,
-    before: &[Season],
-    now: &[Season],
-) -> SeasonSel {
-    let gone = shown
-        .as_id()
-        .is_some_and(|id| !now.iter().any(|s| s.id == id));
-    let is_default = *shown == default_selection(before) && load_ui_state(data_dir).is_none();
+/// The season to show once a fetch brought the list `now`. The shown season
+/// stays unless it is gone, or it is only the default because the member chose
+/// none or the chosen one is not in the old list. Then the stored choice is
+/// resolved again, as the Companion does. Nothing is stored here, so a default
+/// never turns into a choice.
+pub fn selection_after_fetch(app: &TrackerApp, now: &[Season]) -> SeasonSel {
+    let listed = |id: &str, list: &[Season]| list.iter().any(|s| s.id == id);
+    let before = &app.seasons.seasons;
+    let stored = load_ui_state(&app.data_dir);
+    let gone = app.season.as_id().is_some_and(|id| !listed(id, now));
+    let no_choice = match &stored {
+        None => true,
+        Some(SeasonSel::AllTime) => false,
+        Some(SeasonSel::Season(id)) => !listed(id, before),
+    };
+    // The "need a look" chips show All time for now without storing it.
+    let all_time_from_chip = app.needs_look_filter && app.season == SeasonSel::AllTime;
+    let is_default = no_choice && !all_time_from_chip && app.season == default_selection(before);
     if gone || is_default {
-        default_selection(now)
+        resolve_selection(stored, now)
     } else {
-        shown.clone()
+        app.season.clone()
     }
 }
 

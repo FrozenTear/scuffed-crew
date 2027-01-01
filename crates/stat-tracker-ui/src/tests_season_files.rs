@@ -65,6 +65,14 @@ fn start(dir: &Path) -> TrackerApp {
     app
 }
 
+/// A start with `list` cached. The demo window drops a cached list itself.
+fn start_with(dir: &Path, list: Vec<Season>) -> TrackerApp {
+    let mut app = start(dir);
+    app.season = resolve_selection(load_ui_state(dir), &list);
+    app.seasons.seasons = list;
+    app
+}
+
 fn fetched(app: &mut TrackerApp, list: Vec<Season>) {
     let _ = app.update(Message::SeasonsFetched(Ok(list)));
 }
@@ -74,9 +82,7 @@ fn fetched(app: &mut TrackerApp, list: Vec<Season>) {
 #[test]
 fn the_default_follows_the_current_season() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = start(dir.path());
-    app.seasons.seasons.clear();
-    app.season = SeasonSel::AllTime;
+    let mut app = start_with(dir.path(), Vec::new());
     fetched(&mut app, seasons("season-16"));
     assert_eq!(app.season, picked("season-16"));
     fetched(&mut app, seasons("season-17"));
@@ -111,6 +117,68 @@ fn a_fetch_keeps_what_the_member_chose() {
     }
 }
 
+/// The stored season is gone from the website: the default is shown and it is
+/// followed, as the Companion does, until the stored one is back.
+#[test]
+fn a_stored_season_that_is_gone_leaves_the_default_in_charge() {
+    let dir = tempfile::tempdir().unwrap();
+    save_ui_state(dir.path(), &picked("s-old")).unwrap();
+    let mut app = start_with(dir.path(), seasons("season-16"));
+    assert_eq!(app.season, picked("season-16"));
+    let mut back = seasons("season-17");
+    back[0].id = "s-old".into();
+    back[0].is_current = false;
+    for (list, wanted) in [(seasons("season-17"), "season-17"), (back, "s-old")] {
+        fetched(&mut app, list.clone());
+        assert_eq!(app.season, picked(wanted));
+        assert_eq!(
+            resolve_selection(load_ui_state(dir.path()), &list),
+            app.season
+        );
+    }
+    assert_eq!(load_ui_state(dir.path()), Some(picked("s-old")));
+}
+
+/// With no cached list the app starts on All time. The first fetch brings
+/// the stored season back.
+#[test]
+fn a_stored_season_comes_back_with_the_first_list() {
+    let dir = tempfile::tempdir().unwrap();
+    save_ui_state(dir.path(), &picked("season-16")).unwrap();
+    let mut app = start_with(dir.path(), Vec::new());
+    fetched(&mut app, seasons("season-17"));
+    assert_eq!(app.season, picked("season-16"));
+}
+
+/// The "need a look" and Review chips change the season on screen only.
+#[test]
+fn a_chip_does_not_choose_a_season() {
+    for stored in [None, Some(picked("season-16"))] {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(sel) = &stored {
+            save_ui_state(dir.path(), sel).unwrap();
+        }
+        for review in [None, Some("season-17".to_string())] {
+            let mut app = start_with(dir.path(), seasons("season-17"));
+            let shown = review.clone().map_or(SeasonSel::AllTime, SeasonSel::Season);
+            let _ = app.update(match review {
+                None => crate::nav::chip_message(),
+                some => Message::Pages(crate::tab_bits::PageMsg::Review(some)),
+            });
+            assert_eq!(app.season, shown);
+            fetched(&mut app, seasons("season-17"));
+            assert_eq!(app.season, shown, "a fetch leaves the list alone");
+            assert_eq!(load_ui_state(dir.path()), stored);
+        }
+    }
+    // Clicked before the first list came in.
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = start_with(dir.path(), Vec::new());
+    let _ = app.update(crate::nav::chip_message());
+    fetched(&mut app, seasons("season-17"));
+    assert_eq!(app.season, SeasonSel::AllTime);
+}
+
 type Saver = fn(&Path) -> std::io::Result<()>;
 
 /// Both files, each with its writer.
@@ -139,6 +207,27 @@ fn a_failed_write_leaves_the_old_file_whole() {
             std::fs::read_to_string(&path).unwrap(),
             r#"{"season": "s5"}"#
         );
+    }
+}
+
+/// A link stays a link, and the file behind it gets the new text.
+#[cfg(unix)]
+#[test]
+fn a_write_goes_through_a_symlink() {
+    for (name, write) in writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = tempfile::tempdir().unwrap();
+        let target = real.path().join("mine.json");
+        std::fs::write(&target, "{}").unwrap();
+        let path = dir.path().join(&name);
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write(dir.path()).unwrap();
+        assert_eq!(std::fs::read_link(&path).unwrap(), target, "{name:?}");
+        assert_ne!(std::fs::read_to_string(&target).unwrap(), "{}");
+        for folder in [&dir, &real] {
+            let files = std::fs::read_dir(folder.path()).unwrap().count();
+            assert_eq!(files, 1, "no temp file is left");
+        }
     }
 }
 
