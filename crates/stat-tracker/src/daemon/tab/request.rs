@@ -189,7 +189,8 @@ where
 ///   the fresh session opens as of the press and the finished game closes,
 ///   as a Tab past the grace window did before rc.9, with the upload of a
 ///   closed game that had rows ([`open_fresh_for_tab_and_sync`]). Not when
-///   another game took over while the capture ran.
+///   another game took over while the capture ran: then the report is
+///   dropped, and so is the session it stored ([`remove_dropped_session`]).
 pub(crate) async fn settle_tab_probe<F, Fut>(
     st: &mut SessionState,
     store: &storage::LocalStore,
@@ -282,6 +283,9 @@ where
                     session_id = %sid,
                     "another game opened while this Tab was read: its report is not applied"
                 );
+                if result.as_ref().is_ok_and(|report| report.recorded) {
+                    remove_dropped_session(st, store, data_dir, &sid).await;
+                }
             }
             sid
         }
