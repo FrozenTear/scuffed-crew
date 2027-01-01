@@ -740,8 +740,13 @@ pub(crate) fn start_screen_blocked(
     screen: &boundary::StartScreen,
 ) -> bool {
     match screen {
-        boundary::StartScreen::MapVote { candidates } => {
-            !map_vote_should_open_new_game(active, last_game_open, now, debounce, candidates)
+        boundary::StartScreen::MapVote { candidates, sure } => {
+            let maps = if candidates.is_empty() {
+                sure
+            } else {
+                candidates
+            };
+            !map_vote_should_open_new_game(active, last_game_open, now, debounce, maps)
         }
         boundary::StartScreen::HeroSelect | boundary::StartScreen::HeroBan => {
             active.is_some_and(|g| g.awaiting_first_board)
@@ -760,7 +765,7 @@ pub(crate) fn open_detected_game(
     debounce: std::time::Duration,
 ) {
     let (candidates, log_vote) = match screen {
-        boundary::StartScreen::MapVote { candidates } => {
+        boundary::StartScreen::MapVote { candidates, .. } => {
             if !map_vote_should_open_new_game(None, st.last_game_open, now, debounce, candidates) {
                 return;
             }

@@ -360,6 +360,7 @@ async fn map_vote(ctx: &DaemonCtx, st: &mut SessionState, at: Instant) -> String
     if st.active_game.is_none() {
         let vote = boundary::StartScreen::MapVote {
             candidates: Vec::new(),
+            sure: Vec::new(),
         };
         open_detected_game(st, &ctx.data_dir, &vote, at, Duration::ZERO);
         return st.active_game.as_ref().unwrap().session_id.clone();

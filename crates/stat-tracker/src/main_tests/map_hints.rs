@@ -44,6 +44,7 @@ async fn a_single_different_map_word_does_not_replace_the_hint_before_a_vote() {
     night
         .screen(boundary::StartScreen::MapVote {
             candidates: vec!["Junkertown".into(), "Ilios".into()],
+            sure: Vec::new(),
         })
         .await;
     assert_ne!(night.id(), busan);

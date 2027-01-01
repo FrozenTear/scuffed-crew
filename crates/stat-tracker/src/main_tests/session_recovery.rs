@@ -199,6 +199,7 @@ fn live_map_vote_uses_the_open_game() {
         accolade_map: None,
         start_screen: Some(boundary::StartScreen::MapVote {
             candidates: other.clone(),
+            sure: Vec::new(),
         }),
         block_map_vote: !map_vote_should_open_new_game(
             Some(&g),
@@ -235,6 +236,7 @@ fn live_map_vote_uses_the_open_game() {
         accolade_map: None,
         start_screen: Some(boundary::StartScreen::MapVote {
             candidates: same.clone(),
+            sure: Vec::new(),
         }),
         block_map_vote: !map_vote_should_open_new_game(
             Some(&g),
@@ -1050,4 +1052,36 @@ fn a_main_0_4_18_skeleton_recovers_as_untrusted_unlocked_text() {
         "a pre-0.4.21 skeleton has no low-trust bit, so the latch stays trusted"
     );
     assert!(!gate.unconfirmed.iter().any(|&col| col));
+}
+
+/// A vote with one unsure card publishes no candidates. Its two sure cards
+/// still count, so a missed result does not glue the next game on.
+#[test]
+fn a_vote_with_an_unsure_card_still_tells_the_open_map_apart() {
+    let opened = test_now();
+    let now = opened + Duration::from_secs(8 * 60);
+    let mut g = game(detect::MatchOutcome::Unknown, None, now);
+    g.map = Some("Busan".into());
+    let blocked = |cards: &[&str]| {
+        let screen = boundary::StartScreen::MapVote {
+            candidates: Vec::new(),
+            sure: sure_names(cards.iter().map(|m| m.to_string()).collect()),
+        };
+        let debounce = Duration::from_secs(120);
+        start_screen_blocked(Some(&g), Some(opened), now, debounce, &screen)
+    };
+    assert!(!blocked(&["oasis", "new junk city"]));
+    assert!(blocked(&["oasis", "busan"]), "the open map is on a card");
+    assert!(blocked(&["oasis"]), "one card says too little");
+    assert!(blocked(&["oasis", "oasis"]));
+    assert!(blocked(&[]));
+    // Two names never become the new game's candidates.
+    let screen = boundary::StartScreen::MapVote {
+        candidates: Vec::new(),
+        sure: vec!["Oasis".into(), "New Junk City".into()],
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut st = startup_session(dir.path());
+    open_detected_game(&mut st, dir.path(), &screen, now, Duration::ZERO);
+    assert!(st.active_game.expect("opened").map_candidates.is_empty());
 }
