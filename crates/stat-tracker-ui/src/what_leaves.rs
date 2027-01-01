@@ -53,7 +53,7 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 7] = [
             RANK_LINE,
             "Games you delete here are deleted on the website too.",
             "No pictures, and no other player's name or stats. It goes only to the website you connected, with your token.",
-            "Game uploads are on while a website and token are set. live_upload = false in config.toml turns them off once the tracker restarts.",
+            "Game uploads are on while a website and token are set. live_upload = false in config.toml, above the first line in [brackets], turns them off once the tracker restarts.",
         ],
     ),
     (
@@ -332,6 +332,24 @@ mod tests {
             }
         }
         assert!(!crate::training_card::ABOUT.contains("Upload games"));
+    }
+
+    /// Below a `[table]` line TOML reads the key as part of that table and it
+    /// does nothing, so the dialog says where it goes.
+    #[test]
+    fn the_upload_line_says_where_live_upload_goes_in_the_file() {
+        let uploads = SECTIONS[0].1.join(" ");
+        assert!(uploads.contains(
+            "live_upload = false in config.toml, above the first line in [brackets], turns them off"
+        ));
+        let file = |above: &str, below: &str| {
+            let text = format!(
+                "data_dir = \"/tmp/sst\"\n{above}[sync]\nserver_url = \"https://site.example\"\ntoken = \"t\"\n{below}"
+            );
+            stat_tracker::config::Config::parse_file_contents(&text).expect("loads")
+        };
+        assert!(!file("live_upload = false\n", "").live_upload);
+        assert!(file("", "live_upload = false\n").live_upload);
     }
 
     /// The training crop lines say what goes with each crop, and that the

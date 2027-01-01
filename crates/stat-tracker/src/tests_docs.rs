@@ -31,6 +31,13 @@ fn the_report_doc_states_the_kit_limits() {
     assert!(!REPORT_DOC.contains("newest 20 sessions"));
 }
 
+/// `report::kit` holds the behaviour
+/// (`a_board_with_no_picture_leaves_an_earlier_picture_and_its_reads`).
+#[test]
+fn the_report_doc_says_an_earlier_picture_keeps_its_reads() {
+    assert!(REPORT_DOC.contains("then that picture and its reads both stay as they are"));
+}
+
 /// The doc said a board at another scale keeps nothing. It keeps its digit
 /// cells through the name-column fallback, with every name filled.
 #[test]
@@ -87,4 +94,10 @@ fn the_readme_reader_rows_match_the_default_reader() {
     assert!(config_row("shadow_recognizer").contains("always runs with the new reader"));
     assert!(!config_row("reader").contains("still read with OCR"));
     assert!(!config_row("ocr").contains("still runs the Tesseract tools"));
+}
+
+/// Below a `[table]` line the key belongs to that table and does nothing.
+#[test]
+fn the_readme_says_where_live_upload_goes_in_the_file() {
+    assert!(config_row("live_upload").contains("above the first `[table]` line"));
 }

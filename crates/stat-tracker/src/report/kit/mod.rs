@@ -320,6 +320,27 @@ mod tests {
         synth::frame(Layout::L1, &synth::VALUES)
     }
 
+    /// A later board that blanks to nothing (an unknown team size) changes
+    /// nothing: new reads beside the old picture would not match it.
+    #[test]
+    fn a_board_with_no_picture_leaves_an_earlier_picture_and_its_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = reads();
+        record_scoreboard(tmp.path(), "s1", &frame(), Some(6), &first).unwrap();
+        let before = load(tmp.path(), "s1");
+        assert!(before.scoreboard_png.is_some());
+
+        let mut later = reads();
+        later.captured_at = first.captured_at + chrono::Duration::minutes(5);
+        later.map = Some("Nepal".into());
+        record_scoreboard(tmp.path(), "s1", &frame(), None, &later).unwrap();
+        let after = load(tmp.path(), "s1");
+        assert_eq!(after.scoreboard_png, before.scoreboard_png);
+        let kept = after.reads.expect("the first reads stay");
+        assert_eq!(kept.captured_at, first.captured_at);
+        assert_eq!(kept.map, first.map);
+    }
+
     /// [`frame`] with the stat values of row 0 changed, so its blanked board
     /// differs.
     fn frame_variant(i: u32) -> DynamicImage {
