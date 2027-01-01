@@ -253,7 +253,7 @@ pub(crate) async fn run_loop(
                         // round to it (a poll can hold the loop for most of a
                         // second). The stream deadline is measured from it.
                         let press = key.at;
-                        let running = game_gate.is_running();
+                        let running = game_gate.running().await;
                         capture::note_game_seen(game_was_running, running, data_dir);
                         daemon::focus::game_edge(game_was_running, running);
                         if capture::share_close_due(
@@ -423,7 +423,7 @@ pub(crate) async fn run_loop(
                         "cheap outcome poll: Tab capture in flight during end-reel wake"
                     );
                 }
-                let running = game_gate.is_running();
+                let running = game_gate.running().await;
                 capture::note_game_seen(game_was_running, running, data_dir);
                 daemon::focus::game_edge(game_was_running, running);
                 if capture::share_close_due(
@@ -955,12 +955,13 @@ pub(crate) async fn run_loop(
                             .await;
                             return Ok(());
                         }
+                        let game_process = game_gate.process().await;
                         daemon::companion_stage::note_game_memory(
                             data_dir,
                             &phase,
                             &tick,
                             locked_map.as_deref(),
-                            &ctx.game_process_names,
+                            game_process,
                             st.active_game
                                 .as_ref()
                                 .map(|g| (g.session_id.as_str(), g.finished())),
@@ -1048,7 +1049,7 @@ pub(crate) async fn run_loop(
                 // Auto-detect off never ticks the poll arm, so the share
                 // still closes here when the game stops. The same edge, and
                 // only when a restore token can reopen it.
-                let running = game_gate.is_running();
+                let running = game_gate.running().await;
                 capture::note_game_seen(game_was_running, running, data_dir);
                 daemon::focus::game_edge(game_was_running, running);
                 if capture::share_close_due(
@@ -1192,7 +1193,8 @@ pub(crate) async fn run_loop(
                             .as_ref()
                             .is_some_and(|t| !t.is_finished()),
                     },
-                );
+                )
+                .await;
             }
         }
     }

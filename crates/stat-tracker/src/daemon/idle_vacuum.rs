@@ -57,17 +57,18 @@ impl IdleVacuum {
     /// Overwatch is confirmed stopped, and there is no open session or
     /// capture in flight. Either of those aborts a compact that is already
     /// running.
-    pub(crate) fn tick(
+    pub(crate) async fn tick(
         &mut self,
         store: &storage::LocalStore,
         data_dir: &std::path::Path,
         gate: &mut detect::game_running::GameProcessGate,
         busy: CompactBusy,
     ) {
-        self.tick_at(store, data_dir, gate, busy, Instant::now());
+        self.tick_at(store, data_dir, gate, busy, Instant::now())
+            .await;
     }
 
-    pub(crate) fn tick_at(
+    pub(crate) async fn tick_at(
         &mut self,
         store: &storage::LocalStore,
         data_dir: &std::path::Path,
@@ -79,7 +80,7 @@ impl IdleVacuum {
             self.retry_after = Some(now + RETRY_BACKOFF);
         }
         if store.compact_task_running() {
-            if busy.blocks_compact() || !gate.confirmed_stopped() {
+            if busy.blocks_compact() || !gate.confirmed_stopped().await {
                 store.compact_abort().store(true, Ordering::Release);
             }
             return;
@@ -97,7 +98,7 @@ impl IdleVacuum {
             return;
         }
         self.last_due_check = Some(now);
-        if !gate.confirmed_stopped() {
+        if !gate.confirmed_stopped().await {
             return;
         }
         if !storage::idle_vacuum::idle_compact_due(

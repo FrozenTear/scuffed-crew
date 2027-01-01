@@ -8,15 +8,15 @@ use super::idle_vacuum::{
 };
 use crate::*;
 
-#[test]
-fn idle_compact_does_not_start_when_the_game_state_is_unknown() {
+#[tokio::test]
+async fn idle_compact_does_not_start_when_the_game_state_is_unknown() {
     assert!(!storage::idle_vacuum::auto_compact_wanted(
         storage::maintain::AUTO_VACUUM_THRESHOLD_BYTES + 1,
         None,
         storage::idle_vacuum::GameIdle::Unknown,
     ));
     let mut gate = detect::game_running::GameProcessGate::new(&[]);
-    assert!(!gate.confirmed_stopped());
+    assert!(!gate.confirmed_stopped().await);
 }
 
 #[tokio::test]
@@ -26,7 +26,8 @@ async fn a_recent_due_check_skips_the_store_walk() {
     let mut idle = IdleVacuum::new();
     let mut gate = detect::game_running::GameProcessGate::new(&["no-such-process-zzz.exe".into()]);
     let now = Instant::now();
-    idle.tick_at(&store, dir.path(), &mut gate, CompactBusy::default(), now);
+    idle.tick_at(&store, dir.path(), &mut gate, CompactBusy::default(), now)
+        .await;
     assert!(idle.last_due_check.is_some());
     idle.tick_at(
         &store,
@@ -34,7 +35,8 @@ async fn a_recent_due_check_skips_the_store_walk() {
         &mut gate,
         CompactBusy::default(),
         now + Duration::from_secs(3),
-    );
+    )
+    .await;
     assert_eq!(idle.last_due_check, Some(now));
 }
 
@@ -71,7 +73,8 @@ async fn backoff_holds_after_an_unsuccessful_attempt() {
         &mut gate,
         CompactBusy::default(),
         started,
-    );
+    )
+    .await;
     assert!(
         store.compact_task_running(),
         "a due idle store must start a compact"
@@ -91,7 +94,8 @@ async fn backoff_holds_after_an_unsuccessful_attempt() {
         &mut gate,
         CompactBusy::default(),
         during_backoff,
-    );
+    )
+    .await;
     assert!(
         !store.compact_task_running(),
         "a tick inside RETRY_BACKOFF must not start a new compact"
@@ -109,7 +113,8 @@ async fn backoff_holds_after_an_unsuccessful_attempt() {
         &mut gate,
         CompactBusy::default(),
         after_backoff,
-    );
+    )
+    .await;
     assert_eq!(
         idle.last_due_check,
         Some(after_backoff),
@@ -149,7 +154,8 @@ async fn compact_does_not_start_while_a_session_is_active() {
             ..CompactBusy::default()
         },
         Instant::now(),
-    );
+    )
+    .await;
     assert!(
         !store.compact_task_running(),
         "an open session must keep idle compact from starting"
@@ -168,7 +174,8 @@ async fn compact_does_not_start_while_a_capture_is_in_flight() {
             ..CompactBusy::default()
         },
         Instant::now(),
-    );
+    )
+    .await;
     assert!(
         !store.compact_task_running(),
         "a capture in flight must keep idle compact from starting"
@@ -179,7 +186,8 @@ async fn compact_does_not_start_while_a_capture_is_in_flight() {
 async fn a_running_compact_aborts_when_a_session_appears() {
     let (dir, store, mut idle, mut gate) = due_idle().await;
     let now = Instant::now();
-    idle.tick_at(&store, dir.path(), &mut gate, CompactBusy::default(), now);
+    idle.tick_at(&store, dir.path(), &mut gate, CompactBusy::default(), now)
+        .await;
     assert!(store.compact_task_running(), "compact started");
     idle.tick_at(
         &store,
@@ -190,7 +198,8 @@ async fn a_running_compact_aborts_when_a_session_appears() {
             ..CompactBusy::default()
         },
         now + Duration::from_secs(1),
-    );
+    )
+    .await;
     assert!(
         store.compact_abort().load(Ordering::Acquire),
         "an open session must abort a running compact"
@@ -202,7 +211,8 @@ async fn a_running_compact_aborts_when_a_session_appears() {
 async fn a_running_compact_aborts_when_a_capture_appears() {
     let (dir, store, mut idle, mut gate) = due_idle().await;
     let now = Instant::now();
-    idle.tick_at(&store, dir.path(), &mut gate, CompactBusy::default(), now);
+    idle.tick_at(&store, dir.path(), &mut gate, CompactBusy::default(), now)
+        .await;
     assert!(store.compact_task_running(), "compact started");
     idle.tick_at(
         &store,
@@ -213,7 +223,8 @@ async fn a_running_compact_aborts_when_a_capture_appears() {
             ..CompactBusy::default()
         },
         now + Duration::from_secs(1),
-    );
+    )
+    .await;
     assert!(
         store.compact_abort().load(Ordering::Acquire),
         "a capture in flight must abort a running compact"
