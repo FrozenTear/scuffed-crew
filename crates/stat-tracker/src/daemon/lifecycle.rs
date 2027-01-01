@@ -835,6 +835,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // The status file's counters as they stand when the run ends.
     ocr_switch.lock().unwrap_or_else(|e| e.into_inner()).check();
     if let Some(path) = restart_to {
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            "tracker binary on disk was replaced; restarting into it"
+        );
         let data_dir = ctx.data_dir.clone();
         close_store_before_exit(ctx).await;
         return restart_after_close(&data_dir, &path);
@@ -862,7 +866,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
 /// that fails too does this process end with an error, the run marker put
 /// back so the next start offers a crash report. The pid file stays gone:
 /// `_pid_guard` would remove it when `run` returns anyway.
-fn restart_after_close(data_dir: &std::path::Path, path: &std::path::Path) -> anyhow::Result<()> {
+pub(crate) fn restart_after_close(
+    data_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
     let marker = stat_tracker::report::marker::release_run_marker(data_dir);
     stat_tracker::replace::release_own_pid_file(data_dir);
     let Err(err) = stat_tracker::replace::restart_for_replaced_binary(path) else {
@@ -881,6 +888,7 @@ pub(crate) const STORE_CLOSE_WAIT: std::time::Duration = std::time::Duration::fr
 /// router task runs it), so returning straight to `shutdown_timeout`
 /// raced it: the runtime cancelled SurrealKV's background tasks mid-close
 /// and it logged `Error shutting down task: JoinError::Cancelled`.
+/// The snapshot writer's task never ends, so its handle is taken out first.
 /// Two kinds of task can keep the store open. The sync task holds its own
 /// store clone; it is settled before this ([`finish_or_abort_sync`]), and
 /// one that still holds a clone makes the wait run out. A task that holds
@@ -889,7 +897,9 @@ pub(crate) const STORE_CLOSE_WAIT: std::time::Duration = std::time::Duration::fr
 /// start, as in 0.5.0.
 async fn close_store_before_exit(ctx: Arc<DaemonCtx>) -> StoreClose {
     let within = stat_tracker::replace::shutdown_time_left().min(STORE_CLOSE_WAIT);
-    close_store_within(ctx, within).await
+    // Left running when the run loop ended without its shutdown steps.
+    super::query_server::stop(&ctx.data_dir);
+    close_store_within(ctx, &daemon::snapshot_writer::LIVE, within).await
 }
 
 /// How [`close_store_before_exit`] ended.
@@ -906,6 +916,7 @@ pub(crate) enum StoreClose {
 
 pub(crate) async fn close_store_within(
     ctx: Arc<DaemonCtx>,
+    snapshots: &daemon::snapshot_writer::SnapshotWriter,
     within: std::time::Duration,
 ) -> StoreClose {
     let data_dir = ctx.data_dir.clone();
@@ -917,6 +928,7 @@ pub(crate) async fn close_store_within(
         return StoreClose::Shared;
     };
     drop(ctx);
+    snapshots.release_store();
     if storage::wait_for_engine_close(&data_dir, within).await {
         return StoreClose::Closed;
     }

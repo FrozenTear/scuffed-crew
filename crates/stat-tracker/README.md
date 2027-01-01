@@ -729,9 +729,9 @@ one process can hold it, the daemon writes a small `live_snapshot.json` (the
 newest tracked row of each game, every session, pending deletes) while a GUI
 is running, after each finished game, at clean shutdown and at startup. The
 GUI reads that file and sends manual edits through a file command queue
-(`{data_dir}/commands/`). `matches.jsonl` is a record of captures, appended
-per capture and rewritten only for rare corrections; the app does not read
-it.
+(`{data_dir}/commands/`). A `matches.jsonl` there is an old capture log: the
+tracker no longer writes it and the app does not read it. Deleting a game
+still removes that game from it.
 
 ## Troubleshooting
 

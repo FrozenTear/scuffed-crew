@@ -25,7 +25,7 @@ fn a_skipped_capture_report_uses_the_plan_outcome_and_the_callers_career_flag() 
         "sid",
         true,
         HeroAuthState::default(),
-        Some("Zenyatta".into()),
+        Some(held_read("Zenyatta", true)),
         None,
     );
     assert_eq!(report.outcome, detect::MatchOutcome::Victory);
@@ -528,9 +528,9 @@ async fn the_accolade_map_never_renames_a_member_map_pick_under_the_new_reader()
     assert_eq!(rows[0].outcome, "victory");
 }
 
-/// The member-pick rule is per row (F265-1). A pick made mid-game is on
-/// the rows that existed then; the board captured after it, the game's
-/// newest row, has none. Under `reader = "new"` the accolade map is
+/// The member-pick rule is per row (F265-1). In a game from an older
+/// version, the board captured after a mid-game pick, the game's newest
+/// row, does not have it. Under `reader = "new"` the accolade map is
 /// written to that row, whether it held nothing or a text fallback, and
 /// the picked rows keep their read and their mode. One picked row does
 /// not stop the write for the session.
@@ -540,9 +540,6 @@ async fn the_accolade_map_is_written_to_the_rows_a_member_did_not_choose() {
         let dir = tempfile::tempdir().unwrap();
         let store = storage::LocalStore::open(dir.path()).await.unwrap();
         insert_game_with_a_mid_game_pick(&store, "mixed", later_map).await;
-        for row in store.get_session_snapshots("mixed").await.unwrap() {
-            storage::append_match_log(dir.path(), &row);
-        }
         let fallback = (!later_map.is_empty()).then_some(later_map);
         let g = adopt_accolade_map_over(&store, dir.path(), "mixed", true, fallback).await;
         assert_eq!(
@@ -571,34 +568,16 @@ async fn the_accolade_map_is_written_to_the_rows_a_member_did_not_choose() {
         assert_eq!(shown[0].display_map_name(), "Ilios");
         // the outcome of the same tick is written to every row
         assert!(rows.iter().all(|r| r.outcome == "victory"));
-        // the match log is rewritten the same way, row for row
-        let log = std::fs::read_to_string(dir.path().join("matches.jsonl")).unwrap();
-        let logged: Vec<storage::PersonalMatch> = log
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(
-            logged
-                .iter()
-                .map(|m| (m.map_name.as_str(), m.game_mode.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                (later_map, "Hybrid"),
-                (later_map, "Hybrid"),
-                ("Ilios", "Control")
-            ]
-        );
     }
-    // ocr-v1 is unchanged: every row is written, the picked ones too
+    // ocr-v1 writes every row; the picked ones keep the pick's mode
     let dir = tempfile::tempdir().unwrap();
     let store = storage::LocalStore::open(dir.path()).await.unwrap();
     insert_game_with_a_mid_game_pick(&store, "mixed-v1", "").await;
     adopt_accolade_map(&store, dir.path(), "mixed-v1", false).await;
     let rows = store.get_session_snapshots("mixed-v1").await.unwrap();
-    assert!(
-        rows.iter()
-            .all(|r| r.map_name == "Ilios" && r.game_mode == "Control")
-    );
+    assert!(rows.iter().all(|r| r.map_name == "Ilios"));
+    let modes: Vec<_> = rows.iter().map(|r| r.game_mode.as_str()).collect();
+    assert_eq!(modes, ["Hybrid", "Hybrid", "Control"]);
 }
 
 /// The per-row write itself: every row without a member's map choice
@@ -655,7 +634,7 @@ async fn set_session_map_keeping_member_choices_writes_the_other_rows() {
 }
 
 /// Without a member's pick the accolade map is written under both
-/// readers, and `reader = "ocr-v1"` writes it over a pick as before.
+/// readers, and `reader = "ocr-v1"` writes it under a pick.
 #[tokio::test]
 async fn the_accolade_map_is_written_when_no_member_chose_the_map() {
     for use_new_reader in [false, true] {
@@ -670,7 +649,7 @@ async fn the_accolade_map_is_written_when_no_member_chose_the_map() {
         assert_eq!(rows[0].map_name, "Ilios", "reader new = {use_new_reader}");
         assert_eq!(rows[0].game_mode, "Control");
     }
-    // ocr-v1 is unchanged: the accolade map is written under a pick too
+    // ocr-v1 writes the accolade map under a pick too, but not its mode
     let dir = tempfile::tempdir().unwrap();
     let store = storage::LocalStore::open(dir.path()).await.unwrap();
     let mut row = test_match("picked-v1", "unknown");
@@ -689,7 +668,7 @@ async fn the_accolade_map_is_written_when_no_member_chose_the_map() {
     adopt_accolade_map(&store, dir.path(), "picked-v1", false).await;
     let rows = store.get_session_snapshots("picked-v1").await.unwrap();
     assert_eq!(rows[0].map_name, "Ilios");
-    assert_eq!(rows[0].game_mode, "Control");
+    assert_eq!(rows[0].game_mode, "Hybrid");
     assert_eq!(rows[0].display_map_name(), "King's Row");
 }
 

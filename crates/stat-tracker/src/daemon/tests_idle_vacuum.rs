@@ -3,7 +3,9 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::idle_vacuum::{CompactBusy, DUE_CHECK_EVERY, IdleVacuum, RETRY_BACKOFF};
+use super::idle_vacuum::{
+    CompactBusy, DUE_CHECK_EVERY, IdleVacuum, RETRY_BACKOFF, restart_if_store_lost,
+};
 use crate::*;
 
 #[test]
@@ -217,4 +219,33 @@ async fn a_running_compact_aborts_when_a_capture_appears() {
         "a capture in flight must abort a running compact"
     );
     wait_until_compact_stops(&store).await;
+}
+
+/// A compact that ends with the store still closed restarts the tracker,
+/// unless it is stopping anyway.
+#[tokio::test]
+async fn a_store_that_did_not_open_again_restarts_the_tracker() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    restart_if_store_lost(&store, false, || panic!("the store is open"));
+
+    // Held with the live engine closed, as a failed reopen leaves it.
+    let release = store.hold_swap_for_test();
+    let abort = store.compact_abort();
+    let compact_store = store.clone();
+    store.set_compact_task(tokio::spawn(async move {
+        let _ = storage::idle_vacuum::compact_open_store(&compact_store, &abort, || async {}).await;
+    }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !store.swap_in_progress() {
+        assert!(Instant::now() < deadline, "compact never reached the swap");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    restart_if_store_lost(&store, true, || panic!("already stopping"));
+    let mut restarts = 0;
+    restart_if_store_lost(&store, false, || restarts += 1);
+    assert_eq!(restarts, 1);
+    release.notify_one();
+    wait_until_compact_stops(&store).await;
+    assert!(!store.swap_in_progress(), "the swap opened the store again");
 }

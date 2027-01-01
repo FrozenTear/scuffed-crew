@@ -4,7 +4,7 @@
 
 use super::*;
 
-async fn raw_engine(dir: &Path) -> Surreal<surrealdb::engine::local::Db> {
+pub(super) async fn raw_engine(dir: &Path) -> Surreal<surrealdb::engine::local::Db> {
     let path = dir.join("stats.surrealkv");
     std::fs::create_dir_all(&path).expect("store dir");
     let db = Surreal::new::<SurrealKv>(path.to_str().expect("utf-8 path"))

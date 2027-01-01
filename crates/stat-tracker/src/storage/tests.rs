@@ -61,6 +61,28 @@ pub(super) async fn mark_current(store: &LocalStore) {
     store.mark_synced(&SyncClaim::capture(&rows)).await.unwrap();
 }
 
+impl LocalStore {
+    /// Every row as stored, without the `hero_timeline` records.
+    pub(super) async fn get_all_matches_raw(
+        &self,
+    ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut result = self
+            .db()
+            .await
+            .query("SELECT * FROM personal_match ORDER BY played_at DESC")
+            .await?;
+        Ok(result.take(0)?)
+    }
+
+    pub(super) async fn all_timelines(
+        &self,
+    ) -> Result<Vec<super::timeline::TimelineRecord>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let mut result = self.db().await.query("SELECT * FROM hero_timeline").await?;
+        Ok(result.take(0)?)
+    }
+}
+
 pub(super) async fn reopen_store(path: &std::path::Path) -> LocalStore {
     let mut last = None;
     for _ in 0..20 {

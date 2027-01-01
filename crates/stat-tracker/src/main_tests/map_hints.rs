@@ -589,6 +589,12 @@ async fn a_banner_read_never_renames_a_member_map_pick() {
             "the member's mode is not rewritten"
         );
     }
+    // The Tab after the pick is the game's row now, and has it too.
+    assert_eq!(after.len(), before.len() + 1);
+    let newest = after.last().unwrap();
+    assert_eq!(newest.map_name, "Busan", "the read stays as read");
+    assert_eq!(newest.display_map_name(), "King's Row");
+    assert_eq!(newest.game_mode, "Hybrid");
 }
 
 /// F252-2: a sure banner read after a gap longer than the splitter's
@@ -923,7 +929,7 @@ async fn a_rejected_frame_adopts_the_outcome_and_clears_the_arm() {
         count_progress: false,
         career_panel: false,
         held_counters: None,
-        held_hero: None,
+        held_read: None,
         gate_state: None,
         hero_auth: night.game().hero_auth.clone(),
         seal: None,

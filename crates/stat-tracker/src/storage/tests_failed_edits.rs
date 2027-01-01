@@ -1,6 +1,5 @@
 //! A write the database refuses: the edit returns an error, nothing of it is
-//! stored, `matches.jsonl` is not touched, and the same edit lands once the
-//! cause is gone. The refusal is a real one, an event that throws.
+//! stored, and the same edit lands once the cause is gone. The refusal is a real one, an event that throws.
 
 use surrealdb_types::Value;
 
@@ -25,8 +24,8 @@ async fn allow(store: &LocalStore, table: &str) {
         .expect("remove the event");
 }
 
-/// Every row of every table, and the log file.
-async fn stored(store: &LocalStore) -> (Vec<Value>, String) {
+/// Every row of every table.
+async fn stored(store: &LocalStore) -> Vec<Value> {
     let mut out = Vec::new();
     for table in [
         "personal_match",
@@ -43,12 +42,11 @@ async fn stored(store: &LocalStore) -> (Vec<Value>, String) {
             .unwrap();
         out.push(result.take(0).unwrap());
     }
-    let log = std::fs::read_to_string(store.data_dir.join("matches.jsonl")).unwrap_or_default();
-    (out, log)
+    out
 }
 
 /// Two synced rows of one game, 5 and 6 eliminations, each with suspect
-/// names, a session row and a log.
+/// names, and a session row.
 async fn synced_game() -> (tempfile::TempDir, LocalStore) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
@@ -57,7 +55,6 @@ async fn synced_game() -> (tempfile::TempDir, LocalStore) {
         m.hero = if elims == 5 { "Ana" } else { "Mercy" }.into();
         m.role = "Support".into();
         m.suspect_fields = vec!["map".into(), "result".into(), "e".into()];
-        append_match_log(dir.path(), &m);
         store.insert_match(m).await.unwrap();
     }
     store
@@ -83,16 +80,10 @@ macro_rules! assert_all_or_nothing {
             $what
         );
         let after = stored(store).await;
-        assert_eq!(after.0, before.0, "{}: partly stored", $what);
-        assert_eq!(after.1, before.1, "{}: the log took it", $what);
+        assert_eq!(after, before, "{}: partly stored", $what);
         allow(store, $table).await;
         $edit.await.map_err(|e| e.to_string()).expect($what);
-        assert_ne!(
-            stored(store).await.0,
-            before.0,
-            "{}: not stored after",
-            $what
-        );
+        assert_ne!(stored(store).await, before, "{}: not stored after", $what);
     }};
 }
 
@@ -340,6 +331,11 @@ async fn a_refused_session_or_delete_write_is_an_error() {
         "insert_match",
         store.insert_match(snap("s2", 7))
     );
+    let mut tombstone = Value::from_t(surrealdb_types::Object::new());
+    if let Value::Object(row) = &mut tombstone {
+        row.insert("id", surrealdb_types::RecordId::new("deleted_session", "c"));
+        row.insert("session_id", "c".to_string());
+    }
     assert_all_or_nothing!(
         store,
         "deleted_session",
@@ -351,8 +347,8 @@ async fn a_refused_session_or_delete_write_is_an_error() {
         store,
         "deleted_session",
         "$event = 'CREATE'",
-        "insert_tombstone",
-        store.insert_tombstone("c")
+        "put_raw_row",
+        store.put_raw_row(&tombstone)
     );
     assert_all_or_nothing!(
         store,
@@ -373,7 +369,7 @@ async fn a_refused_session_or_delete_write_is_an_error() {
     assert!(store.get_all_matches().await.unwrap().is_empty());
 }
 
-/// The hero names are fixed on every open. A write that fails there must not
+/// The hero names are fixed when the store opens. A write that fails there must not
 /// lock the member out of all their games, and the next open tries again and
 /// still queues the game for the site.
 #[tokio::test]
@@ -392,6 +388,7 @@ async fn a_refused_hero_rename_still_opens_and_is_tried_again() {
                 store.fill_timelines(None).await.unwrap();
                 store.write_timeline_marker().await.unwrap();
             }
+            store.forget_pack_key_pass().await;
             mark_current(&store).await;
             refuse(
                 &store,

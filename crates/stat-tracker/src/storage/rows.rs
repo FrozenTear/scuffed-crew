@@ -5,10 +5,8 @@
 use serde::Deserialize;
 use surrealdb_types::{Datetime as SurrealDatetime, SurrealValue};
 
-use super::{
-    LocalStore, MatchSession, PersonalMatch, name_recognizer_absent, outcome_is_decided,
-    rewrite_match_log_session,
-};
+use super::rules::carry_member_edits;
+use super::{LocalStore, MatchSession, PersonalMatch, name_recognizer_absent, outcome_is_decided};
 
 impl LocalStore {
     pub async fn insert_match(
@@ -21,16 +19,15 @@ impl LocalStore {
             self.rev_guard_session(&match_data.session_id)
         };
         self.wait_if_write_held().await;
+        let _edits = self.edit_lock.lock().await;
         if !match_data.session_id.is_empty() {
             // A capture that was in flight when its game was deleted must not
-            // bring the game back. The caller already logged the row to
-            // `matches.jsonl`; drop the session from there too.
+            // bring the game back.
             if self.deleted_here(&match_data.session_id) {
                 tracing::info!(
                     session_id = %match_data.session_id,
                     "row for a deleted game not stored"
                 );
-                rewrite_match_log_session(&self.data_dir, &match_data.session_id, None);
                 return Ok(());
             }
             // A capture requested before the result was known carries
@@ -48,40 +45,30 @@ impl LocalStore {
                 let adopt = outcome_is_decided(&session.final_outcome) && !unread;
                 if adopt || unread {
                     let outcome = if adopt {
-                        session.final_outcome.clone()
+                        session.final_outcome
                     } else {
                         "unknown".to_string()
                     };
-                    let source = session.outcome_source.clone();
-                    match_data.outcome = outcome.clone();
-                    match_data.outcome_source = source.clone();
-                    rewrite_match_log_session(
-                        &self.data_dir,
-                        &match_data.session_id,
-                        Some(&|m| {
-                            // A session marked unread must not blank a row
-                            // that already named its own read.
-                            if !outcome_is_decided(&m.outcome) {
-                                m.outcome = outcome.clone();
-                                m.outcome_source = source.clone();
-                            }
-                        }),
-                    );
+                    match_data.outcome = outcome;
+                    match_data.outcome_source = session.outcome_source;
                 }
             }
         }
-        // The game's fields a later snapshot did not read itself, read once
-        // for all of them ([`carry_game_fields`]).
-        if !match_data.session_id.is_empty() && lacks_game_fields(&match_data) {
-            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
-            carry_game_fields(&mut match_data, &snaps);
-        }
+        // The game's stored rows, read once for everything below. The edit
+        // lock is held, so no member's edit lands in between.
+        let snaps = if match_data.session_id.is_empty() {
+            Vec::new()
+        } else {
+            self.get_session_snapshots(&match_data.session_id).await?
+        };
+        // The game's fields a later snapshot did not read itself.
+        carry_game_fields(&mut match_data, &snaps);
         match_data.teammate_heroes =
             crate::teammate_heroes::keep_valid_teammate_heroes(match_data.teammate_heroes);
         match_data.enemy_heroes =
             crate::enemy_heroes::keep_valid_enemy_heroes(match_data.enemy_heroes);
         if !match_data.session_id.is_empty() {
-            let snaps = self.get_session_snapshots(&match_data.session_id).await?;
+            carry_member_edits(&snaps, &mut match_data);
             let stored_teammates = snaps
                 .iter()
                 .rev()
@@ -136,7 +123,6 @@ impl LocalStore {
         if let Some(id) = row.id {
             self.write("DELETE $rid").bind(("rid", id)).await?;
         }
-        rewrite_match_log_session(&self.data_dir, &row.session_id, None);
         tracing::info!(
             session_id = %row.session_id,
             "row for a game deleted during the write removed"
@@ -199,40 +185,9 @@ impl LocalStore {
             .await
             .query("SELECT * FROM personal_match ORDER BY played_at DESC")
             .await?;
-        let mut matches: Vec<PersonalMatch> = result.take(0)?;
+        let mut matches: Vec<PersonalMatch> = self.readable(result.take(0)?);
         self.hydrate_rows(&mut matches).await?;
         Ok(matches)
-    }
-
-    /// Copy a row into a compact store, keeping its record id so
-    /// `mark_synced` and `UPDATE $id` still hit the same row after a swap.
-    pub(super) async fn copy_match_kept(
-        &self,
-        mut match_data: PersonalMatch,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
-        let Some(id) = match_data.id.clone() else {
-            return Err("compact copy: match row has no record id".into());
-        };
-        match_data.id = None;
-        self.write("UPSERT $rid CONTENT $row RETURN NONE")
-            .bind(("rid", id))
-            .bind(("row", match_data))
-            .await?;
-        Ok(())
-    }
-
-    /// [`Self::get_all_matches`] as stored, without the `hero_timeline`
-    /// records: vacuum copies rows verbatim.
-    pub(super) async fn get_all_matches_raw(
-        &self,
-    ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
-        let mut result = self
-            .db()
-            .await
-            .query("SELECT * FROM personal_match ORDER BY played_at DESC")
-            .await?;
-        Ok(result.take(0)?)
     }
 
     /// Create the session row, idempotently: if a row with this `session_id`
@@ -248,24 +203,6 @@ impl LocalStore {
         } else {
             self.rev_guard_session(&session.session_id)
         };
-        self.write_session(session, false).await
-    }
-
-    /// Copy a session as stored. A pre-PR result with no source keeps that
-    /// result. Vacuum uses this so a rewrite does not mark old games unread.
-    pub(super) async fn create_session_kept(
-        &self,
-        session: &MatchSession,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
-        self.write_session(session, true).await
-    }
-
-    async fn write_session(
-        &self,
-        session: &MatchSession,
-        keep_unsourced: bool,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // A capture that was in flight when its game was deleted must not
         // bring the session row back.
         if self.deleted_here(&session.session_id) {
@@ -278,7 +215,7 @@ impl LocalStore {
         let stored = crate::model::gate_stored_outcome(
             &session.final_outcome,
             session.outcome_source.as_deref(),
-            keep_unsourced,
+            false,
         );
         // Not `UPSERT .. WHERE`: SurrealDB drops the error of the row that one
         // creates (see `write.rs`).
@@ -386,7 +323,7 @@ impl LocalStore {
             .await
             .query("SELECT * FROM match_session ORDER BY last_capture_at DESC")
             .await?;
-        let sessions: Vec<MatchSession> = result.take(0)?;
+        let sessions: Vec<MatchSession> = self.readable(result.take(0)?);
         Ok(sessions)
     }
 
@@ -401,7 +338,7 @@ impl LocalStore {
             .query("SELECT * FROM match_session ORDER BY last_capture_at DESC LIMIT $limit")
             .bind(("limit", limit as i64))
             .await?;
-        let sessions: Vec<MatchSession> = result.take(0)?;
+        let sessions: Vec<MatchSession> = self.readable(result.take(0)?);
         Ok(sessions)
     }
 
@@ -409,15 +346,44 @@ impl LocalStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.session_rows(session_id).await?.0)
+    }
+
+    /// [`Self::get_session_snapshots`], and how many more rows the game has
+    /// that this version cannot read.
+    pub(super) async fn session_rows(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<PersonalMatch>, usize), Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
             .db()
             .await
             .query("SELECT * FROM personal_match WHERE session_id = $sid ORDER BY played_at ASC")
             .bind(("sid", session_id.to_string()))
             .await?;
-        let mut matches: Vec<PersonalMatch> = result.take(0)?;
+        let rows: Vec<surrealdb_types::Value> = result.take(0)?;
+        let stored = rows.len();
+        let mut matches: Vec<PersonalMatch> = self.readable(rows);
+        let skipped = stored - matches.len();
         self.hydrate_rows(&mut matches).await?;
-        Ok(matches)
+        Ok((matches, skipped))
+    }
+
+    /// A game's rows for a member's edit, or an error when this version
+    /// cannot read all of them. Stored on the others only, the edit would be
+    /// lost as soon as a later version shows the skipped row. Not
+    /// [`super::Refused`]: the command stays queued for that version.
+    pub(super) async fn rows_to_edit(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
+        match self.session_rows(session_id).await? {
+            (rows, 0) => Ok(rows),
+            (_, skipped) => Err(format!(
+                "this version cannot read {skipped} stored rows of the game; the edit waits"
+            )
+            .into()),
+        }
     }
 
     pub async fn clear_all_data(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -455,19 +421,6 @@ impl LocalStore {
     }
 }
 
-/// A new snapshot is missing one of the fields that belong to the whole
-/// game ([`carry_game_fields`]).
-fn lacks_game_fields(m: &PersonalMatch) -> bool {
-    name_recognizer_absent(&m.name_recognizer)
-        || m.bans_picks.is_none()
-        || m.bans_picks_status.is_none()
-        || m.queue_title.is_none()
-        || m.rank_update.is_none()
-        || m.match_times.is_none()
-        || m.team_size.is_none()
-        || m.teammate_heroes.is_none()
-}
-
 /// Fill the fields that belong to the whole game, and that a later snapshot
 /// did not read itself, from the game's stored snapshots (oldest first),
 /// newest stored value first:
@@ -496,7 +449,9 @@ fn carry_game_fields(m: &mut PersonalMatch, snaps: &[PersonalMatch]) {
         m.bans_picks = newest().find_map(|row| row.bans_picks.clone());
     }
     if m.bans_picks_status.is_none() {
-        m.bans_picks_status = newest().find_map(|row| row.bans_picks_status.clone());
+        m.bans_picks_status = newest()
+            .filter_map(|row| row.bans_picks_status.clone())
+            .find(|status| status.is_known());
     }
     if m.queue_title.is_none() {
         m.queue_title = newest().find_map(|row| row.queue_title.clone());

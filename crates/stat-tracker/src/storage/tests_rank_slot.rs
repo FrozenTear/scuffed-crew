@@ -136,29 +136,15 @@ fn rank_06() -> RankUpdate {
 
 /// Opening a 0.6 store: the rows read back with no team size, the same
 /// rank and title, still synced (nothing re-queued on open), and their
-/// rank is filed under the unknown queue, never a known one. A 0.6
-/// `matches.jsonl` line still reads. A later Tab on 0.7 that reads a
-/// 12-player board files the game under role queue 6v6 and leaves the
-/// stored rank as it was.
+/// rank is filed under the unknown queue, never a known one. A later Tab on
+/// 0.7 that reads a 12-player board files the game under role queue 6v6 and
+/// leaves the stored rank as it was.
 #[tokio::test]
 async fn a_06_store_opens_with_its_rank_history_and_an_unknown_queue() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
     insert_06_row(&store, "s06", 4).await;
     drop(store);
-    std::fs::write(
-        dir.path().join("matches.jsonl"),
-        concat!(
-            r#"{"hero":"Reinhardt","map_name":"Busan","game_mode":"Control","role":"Tank","#,
-            r#""outcome":"victory","elims":4,"deaths":0,"assists":0,"damage":1,"healing":0,"#,
-            r#""mitigation":0,"played_at":"2026-11-20T20:00:00Z","synced":true,"#,
-            r#""session_id":"s06","queue_title":{"value":"ROLE QUEUE","confidence":0.93},"#,
-            r#""rank_update":{"role":{"value":"Tank","confidence":0.9}}}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
-
     let store = reopen_store(dir.path()).await;
     let rows = store.get_session_snapshots("s06").await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -170,11 +156,6 @@ async fn a_06_store_opens_with_its_rank_history_and_an_unknown_queue() {
     let slot = crate::sync::rank_slot(&rows[0]).expect("a rank slot");
     assert_eq!(slot.queue, RankQueue::Unknown);
     assert_eq!(slot.role, Some(RankRole::Tank));
-
-    let log = read_match_log(dir.path());
-    assert_eq!(log.len(), 1, "the 0.6 log line reads");
-    assert_eq!(log[0].team_size, None);
-    assert_eq!(log[0].session_id, "s06");
 
     // A later 0.7 Tab of the same game reads a 12-player board.
     let mut later = snap("s06", 5);
