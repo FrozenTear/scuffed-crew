@@ -18,6 +18,8 @@ bash "$DIST/test-bootstrap-pin.sh"
 bash "$DIST/test-atomic-install.sh"
 # Folder overrides, and a ~/.local/bin that is a link.
 bash "$DIST/test-install-dirs.sh"
+# Failed, cut off and simultaneous installs, and the reading models.
+bash "$DIST/test-install-rollback.sh"
 bash "$DIST/test-safe-extract.sh"
 # The tessdata check always runs; its wording follows `ocr` in config.toml.
 bash "$DIST/test-ocr-off.sh"

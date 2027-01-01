@@ -223,6 +223,7 @@ fi
 # Write to a temp file in the destination directory, then rename over the
 # target. rename(2) replaces the directory entry, so a crash mid-copy leaves
 # the previous binary intact (no truncated ELF at the live path).
+# ATOMIC_TMP names the last temp file, for `finish` after a signal.
 atomic_install() {
     local src="$1" dest="$2" mode="${3:-755}"
     local dir base tmp
@@ -234,6 +235,7 @@ atomic_install() {
     base="$(basename -- "$dest")"
     mkdir -p -- "$dir"
     tmp="$(mktemp "$dir/.${base}.XXXXXX")"
+    ATOMIC_TMP="$tmp"
     if ! cp -f -- "$src" "$tmp"; then
         rm -f -- "$tmp"
         return 1
@@ -474,9 +476,53 @@ install_bundled_tree() {
 # The stage is removed on every way out, including a signal or a failed
 # copy, so a cancelled install does not leave a second copy of the
 # binaries and libs. SIGKILL cannot be caught; uninstall removes it.
+# Later the same folder holds the previous libs until the new binaries load.
+
+# One install at a time: two would share the stage, the held copies and the
+# manifest. The lock is on the folder itself, so it leaves no file behind,
+# and it ends with this process. Without flock, or on a filesystem that
+# cannot lock, the install goes on as before.
+LOCK_WAIT=180
+if [[ "${SCUFFED_LOCK_WAIT:-}" =~ ^[1-9][0-9]*$ ]]; then
+    LOCK_WAIT="$SCUFFED_LOCK_WAIT"
+fi
+mkdir -p "$BIN_DIR"
+if command -v flock >/dev/null 2>&1 && [[ -r "$BIN_DIR" ]]; then
+    exec {LOCK_FD}<"$BIN_DIR"
+    lock_rc=0
+    flock -n -E 75 "$LOCK_FD" 2>/dev/null || lock_rc=$?
+    if [[ "$lock_rc" -eq 75 ]]; then
+        info "Another install is running. Waiting for it to finish."
+        lock_rc=0
+        flock -w "$LOCK_WAIT" -E 75 "$LOCK_FD" 2>/dev/null || lock_rc=$?
+        if [[ "$lock_rc" -eq 75 ]]; then
+            error "Another install is still running, so nothing was changed. Run this again when it is done."
+            exit 1
+        fi
+    fi
+fi
+
 SMOKE_STAGE="$LIB_DIR/.scuffed-stat-tracker-smoke"
 remove_smoke_stage() { rm -rf -- "$SMOKE_STAGE"; }
-trap remove_smoke_stage EXIT
+# 1 while live files are being replaced and the previous ones are held.
+REPLACING=0
+finish() {
+    local status=$?
+    trap '' HUP INT TERM
+    if [[ "$REPLACING" -eq 1 ]]; then
+        roll_back
+        # Any other stop printed its own reason, and the app shows only the
+        # last line.
+        if [[ "$status" -ge 128 ]]; then
+            error "The install was cut off. $restore_note"
+        fi
+    fi
+    if [[ -n "${ATOMIC_TMP:-}" ]]; then
+        rm -f -- "$ATOMIC_TMP"
+    fi
+    remove_smoke_stage
+}
+trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -516,16 +562,17 @@ elif ! smoke_check_one "$SMOKE_STAGE/bin/stat-tracker-gui" "desktop app" \
     smoke_failed=1
 fi
 remove_smoke_stage
-trap - EXIT HUP INT TERM
 if [[ "$smoke_failed" -ne 0 ]]; then
     exit 1
 fi
 
-# Save the installed binaries before any library from this tarball is
-# written. A hard link keeps the inode, so a running tracker does not
+# Save the installed binaries and libs before any library from this tarball
+# is written. A hard link keeps the inode, so a running tracker does not
 # treat the restored file as a new binary. cp -a is the fallback when
 # the link cannot be made. Uninstall removes a hold a kill left behind.
-mkdir -p "$BIN_DIR"
+BUNDLE_SRC="$PKG_ROOT/lib/scuffed-stat-tracker"
+BUNDLE_DEST="$LIB_DIR/scuffed-stat-tracker"
+LIB_HOLD="$SMOKE_STAGE/previous"
 DAEMON_HOLD="$BIN_DIR/.scuffed-stat-tracker.previous"
 GUI_HOLD="$BIN_DIR/.stat-tracker-gui.previous"
 copy_aside() {
@@ -542,10 +589,44 @@ copy_aside() {
 }
 put_back() {
     local live="$1" held="$2"
-    if [[ -e "$held" || -L "$held" ]]; then
+    if [[ "$held" -ef "$live" ]]; then
+        # Not replaced yet: both names are the same file, which mv leaves.
+        rm -f -- "$held"
+    elif [[ -e "$held" || -L "$held" ]]; then
         mv -f -- "$held" "$live"
     else
         rm -f -- "$live"
+    fi
+}
+# New files are renamed into place, so a hard link keeps the old content.
+hold_libs() {
+    [[ -d "$BUNDLE_DEST" ]] || return 0
+    mkdir -p "$SMOKE_STAGE" || return 1
+    cp -al -- "$BUNDLE_DEST/." "$LIB_HOLD" 2>/dev/null && return 0
+    rm -rf -- "$LIB_HOLD"
+    cp -a -- "$BUNDLE_DEST/." "$LIB_HOLD"
+}
+put_back_libs() {
+    local live="$BUNDLE_DEST" new="$SMOKE_STAGE/new"
+    if [[ -d "$live" ]]; then
+        live="$(cd -P -- "$live" && pwd)" || return 1
+        mkdir -p "$SMOKE_STAGE" || return 1
+        mv -- "$live" "$new" || return 1
+    fi
+    [[ -d "$LIB_HOLD" ]] || return 0
+    if ! mv -- "$LIB_HOLD" "$live"; then
+        mv -- "$new" "$live" || true
+        return 1
+    fi
+}
+roll_back() {
+    local ok=1
+    put_back_libs || ok=0
+    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" || ok=0
+    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD" || ok=0
+    REPLACING=0
+    if [[ "$ok" -eq 0 ]]; then
+        error "Could not put every previous file back. Run the install again."
     fi
 }
 note_if_previous_cannot_load() {
@@ -560,9 +641,10 @@ note_if_previous_cannot_load() {
     fi
 }
 if ! copy_aside "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" \
-    || ! copy_aside "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"; then
+    || ! copy_aside "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD" \
+    || ! hold_libs; then
     rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
-    error "Could not save the installed binaries before replacing them, so they were left as they are."
+    error "Could not save the installed files before replacing them, so they were left as they are."
     exit 1
 fi
 if [[ -e "$DAEMON_HOLD" && -e "$GUI_HOLD" ]]; then
@@ -574,9 +656,8 @@ elif [[ -e "$GUI_HOLD" ]]; then
 else
     restore_note="The new copy was removed."
 fi
+REPLACING=1
 
-BUNDLE_SRC="$PKG_ROOT/lib/scuffed-stat-tracker"
-BUNDLE_DEST="$LIB_DIR/scuffed-stat-tracker"
 if [[ -d "$BUNDLE_SRC" ]]; then
     install_bundled_tree "$BUNDLE_SRC" "$BUNDLE_DEST"
     info "Installed $INSTALLED_LIB_COUNT bundled libs → $BUNDLE_DEST"
@@ -606,19 +687,20 @@ atomic_install "$DAEMON_BIN" "$BIN_DIR/scuffed-stat-tracker" 755
 atomic_install "$GUI_BIN" "$BIN_DIR/stat-tracker-gui" 755
 if ! smoke_check_one "$BIN_DIR/scuffed-stat-tracker" "daemon" \
     "The installed tracker cannot load. $restore_note"; then
-    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
-    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    roll_back
     note_if_previous_cannot_load
     exit 1
 fi
 if ! smoke_check_one "$BIN_DIR/stat-tracker-gui" "desktop app" \
     "The installed app cannot load. $restore_note"; then
-    put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD"
-    put_back "$BIN_DIR/stat-tracker-gui" "$GUI_HOLD"
+    roll_back
     note_if_previous_cannot_load
     exit 1
 fi
+REPLACING=0
 rm -f -- "$DAEMON_HOLD" "$GUI_HOLD"
+remove_smoke_stage
+trap - EXIT HUP INT TERM
 SMOKE_OK=1
 MANIFEST_ENTRIES+=("$BIN_DIR/scuffed-stat-tracker" "$BIN_DIR/stat-tracker-gui")
 info "Installed binaries → $BIN_DIR"
@@ -704,12 +786,18 @@ drop_replaced_tesseract4
 BUNDLED_ENG="$PKG_ROOT/tessdata/eng.traineddata"
 USER_TESSDATA_DIR="$DATA_ROOT/tessdata"
 USER_ENG="$USER_TESSDATA_DIR/eng.traineddata"
+# An older installer that was stopped mid-copy left the start of the model.
+# That is not the user's own: every byte it has matches the bundled one.
+cut_short_copy() {
+    local copy="$1" full="$2" have
+    have="$(wc -c < "$copy")" || return 1
+    ((have < $(wc -c < "$full"))) && cmp -s -n "$have" "$copy" "$full"
+}
 if [[ -f "$BUNDLED_ENG" ]]; then
-    if [[ -f "$USER_ENG" ]]; then
+    if [[ -f "$USER_ENG" ]] && ! cut_short_copy "$USER_ENG" "$BUNDLED_ENG"; then
         info "eng.traineddata already present at $USER_ENG, keeping yours (not overwriting)."
     else
-        mkdir -p "$USER_TESSDATA_DIR"
-        install -m644 "$BUNDLED_ENG" "$USER_ENG"
+        atomic_install "$BUNDLED_ENG" "$USER_ENG" 644
         MANIFEST_ENTRIES+=("$USER_ENG")
         info "Installed bundled eng.traineddata → $USER_ENG"
     fi
@@ -719,18 +807,33 @@ fi
 # canonical source for this file - most machines cannot regenerate it locally
 # (text2image hangs/segfaults on pango >= 1.56) - so a differing existing copy
 # is replaced, with a .bak kept for anyone who genuinely self-trained one.
+# A second change must not overwrite that .bak: the next is .bak.1, and so on.
+# The app does the same (core/setup.rs).
+model_backup_path() {
+    local model="$1" bak="$1.bak" n=0
+    while [[ -e "$bak" || -L "$bak" ]] && ! cmp -s "$model" "$bak"; do
+        n=$((n + 1))
+        bak="$model.bak.$n"
+    done
+    printf '%s\n' "$bak"
+}
 BUNDLED_KOV="$PKG_ROOT/tessdata/koverwatch.traineddata"
 USER_KOV="$USER_TESSDATA_DIR/koverwatch.traineddata"
 if [[ -f "$BUNDLED_KOV" ]]; then
+    # The copy "Install reading model" in the app puts back. It cannot be in
+    # PREFIX/share: for ~/.local that is the user's own model folder.
+    RELEASE_KOV="$BUNDLE_DEST/tessdata/koverwatch.traineddata"
+    atomic_install "$BUNDLED_KOV" "$RELEASE_KOV" 644
+    MANIFEST_ENTRIES+=("$RELEASE_KOV")
     if [[ -f "$USER_KOV" ]] && cmp -s "$BUNDLED_KOV" "$USER_KOV"; then
         info "koverwatch.traineddata already up to date at $USER_KOV"
     else
-        mkdir -p "$USER_TESSDATA_DIR"
         if [[ -f "$USER_KOV" ]]; then
-            cp "$USER_KOV" "$USER_KOV.bak"
-            info "Existing koverwatch.traineddata backed up → $USER_KOV.bak"
+            kov_bak="$(model_backup_path "$USER_KOV")"
+            atomic_install "$USER_KOV" "$kov_bak" 644
+            info "Existing koverwatch.traineddata backed up → $kov_bak"
         fi
-        install -m644 "$BUNDLED_KOV" "$USER_KOV"
+        atomic_install "$BUNDLED_KOV" "$USER_KOV" 644
         MANIFEST_ENTRIES+=("$USER_KOV")
         info "Installed bundled koverwatch.traineddata → $USER_KOV"
     fi
