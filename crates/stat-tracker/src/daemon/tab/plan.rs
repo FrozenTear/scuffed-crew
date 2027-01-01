@@ -274,6 +274,7 @@ pub(crate) fn stage_capture(
         carried,
         carried_hero: req.carried_deferred_hero.clone(),
         carried_at,
+        carried_recognizer: req.carried_deferred_recognizer.clone(),
         split,
         replaced_text_fallback,
     }
@@ -446,14 +447,16 @@ pub(crate) fn carried_board_fits(carried: Counters, facts: &BoardFacts<'_>) -> b
     below < 2
 }
 
-/// A held board is written when this capture splits, or when it was carried
-/// in from the session that just closed.
+/// A held board goes on the next game when this capture splits. One that
+/// was carried in from the session that just closed is this game's own: it
+/// is written when the capture stays, and by the close on a split
+/// ([`store_own_board_on_close`]).
 pub(crate) fn carried_counters_to_write(
     carried: Option<Counters>,
     split: bool,
     deferred_imported: bool,
 ) -> Option<Counters> {
-    carried.filter(|_| split || deferred_imported)
+    carried.filter(|_| split != deferred_imported)
 }
 
 /// The capture plan for one analyzed board. Production and the night harness
@@ -596,7 +599,11 @@ pub(crate) async fn apply_capture_report(
                 );
                 g.apply_boundary_state(&state);
                 g.deferred_imported = false;
-                g.deferred_hero = report.held_hero.clone();
+                g.deferred_hero = report.held_read.as_ref().map(|read| read.hero.clone());
+                g.deferred_recognizer = report
+                    .held_read
+                    .as_ref()
+                    .map(|read| read.recognizer.to_string());
                 if g.deferred.is_some() {
                     g.deferred_at = report.held_at.or(Some(Utc::now()));
                 }
@@ -791,6 +798,7 @@ pub(crate) async fn apply_capture_report(
                     g.deferred = None;
                     g.deferred_hero = None;
                     g.deferred_at = None;
+                    g.deferred_recognizer = None;
                     g.deferred_imported = false;
                 }
                 g.hero_auth = report.hero_auth.clone();

@@ -152,6 +152,7 @@ async fn a_held_board_stores_no_team_size_it_did_not_read() {
             "Busan",
             "unknown",
             None,
+            None,
             held,
             at,
         )

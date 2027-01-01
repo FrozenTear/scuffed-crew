@@ -53,6 +53,7 @@ pub(crate) fn build_capture_request(
         carried_deferred: g.deferred,
         carried_deferred_hero: g.deferred_hero.clone(),
         carried_deferred_at: g.deferred_at,
+        carried_deferred_recognizer: g.deferred_recognizer.clone(),
         result_evidence: g.result_evidence.clone(),
         rejoin_window_open: g.rejoin_carry.is_none()
             && !g.finished()
@@ -375,10 +376,19 @@ pub(crate) async fn open_fresh_if_tab_starts_one(
     true
 }
 
+/// The held board the next game takes over when `previous` closes. A board
+/// `previous` took over itself is its own, and is stored on it at the close
+/// ([`store_own_board_on_close`]).
 pub(crate) fn carried_deferred(previous: Option<&ActiveGame>) -> Option<CarriedDeferred> {
-    previous.and_then(|g| {
-        g.deferred
-            .map(|counters| (counters, g.deferred_hero.clone(), g.deferred_at))
+    previous.filter(|g| !g.deferred_imported).and_then(|g| {
+        g.deferred.map(|counters| {
+            (
+                counters,
+                g.deferred_hero.clone(),
+                g.deferred_at,
+                g.deferred_recognizer.clone(),
+            )
+        })
     })
 }
 
@@ -404,12 +414,7 @@ pub(crate) fn tab_opened_game(
         opened.set_outcome_source(pending.source.as_deref());
         opened.note_match_end(pending.outcome, pending.seen_at, 0);
     }
-    if let Some((counters, hero, at)) = carried {
-        opened.deferred = Some(counters);
-        opened.deferred_hero = hero;
-        opened.deferred_at = at;
-        opened.deferred_imported = true;
-    }
+    opened.import_hold(carried);
     opened
 }
 

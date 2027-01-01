@@ -34,9 +34,7 @@ pub(crate) async fn apply_poll_decision(
     };
     let mut state = current.boundary_state();
     let before = state.clone();
-    let carried_deferred = current
-        .deferred
-        .map(|counters| (counters, current.deferred_hero.clone(), current.deferred_at));
+    let carried = carried_deferred(Some(current));
     let pending_boundary = current.pending_boundary;
     let (candidates, end_screen) = match &decision {
         boundary::PollDecision::Open(open)
@@ -107,12 +105,7 @@ pub(crate) async fn apply_poll_decision(
         // The deferred board belongs to the session being opened. The fresh
         // state has none; put it back so the next stored capture writes it
         // once. That capture clears the hold.
-        if let Some((counters, hero, at)) = carried_deferred {
-            g.deferred = Some(counters);
-            g.deferred_hero = hero;
-            g.deferred_at = at;
-            g.deferred_imported = true;
-        }
+        g.import_hold(carried);
         st.active_game = Some(g);
         st.last_game_open = Some(now);
         clear_cadence_wakes(st);

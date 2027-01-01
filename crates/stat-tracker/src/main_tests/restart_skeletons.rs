@@ -38,6 +38,7 @@ pub(crate) fn persisted_with_hold(
         deferred: Some(fresh_counters(elims)),
         deferred_hero: Some("Tracer".into()),
         deferred_at: Some(last_activity),
+        deferred_recognizer: None,
         deferred_imported: imported,
         progressed_boards: 0,
         baseline_at: None,

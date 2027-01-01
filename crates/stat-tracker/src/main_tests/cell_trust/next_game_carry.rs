@@ -126,7 +126,7 @@ fn a_tab_opened_game_has_no_gate_of_the_game_before() {
     let opened = tab_opened_game(
         "next".into(),
         None,
-        Some((counters_from_cols(A_FINAL), None, None)),
+        Some((counters_from_cols(A_FINAL), None, None, None)),
         now,
     );
     assert!(opened.gate.is_none());

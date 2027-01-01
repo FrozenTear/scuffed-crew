@@ -62,20 +62,7 @@ pub(crate) fn game(
         baseline_row: None,
         baseline_at: None,
         progressed_boards: 0,
-        deferred: None,
-        deferred_hero: None,
-        deferred_at: None,
-        deferred_imported: false,
-        text_fallback_locked: false,
-        replaced_text_fallback_map: None,
-        result_evidence: shadow::result::ResultEvidence::default(),
-        restored_with_result: false,
-        restart_recovered_at: None,
-        rejoin_carry: None,
-        outcome_locked: false,
-        last_board_pressed_at: None,
-        match_times: Default::default(),
-        outcome_source: None,
+        ..ActiveGame::open_at("test".into(), outcome, Vec::new(), now)
     }
 }
 
@@ -1318,7 +1305,7 @@ impl Night {
                 &sid,
                 career_panel,
                 hero_auth,
-                plan.defer.then(|| hero_resolved.clone()),
+                plan.defer.then(|| held_read(&hero_resolved, false)),
                 plan.defer.then_some(self.wall),
             );
             apply_capture_report(
@@ -1361,7 +1348,7 @@ impl Night {
                 count_progress: false,
                 career_panel,
                 held_counters: None,
-                held_hero: None,
+                held_read: None,
                 gate_state: None,
                 hero_auth,
                 seal: None,
@@ -1422,7 +1409,7 @@ impl Night {
             count_progress: plan.count_progress,
             career_panel,
             held_counters: None,
-            held_hero: None,
+            held_read: None,
             gate_state: Some(staged.gate.state),
             hero_auth,
             seal: plan.seal,
@@ -1461,6 +1448,7 @@ impl Night {
             map,
             outcome,
             Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+            None,
             counters,
             at,
         )
@@ -1618,7 +1606,7 @@ pub(crate) fn rejected_report(session_id: &str) -> CaptureReport {
         count_progress: false,
         career_panel: false,
         held_counters: None,
-        held_hero: None,
+        held_read: None,
         gate_state: None,
         hero_auth: HeroAuthState::default(),
         seal: None,
@@ -1761,6 +1749,7 @@ pub(crate) fn staged_row(
         carried: None,
         carried_hero: None,
         carried_at: Utc::now() - chrono::Duration::seconds(30),
+        carried_recognizer: None,
         split: false,
         recorded_map: Some(map.to_string()),
         replaced_text_fallback: false,
@@ -2119,6 +2108,7 @@ pub(crate) fn o10_unflagged_drops(rows: &[storage::PersonalMatch]) -> Vec<String
 mod accolade_map;
 mod cell_trust;
 mod commit_and_command_tick;
+mod held_boards;
 mod hero_authority;
 mod local_rows_and_sync;
 mod map_hints;

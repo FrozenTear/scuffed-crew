@@ -929,7 +929,7 @@ async fn a_rejected_frame_adopts_the_outcome_and_clears_the_arm() {
         count_progress: false,
         career_panel: false,
         held_counters: None,
-        held_hero: None,
+        held_read: None,
         gate_state: None,
         hero_auth: night.game().hero_auth.clone(),
         seal: None,

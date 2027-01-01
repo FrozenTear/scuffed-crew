@@ -25,7 +25,7 @@ fn a_skipped_capture_report_uses_the_plan_outcome_and_the_callers_career_flag() 
         "sid",
         true,
         HeroAuthState::default(),
-        Some("Zenyatta".into()),
+        Some(held_read("Zenyatta", true)),
         None,
     );
     assert_eq!(report.outcome, detect::MatchOutcome::Victory);
