@@ -476,6 +476,9 @@ impl Default for Config {
 mod tests;
 
 #[cfg(test)]
+mod tests_args;
+
+#[cfg(test)]
 mod tests_edit;
 
 #[cfg(test)]
