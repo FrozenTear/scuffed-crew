@@ -69,6 +69,8 @@ mod rules;
 mod snapshot_cache;
 mod snapshot_dirty;
 mod teammate_heroes;
+#[cfg(test)]
+mod tests_vacuum_faults;
 mod timeline;
 mod tombstones;
 mod unreadable;
@@ -225,10 +227,8 @@ pub struct LocalStore {
     compact_abort: Arc<std::sync::atomic::AtomicBool>,
     /// Join handle of that compact, owned by this store.
     compact_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    /// Test-only: the next swap on this store fails once.
-    #[cfg(test)]
-    fail_next_swap: Arc<std::sync::atomic::AtomicBool>,
-    /// Set while a swap has closed the live engine and not yet reopened.
+    /// Set while a swap has closed the live engine and not yet reopened. It
+    /// stays set when no store opens again ([`Self::swap_in_progress`]).
     swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
     /// Test hold: a swap waits here after the live engine is closed.
     swap_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
@@ -407,8 +407,6 @@ impl LocalStore {
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             compact_abort: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             compact_task: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
-            fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_hold: Arc::new(std::sync::Mutex::new(None)),
             write_hold: Arc::new(std::sync::Mutex::new(None)),
@@ -514,13 +512,9 @@ impl LocalStore {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn fail_next_swap(&self) {
-        self.fail_next_swap
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
     /// True while a swap has closed the live engine and not yet reopened it.
+    /// Still true after the clean-up ended: neither the new store nor the old
+    /// one opened, and only a restart of the process can go on.
     pub fn swap_in_progress(&self) -> bool {
         self.swap_in_progress
             .load(std::sync::atomic::Ordering::Acquire)
@@ -593,10 +587,16 @@ impl LocalStore {
 
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
     /// takes the write lock only for the short close-and-swap.
+    ///
+    /// Waits forever when that swap could not open a store again: the daemon
+    /// is restarting then, and a panic here would lose the capture it is in.
     pub(super) async fn db(&self) -> DbGuard<'_> {
-        DbGuard {
-            guard: self.engine.read().await,
+        let guard = self.engine.read().await;
+        if guard.is_none() {
+            drop(guard);
+            return std::future::pending().await;
         }
+        DbGuard { guard }
     }
 }
 
@@ -812,6 +812,9 @@ mod tests_timeline;
 
 #[cfg(test)]
 mod tests_idle_vacuum;
+
+#[cfg(test)]
+mod tests_vacuum_safety;
 
 #[cfg(test)]
 mod tests_snapshot_dirty;

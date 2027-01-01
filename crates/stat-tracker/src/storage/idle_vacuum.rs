@@ -2,17 +2,22 @@
 //!
 //! Startup no longer waits for this. The live store stays authoritative
 //! until a compacted copy is complete and verified. A write after the
-//! snapshot is copied again; if writes keep landing, the swap is cancelled.
+//! snapshot stops the copy, and it starts again once the writes stop; if
+//! writes keep landing, the swap is cancelled.
 //! A crash between the two directory renames is recovered at the next open.
+//! When the new store does not open after the swap, the old one goes back.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::maintain::{
-    PRE_VACUUM_BACKUPS_KEEP, auto_vacuum_due, last_vacuum_size, next_pre_vacuum_backup_path,
-    prune_pre_vacuum_backups, store_live_path, store_size_bytes,
+    auto_vacuum_due, finish_vacuum, last_vacuum_size, next_pre_vacuum_backup_path, store_live_path,
+    store_size_bytes,
 };
+use super::raw_copy::RawRows;
+#[cfg(test)]
+use super::tests_vacuum_faults::{self, Fault};
 use super::{Engine, LocalStore, lock_released_within, lock_released_within_flag};
 
 /// Compact copy lives here until the swap: `vacuum.tmp/stats.surrealkv`.
@@ -25,6 +30,15 @@ pub const SWAP_MARKER_FILE: &str = "vacuum.swap";
 /// How many times a copy is rebuilt after a write landed during the snapshot.
 const CARRY_OVER_TRIES: u32 = 3;
 
+/// After a write stopped a copy, the next copy waits until no write has
+/// landed for this long. A member fixing games writes again within seconds.
+pub(super) const EDIT_QUIET: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(30)
+};
+
+/// Longest wait for a store's close. A close takes well under a second.
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether the game process check says the machine is idle.
@@ -177,6 +191,10 @@ pub(super) fn swap_compact_into_live_with(
     data_dir: &Path,
     sync_compact: bool,
 ) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(test)]
+    if tests_vacuum_faults::take(data_dir, Fault::Swap) {
+        return Err("injected swap failure".into());
+    }
     let live = store_live_path(data_dir);
     let fresh = data_dir.join(VACUUM_TMP_DIR).join("stats.surrealkv");
     if !fresh.is_dir() {
@@ -186,14 +204,7 @@ pub(super) fn swap_compact_into_live_with(
         sync_compacted_store(data_dir)?;
     }
     let backup = next_pre_vacuum_backup_path(data_dir);
-    let backup_name = backup
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("backup path is not valid UTF-8")?;
-    let marker = data_dir.join(SWAP_MARKER_FILE);
-    std::fs::write(&marker, backup_name)?;
-    std::fs::File::open(&marker)?.sync_all()?;
-    sync_dir(data_dir)?;
+    write_swap_marker(data_dir, &backup)?;
     std::fs::rename(&live, &backup)?;
     sync_dir(data_dir)?;
     std::fs::rename(&fresh, &live)?;
@@ -201,13 +212,66 @@ pub(super) fn swap_compact_into_live_with(
     crate::fs_mode::tighten_private_tree(&live);
     let _ = std::fs::remove_dir_all(data_dir.join(VACUUM_TMP_DIR));
     sync_dir(data_dir)?;
-    std::fs::remove_file(&marker)?;
+    std::fs::remove_file(data_dir.join(SWAP_MARKER_FILE))?;
     sync_dir(data_dir)?;
     Ok(backup)
 }
 
+/// Name the store to go back to, on disk before anything is renamed.
+fn write_swap_marker(
+    data_dir: &Path,
+    backup: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let name = backup
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("backup path is not valid UTF-8")?;
+    let marker = data_dir.join(SWAP_MARKER_FILE);
+    std::fs::write(&marker, name)?;
+    std::fs::File::open(&marker)?.sync_all()?;
+    sync_dir(data_dir)?;
+    Ok(())
+}
+
+/// Put the store from before the swap back: the new one does not open. The
+/// marker goes first, so a crash in here is recovered at the next open.
+fn undo_swap(
+    data_dir: &Path,
+    backup: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    clear_tmp(data_dir);
+    let tmp = data_dir.join(VACUUM_TMP_DIR);
+    std::fs::create_dir_all(&tmp)?;
+    write_swap_marker(data_dir, backup)?;
+    std::fs::rename(store_live_path(data_dir), tmp.join("stats.surrealkv"))?;
+    sync_dir(data_dir)?;
+    recover_interrupted_swap(data_dir)
+}
+
+/// An error when the disk may be too full for a copy next to the live store.
+/// Twice the store, as for the timeline backup: a copy is smaller than the
+/// store, but its log is on disk too until it closes.
+pub(super) fn check_disk_space(
+    data_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let free = super::migrate_timeline::free_bytes(data_dir);
+    #[cfg(test)]
+    let free = tests_vacuum_faults::free_bytes(data_dir).or(free);
+    let free = free.ok_or("cannot read the free disk space; the stored data was left as it is")?;
+    let need = store_size_bytes(data_dir).saturating_mul(2);
+    if free < need {
+        return Err(format!(
+            "not enough free disk space ({:.1} MB free, {:.1} MB needed); the stored data was left as it is",
+            free as f64 / 1e6,
+            need as f64 / 1e6
+        )
+        .into());
+    }
+    Ok(())
+}
+
 struct Snapshot {
-    raw: super::raw_copy::RawRows,
+    raw: RawRows,
     rev: u64,
 }
 
@@ -251,14 +315,49 @@ where
     Err("could not take a stable store snapshot".into())
 }
 
-async fn write_snapshot(
-    fresh: &LocalStore,
-    snap: &Snapshot,
+/// Write `raw` to a new store in `vacuum.tmp`, close it, open it again and
+/// check that every row is there. Both clean-ups swap in nothing else. On an
+/// error the copy is removed. `abort` and `edited` stop it early: with an
+/// edit after the snapshot the copy is already out of date.
+pub(super) async fn make_checked_copy(
+    data_dir: &Path,
+    raw: &RawRows,
     abort: &AtomicBool,
+    edited: &(dyn Fn() -> bool + Sync),
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    for row in snap.raw.rows() {
-        if abort.load(Ordering::Acquire) {
+    let fresh_dir = data_dir.join(VACUUM_TMP_DIR);
+    let copied = async {
+        write_copy(&fresh_dir, raw, abort, edited).await?;
+        wait_closed_or_abort(&fresh_dir, abort).await?;
+        verify_copy(&fresh_dir, raw, abort).await?;
+        wait_closed_or_abort(&fresh_dir, abort).await?;
+        // Synced here, so the swap itself stays short.
+        sync_compacted_store(data_dir)
+    }
+    .await;
+    if copied.is_err() {
+        clear_tmp(data_dir);
+    }
+    copied
+}
+
+async fn write_copy(
+    fresh_dir: &Path,
+    raw: &RawRows,
+    abort: &AtomicBool,
+    edited: &(dyn Fn() -> bool + Sync),
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let fresh = LocalStore::open_inner_for_vacuum(fresh_dir).await?;
+    for row in raw.rows() {
+        if abort.load(Ordering::Acquire) || edited() {
             return Err("aborted".into());
+        }
+        #[cfg(test)]
+        if fresh_dir
+            .parent()
+            .is_some_and(|dir| tests_vacuum_faults::take(dir, Fault::LoseRow))
+        {
+            continue;
         }
         fresh.put_raw_row(row).await?;
     }
@@ -267,7 +366,7 @@ async fn write_snapshot(
 
 async fn verify_copy(
     fresh_dir: &Path,
-    snap: &Snapshot,
+    raw: &RawRows,
     abort: &AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if abort.load(Ordering::Acquire) {
@@ -275,15 +374,11 @@ async fn verify_copy(
     }
     let check = LocalStore::open_inner_for_vacuum(fresh_dir).await?;
     if abort.load(Ordering::Acquire) {
-        drop(check);
         return Err("aborted".into());
     }
     let copied = check.raw_rows().await?;
     drop(check);
-    if abort.load(Ordering::Acquire) {
-        return Err("aborted".into());
-    }
-    let (copied, stored) = (copied.counts(), snap.raw.counts());
+    let (copied, stored) = (copied.counts(), raw.counts());
     if copied != stored {
         return Err(format!(
             "compacted copy did not verify: rows per table {copied:?}, in the store {stored:?}"
@@ -291,6 +386,17 @@ async fn verify_copy(
         .into());
     }
     Ok(())
+}
+
+/// Wait until no write has landed for [`EDIT_QUIET`], or `abort` is set.
+async fn wait_for_quiet(store: &LocalStore, abort: &AtomicBool) {
+    let (mut rev, mut since) = (store.rev(), tokio::time::Instant::now());
+    while since.elapsed() < EDIT_QUIET && !abort.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if store.rev() != rev {
+            (rev, since) = (store.rev(), tokio::time::Instant::now());
+        }
+    }
 }
 
 fn clear_tmp(data_dir: &Path) {
@@ -334,7 +440,13 @@ where
     let data_dir = store.data_dir.clone();
     recover_interrupted_swap(&data_dir)?;
 
-    for _ in 0..CARRY_OVER_TRIES {
+    clear_tmp(&data_dir);
+    check_disk_space(&data_dir)?;
+
+    for attempt in 0..CARRY_OVER_TRIES {
+        if attempt > 0 {
+            wait_for_quiet(store, abort).await;
+        }
         if abort.load(Ordering::Acquire) {
             clear_tmp(&data_dir);
             return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
@@ -354,80 +466,30 @@ where
             return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
         }
 
-        let fresh_dir = data_dir.join(VACUUM_TMP_DIR);
-        let fresh = LocalStore::open_inner_for_vacuum(&fresh_dir).await?;
-        match write_snapshot(&fresh, &snap, abort).await {
-            Ok(()) => {}
-            Err(_) if abort.load(Ordering::Acquire) => {
-                drop(fresh);
-                clear_tmp(&data_dir);
+        let edited = || store.rev() != snap.rev;
+        if let Err(e) = make_checked_copy(&data_dir, &snap.raw, abort, &edited).await {
+            if abort.load(Ordering::Acquire) {
                 return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
             }
-            Err(e) => {
-                drop(fresh);
-                clear_tmp(&data_dir);
-                return Err(e);
+            if edited() {
+                continue;
             }
-        }
-        drop(fresh);
-        match wait_closed_or_abort(&fresh_dir, abort).await {
-            Ok(()) => {}
-            Err(_) if abort.load(Ordering::Acquire) => {
-                clear_tmp(&data_dir);
-                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
-            }
-            Err(e) => {
-                clear_tmp(&data_dir);
-                return Err(e);
-            }
-        }
-        match verify_copy(&fresh_dir, &snap, abort).await {
-            Ok(()) => {}
-            Err(_) if abort.load(Ordering::Acquire) => {
-                clear_tmp(&data_dir);
-                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
-            }
-            Err(e) => {
-                clear_tmp(&data_dir);
-                return Err(e);
-            }
-        }
-        match wait_closed_or_abort(&fresh_dir, abort).await {
-            Ok(()) => {}
-            Err(_) if abort.load(Ordering::Acquire) => {
-                clear_tmp(&data_dir);
-                return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
-            }
-            Err(e) => {
-                clear_tmp(&data_dir);
-                return Err(e);
-            }
-        }
-        // Sync before the engine write lock so the swap itself stays short.
-        if let Err(e) = sync_compacted_store(&data_dir) {
-            clear_tmp(&data_dir);
             return Err(e);
         }
 
-        match store.swap_with_compact(snap.rev, abort).await? {
-            SwapAttempt::Swapped => {}
-            SwapAttempt::Aborted => {
+        let backup = match store.swap_with_compact(snap.rev, abort).await {
+            Ok(SwapAttempt::Swapped(backup)) => backup,
+            Ok(SwapAttempt::Aborted) => {
                 clear_tmp(&data_dir);
                 return Ok(CompactOutcome::Stopped(CompactStop::Aborted));
             }
-            SwapAttempt::Stale => continue,
-        }
-        let after = store_size_bytes(&data_dir);
-        super::maintain::record_vacuum_size(&data_dir, after);
-        if let Ok(n) = prune_pre_vacuum_backups(&data_dir, PRE_VACUUM_BACKUPS_KEEP)
-            && n > 0
-        {
-            tracing::info!(
-                pruned = n,
-                keep = PRE_VACUUM_BACKUPS_KEEP,
-                "pruned older pre-vacuum backups after vacuum"
-            );
-        }
+            Ok(SwapAttempt::Stale) => continue,
+            Err(e) => {
+                clear_tmp(&data_dir);
+                return Err(e);
+            }
+        };
+        finish_vacuum(&data_dir, &backup);
         let (matches, sessions, tombstones) = (
             snap.raw.count("personal_match"),
             snap.raw.count("match_session"),
@@ -451,7 +513,9 @@ async fn wait_until_abort(abort: &AtomicBool) {
     }
 }
 
-async fn wait_closed(dir: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub(super) async fn wait_closed(
+    dir: &Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match lock_released_within(dir, CLOSE_WAIT).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(format!(
@@ -521,54 +585,68 @@ impl LocalStore {
         // Engine closed: a later snapshot cannot trust session marks.
         self.mark_snapshot_full();
         self.swap_in_progress.store(true, Ordering::Release);
+        let swapped = self.swap_closed(&mut slot, old, &data_dir, abort).await;
+        if slot.is_none() {
+            // Every try to open a store failed. The mark stays: callers keep
+            // off the store, and the daemon restarts.
+            return swapped;
+        }
+        drop(slot);
+        self.swap_in_progress.store(false, Ordering::Release);
+        if matches!(swapped, Ok(SwapAttempt::Swapped(_))) {
+            self.mark_snapshot_full();
+            if self.timeline_marker().await.unwrap_or(false) {
+                self.set_timeline_migrated(true);
+            }
+        }
+        swapped
+    }
+
+    /// The swap itself, with the live engine taken out of `slot`. Puts an
+    /// open engine back on every path; `slot` stays empty only when neither
+    /// the new store nor the old one opens.
+    async fn swap_closed(
+        &self,
+        slot: &mut Option<Engine>,
+        old: Engine,
+        data_dir: &Path,
+        abort: &AtomicBool,
+    ) -> Result<SwapAttempt, Box<dyn std::error::Error + Send + Sync>> {
         drop(old.db);
         self.wait_if_swap_held().await;
         // The directory flock may still be held until exit; SurrealKV's own
         // LOCK is what says the close finished.
-        if let Err(e) = wait_closed(&data_dir).await {
-            let reopened = self.reopen_into_slot(&mut slot, &data_dir).await;
-            self.swap_in_progress.store(false, Ordering::Release);
-            reopened?;
+        if let Err(e) = wait_closed(data_dir).await {
+            self.reopen_into_slot(slot, data_dir).await?;
             return Err(e);
         }
         drop(old.writer_lock);
 
         if abort.load(Ordering::Acquire) {
-            let reopened = self.reopen_into_slot(&mut slot, &data_dir).await;
-            self.swap_in_progress.store(false, Ordering::Release);
-            reopened?;
+            self.reopen_into_slot(slot, data_dir).await?;
             return Ok(SwapAttempt::Aborted);
         }
 
-        #[cfg(test)]
-        if self.fail_next_swap.swap(false, Ordering::AcqRel) {
-            let reopened = self.reopen_into_slot(&mut slot, &data_dir).await;
-            self.swap_in_progress.store(false, Ordering::Release);
-            reopened?;
-            return Err("injected swap failure".into());
-        }
-        if let Err(e) = swap_compact_into_live_with(&data_dir, false) {
-            let _ = recover_interrupted_swap(&data_dir);
-            let reopened = self.reopen_into_slot(&mut slot, &data_dir).await;
-            self.swap_in_progress.store(false, Ordering::Release);
-            reopened?;
-            return Err(e);
-        }
+        let swapped = swap_compact_into_live_with(data_dir, false);
+        let backup = match swapped {
+            Ok(backup) => backup,
+            Err(e) => {
+                let _ = recover_interrupted_swap(data_dir);
+                self.reopen_into_slot(slot, data_dir).await?;
+                return Err(e);
+            }
+        };
 
-        if let Err(e) = self.reopen_into_slot(&mut slot, &data_dir).await {
-            let _ = recover_interrupted_swap(&data_dir);
-            let reopened = self.reopen_into_slot(&mut slot, &data_dir).await;
-            self.swap_in_progress.store(false, Ordering::Release);
-            reopened?;
-            return Err(e);
+        if let Err(e) = self.reopen_into_slot(slot, data_dir).await {
+            tracing::error!(error = %e, "the compacted store did not open; putting the old one back");
+            let _ = wait_closed(data_dir).await;
+            if let Err(e) = undo_swap(data_dir, &backup) {
+                tracing::error!(error = %e, "could not put the old store back");
+            }
+            self.reopen_into_slot(slot, data_dir).await?;
+            return Err(format!("the compacted store did not open: {e}").into());
         }
-        drop(slot);
-        self.swap_in_progress.store(false, Ordering::Release);
-        self.mark_snapshot_full();
-        if self.timeline_marker().await.unwrap_or(false) {
-            self.set_timeline_migrated(true);
-        }
-        Ok(SwapAttempt::Swapped)
+        Ok(SwapAttempt::Swapped(backup))
     }
 
     async fn reopen_into_slot(
@@ -576,6 +654,10 @@ impl LocalStore {
         slot: &mut Option<Engine>,
         data_dir: &Path,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        #[cfg(test)]
+        if tests_vacuum_faults::take(data_dir, Fault::Reopen) {
+            return Err("injected reopen failure".into());
+        }
         if data_dir.join(SWAP_MARKER_FILE).exists() && !store_live_path(data_dir).exists() {
             recover_interrupted_swap(data_dir)?;
         }
@@ -606,9 +688,10 @@ impl LocalStore {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum SwapAttempt {
-    Swapped,
+    /// With the backup of the store from before the swap.
+    Swapped(PathBuf),
     Aborted,
     Stale,
 }

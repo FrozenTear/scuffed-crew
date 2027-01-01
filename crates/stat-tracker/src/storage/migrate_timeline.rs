@@ -67,7 +67,7 @@ pub enum TimelineBackup {
 }
 
 /// Free bytes on the file system holding `path`.
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(super) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: statvfs is a plain C struct; all-zero is a valid value.
