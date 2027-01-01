@@ -1,5 +1,7 @@
 # Stat Tracker — Parallel Work Plan (Fable + Grok)
 
+> **ARCHIVED.** Work split for the July 2026 review fixes, finished before 0.1.0. The file ownership rules here do not apply any more; see `AGENTS.md` at the top of the repo.
+
 **Source backlog:** `review.md` (canonical — item IDs below refer to it)
 **Model:** two agents in parallel on disjoint file sets, hard checkpoint between phases, mandatory cross-review of every diff.
 

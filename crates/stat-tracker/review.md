@@ -1,8 +1,8 @@
-# Stat Tracker — Deep Review (canonical backlog)
+# Stat Tracker: Deep Review (2026-07-09, archived)
 
 **Date:** 2026-07-09 · **Branch:** `stat-tracker/add-neon-junction-aatlis` · **Scope:** `crates/stat-tracker` (+ server sync surface)
 
-**Status:** This is the **single working implementation backlog**. Do not implement from the archived source reviews.
+**Status: ARCHIVED.** This is a review of the tracker before 0.1.0. The Dioxus GUI it covers was replaced by `crates/stat-tracker-ui` in 0.4.0, and its file and line references no longer match. Do not implement from this file. What shipped is in `CHANGELOG.md`.
 
 **Lineage:**
 - Independent reviews: `review-archive/fable_review.md` (Claude Fable 5, four deep-dives, Serena-verified), `review-archive/grok_review.md` (Grok, five agents)
@@ -528,4 +528,4 @@ Do **not** relax “refuse bad player rows” or outcome confirmation without a 
 
 ---
 
-*Canonical backlog. Source and intermediate reviews live under `review-archive/` for history only — implement from this file.*
+*Archived. The source and intermediate reviews are under `review-archive/`, also for history only.*

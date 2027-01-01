@@ -2,9 +2,7 @@
 
 Historical review artifacts. **Do not implement from these files.**
 
-The canonical implementation backlog is:
-
-**[`../review.md`](../review.md)**
+The merged version of these reviews is [`../review.md`](../review.md). It is also history (July 2026), not a current backlog.
 
 | File | What it is |
 |------|------------|
