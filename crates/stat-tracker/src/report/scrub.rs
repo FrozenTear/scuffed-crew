@@ -52,7 +52,7 @@ pub const NAME_FIELD_KEYS: &[&str] = &[
 
 /// Log field keys whose value is raw OCR text. The daemon logs these on
 /// lines that are not about names, but the text can hold player names: the
-/// full-frame Tab read (`text_preview`, mostly the name column), the POTG
+/// full-frame Tab read (`text_preview`, now only in old logs), the POTG
 /// and end-title reads (`text`, `ocr_text`), and the accolade screen
 /// (`raw`). There is no game in a log-only report, so no name list exists
 /// to scrub them with. They are always dropped, key and value.

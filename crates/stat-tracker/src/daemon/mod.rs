@@ -72,6 +72,8 @@ pub(crate) mod vision_size;
 #[path = "../detect/tests_loading_stand_ins.rs"]
 mod tests_loading_stand_ins;
 #[cfg(test)]
+mod tests_log_privacy;
+#[cfg(test)]
 mod tests_memtune;
 #[cfg(test)]
 mod tests_mouse;
