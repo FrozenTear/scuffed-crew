@@ -4,8 +4,8 @@
 select and ban vote screens by icon template matching. It sits next to the
 Tesseract reader `ocr-v1`, which still reads everything it read before. The
 tracker feeds it the last frame of each game's ban results, hero select and
-ban vote screens (see [Capture wiring](#capture-wiring)). The server field is a
-separate change.
+ban vote screens (see [Capture wiring](#capture-wiring)). The site
+stores the result with the match (see [In the upload](#in-the-upload)).
 
 ## Switch
 
@@ -28,20 +28,25 @@ Each uploaded match gets an optional `bans_picks` object, plain values only:
   that made the ban)
 - `lobby_ban`: hero key or null
 - `picks`: up to 6, own team, the local player first
-- `ban_vote`: up to 6, same values as `picks`
+- `ban_vote`: the local player's three votes in slot order, a hero key or null
+  (the server accepts up to 6)
+- `ban_votes` and `ban_score`: optional, each vote slot's state and the TEAM BAN
+  SCORE strip (see [Ban vote screen](#ban-vote-screen)); the server ignores them
 - `recognizer`: `cv-v1`
 
-A hero is a pack key or null. `picks` and `ban_vote` may also hold
-`no_preference` (the reader's `no-preference` template name is sent with the
-underscore). Confidence, score, margin and layout are not sent. A game with no
+A hero is a pack key or null. `picks` may also hold `no_preference` (the
+reader's `no-preference` template name is sent with the underscore); in
+`ban_vote` it is legacy data only. Confidence, score, margin and layout are not sent. A game with no
 value read omits the key, so an older server, which ignores fields it does not
-know, takes the upload as before. A server needs the site change that accepts
-`bans_picks` to store it.
+know, takes the upload as before. The site in this repo checks
+and stores `bans_picks`.
 
 ## Capture wiring
 
 While a game is being captured the daemon keeps the last ban-results frame, the
-last hero-select frame and the last ban-vote frame it saw. When the game gets
+last hero-select frame and the last ban-vote frame it saw. Once it saw the
+preferred hero screen before the bans, it keeps that as the hero-select frame,
+and later hero-select frames do not replace it. When the game gets
 its first record, it reads those frames once and stores the result as one JSON
 string on the game record (`bans_picks`, with `bans_picks_recognizer: "cv-v1"`).
 A game that has no such screens, or whose screens are older than the game by
@@ -49,7 +54,7 @@ more than the 30 minute binding window, gets nothing. The frames are held in
 memory only (about 3 to 4 full frames, plus up to 2 earlier ban-results frames
 and up to 2 turned-down ones for the reveal check below), and the reader runs
 even when `debug_save_pregame_screens` is off. The upload carries the values of
-it as an optional `bans_picks` object on the match (see the next section). The
+it as an optional `bans_picks` object on the match (see [In the upload](#in-the-upload)). The
 stored JSON, with its confidences, stays on this computer.
 
 Reveal check (Scuffed Vision's rule). A ban-results frame is unrevealed when
@@ -76,6 +81,7 @@ empty and the app status shows a warning:
 | a read fails | the reader failed on this game's screens |
 | frame is not 2560x1440 or 1920x1080 | the game ran at that size and the reader needs 2560x1440 or 1920x1080 |
 | hero select at 1920x1080 | picks were not read: hero select is read at 2560x1440 only (the bans and votes are stored) |
+| bans or votes were read, no hero select was seen | bans were read but hero select was not seen, so picks are empty |
 | only a 1920x1080 hero select was seen | at 1920x1080, hero select and games recorded before 1080p bans were supported are read at 2560x1440 only (the Games tab says `Not read at 1920x1080: picks need 2560x1440 (bans did before 0.6.1).`, worded to fit games refused at 1080p by 0.6.0 or older too) |
 
 A good read clears the warning.

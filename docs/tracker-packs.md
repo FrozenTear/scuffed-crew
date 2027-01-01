@@ -73,16 +73,15 @@ Which names each tracker asks for:
 | 0.5.0-alpha.2 to 0.5.0-alpha.6 | `heroes-v1.tar` only |
 | 0.5.0-alpha.7 to 0.5.0-alpha.12 | six: `heroes-v1.tar` first, then `heroes-v2.tar`, `heroes-v2-1080.tar`, `bans-v1.tar`, `maps-v1.tar`, `words-v1.tar` |
 | 0.5.0-rc.1 to 0.5.0-rc.9, 0.5.0, and 0.6.0-alpha.1 to 0.6.0-alpha.1.4 | seven: the six, then `names-v1.tar` (optional) |
-| 0.6.0-alpha.2 to 0.6.0-alpha.3, and main | eight: the seven, then `bans-picks-v1.tar` (optional) |
-| 0.6.0-alpha.3.1 and later | ten: the eight, then `rank-v1.tar` (optional) and `queue-title-v1.tar` (optional) |
+| 0.6.0-alpha.2 to 0.6.0-alpha.3 | eight: the seven, then `bans-picks-v1.tar` (optional) |
+| 0.6.0-alpha.3.1 and later, and main | ten: the eight, then `rank-v1.tar` (optional) and `queue-title-v1.tar` (optional) |
 
 No tracker pins a pack `version`: each one takes the `version` the list
 gives. `heroes-v1.tar` is the only pack every release needs (it is the one
 marked `required` in `PACKS`): without it every released tracker reports
-"The reader pack did not match the site" for the hero pack. All eight names
-are asked for by a released tracker, so all eight must stay. `rank-v1.tar`
-and `queue-title-v1.tar` join them once a release that asks for them ships;
-until then they may be listed, and older trackers ignore them. A name may
+"The reader pack did not match the site" for the hero pack. All ten names
+are asked for by a released tracker, so all ten must stay. Older trackers
+ignore the names they do not know. A name may
 leave the list only when no tracker release that members still run asks for
 it. The publish script warns when the list has no `heroes-v1.tar`.
 
@@ -122,8 +121,12 @@ The tracker loads both packs. `PACKS` gives them
 unpacks to `templates/rank-v1` (`RANK_PACK_DIR`) or
 `templates/queue-title-v1` (`QUEUE_TITLE_PACK_DIR`). Each reader matches
 the templates in that folder. The load is optional and stays off unless
-`STAT_TRACKER_RANK_RECOGNIZER` or `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` is
-on, and it happens once at daemon start. The `Learner` is the one the
+**Read my rank after Comp games** (`rank_reader`) is on.
+`STAT_TRACKER_RANK_RECOGNIZER` and `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER`,
+when set and not blank, override that switch, each for its own reader. A
+reader that is on loads its pack at daemon start. From 0.7.0-alpha.2 it
+loads it again between games after the daemon installs a newer one. The
+`Learner` is the one the
 ignored benches use to build those templates. It is not what a reader runs
 at match time.
 
@@ -453,7 +456,7 @@ unset PACKS_TRACKER_TOKEN
 ```
 
 Make a token for this check: sign in to the site, open `/stats/tokens`
-("Daemon Tokens"), press "+ New Token", label it (`packs-check`), and copy it
+("Tracker tokens"), press "New token", label it (`packs-check`), and copy it
 when it is shown. Paste it at the `read` prompt, which does not echo.
 Revoke it on the same page afterwards. Do not take the token out of a
 tracker's settings.
@@ -472,8 +475,9 @@ With nothing to publish the same command only runs the check, so it can be
 repeated. Without a token the script says `Authenticated check: SKIPPED`.
 
 The pack routes allow 16 requests in a burst per client IP, then one every
-10 seconds, and answer 429 with the seconds to wait. One check is seven
-requests for six packs (a tracker with `names-v1.tar` and `bans-picks-v1.tar` asks for eight, so nine requests; one that also asks for `rank-v1.tar` and `queue-title-v1.tar` asks for ten, so eleven requests). A second check within a minute is not a failure: the
+10 seconds, and answer 429 with the seconds to wait. One check is one
+request for the list plus one per listed pack, so eleven requests for ten
+packs. A second check within a minute is not a failure: the
 script waits as long as each 429 asks (up to six times per request) and goes
 on, so it is slower, about ten seconds per pack.
 
@@ -582,7 +586,7 @@ Which packs it then asks for depends on the tracker release.
 - A list with entries but without `heroes-v1.tar` is reported as "The reader
   pack did not match the site". The hero folder they have is kept.
 
-**The tracker on main** knows all eight, and the tracker on wip/0.6 all ten
+**The tracker on main** knows all ten
 (see the table above for which names each release asks for):
 
 - **Daemon start** syncs `heroes-v1.tar` only (the list and one file) and
@@ -628,9 +632,8 @@ More detail on a sync, for the tracker on main:
   after it for that run. Their folders are kept, and a pack that is already
   current is still reported as current. The setup guide tries again on the
   next click. The daemon's background job tries again by itself.
-- A first install of all eight is nine requests (the list and eight files),
-  and of all ten eleven requests, inside the burst of 16 (`PACK_IP_BURST` in
-  `crates/types`).
+- A first install of all ten is eleven requests (the list and ten files),
+  inside the burst of 16 (`PACK_IP_BURST` in `crates/types`).
 - An install that is not linked to a site account has no sync token and runs
   no pack sync at all, so `bans-picks-v1.tar` never arrives. The bans and
   picks reader then reads nothing, the game is still recorded, and the app
@@ -692,7 +695,7 @@ Requests from one tracker in the worst case, per hour:
 | Another sync holds the lock | 0 |
 | Every request is a 429 | 34 in the first hour, then at most 32; a refused request does not take from the bucket |
 | `packs_disabled`, 401 or 403 (on the list or on a download), or no answer at all | at most 7 in the first hour (the start and tries after 1, 6, 21 and 51 minutes), then at most 4 |
-| The list answers and every download fails on the network | six downloads per try: at most 32 in the first hour, then 14 |
+| The list answers and every download fails on the network | ten downloads per try: at most 52 in the first hour, then 22 |
 | One pack is refused for a fixed reason | that download once, then the list: 2 |
 
 The log has one line when the reason or the set of missing packs changes,
@@ -713,17 +716,19 @@ is settled (`Recheck::hourly` in `crates/stat-tracker/src/packs/keeper_run.rs`):
   even when the list it has is younger than 30 minutes, and downloads only
   a pack whose listed `version` differs from the one installed. That
   download goes through the same checks as any other: size, sha256, layout
-  and, for rank and queue title, whether the pack loads.
+  and whether the pack loads in its own reader (`bans-v1.tar` has none).
 - A check does not start while a game is in progress. The daemon counts a
   game as in progress while one is open and can still take a read, a rank
   screen or a pre-game is on screen, or a reader holds frames that a game
   starting now would take. The check asks again every minute until the game
   is over, and logs "reader packs: a game is in progress; the check for
-  newer packs waits until it ends" once. Only the start of a check waits:
-  a try after a failed check goes on by its own wait, during a game too,
-  and a download that starts just before a game installs during it.
+  newer packs waits until it ends" once. From
+  0.8.0-alpha.1 a retry after a failed check waits for the game's end too;
+  before that it went on by its own wait, during a game too. A download
+  that starts just before a game still installs during it.
 - A retry's wait is cut short to meet a check that falls due, but never
-  below 5 s, and a 429's wait is the site's and is not cut. Once every pack
+  below 5 s, and a 429's wait is the site's and is not cut. From
+  0.8.0-alpha.1 no wait is cut once the job has had its first 429. Once every pack
   is settled again, each wait step starts over.
 - A try that had to wait and then settled logs "reader pack sync finished;
   every listed pack is current; the next check is in about an hour". A tracker
@@ -737,10 +742,10 @@ as follows (`crates/stat-tracker/src/daemon/pack_reload.rs`):
   reloaded between games only: no game open that can still take a read, no
   rank screen held, no pre-game on screen, and no bans and picks or queue
   title frames held that a game could still take. A game with no result
-  counts as open while Overwatch runs, until the next game starts,
-  Overwatch closes, or the tracker closes it after 6 hours with no
-  activity, so a game left unfinished can hold the reload and the check
-  that long. The pack is loaded on its own thread and swapped in at the
+  holds the reload and the check while Overwatch runs and the game had
+  activity in the last 20 minutes. Before 0.8.0-alpha.1 it holds them until
+  the next game starts, Overwatch closes, or the tracker closes it after
+  6 hours with no activity. The pack is loaded on its own thread and swapped in at the
   next command tick that is still between games. A game that starts while
   it loads keeps the old templates until it ends.
 - A pack that does not load leaves the old templates in use, and the
@@ -775,8 +780,8 @@ The rest of the site is not affected, and the server did start. The causes:
 For every cause but the last, fix the folder and the next request works. No
 restart. The server logs `recognizer packs unavailable` with the reason.
 
-A tracker that gets this answer keeps the packs it has and tries again on
-its next start. Its setup guide shows "Reader packs aren't set up on the
+A tracker that gets this answer keeps the packs it has. While it runs it
+tries again after 1, 5 and 15 minutes, then every 30 minutes. Its setup guide shows "Reader packs aren't set up on the
 server yet. The tracker still works. Try again later or ask an admin."
 
 ## Where the files live
@@ -834,12 +839,12 @@ inside `PACKS_DIR`.
 | `heroes-v2.tar` | `templates/heroes-v2/` | `<hero>.png`, `special/<name>.png` | new reader, 1440p-scale boards (when complete); portrait matcher |
 | `heroes-v2-1080.tar` | `templates/heroes-v2-1080/` | `<hero>.png`, `special/<name>.png` | new reader, boards with a crop at most 881 px high (when complete); portrait matcher fills stems the main pack lacks |
 | `bans-v1.tar` | `templates/bans-v1/` | `<hero>.png` | nothing yet |
-| `bans-picks-v1.tar` | `templates/bans-picks-v1/` | `<hero>.png` for the 55 icon-pack heroes (the full name roster; `hudson.png` optional), each 100 by 96, and an optional `no-preference.png` | bans and picks reader (cv-v1). Optional. Loaded when the game ends. A missing icon-pack hero file other than the optional `hudson.png` refuses the whole folder, so a new icon needs the pack republished. An older pack without `hudson.png` still loads, just without Hudson recognition. Until the pack is republished, the game is recorded without bans and picks and the app shows a warning |
+| `bans-picks-v1.tar` | `templates/bans-picks-v1/` | `<hero>.png` for the 55 icon-pack heroes (the full name roster; `hudson.png` optional), each 100 by 96, and an optional `no-preference.png` | bans and picks reader (cv-v1). Optional. Loaded at the first read, when a game gets its first record, and then kept; from 0.7.0-alpha.2 a newer pack the daemon installs is taken between games. A missing icon-pack hero file other than the optional `hudson.png` refuses the whole folder, so a new icon needs the pack republished. An older pack without `hudson.png` still loads, just without Hudson recognition. Until the pack is republished, the game is recorded without bans and picks and the app shows a warning |
 | `maps-v1.tar` | `templates/maps-v1/` | `atlas.json`, `g<4 hex digits>.png` | new reader, map and mode from the Tab banner |
 | `words-v1.tar` | `templates/words-v1/` | `<word_id>.png`, `<name>.json` | new reader, match result from result frames, the result word on the accolade and rank screens, and the end title on poll ticks and Tab frames when the pack has end-title templates (hand-installed `templates/result/` is the fallback) |
 | `names-v1.tar` | `templates/names-v1/` | `glyphs.png`, `glyphs.txt`, `marks.png`, `marks.txt`, `compose.txt`, `whiten.f32`. The inner `manifest.json` is kept in the folder too | name reader. Optional. Single-letter templates only, no member data. Loaded at startup, and reloaded after each install by the daemon's pack sync. Until a load finishes, names fall back to Tesseract |
-| `rank-v1.tar` | `templates/rank-v1/` | `templates.json` only | rank screen reader (rank-v1). Optional, and off unless **Read my rank after Comp games** (`rank_reader`) is on; `STAT_TRACKER_RANK_RECOGNIZER` set to any non-blank value overrides it: `on`, `1`, `true`, `yes` or `rank-v1` turns the reader on, and any other value, a typo too, turns it off. Loaded once at daemon start: a pack that lands later is used from the next start. Banner classes are named as the screen writes them (`COMPETITIVE: 6V6 OPEN QUEUE`, `COMPETITIVE: ROLE QUEUE`) |
-| `queue-title-v1.tar` | `templates/queue-title-v1/` | `templates.json` only | queue title reader. Optional, and off unless **Read my rank after Comp games** (`rank_reader`) is on; `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` set to any non-blank value overrides it: `on`, `1`, `true`, `yes` or `rank-v1` turns the reader on, and any other value, a typo too, turns it off. Loaded once at daemon start, like `rank-v1.tar`. The reader matches every class the pack lists and returns that class string as written; it does not filter to `OPEN QUEUE` and `ROLE QUEUE`. The published pack currently ships those two Competitive titles only. Live reads of Quick Play, Unranked, Stadium, Competitive Stadium, Quick Play Stadium, Arcade and Custom titles need Vision to add templates cut from real pre-game crops. Until that pack lands, those titles come back unread: a Stadium map with no title still uploads as `stadium`, a Quick Play game on a Control map still omits `rank.queue`, and an unread Arcade or Custom title on a Stadium map still looks like Stadium. Do not invent those templates from synthetic frames. |
+| `rank-v1.tar` | `templates/rank-v1/` | `templates.json` only | rank screen reader (rank-v1). Optional, and off unless **Read my rank after Comp games** (`rank_reader`) is on; `STAT_TRACKER_RANK_RECOGNIZER` set to any non-blank value overrides it: `on`, `1`, `true`, `yes` or `rank-v1` turns the reader on, and any other value, a typo too, turns it off. Loaded at daemon start, and from 0.7.0-alpha.2 again between games after the daemon installs it. A pack put there by hand or by the app's setup guide is used from the next start. Banner classes are named as the screen writes them (`COMPETITIVE: 6V6 OPEN QUEUE`, `COMPETITIVE: ROLE QUEUE`) |
+| `queue-title-v1.tar` | `templates/queue-title-v1/` | `templates.json` only | queue title reader. Optional, and off unless **Read my rank after Comp games** (`rank_reader`) is on; `STAT_TRACKER_QUEUE_TITLE_RECOGNIZER` set to any non-blank value overrides it: `on`, `1`, `true`, `yes` or `rank-v1` turns the reader on, and any other value, a typo too, turns it off. Loaded like `rank-v1.tar`. The reader matches every class the pack lists and returns that class string as written; it does not filter to `OPEN QUEUE` and `ROLE QUEUE`. The published pack currently ships those two Competitive titles only. Live reads of Quick Play, Unranked, Stadium, Competitive Stadium, Quick Play Stadium, Arcade and Custom titles need Vision to add templates cut from real pre-game crops. Until that pack lands, those titles come back unread: a Stadium map with no title still uploads as `stadium`, a Quick Play game on a Control map still omits `rank.queue`, and an unread Arcade or Custom title on a Stadium map still looks like Stadium. Do not invent those templates from synthetic frames. |
 
 `<hero>` is a file stem from `HERO_NAMES` in `crates/types/src/heroes.rs`
 (`ana`, `wrecking-ball`). The name roster has 55 heroes. Published icon
