@@ -65,9 +65,6 @@ ASSET_NAME="scuffed-stat-tracker-linux-x86_64.tar.gz"
 PREFIX="${STAT_TRACKER_PREFIX:-$HOME/.local}"
 API="https://api.github.com/repos/${REPO}/releases"
 GH_HEADERS=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
-if [[ -n "${GITHUB_TOKEN:-}${GH_TOKEN:-}" ]]; then
-    GH_HEADERS+=(-H "Authorization: Bearer ${GITHUB_TOKEN:-$GH_TOKEN}")
-fi
 
 # Minisign public key (full .pub file). Empty until the maintainer generates a
 # key offline and embeds the public half here. Never commit a secret key.
@@ -112,6 +109,18 @@ assert_safe_tag() {
 CURL_TIMEOUT_ARGS=(--connect-timeout 15 --speed-limit 1024 --speed-time 60)
 curl_https() {
     curl --proto '=https' -fsSL "${CURL_TIMEOUT_ARGS[@]}" "$@"
+}
+
+# A GitHub API read. The token goes in on stdin: arguments show in the
+# process list, and printf is a shell builtin, not a process.
+curl_api() {
+    local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+    if [[ -n "$token" ]]; then
+        printf 'Authorization: Bearer %s\n' "$token" \
+            | curl_https "${GH_HEADERS[@]}" -H @- "$@"
+    else
+        curl_https "${GH_HEADERS[@]}" "$@"
+    fi
 }
 
 fetch_to() {
@@ -268,7 +277,7 @@ RELEASE_MAX_PAGES=5
 
 # One page of the release list (JSON array) on stdout.
 fetch_release_page() {
-    curl_https "${GH_HEADERS[@]}" "${API}?per_page=${RELEASE_PAGE_SIZE}&page=$1"
+    curl_api "${API}?per_page=${RELEASE_PAGE_SIZE}&page=$1"
 }
 
 # Number of releases in the JSON array on stdin.
@@ -361,7 +370,7 @@ resolve_release() {
     local json url tag
     if [[ -n "${STAT_TRACKER_TAG:-}" ]]; then
         info "Fetching release ${STAT_TRACKER_TAG}…"
-        json="$(curl_https "${GH_HEADERS[@]}" "${API}/tags/${STAT_TRACKER_TAG}")"
+        json="$(curl_api "${API}/tags/${STAT_TRACKER_TAG}")"
     else
         info "Fetching latest GitHub releases for ${REPO}…"
         local listing_cut=0 listing_rc=0
@@ -474,7 +483,11 @@ maybe_reexec_tag_bootstrap() {
     # default, as before this file set the trap. A tag that has the trap
     # sets it again itself.
     trap - PIPE
-    exec bash "$dest"
+    # Open the script, then delete it: exec never comes back to clean up,
+    # and an older tag's script does not know about this file.
+    exec 9<"$dest"
+    rm -f -- "$dest"
+    exec bash /dev/fd/9
 }
 
 configured_minisign_pub() {

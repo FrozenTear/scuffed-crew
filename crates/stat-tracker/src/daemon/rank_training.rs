@@ -1,8 +1,7 @@
 //! `rank` training crops: the rank update screen after a competitive game,
 //! kept for training once per game while the member's `rank` consent is on.
 //!
-//! Not the whole screen and not the report bundle's `crops/rank.png` band:
-//! only the regions the rank reader (`stat_tracker::shadow::rank::layout`)
+//! Not the whole screen: only the regions the rank reader (`stat_tracker::shadow::rank::layout`)
 //! reads, each its own crop at native scale with no resize ([`RankRegion`]):
 //! the role line (only when the reader finds its role icon,
 //! [`layout::role_icon`]), the emblem with its tier word, and the progress
@@ -41,6 +40,7 @@ use std::time::SystemTime;
 use image::{DynamicImage, RgbImage};
 use scuffed_types::api::training_crops::{CropSpot, TrainingCropUploadMeta};
 use stat_tracker::report::kit::RankScreenPngs;
+use stat_tracker::report::rank_privacy;
 use stat_tracker::shadow::rank::layout::{self, RoleLine, Scale};
 use stat_tracker::shadow::rank::{PACK_FILE, Reader, TEMPLATE_DIR};
 use stat_tracker::sync::{RANK_SLOTS, UploadKind};
@@ -248,17 +248,18 @@ impl RankRegion {
     }
 
     /// `[x0, y0, x1, y1]` (half-open) at the 2560x1440 reference layout,
-    /// taken from the reader's boxes (`shadow::rank::layout`).
+    /// taken from the reader's boxes (`shadow::rank::layout`). A report's
+    /// `crops/rank.png` shows the same parts (`report::rank_privacy`).
     pub(crate) fn reference_box(self) -> [u32; 4] {
         match self {
             // `role_icon`: the role line above the emblem.
-            RankRegion::Role => [1060, 236, 1500, 326],
+            RankRegion::Role => rank_privacy::ROLE_BOX,
             // The emblem down to `rank_text`'s tier word and division
             // (x 1150-1420, y 820-1020), centred like the role line.
-            RankRegion::Tier => [1070, 340, 1490, 1020],
+            RankRegion::Tier => rank_privacy::TIER_BOX,
             // `gate_word`, `pct_glyphs`, `higher_glyphs`, `pill_glyphs`,
             // `emblem_digits` and `tag_words`: x 552 to 2009, y 1058 to 1220.
-            RankRegion::Bar => [540, 1048, 2040, 1232],
+            RankRegion::Bar => rank_privacy::BAR_BOX,
         }
     }
 }

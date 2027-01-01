@@ -151,7 +151,6 @@ pub(super) fn rank_pngs() -> kit::RankScreenPngs {
     kit::RankScreenPngs {
         outcome: b"outcome".to_vec(),
         rank: Some(b"rank".to_vec()),
-        rank_banner: Some(b"banner".to_vec()),
     }
 }
 
@@ -332,13 +331,13 @@ fn rank_crops_go_to_the_open_game_only_while_it_is_recent() {
     let tmp = tempfile::tempdir().unwrap();
     let files = |session: &str| {
         let dir = kit::session_dir(tmp.path(), session).unwrap();
-        [kit::OUTCOME_PNG, kit::RANK_PNG, kit::RANK_BANNER_PNG].map(|name| dir.join(name).is_file())
+        [kit::OUTCOME_PNG, kit::RANK_PNG].map(|name| dir.join(name).is_file())
     };
     let log = Logged::warnings();
     log.during(|| {
         let game = recorded_game("recent");
         record_rank_crops(tmp.path(), Some(&game), None);
-        assert_eq!(files("recent"), [false; 3], "no crops this tick");
+        assert_eq!(files("recent"), [false; 2], "no crops this tick");
         record_rank_crops(tmp.path(), None, Some(&rank_pngs()));
         assert!(!kit::kit_root(tmp.path()).exists(), "no open game");
 
@@ -347,10 +346,10 @@ fn rank_crops_go_to_the_open_game_only_while_it_is_recent() {
             .checked_sub(RANK_OUTCOME_MAX_IDLE + Duration::from_secs(60))
             .expect("a past instant");
         record_rank_crops(tmp.path(), Some(&quiet), Some(&rank_pngs()));
-        assert_eq!(files("quiet"), [false; 3], "quiet past the idle limit");
+        assert_eq!(files("quiet"), [false; 2], "quiet past the idle limit");
 
         record_rank_crops(tmp.path(), Some(&game), Some(&rank_pngs()));
-        assert_eq!(files("recent"), [true; 3]);
+        assert_eq!(files("recent"), [true; 2]);
     });
     assert!(log.all().is_empty(), "no warning: {:?}", log.all());
 }

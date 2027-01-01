@@ -139,6 +139,10 @@ fn every_left_out_file_has_one_plain_preview_line() {
         "Rank banner left out: the picture could not be read."
     );
     assert_eq!(
+        LeftOut::end_of_note().preview_line(),
+        "End of the note left out: over 500 characters."
+    );
+    assert_eq!(
         line("glyphs/3f9a.png", LeftOutReason::TooManyFiles),
         "A name letter left out: too many files for one report."
     );

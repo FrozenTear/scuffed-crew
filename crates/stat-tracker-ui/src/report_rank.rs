@@ -13,10 +13,10 @@ use crate::theme::{FONT_MEDIUM, FONT_SEMIBOLD, SIZE_LABEL, SIZE_META, TEXT, TEXT
 
 /// Label of the "Include rank screen" switch.
 pub const RANK_BOX_LABEL: &str = "Include rank screen";
-/// The line under it. Matches what a report actually sends after #954:
-/// the rank panel only. The queue banner stays on this PC because voice
-/// overlays can show other people's names.
-pub const RANK_BOX_HINT: &str = "Sends only the rank panel cut-out of the rank screen. The queue banner stays on this PC because voice overlays can show other people's names.";
+/// The line under it. Matches what the switch adds to a report, which has
+/// the result word of the rank screen also with the switch off
+/// (`stat_tracker::report::rank_privacy`).
+pub const RANK_BOX_HINT: &str = "Adds only the role line, the rank emblem and the progress bar of the rank screen. The rest of the picture is filled in, because chat and voice overlays can show other people's names.";
 
 /// The "Include rank screen" switch of a game report, and its hint.
 pub(super) fn rank_box(d: &ReportDialog) -> Element<'_, Message> {
@@ -81,15 +81,14 @@ mod tests {
         }
     }
 
-    /// The hint says exactly what leaves the PC: the rank panel, never
-    /// the queue banner.
+    /// The hint says exactly what leaves the PC: the three parts
+    /// `rank_privacy` keeps.
     #[test]
-    fn the_rank_box_hint_names_the_rank_panel_only() {
+    fn the_rank_box_hint_names_the_three_parts() {
         assert_eq!(
             RANK_BOX_HINT,
-            "Sends only the rank panel cut-out of the rank screen. The queue banner stays on this PC because voice overlays can show other people's names."
+            "Adds only the role line, the rank emblem and the progress bar of the rank screen. The rest of the picture is filled in, because chat and voice overlays can show other people's names."
         );
-        assert!(!RANK_BOX_HINT.contains("two cut-outs"));
     }
 
     #[test]

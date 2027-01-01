@@ -2,6 +2,7 @@
 
 use super::*;
 use chrono::TimeZone;
+use stat_tracker::report::bundle::REASON_TEXT_MAX_CHARS;
 
 #[test]
 fn include_rank_screen_starts_off_and_reaches_the_build() {
@@ -326,6 +327,41 @@ fn pick_fixture() -> (tempfile::TempDir, Config) {
         ..Default::default()
     };
     (tmp, config)
+}
+
+/// The preview shows every picture in the zip, the opt-in rank picture too.
+#[test]
+fn a_ticked_rank_picture_is_shown_in_the_preview() {
+    let (_tmp, config) = pick_fixture();
+    let kit = stat_tracker::report::kit::session_dir(&config.data_dir, "s1").unwrap();
+    std::fs::write(kit.join("rank.png"), one_pixel_png()).unwrap();
+    let mut d = ReportDialog::for_game(Some(GameCategory::WrongStats), true);
+    d.rank_included = true;
+    let req = d.game_build_request(
+        config,
+        "s1".into(),
+        GameCategory::WrongStats,
+        CaptureBackend::None,
+    );
+    let zip = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(build_game(req))
+        .unwrap();
+    let shown: Vec<String> = kit_images_from_zip(&zip)
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(shown, ["crops/scoreboard.png", "crops/rank.png"]);
+}
+
+/// The New reader knows no other player's name, so the note box must not
+/// promise that names are taken out.
+#[test]
+fn the_note_hint_promises_only_the_members_own_names() {
+    assert_eq!(
+        NAME_HINT,
+        "Do not type other players' names. Only your own names saved in Settings are sure to be taken out."
+    );
 }
 
 /// Build the zip `plan` asks for with the real report builders, the
@@ -673,19 +709,6 @@ fn note_hint_follows_the_picked_kind() {
     );
 }
 
-#[test]
-fn clamp_note_strips_nul_and_caps_at_500_characters() {
-    assert_eq!(clamp_note("high\0 CPU\0"), "high CPU");
-    assert_eq!(clamp_note(""), "");
-    let long = "\u{e9}".repeat(REASON_TEXT_MAX_CHARS + 40);
-    let kept = clamp_note(&long);
-    assert_eq!(kept.chars().count(), REASON_TEXT_MAX_CHARS);
-    assert_eq!(REASON_TEXT_MAX_CHARS, 500);
-    // NULs do not count toward the cap.
-    let padded = format!("{}{}", "\0".repeat(10), "a".repeat(REASON_TEXT_MAX_CHARS));
-    assert_eq!(clamp_note(&padded), "a".repeat(REASON_TEXT_MAX_CHARS));
-}
-
 /// A Crash or Performance zip carries the note in `reason.text`, with
 /// NULs dropped and at most 500 characters, also when the text reaches
 /// the builder without going through the dialog.
@@ -716,10 +739,6 @@ fn crash_and_performance_notes_go_into_reason_text() {
     for category in [LogOnlyCategory::Crash, LogOnlyCategory::Performance] {
         let typed = "Stutter on Dorado\0, FPS drops as Lifeweaver";
         assert_eq!(
-            reason(category, clamp_note(typed)),
-            "Stutter on Dorado, FPS drops as Lifeweaver"
-        );
-        assert_eq!(
             reason(category, typed.to_string()),
             "Stutter on Dorado, FPS drops as Lifeweaver",
             "the builder strips NUL by itself"
@@ -727,10 +746,6 @@ fn crash_and_performance_notes_go_into_reason_text() {
         let long = "fps ".repeat(200);
         assert_eq!(
             reason(category, long.clone()).chars().count(),
-            REASON_TEXT_MAX_CHARS
-        );
-        assert_eq!(
-            reason(category, clamp_note(&long)).chars().count(),
             REASON_TEXT_MAX_CHARS
         );
         assert_eq!(reason(category, String::new()), "", "the note is optional");

@@ -343,12 +343,18 @@ impl From<&SystemInfo> for SystemJson {
 }
 
 /// Scrubbed `reason.text`: section 6 rules, no NUL, at most 500 characters.
+/// The cut comes after the scrub, so it never hides half a token from it.
 pub fn scrub_reason_text(ctx: &ScrubContext, text: &str) -> String {
+    scrub_and_cut_reason(ctx, text).0
+}
+
+/// [`scrub_reason_text`], and the preview note when the cut took something.
+fn scrub_and_cut_reason(ctx: &ScrubContext, text: &str) -> (String, Option<LeftOut>) {
     let cleaned: String = text.chars().filter(|c| *c != '\0').collect();
-    scrub::scrub_text(ctx, &cleaned)
-        .chars()
-        .take(REASON_TEXT_MAX_CHARS)
-        .collect()
+    let scrubbed = scrub::scrub_text(ctx, &cleaned);
+    let kept: String = scrubbed.chars().take(REASON_TEXT_MAX_CHARS).collect();
+    let cut = (kept.len() < scrubbed.len()).then(LeftOut::end_of_note);
+    (kept, cut)
 }
 
 /// Build a `crash`, `performance`, or `other` report zip.
@@ -377,7 +383,7 @@ pub fn build_log_report(input: &LogReportInput) -> Result<ReportZip, ReportError
     } else {
         with_snapshot_note(&input.scrub, &input.log_dir, log_text)
     };
-    let reason_text = scrub_reason_text(&input.scrub, &input.text);
+    let (reason_text, note_cut) = scrub_and_cut_reason(&input.scrub, &input.text);
 
     let files = vec![ReportFile {
         path: LOG_PATH.to_string(),
@@ -427,7 +433,7 @@ pub fn build_log_report(input: &LogReportInput) -> Result<ReportZip, ReportError
         files,
         log_text,
         images: Vec::new(),
-        left_out: Vec::new(),
+        left_out: note_cut.into_iter().collect(),
     })
 }
 
@@ -543,7 +549,7 @@ pub struct GameReportInput {
     /// Training box. Off unless the member ticked it.
     pub training: bool,
     /// "Include rank screen" box. Off unless the member ticked it: only
-    /// then do `crops/rank.png` and `crops/rank_banner.png` leave the PC.
+    /// then does `crops/rank.png` leave the PC.
     pub rank_included: bool,
     pub scrub: ScrubContext,
     pub window: LogWindow,
@@ -646,7 +652,7 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
     let log_text = scrub::scrub_log(&input.scrub, &input.window, &raw_log);
     let log_text = with_host_line(&input.scrub, input.system.host.as_deref(), log_text);
     let log_text = with_snapshot_note(&input.scrub, &input.log_dir, log_text);
-    let reason_text = scrub_reason_text(&input.scrub, &input.text);
+    let (reason_text, note_cut) = scrub_and_cut_reason(&input.scrub, &input.text);
 
     let mut images = Vec::new();
     for (path, png) in [
@@ -668,7 +674,7 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
             });
         }
     }
-    let mut left_out = Vec::new();
+    let mut left_out: Vec<LeftOut> = note_cut.into_iter().collect();
     if input.rank_included && reads.is_some() {
         let (rank, dropped) = rank_crop_images(&input.kit);
         left_out.extend(dropped);
@@ -851,10 +857,10 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
 /// The kit's rank panel for a report with "Include rank screen" ticked,
 /// and the crop left out. `crops/rank_banner.png` never leaves: voice
 /// overlays on that banner can show other people's names (#954). The
-/// panel's overlap with the banner is filled first. A crop the kit does
-/// not have is not listed (debug log only); one that is not a readable
-/// PNG, is over [`MAX_IMAGE_SIDE`] or over [`RANK_CROP_MAX_BYTES`] is
-/// left out with a warning and listed for the preview. Never an error.
+/// panel shows only the parts [`super::rank_privacy`] allows. A crop the
+/// kit does not have is not listed (debug log only); one that is not a
+/// readable PNG, is over [`MAX_IMAGE_SIDE`] or over [`RANK_CROP_MAX_BYTES`]
+/// is left out with a warning and listed for the preview. Never an error.
 pub fn rank_crop_images(kit: &super::kit::Kit) -> (Vec<ReportImage>, Vec<LeftOut>) {
     let mut out = Vec::new();
     let mut left_out = Vec::new();
@@ -875,7 +881,7 @@ pub fn rank_crop_images(kit: &super::kit::Kit) -> (Vec<ReportImage>, Vec<LeftOut
         });
         return (out, left_out);
     }
-    let Some(blanked) = super::rank_privacy::blank_rank_panel_banner(png) else {
+    let Some(blanked) = super::rank_privacy::blank_stored_rank_panel(png) else {
         tracing::warn!(
             path,
             "report: rank screen crop left out, not a readable picture"

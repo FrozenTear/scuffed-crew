@@ -56,6 +56,7 @@ pub(super) const CRATE_OF: &[(&str, Crate)] = &[
     ("reader_apply", Crate::Top),
     ("report", Crate::Top),
     ("tab_retry", Crate::Top),
+    ("tests_docs", Crate::Top),
     ("tests_fake_tracker", Crate::Top),
     ("tests_file_size", Crate::Top),
     ("tests_layering", Crate::Top),

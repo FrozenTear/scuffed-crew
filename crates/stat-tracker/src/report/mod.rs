@@ -19,6 +19,7 @@ pub mod kit;
 pub mod marker;
 pub mod rank_privacy;
 pub mod scrub;
+mod scrub_window;
 pub mod training_labels;
 
 #[cfg(test)]
@@ -30,9 +31,11 @@ mod tests_drop_order;
 #[cfg(test)]
 mod tests_enemy_heroes;
 #[cfg(test)]
-mod tests_rank_banner_privacy;
-#[cfg(test)]
 mod tests_rank_crops;
+#[cfg(test)]
+mod tests_rank_privacy;
+#[cfg(test)]
+mod tests_scrub_window;
 #[cfg(test)]
 mod tests_training_labels;
 

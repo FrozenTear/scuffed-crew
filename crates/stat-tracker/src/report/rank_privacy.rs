@@ -1,70 +1,115 @@
-//! Rank crops that may leave the PC in a game report.
+//! What the rank screen picture may show when it leaves the PC.
 //!
-//! Training never uploads the mode banner (`rank_banner`): voice overlays
-//! on the rank screen can show other people's names. Reports follow the
-//! same rule. `crops/rank_banner.png` stays on this PC. `crops/rank.png`
-//! still covers the banner's overlap with the rank panel, so that overlap
-//! is filled with [`super::blank::FILL`] before the crop is packed.
+//! `crops/rank.png` covers most of the screen, and chat, a voice overlay or
+//! the hero column's SR digits can hold text there that is not the
+//! member's. So the picture is an allowlist, as the scoreboard is: it shows
+//! only the three parts the rank reader reads that the training crops use
+//! too ([`ROLE_BOX`], [`TIER_BOX`], [`BAR_BOX`]), and every other pixel is
+//! [`super::blank::FILL`]. `crops/rank_banner.png` is not written any more
+//! and never leaves (#954).
+//!
+//! The parts are checked on the full frame, before the picture is stored
+//! ([`blank_rank_panel`]). A picture an older version stored has no such
+//! check behind it, so a report keeps only its tier part
+//! ([`blank_stored_rank_panel`]).
 
-use image::{Rgb, RgbImage};
+use image::RgbImage;
 
-use super::blank::{FILL, RANK_BAND, RANK_BANNER_BAND};
+use super::blank::{self, FILL, RANK_BAND};
+use crate::ocr::preprocess::game_rect_16_9;
+use crate::shadow::rank::layout::{self, RoleLine};
 
 /// Rank crop paths a report may carry when Include rank screen is on.
 /// The banner path is omitted on purpose (#954).
 pub const REPORT_RANK_CROPS: [&str; 1] = ["crops/rank.png"];
 
-/// Fill the part of `rank.png` that overlaps the mode banner. `png` is the
-/// stored rank panel, possibly scaled. Returns a new PNG, or `None` when
-/// the bytes are not a readable picture.
-pub fn blank_rank_panel_banner(png: &[u8]) -> Option<Vec<u8>> {
+/// The role line above the emblem, as `[x0, y0, x1, y1]` (half-open) at the
+/// 2560x1440 reference layout.
+pub const ROLE_BOX: [u32; 4] = [1060, 236, 1500, 326];
+/// The emblem down to the tier word and division.
+pub const TIER_BOX: [u32; 4] = [1070, 340, 1490, 1020];
+/// The progress bar with its labels, percentile, change pill and tags.
+pub const BAR_BOX: [u32; 4] = [540, 1048, 2040, 1232];
+
+/// Blank the rank panel cut from `frame` down to the parts that are safe on
+/// this frame:
+/// * the tier part always;
+/// * the role line only when the reader finds its role icon: other ink
+///   there can be an overlay;
+/// * the bar only when no chat shows beside it. That check needs a 16:9
+///   screen, so the bar is filled on any other.
+pub fn blank_rank_panel(frame: &RgbImage, panel: &mut RgbImage) {
+    let mut keep = vec![TIER_BOX];
+    if matches!(layout::role_icon(frame), RoleLine::Icon(_)) {
+        keep.push(ROLE_BOX);
+    }
+    let [_, top, _, bottom] = BAR_BOX;
+    if is_16_9(frame) && !blank::chat_in_rows(frame, f64::from(top), f64::from(bottom)) {
+        keep.push(BAR_BOX);
+    }
+    fill_outside(panel, &keep);
+}
+
+/// The stored `rank.png` as a report may send it, as a new PNG. A picture
+/// [`blank_rank_panel`] made is kept as it is. Any other (an older version
+/// stored the whole panel) keeps only its tier part. `None` when `png` is
+/// not a readable picture.
+pub fn blank_stored_rank_panel(png: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
     let mut rgb = img.to_rgb8();
-    fill_banner_overlap(&mut rgb);
+    let parts = part_rects(&rgb, &[ROLE_BOX, TIER_BOX, BAR_BOX]);
+    let checked = rgb
+        .enumerate_pixels()
+        .all(|(x, y, px)| *px == FILL || holds(&parts, x, y));
+    if !checked {
+        fill_outside(&mut rgb, &[TIER_BOX]);
+    }
     encode_png(&rgb)
 }
 
-/// Rectangle of the banner overlap inside a `rank.png` of `width` x
-/// `height`, as `(x, y, w, h)`. Empty when the crop is too small to hold it.
-pub fn banner_overlap_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
-    if width == 0 || height == 0 {
-        return (0, 0, 0, 0);
-    }
-    let rank_x2 = RANK_BAND.x + RANK_BAND.w;
-    let banner_x2 = RANK_BANNER_BAND.x + RANK_BANNER_BAND.w;
-    let banner_y2 = RANK_BANNER_BAND.y + RANK_BANNER_BAND.h;
-    let overlap_x0 = RANK_BANNER_BAND.x.max(RANK_BAND.x);
-    let overlap_x1 = banner_x2.min(rank_x2);
-    let overlap_y0 = RANK_BANNER_BAND.y.max(RANK_BAND.y);
-    let overlap_y1 = banner_y2.min(RANK_BAND.y + RANK_BAND.h);
-    if overlap_x1 <= overlap_x0 || overlap_y1 <= overlap_y0 {
-        return (0, 0, 0, 0);
-    }
-    let x = scale(overlap_x0 - RANK_BAND.x, RANK_BAND.w, width);
-    let y = scale(overlap_y0 - RANK_BAND.y, RANK_BAND.h, height);
-    let x1 = scale(overlap_x1 - RANK_BAND.x, RANK_BAND.w, width).min(width);
-    let y1 = scale(overlap_y1 - RANK_BAND.y, RANK_BAND.h, height).min(height);
-    (x, y, x1.saturating_sub(x), y1.saturating_sub(y))
+/// `[x0, y0, x1, y1]` (half-open) of reference box `b` inside a rank panel
+/// of `width` x `height`, whatever it was scaled to. Rounded inward.
+pub fn panel_rect(b: [u32; 4], width: u32, height: u32) -> [u32; 4] {
+    // RANK_BAND is in thousandths of the playfield.
+    let at = |v: u32, reference: f64, start: u32, span: u32, pixels: u32| {
+        let thousandths = f64::from(v) * 1000.0 / reference;
+        (thousandths - f64::from(start)) * f64::from(pixels) / f64::from(span)
+    };
+    let x = |v| at(v, 2560.0, RANK_BAND.x, RANK_BAND.w, width);
+    let y = |v| at(v, 1440.0, RANK_BAND.y, RANK_BAND.h, height);
+    [
+        x(b[0]).ceil() as u32,
+        y(b[1]).ceil() as u32,
+        (x(b[2]).floor() as u32).min(width),
+        (y(b[3]).floor() as u32).min(height),
+    ]
 }
 
-fn fill_banner_overlap(img: &mut RgbImage) {
-    let (x, y, w, h) = banner_overlap_rect(img.width(), img.height());
-    if w == 0 || h == 0 {
-        return;
-    }
-    let fill: Rgb<u8> = FILL;
-    for py in y..y + h {
-        for px in x..x + w {
-            img.put_pixel(px, py, fill);
+fn part_rects(panel: &RgbImage, boxes: &[[u32; 4]]) -> Vec<[u32; 4]> {
+    let (w, h) = panel.dimensions();
+    boxes.iter().map(|b| panel_rect(*b, w, h)).collect()
+}
+
+fn holds(rects: &[[u32; 4]], x: u32, y: u32) -> bool {
+    rects
+        .iter()
+        .any(|&[x0, y0, x1, y1]| (x0..x1).contains(&x) && (y0..y1).contains(&y))
+}
+
+fn fill_outside(panel: &mut RgbImage, keep: &[[u32; 4]]) {
+    let rects = part_rects(panel, keep);
+    for (x, y, px) in panel.enumerate_pixels_mut() {
+        if !holds(&rects, x, y) {
+            *px = FILL;
         }
     }
 }
 
-fn scale(offset: u32, span: u32, pixels: u32) -> u32 {
-    if span == 0 {
-        return 0;
-    }
-    ((u64::from(offset) * u64::from(pixels)) / u64::from(span)) as u32
+/// The frame is 16:9, give or take a client area a few rows short.
+fn is_16_9(frame: &RgbImage) -> bool {
+    let (w, h) = frame.dimensions();
+    let (gx, gy, _, _) = game_rect_16_9(w, h);
+    gx * 100 <= w && gy * 100 <= h
 }
 
 fn encode_png(img: &RgbImage) -> Option<Vec<u8>> {

@@ -256,11 +256,21 @@ impl Config {
         non_blank(Self::arg_value(flag)).or_else(|| non_blank(std::env::var(env).ok()))
     }
 
-    /// Find a `--key value` pair in std::env::args().
+    /// The value of `key` in std::env::args() ([`value_in`]).
     fn arg_value(key: &str) -> Option<String> {
         let args: Vec<String> = std::env::args().collect();
-        args.windows(2).find(|w| w[0] == key).map(|w| w[1].clone())
+        value_in(&args, key)
     }
+}
+
+/// The first `--key value` pair or `--key=value` argument in `args`.
+pub(super) fn value_in(args: &[String], key: &str) -> Option<String> {
+    args.iter().enumerate().find_map(|(i, arg)| {
+        if arg == key {
+            return args.get(i + 1).cloned();
+        }
+        arg.strip_prefix(key)?.strip_prefix('=').map(str::to_string)
+    })
 }
 
 /// What [`Config::env_overlay`] found: the settings this process's CLI

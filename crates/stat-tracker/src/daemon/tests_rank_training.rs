@@ -176,7 +176,6 @@ fn pngs() -> RankScreenPngs {
     RankScreenPngs {
         outcome: Vec::new(),
         rank: None,
-        rank_banner: None,
     }
 }
 

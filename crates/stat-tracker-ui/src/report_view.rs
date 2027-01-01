@@ -21,7 +21,6 @@ use crate::theme::{
 use chrono::Local;
 use stat_tracker::report::GameCategory;
 use stat_tracker::report::LogOnlyCategory;
-use stat_tracker::report::bundle::REASON_TEXT_MAX_CHARS;
 
 pub fn view<'a>(ui: &'a ReportUi) -> Element<'a, Message> {
     let card = match ui {
@@ -322,8 +321,8 @@ fn note_box(d: &ReportDialog) -> Element<'_, Message> {
             .color(TEXT_2),
         input,
         text(format!(
-            "{NAME_HINT} Names are scrubbed anyway. {} of {REASON_TEXT_MAX_CHARS} characters left.",
-            super::report_answers::remaining_reason_chars(d)
+            "{NAME_HINT} {}",
+            super::report_answers::budget_line(d)
         ))
         .size(SIZE_LABEL)
         .font(FONT_MEDIUM)
