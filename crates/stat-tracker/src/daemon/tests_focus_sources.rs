@@ -276,6 +276,10 @@ fn kwin_load_results_and_the_script() {
         "workspace.windowActivated",
         "workspace.activeWindow",
         "callDBus(",
+        // A class that comes after the activation is reported too: nothing
+        // else corrects it while that window stays active.
+        "watched.windowClassChanged.connect(reportActive)",
+        "report(w);\n    watch(w);",
     ] {
         assert!(script.contains(part), "{part}");
     }

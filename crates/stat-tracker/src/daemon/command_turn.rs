@@ -12,7 +12,7 @@ use tokio::time::Instant;
 /// How often the command arm runs.
 pub(crate) const COMMAND_EVERY: Duration = Duration::from_secs(3);
 
-/// When the command arm last ran.
+/// When the command arm last finished.
 pub(crate) struct CommandTurn(Instant);
 
 impl CommandTurn {
@@ -22,7 +22,9 @@ impl CommandTurn {
         Self(Instant::now())
     }
 
-    /// The command arm runs now.
+    /// The command arm is done. Counted from its end: a pass of
+    /// [`COMMAND_EVERY`] or longer would be due again at once, and the polls
+    /// would never run.
     pub(crate) fn taken(&mut self) {
         self.0 = Instant::now();
     }

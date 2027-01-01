@@ -1045,7 +1045,6 @@ pub(crate) async fn run_loop(
                 }
             }
             _ = cmd_timer.tick() => {
-                cmd_turn.taken();
                 reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                 ctx.site_name.tell_refusal(&sync_backoff);
                 // Auto-detect off never ticks the poll arm, so the share
@@ -1197,6 +1196,8 @@ pub(crate) async fn run_loop(
                     },
                 )
                 .await;
+                // Last, so a slow pass still leaves the next turn to a poll.
+                cmd_turn.taken();
             }
         }
     }
