@@ -333,7 +333,7 @@ impl TrackerApp {
 
 /// When the newest game was played, for the top bar and the Settings
 /// strip: "00:40" today, "Oct 18, 23:14" on an earlier day, with the year
-/// when it is not this year. `now` is the app clock.
+/// when it is not this year. `now` is [`crate::games_state::now`].
 pub fn last_game_when(games: &[Game], now: DateTime<Utc>) -> Option<String> {
     games.first().map(|g| when_in(g.played_at, now, &Local))
 }

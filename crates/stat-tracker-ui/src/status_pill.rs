@@ -880,7 +880,7 @@ pub(crate) fn menu_layer(app: &TrackerApp) -> Option<Element<'_, Message>> {
 pub fn menu_offset(app: &TrackerApp, width: f32) -> (f32, f32) {
     let count = crate::nav::needs_look_for_account(app);
     let status = tracker_status::header_status_for(app);
-    let last_game = tracker_status::last_game_when(&app.games, app.clock);
+    let last_game = tracker_status::last_game_when(&app.games, crate::games_state::now(app));
     let fit = crate::nav_fit::layout_kept(width, status, last_game.as_deref(), count);
     let chip = if count > 0 {
         CHIP_GAP + crate::nav_fit::chip_width(count, fit.compact_chip)

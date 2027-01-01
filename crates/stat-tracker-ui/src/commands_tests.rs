@@ -1155,8 +1155,8 @@ fn app_with_imported_games() -> (tempfile::TempDir, crate::app::TrackerApp) {
     let mut second = sample_game();
     second.session_id = String::new();
     second.hero = "Reinhardt".into();
+    app.expanded = Some(first.row_key().into_owned());
     app.games = vec![first, second];
-    app.expanded = Some(String::new());
     (dir, app)
 }
 

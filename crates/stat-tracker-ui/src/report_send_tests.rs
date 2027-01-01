@@ -67,6 +67,11 @@ fn send_outcomes_follow_section_7() {
         panic!()
     };
     assert!(m.contains("was not sent"), "{m}");
+    // A proxy that stopped waiting does not know what the site did.
+    let SendOutcome::Failed(m) = outcome_for(504, None, "", None) else {
+        panic!()
+    };
+    assert!(m.contains("may have been sent"), "{m}");
     // A 400 is the site not taking the contents: no "Try again".
     let SendOutcome::Failed(m) = outcome_for(400, None, r#"{"error":"bad"}"#, None) else {
         panic!()
@@ -209,4 +214,35 @@ async fn send_names_a_refused_off_site_redirect() {
         elsewhere.accept().is_err(),
         "nothing may reach the redirect target"
     );
+}
+
+/// Once the upload reached the site, no answer does not mean it was not
+/// sent. Only a refused connection is sure of that.
+#[tokio::test]
+async fn no_answer_says_the_report_may_have_been_sent() {
+    let site = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", site.local_addr().expect("addr"));
+    // The site takes the connection and never answers.
+    let timeout = reqwest::Client::builder()
+        .timeout(Duration::from_millis(200))
+        .build()
+        .expect("client")
+        .post(&url)
+        .body("zip")
+        .send()
+        .await
+        .expect_err("no answer");
+    assert!(timeout.is_timeout());
+    let said = send_error(&timeout);
+    assert!(said.contains("may have been sent"), "{said}");
+    assert!(said.contains("My reports"), "{said}");
+
+    drop(site);
+    let refused = reqwest::Client::new()
+        .post(&url)
+        .body("zip")
+        .send()
+        .await
+        .expect_err("refused");
+    assert_eq!(send_error(&refused), not_sent_unreachable());
 }

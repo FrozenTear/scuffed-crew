@@ -170,6 +170,8 @@ mod tests_fake_tracker;
 #[cfg(test)]
 mod tests_launch_args;
 #[cfg(test)]
+mod tests_page_details;
+#[cfg(test)]
 mod tests_season_files;
 #[cfg(test)]
 mod tests_settings_to_config;

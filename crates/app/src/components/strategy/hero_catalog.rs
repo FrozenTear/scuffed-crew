@@ -71,8 +71,8 @@ mod tests {
             ("Junker Queen", "junker-queen"),
             ("Wrecking Ball", "wrecking-ball"),
             ("Soldier: 76", "soldier-76"),
-            ("Torbjorn", "torbjorn"),
-            ("Lucio", "lucio"),
+            ("Torbjörn", "torbjorn"),
+            ("Lúcio", "lucio"),
             ("D.Mon", "dmon"),
             ("Jetpack Cat", "jetpack-cat"),
         ];

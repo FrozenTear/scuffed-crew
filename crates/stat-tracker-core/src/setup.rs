@@ -812,6 +812,8 @@ mod training_heroes_tests {
             .collect::<Vec<_>>()
             .join("\n");
         for hero in HEROES {
+            // The pages spell Lúcio and Torbjörn without accents.
+            let hero = &hero.replace('ú', "u").replace('ö', "o");
             assert!(
                 contains_phrase(&heroes, hero),
                 "{hero} missing from TRAINING_HEROES"

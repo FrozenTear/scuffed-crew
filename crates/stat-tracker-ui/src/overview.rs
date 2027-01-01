@@ -22,7 +22,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
             .into_iter()
             .cloned()
             .collect();
-    let tonight_all = tonight_games(&account_games, app.clock);
+    let tonight_all = tonight_games(&account_games, crate::games_state::now(app));
     let tonight: Vec<&Game> = tonight_all
         .into_iter()
         .filter(|g| app.roles.matches(g.role))

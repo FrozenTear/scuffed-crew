@@ -918,7 +918,7 @@ impl TrackerApp {
                 if self.editing {
                     self.editing = false;
                 } else if let Some(sid) = &self.expanded
-                    && let Some(g) = self.games.iter().find(|g| &g.session_id == sid)
+                    && let Some(g) = self.games.iter().find(|g| g.row_key() == *sid)
                 {
                     self.edit = crate::games_picker::edit_form(&mut self.games_tab, g);
                     self.editing = true;
@@ -934,7 +934,7 @@ impl TrackerApp {
                 let saved = sid.as_ref().and_then(|sid| {
                     self.games
                         .iter()
-                        .find(|g| &g.session_id == sid)
+                        .find(|g| g.row_key() == *sid)
                         .map(|g| crate::commands::save_edit_for(self, g, &self.edit))
                 });
                 if let Some(sid) = sid {

@@ -62,17 +62,18 @@ pub fn panel<'a>(
     let stats = stats_column(app, g, narrow, in_progress);
     let status = status_box(g, in_progress, sync_on);
     // Delete game's confirm strip replaces the actions; the status stays.
-    let confirming = app.confirm_delete.as_deref() == Some(g.session_id.as_str());
+    let key = g.row_key();
+    let confirming = app.confirm_delete.as_deref() == Some(&*key);
     let strip = confirming.then(|| {
         crate::games_delete::strip(
-            &g.session_id,
+            &key,
             crate::games_delete::reach(g, in_progress),
             sync_on,
             &app.games_tab.focus,
         )
     });
     let delete = crate::games_delete::button_for(
-        &g.session_id,
+        &key,
         app.games_tab.focus == games_rows::Focus::DeleteButton,
     );
     let mut body = if narrow {
