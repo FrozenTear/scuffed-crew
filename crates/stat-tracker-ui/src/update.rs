@@ -995,7 +995,7 @@ pub struct UpdateGate(std::sync::atomic::AtomicU8);
 const GATE_IDLE: u8 = 0;
 const GATE_WAITING: u8 = 1;
 const GATE_CANCELLED: u8 = 2;
-const GATE_PROCEEDING: u8 = 3;
+pub(crate) const GATE_PROCEEDING: u8 = 3;
 const GATE_DOWNLOADING: u8 = 4;
 
 /// What a running update is doing now.
@@ -1062,7 +1062,7 @@ impl UpdateGate {
     }
 
     /// Move to `to`. False when a quit cancelled the update.
-    fn advance(&self, to: u8) -> bool {
+    pub(crate) fn advance(&self, to: u8) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         let mut now = self.0.load(SeqCst);
         loop {

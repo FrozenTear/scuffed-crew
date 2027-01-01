@@ -18,6 +18,7 @@ use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_FEATURED,
     SIZE_LABEL, SIZE_META, SIZE_TITLE, TEXT, TEXT_2, TEXT_3,
 };
+use crate::work::Work;
 
 pub(crate) use crate::uninstall_names::is_tracker_data_name;
 
@@ -1235,7 +1236,8 @@ fn parents_are_real(path: &Path) -> bool {
     true
 }
 
-pub fn view<'a>(dialog: &'a UninstallDialog, busy: bool) -> Element<'a, Message> {
+/// `work` is what the app runs now: Uninstall waits for it.
+pub fn view(dialog: &UninstallDialog, work: Option<Work>) -> Element<'_, Message> {
     let card = match dialog {
         UninstallDialog::Confirm {
             home,
@@ -1250,7 +1252,7 @@ pub fn view<'a>(dialog: &'a UninstallDialog, busy: bool) -> Element<'a, Message>
             data_dir,
             appimage.as_deref(),
             *delete_data,
-            busy,
+            work,
         ),
         UninstallDialog::Manual {
             command,
@@ -1277,7 +1279,7 @@ fn confirm_card<'a>(
     data_dir: &'a Path,
     appimage: Option<&'a Path>,
     delete_data: bool,
-    busy: bool,
+    work: Option<Work>,
 ) -> Element<'a, Message> {
     let mut body = column![
         text("Uninstall Scuffed Stat Tracker")
@@ -1327,14 +1329,27 @@ fn confirm_card<'a>(
     .style(theme::ghost_btn())
     .on_press(Message::DismissUninstall);
     let mut confirm = button(
-        text(if busy { "Uninstalling..." } else { "Uninstall" })
-            .size(SIZE_META)
-            .font(FONT_SEMIBOLD),
+        text(if work == Some(Work::Uninstall) {
+            "Uninstalling..."
+        } else {
+            "Uninstall"
+        })
+        .size(SIZE_META)
+        .font(FONT_SEMIBOLD),
     )
     .padding(Padding::from([8, 16]))
     .style(theme::danger_btn(true));
-    if !busy {
-        confirm = confirm.on_press(Message::ConfirmUninstall);
+    match work {
+        None => confirm = confirm.on_press(Message::ConfirmUninstall),
+        Some(Work::Uninstall) => {}
+        Some(other) => {
+            body = body.push(
+                text(other.wait_line())
+                    .size(SIZE_META)
+                    .font(FONT_MEDIUM)
+                    .color(theme::WARN),
+            );
+        }
     }
 
     body = body.push(row![cancel, confirm].spacing(8).align_y(Alignment::Center));

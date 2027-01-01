@@ -54,8 +54,11 @@ use crate::tracker_status::{self, HeaderStatus};
 pub struct PillState {
     /// The verb [`run`] started and that has not answered yet.
     pub in_flight: Option<DaemonVerb>,
-    /// The last Start or Restart that failed, until the next verb.
+    /// The last Start or Restart that failed, until the next verb or until
+    /// the tracker comes up.
     pub failure: Option<Failure>,
+    /// The tracker's pid when the last verb began.
+    pid_before: Option<u32>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
     /// A Tab is waiting for the focus count.
@@ -274,11 +277,12 @@ pub(crate) fn request(app: &mut TrackerApp, verb: DaemonVerb) -> Task<Message> {
 /// come here.
 pub(crate) fn run(app: &mut TrackerApp, verb: DaemonVerb) -> Task<Message> {
     app.pill.focused = false;
-    if app.fixture.is_some() || app.daemon_busy {
+    if app.fixture.is_some() || app.must_wait(app.work_on_tracker()) {
         return Task::none();
     }
     app.daemon_busy = true;
     app.pill.in_flight = Some(verb);
+    app.pill.pid_before = app.daemon.pid;
     app.pill.failure = None;
     app.pill.menu = None;
     app.pill.confirm = None;
@@ -313,10 +317,19 @@ pub(crate) fn done(app: &mut TrackerApp, result: Result<String, String>) -> Task
         Ok(m) => m,
         Err(e) => e,
     });
+    refresh_tracker(app);
+    Task::perform(daemon::systemd_enabled(), Message::AutostartReady)
+}
+
+/// Look again whether the tracker runs. One that came up after a failed
+/// Start or Restart drops that error, so the menu offers Stop again.
+pub(crate) fn refresh_tracker(app: &mut TrackerApp) {
     app.daemon = daemon::refresh_view(&app.data_dir, &app.daemon);
     app.page_state
         .observe_tracker(app.daemon.pid, &app.saved_config);
-    Task::perform(daemon::systemd_enabled(), Message::AutostartReady)
+    if app.daemon.running() && app.daemon.pid != app.pill.pid_before {
+        app.pill.failure = None;
+    }
 }
 
 /// [`Message::Pill`].

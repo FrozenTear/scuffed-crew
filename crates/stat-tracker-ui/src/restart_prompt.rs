@@ -63,6 +63,16 @@ pub const MAX_PROBE_FAILURES: u8 = PROBE_BACKOFF.len() as u8 + 1;
 pub const PROMPT_TEXT: &str = "The app was updated. Restart now?";
 pub const RESTART_LABEL: &str = "Restart now";
 pub const LATER_LABEL: &str = "Later";
+pub const CANCEL_LABEL: &str = "Cancel";
+
+/// What the restart bar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bar {
+    /// [`PROMPT_TEXT`] with [`actions`].
+    Ask,
+    /// Restart now was pressed and waits: why, and Cancel.
+    Waiting(&'static str),
+}
 
 /// True for a 64-character lowercase hex id.
 pub fn is_build_id(s: &str) -> bool {
@@ -456,35 +466,45 @@ async fn run_installed(path: PathBuf, args: [&str; 2], limit: Duration) -> Resul
 }
 
 /// The prompt, in the toast bar's style.
-pub fn bar<'a>() -> Element<'a, Message> {
-    let [(restart_label, restart), (later_label, later)] = actions();
-    let line = row![
-        text(PROMPT_TEXT)
+pub fn bar<'a>(shown: Bar) -> Element<'a, Message> {
+    let [(restart_label, restart), later] = actions();
+    let (words, (other_label, other)) = match shown {
+        Bar::Ask => (PROMPT_TEXT, later),
+        Bar::Waiting(why) => (why, (CANCEL_LABEL, Message::CancelRestart)),
+    };
+    let mut line = row![
+        text(words)
             .size(SIZE_META)
             .font(FONT_SEMIBOLD)
             .color(TEXT)
-            .width(Fill),
-        button(
-            text(restart_label)
-                .size(SIZE_META)
-                .font(FONT_SEMIBOLD)
-                .color(theme::ON_ACCENT)
-        )
-        .padding(Padding::from([4, 10]))
-        .style(theme::chip(true))
-        .on_press(restart),
-        button(
-            text(later_label)
-                .size(SIZE_META)
-                .font(FONT_MEDIUM)
-                .color(TEXT_2)
-        )
-        .padding(Padding::from([4, 10]))
-        .style(theme::ghost_btn())
-        .on_press(later),
+            .width(Fill)
     ]
     .align_y(Alignment::Center)
     .spacing(12);
+    if shown == Bar::Ask {
+        line = line.push(
+            button(
+                text(restart_label)
+                    .size(SIZE_META)
+                    .font(FONT_SEMIBOLD)
+                    .color(theme::ON_ACCENT),
+            )
+            .padding(Padding::from([4, 10]))
+            .style(theme::chip(true))
+            .on_press(restart),
+        );
+    }
+    let line = line.push(
+        button(
+            text(other_label)
+                .size(SIZE_META)
+                .font(FONT_MEDIUM)
+                .color(TEXT_2),
+        )
+        .padding(Padding::from([4, 10]))
+        .style(theme::ghost_btn())
+        .on_press(other),
+    );
     container(line)
         .padding(Padding::from([8, 14]))
         .width(Fill)

@@ -471,7 +471,8 @@ pub fn release_own_pid_file(data_dir: &Path) -> bool {
     std::fs::remove_file(&path).is_ok()
 }
 
-/// What Restart now in the app should do.
+/// What Restart now in the app should do. Only a tracker that has to be
+/// restarted too waits for the open game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartGuiPlan {
     Wait,
@@ -480,12 +481,12 @@ pub enum RestartGuiPlan {
 }
 
 pub fn plan_restart_gui(game_open: bool, binary_replaced: bool) -> RestartGuiPlan {
-    if game_open {
-        RestartGuiPlan::Wait
-    } else if binary_replaced {
-        RestartGuiPlan::RestartTracker
-    } else {
+    if !binary_replaced {
         RestartGuiPlan::RelaunchGui
+    } else if game_open {
+        RestartGuiPlan::Wait
+    } else {
+        RestartGuiPlan::RestartTracker
     }
 }
 
@@ -1015,7 +1016,12 @@ not a lock line
             plan_restart_gui(false, true),
             RestartGuiPlan::RestartTracker
         );
-        assert_eq!(plan_restart_gui(false, false), RestartGuiPlan::RelaunchGui);
+        for game_open in [false, true] {
+            assert_eq!(
+                plan_restart_gui(game_open, false),
+                RestartGuiPlan::RelaunchGui
+            );
+        }
     }
 
     #[test]

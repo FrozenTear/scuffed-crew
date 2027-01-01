@@ -17,7 +17,10 @@ use crate::dialog_focus::{self, Dialog, Role};
 use crate::model::Screen;
 use crate::nav::NavStyle;
 use crate::theme::{self, PAGE_PAD_X, PAGE_PAD_Y, SIDEBAR_WIDTH};
-use crate::{restart_prompt, widgets};
+use crate::{
+    restart_prompt::{self, Bar},
+    widgets,
+};
 
 /// The whole window ([`TrackerApp::view`]): the chrome, the status pill's
 /// menu and confirm, What's new, the setup guide, Uninstall and Report a
@@ -34,7 +37,7 @@ pub(crate) fn window(app: &TrackerApp) -> Element<'_, Message> {
         .open
         .then(|| Dialog::new(crate::setup_guide::view(&app.setup), None));
     let uninstall = app.uninstall_dialog.as_ref().map(|dialog| {
-        let view = crate::uninstall::view(dialog, app.uninstall_busy);
+        let view = crate::uninstall::view(dialog, app.work());
         Dialog::new(view, Some(Message::DismissUninstall))
     });
     let report = app.report.as_ref().map(|ui| {
@@ -319,18 +322,18 @@ pub(crate) const PROMPTS_INSET: f32 = FLOAT_GAP + widgets::TOAST_MAX + PROMPTS_S
 fn prompt_column<'a>(
     toast: Option<&'a str>,
     action: Option<Message>,
-    restart: bool,
+    restart: Option<Bar>,
     page: f32,
 ) -> Option<Element<'a, Message>> {
-    if toast.is_none() && !restart {
+    if toast.is_none() && restart.is_none() {
         return None;
     }
     let mut prompts = Column::new().spacing(PROMPTS_SPACING);
     if let Some(t) = toast {
         prompts = prompts.push(widgets::toast_bar(t, action));
     }
-    if restart {
-        prompts = prompts.push(restart_prompt::bar());
+    if let Some(shown) = restart {
+        prompts = prompts.push(restart_prompt::bar(shown));
     }
     Some(
         container(prompts)
@@ -345,7 +348,7 @@ fn prompt_column<'a>(
 fn prompts_measure_slot<'a>(
     toast: Option<&'a str>,
     action: Option<Message>,
-    restart: bool,
+    restart: Option<Bar>,
     page: f32,
 ) -> Element<'a, Message> {
     match prompt_column(toast, action, restart, page) {
@@ -360,7 +363,9 @@ fn prompts_measure_slot<'a>(
 }
 
 fn floating_prompts(app: &TrackerApp, page: f32) -> Option<Element<'_, Message>> {
-    let restart = app.restart_bar_visible();
+    let restart = app
+        .restart_bar_visible()
+        .then(|| crate::restart_now::waiting_bar(app).unwrap_or(Bar::Ask));
     let col = prompt_column(
         app.toast.as_deref(),
         app.toast_action.clone(),
@@ -451,7 +456,7 @@ fn page_body<'a>(
 /// them, with only the bottom [`FLOAT_GAP`]. Used to check the inset.
 #[cfg(test)]
 pub(crate) fn prompts_slot(toast: &str, page: f32) -> Element<'_, Message> {
-    prompts_measure_slot(Some(toast), None, true, page)
+    prompts_measure_slot(Some(toast), None, Some(Bar::Ask), page)
 }
 
 #[cfg(test)]
