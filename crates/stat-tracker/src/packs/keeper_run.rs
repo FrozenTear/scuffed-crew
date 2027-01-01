@@ -79,6 +79,11 @@ impl PackKeeper {
             if let Some(hook) = &self.on_installed {
                 startup.run.installed.iter().for_each(hook);
             }
+            if !startup.goes_on() {
+                // No list, or a stop (a 429, a busy lock): the other packs
+                // are not on their way, so nobody should wait for them.
+                self.first_try = None;
+            }
             self.carry_on_from(startup);
         }
         self.run().await;

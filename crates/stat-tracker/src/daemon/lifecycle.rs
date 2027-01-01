@@ -561,9 +561,9 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     //
     // No pack was synced yet. When off is asked for and a pack is missing,
     // start the pack job now and give it a bounded moment first, or a first
-    // start would refuse off for the whole run. The wait ends with the job's
-    // first try when that leaves nothing to wait for (the site is down, or
-    // refused it). The job goes on in the background either way.
+    // start would refuse off for the whole run. The wait ends at once when
+    // the job gets no pack list (the site is down or busy, or another
+    // process is downloading). The job goes on in the background either way.
     //
     // The run loop's SIGTERM handler does not exist yet. So the handler is
     // registered here, before the wait, and handed to the run loop: a stop
@@ -1004,7 +1004,7 @@ pub(crate) async fn reader_packs_arrive(
     config: &config::Config,
 ) {
     let started = Instant::now();
-    // The job was dropped without a first try: nothing to wait for.
+    // The job got no pack list, or was dropped: nothing to wait for.
     let Ok(first) = first.await else {
         return;
     };

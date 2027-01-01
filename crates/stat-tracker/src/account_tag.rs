@@ -51,6 +51,12 @@ pub fn note_attempt(session_id: &str) {
     *n = n.saturating_add(1);
 }
 
+/// Forget every count: another saved name came, which the reads so far could
+/// not match.
+pub fn forget_attempts() {
+    attempts().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// How many sessions the attempt map currently holds. Tests only.
 #[cfg(test)]
 pub fn tracked_sessions() -> usize {

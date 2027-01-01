@@ -141,3 +141,76 @@ async fn a_late_refusal_of_the_old_token_does_not_pause_the_new_one() {
     assert!(!sync_credentials_rejected(dir.path(), Some(&client)));
     assert_eq!(sync::auth_pause_reason(dir.path(), &url, "old"), None);
 }
+
+/// Suspended members get a 403 and the next try is an hour away. A new token
+/// saved meanwhile is asked with at the next look.
+#[tokio::test]
+async fn a_new_token_ends_the_hour_after_a_403() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = site(vec![(403, "{}".into()), named("FrozenTear")]);
+    let client = client_for(&url, "old");
+    let site_name = Arc::new(SiteName::default());
+    let mut fetch = Fetch::new(
+        || Some(client.clone()),
+        config_in(dir.path()),
+        None,
+        Arc::clone(&site_name),
+    );
+    let minute = Duration::from_secs(60);
+    assert_eq!(fetch.attempt().await, Some(minute));
+    assert_eq!(fetch.attempt().await, Some(minute), "nothing is sent");
+    assert!(site_name.names.get().is_none());
+    client.replace_credentials(config::SyncConfig::new(&url, "new"));
+    assert_eq!(fetch.attempt().await, None);
+    assert!(site_name.names.get().is_some());
+    assert_eq!(server.join().unwrap(), 2, "one refused, one answered");
+}
+
+/// The seeds were learned under another name, and the open game spent its
+/// own-row name reads on the names saved here.
+#[tokio::test]
+async fn the_name_reaches_the_seeds_and_frees_the_games_name_reads() {
+    use detect::own_row::{SeedStore, seed_dir};
+    use stat_tracker::account_tag::{MAX_TAG_ATTEMPTS, may_attempt, note_attempt};
+    let dir = tempfile::tempdir().unwrap();
+    let file = seed_dir(dir.path()).join("seeds.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"version":2,"name_hash":"other","trusted":[]}"#).unwrap();
+    let seeds = Arc::new(std::sync::Mutex::new(SeedStore::open(dir.path(), None)));
+    assert!(file.exists());
+    for _ in 0..MAX_TAG_ATTEMPTS {
+        note_attempt("name-comes-later");
+    }
+    let (url, server) = site(vec![named("FrozenTear")]);
+    let client = client_for(&url, "tok");
+    let mut fetch = Fetch::new(
+        || Some(client.clone()),
+        config_in(dir.path()),
+        Some(seeds),
+        Arc::default(),
+    );
+    assert_eq!(fetch.attempt().await, None);
+    assert_eq!(server.join().unwrap(), 1);
+    assert!(!file.exists(), "seeds of another name are cleared");
+    assert!(may_attempt("name-comes-later", false));
+}
+
+/// The daemon's own calls, by their source.
+#[test]
+fn the_daemon_wires_the_name_the_refusal_and_the_first_hero_pack() {
+    let flat = |name| -> String { fn_source(name).split_whitespace().collect() };
+    let run = flat("run");
+    let fetch = &run[run.find("site_name::Fetch::new(").expect("the fetch")..];
+    let fetch = &fetch[..fetch.find(");").unwrap()];
+    assert!(fetch.contains("own_name.clone(),Arc::clone(&site_name),"));
+    let main_loop = flat("run_loop");
+    let tick = &main_loop[main_loop.find("cmd_timer.tick()=>{").expect("the tick")..];
+    assert!(
+        tick[..400].contains("ctx.site_name.tell_refusal(&sync_backoff);"),
+        "told in the command tick"
+    );
+    assert!(
+        flat("between_games")
+            .contains("no_portraits:portrait_matcher(&ctx.portrait_matcher).is_empty(),")
+    );
+}

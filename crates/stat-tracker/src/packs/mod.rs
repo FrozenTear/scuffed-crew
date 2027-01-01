@@ -873,10 +873,9 @@ impl PackKeeper {
 
     /// A channel that gets one [`FirstTry`] when the first try is over,
     /// whatever it came to. Call it before [`Self::run`]. `run` itself
-    /// returns only when every pack is settled, which can be hours later
-    /// (or never, with [`Self::check_for_updates`]),
-    /// so a caller that holds something up for the downloads (startup with
-    /// `ocr = "off"` asked for) waits on this and not on the task:
+    /// returns only when every pack is settled, which can be hours later (or
+    /// never, with [`Self::check_for_updates`]), so a caller that waits for the
+    /// downloads (startup with `ocr = "off"`) waits on this and not on the task:
     ///
     /// ```text
     /// let first = job.first_try_done();
@@ -884,7 +883,8 @@ impl PackKeeper {
     /// let first = tokio::time::timeout(PACK_WAIT, first).await;
     /// ```
     ///
-    /// The channel closes without a message if the job is dropped first.
+    /// The channel closes without a message if the job is dropped first, or
+    /// when [`Self::run_from_start`] finds that no pack is on its way.
     /// A second call replaces the first channel.
     pub fn first_try_done(&mut self) -> tokio::sync::oneshot::Receiver<FirstTry> {
         let (done, first) = tokio::sync::oneshot::channel();

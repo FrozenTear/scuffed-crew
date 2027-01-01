@@ -28,23 +28,65 @@ async fn the_job_installs_the_hero_pack_first_and_reports_every_install() {
     assert!(first.await.expect("sent").missing.is_empty());
 }
 
-/// `ocr = "off"` waits at startup for this signal: a site that is down must
-/// send it at once.
+/// `ocr = "off"` waits at startup for this signal. With no pack list there
+/// is nothing to wait for: it ends at once, also when the next try is soon.
 #[tokio::test]
-async fn a_site_that_is_down_ends_the_first_try_at_once() {
-    let dir = tempfile::tempdir().expect("tempdir");
+async fn a_first_try_without_a_pack_list_ends_the_wait_at_once() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let base = format!("http://{}", closed.local_addr().expect("addr"));
+    let down = format!("http://{}", closed.local_addr().expect("addr"));
     drop(closed);
+    let limited = serve_script(|_, _| {
+        let body = br#"{"error":"rate_limited","retry_after":7}"#;
+        Some((429, body.to_vec(), Some(7)))
+    });
+    for (what, base, busy, wait) in [
+        ("down", &down, false, secs(60)),
+        ("429", &limited.base, false, secs(7) + TEST_JITTER),
+        ("busy lock", &limited.base, true, secs(5)),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _lock = busy.then(|| {
+            SyncLock::try_acquire(dir.path())
+                .expect("lock")
+                .expect("free")
+        });
+        let Rig {
+            mut keeper,
+            parked,
+            naps,
+        } = rig(base, dir.path(), None, 0, no_nap);
+        let first = keeper.first_try_done();
+        tokio::select! {
+            () = keeper.run_from_start() => panic!("{what}: it keeps trying"),
+            () = parked.notified() => {}
+        }
+        assert!(first.await.is_err(), "{what}: closed");
+        assert_eq!(*naps.lock().unwrap(), [wait], "{what}");
+    }
+}
+
+/// The list came and heroes-v1 is in place, then a download gets a 429: the
+/// rest can still arrive in time, so the signal says when.
+#[tokio::test]
+async fn a_429_after_the_list_still_says_when_the_next_try_is() {
+    let (list, files, _) = all_packs_for_script();
+    let served = serve_script(move |path, asked| {
+        if path.ends_with("/heroes-v2.tar") && asked == 0 {
+            let body = br#"{"error":"rate_limited","retry_after":7}"#;
+            return Some((429, body.to_vec(), Some(7)));
+        }
+        healthy(&list, &files, path)
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
     let Rig {
         mut keeper, parked, ..
-    } = rig(&base, dir.path(), None, 0, no_nap);
+    } = rig(&served.base, dir.path(), None, 0, no_nap);
     let first = keeper.first_try_done();
     tokio::select! {
         () = keeper.run_from_start() => panic!("it keeps trying"),
         () = parked.notified() => {}
     }
     let first = first.await.expect("sent");
-    assert_eq!(first.missing, pack_names());
-    assert_eq!(first.next_try_in, Some(secs(60)));
+    assert_eq!(first.missing, pack_names()[1..].to_vec());
+    assert_eq!(first.next_try_in, Some(secs(7) + TEST_JITTER));
 }

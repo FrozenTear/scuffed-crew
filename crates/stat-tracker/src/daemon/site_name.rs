@@ -17,7 +17,7 @@ const PAUSED_LOOK: Duration = Duration::from_secs(60);
 /// What the fetch leaves for the daemon.
 #[derive(Default)]
 pub(crate) struct SiteName {
-    names: OnceLock<OwnNames>,
+    pub(super) names: OnceLock<OwnNames>,
     /// The site refused the token or the request, and the upload clock does
     /// not know it yet.
     refused: Mutex<Option<sync::SyncAttempt>>,
@@ -25,7 +25,7 @@ pub(crate) struct SiteName {
 
 /// The saved names with the site's name as `player_name`, and `playing_on`
 /// matched against them.
-struct OwnNames {
+pub(super) struct OwnNames {
     saved: Vec<String>,
     playing_on: Option<String>,
 }
@@ -60,6 +60,8 @@ impl SiteName {
             saved: config.own_player_names(),
             playing_on: stat_tracker::account::resolved_playing_on(&config),
         });
+        // Reads of the open game that were tried without this name.
+        stat_tracker::account_tag::forget_attempts();
     }
 
     /// Tell the upload clock that the site refused the name request, as it
@@ -92,6 +94,8 @@ pub(crate) struct Fetch<C> {
     pub(crate) seeds: Option<Arc<Mutex<detect::own_row::SeedStore>>>,
     pub(crate) site_name: Arc<SiteName>,
     backoff: sync::SyncBackoff,
+    /// The URL and token the site last answered with a 403.
+    forbidden: Option<config::SyncConfig>,
     first: bool,
 }
 
@@ -108,6 +112,7 @@ impl<C: Fn() -> Option<sync::SyncClient>> Fetch<C> {
             seeds,
             site_name,
             backoff: sync::SyncBackoff::default(),
+            forbidden: None,
             first: true,
         }
     }
@@ -121,7 +126,8 @@ impl<C: Fn() -> Option<sync::SyncClient>> Fetch<C> {
 
     /// One try, and the wait before the next: that of a failed upload.
     /// `None` when the site answered. While sync is paused on a refused
-    /// token nothing is sent.
+    /// token nothing is sent. The wait after a 403 is an hour, so it is cut
+    /// into looks for another token.
     pub(crate) async fn attempt(&mut self) -> Option<Duration> {
         let data_dir = &self.config.data_dir;
         let client =
@@ -129,6 +135,11 @@ impl<C: Fn() -> Option<sync::SyncClient>> Fetch<C> {
         let Some(client) = client else {
             return Some(PAUSED_LOOK);
         };
+        let asked_as = client.credentials();
+        let now = Instant::now();
+        if self.forbidden.as_ref() == Some(&asked_as) && !self.backoff.should_attempt(now) {
+            return Some(self.backoff.retry_after(now).min(PAUSED_LOOK));
+        }
         let attempt = match ask(&client, data_dir, std::mem::take(&mut self.first)).await {
             Ok(Some(name)) => {
                 self.site_name
@@ -148,6 +159,10 @@ impl<C: Fn() -> Option<sync::SyncClient>> Fetch<C> {
         let now = Instant::now();
         self.backoff.observe(attempt, now);
         let wait = self.backoff.retry_after(now);
+        if attempt == sync::SyncAttempt::Forbidden {
+            self.forbidden = Some(asked_as);
+            return Some(PAUSED_LOOK);
+        }
         Some(if wait.is_zero() { PAUSED_LOOK } else { wait })
     }
 }
