@@ -356,6 +356,8 @@ macro_rules! phase_miss {
 }
 
 /// Vote-screen phrase: both `VOTE` and `MAP`. One word can be chat.
+/// The names may miss a card: a partial list still tells two games apart.
+/// The session stores a whole list only (`whole_vote`).
 fn confirm_map_vote(upper: &str, navy_ratio: f32, quiet: bool) -> Option<GamePhase> {
     if upper.contains("VOTE") && upper.contains("MAP") {
         let maps = extract_map_names(upper);

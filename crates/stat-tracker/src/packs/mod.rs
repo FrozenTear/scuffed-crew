@@ -75,9 +75,8 @@ pub use layout::{
     PackSpec, installed_manifest, installed_record, pack_spec, record_paths,
 };
 use layout::{
-    KeepSwap, MANIFESTS_TMP_PREFIX, MAX_STEM, VERSIONS_TMP_PREFIX, dir_label, is_sha256,
-    is_word_byte, manifests_path, read_manifests, read_versions, sha256_hex, unique_suffix,
-    versions_path,
+    KeepSwap, MANIFESTS_TMP_PREFIX, MAX_STEM, VERSIONS_TMP_PREFIX, is_sha256, is_word_byte,
+    manifests_path, read_manifests, read_versions, sha256_hex, versions_path,
 };
 
 /// `Retry-After` waits stay inside this range. The setup guide uses this
@@ -1473,10 +1472,9 @@ fn install_pack(
     if bytes.len() as u64 != entry.size || sha256_hex(bytes) != entry.sha256 {
         return Err(PackSync::Failed(PACK_BYTES_MISMATCH.to_string()));
     }
-    let staging = parent.join(format!(".{}-next-{}", dir_label(&live), unique_suffix()));
-    if std::fs::create_dir(&staging).is_err() {
+    let Ok(staging) = layout::make_staging(&parent, &live) else {
         return Err(PackSync::Failed(PACK_FAILED.to_string()));
-    }
+    };
     let manifest_sha256 =
         match unpack_pack(bytes, spec.layout, &entry.name, &entry.version, &staging) {
             Ok(sha) => sha,
@@ -1485,7 +1483,7 @@ fn install_pack(
                 return Err(PackSync::Failed(message.to_string()));
             }
         };
-    if let Err(message) = staged::check_staged(spec, &staging) {
+    if let Err(message) = staged::check_staged(data_dir, spec, &staging) {
         let _ = std::fs::remove_dir_all(&staging);
         tracing::warn!(pack = spec.name, error = %message, "reader pack did not load; it was not installed");
         return Err(PackSync::Failed(PACK_BAD_TEMPLATES.to_string()));
@@ -2887,12 +2885,14 @@ mod tests {
     }
 
     // ---- multi-pack sync (alpha.7 P1) ----
-    // Every pack below is built here from 1x1 PNGs this test generates.
+    // Every pack below is built by these tests (`tests_sample_packs.rs`).
     // No game art is read or stored.
 
-    /// A 1x1 PNG made in the test, never game art.
+    /// A 16x16 PNG made in the test, never game art.
     fn tiny_png(seed: u8) -> Vec<u8> {
-        let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([seed, 7, 9, 255]));
+        let img = image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([seed, 8 * x as u8, 8 * y as u8, 255])
+        });
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png)
             .expect("png");
@@ -2904,63 +2904,6 @@ mod tests {
             "heroes-v2.tar" | "heroes-v2-1080.tar" | "bans-v1.tar" => "154088.1",
             _ => "1",
         }
-    }
-
-    /// File names in each pack's own layout, shaped like the real packs.
-    /// rank-v1 and queue-title-v1 carry a `templates.json` their reader
-    /// loads, as install checks that before the swap.
-    fn sample_files(name: &str) -> Vec<(String, Vec<u8>)> {
-        if matches!(name, "rank-v1.tar" | "queue-title-v1.tar") {
-            return rank_queue_title::pack_files(name);
-        }
-        let names: &[&str] = match name {
-            "heroes-v1.tar" => &["ana.png", "special/skull_01.png"],
-            "heroes-v2.tar" | "heroes-v2-1080.tar" => {
-                &["ana.png", "wrecking-ball.png", "special/placeholder_01.png"]
-            }
-            "bans-v1.tar" => &["ana.png", "soldier-76.png"],
-            "bans-picks-v1.tar" => &["ana.png", "no-preference.png"],
-            "maps-v1.tar" => &["atlas.json", "g0041.png", "g003a.png"],
-            "words-v1.tar" => &["accolade_victory.png", "end_title_defeat.png", "words.json"],
-            "names-v1.tar" => &[
-                "glyphs.png",
-                "glyphs.txt",
-                "marks.png",
-                "marks.txt",
-                "compose.txt",
-                "whiten.f32",
-            ],
-            other => panic!("no sample for {other}"),
-        };
-        if name == "names-v1.tar" {
-            // Bytes only have to match the layout. They are not a letter pack.
-            return names
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    let data = if path.ends_with(".png") {
-                        tiny_png(index as u8)
-                    } else if path.ends_with(".f32") {
-                        vec![index as u8; 16]
-                    } else {
-                        b"A\t0.5\n".to_vec()
-                    };
-                    (path.to_string(), data)
-                })
-                .collect();
-        }
-        names
-            .iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let data = if path.ends_with(".json") {
-                    format!(r#"{{"synthetic":"{name}"}}"#).into_bytes()
-                } else {
-                    tiny_png(index as u8 ^ name.len() as u8)
-                };
-                (path.to_string(), data)
-            })
-            .collect()
     }
 
     fn build_pack(name: &str, version: &str, files: &[(String, Vec<u8>)]) -> Vec<u8> {
@@ -3037,8 +2980,7 @@ mod tests {
         let mut files = BTreeMap::new();
         let mut contents = BTreeMap::new();
         for spec in PACKS {
-            let inner = sample_files(spec.name);
-            let bytes = build_pack(spec.name, version_of(spec.name), &inner);
+            let (inner, bytes) = sample_pack(spec.name, version_of(spec.name));
             list.push(entry_json(spec.name, version_of(spec.name), &bytes));
             files.insert(spec.name.to_string(), (200, bytes));
             contents.insert(spec.name.to_string(), inner);
@@ -4434,7 +4376,7 @@ mod tests {
     fn leftovers(data_dir: &Path) -> Vec<String> {
         let live: Vec<String> = PACKS
             .iter()
-            .map(|spec| dir_label(&spec.dir_in(data_dir)))
+            .map(|spec| layout::dir_label(&spec.dir_in(data_dir)))
             .collect();
         let mut left: Vec<String> = std::fs::read_dir(data_dir.join("templates"))
             .map(|entries| {
@@ -5989,45 +5931,21 @@ mod tests {
     mod real_limit;
     #[path = "tests_recheck.rs"]
     mod recheck;
+    #[path = "tests_sample_packs.rs"]
+    mod sample_packs;
     #[path = "tests_staged.rs"]
     mod staged_load;
+    use sample_packs::{sample_files, sample_pack};
 
     fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
-    }
-
-    /// A names-v1 tar shaped like the published one: the synthetic letter
-    /// pack from the name reader's tests, with its manifest at the top
-    /// level. Returns the tar and the manifest bytes.
-    fn names_tar(version: &str) -> (Vec<u8>, Vec<u8>) {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let dir = tmp.path().join("names-v1");
-        crate::names::tests::write_pack(&dir, &["ABC", "CBA", "BAC"]);
-        crate::names::tests::to_files_array(&dir, None, None);
-        let manifest_path = dir.join("manifest.json");
-        let mut manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        manifest["version"] = serde_json::Value::String(version.to_string());
-        let manifest = serde_json::to_vec(&manifest).unwrap();
-        let mut bytes = ustar_file("manifest.json", &manifest);
-        for file in [
-            "glyphs.png",
-            "glyphs.txt",
-            "marks.png",
-            "marks.txt",
-            "compose.txt",
-            "whiten.f32",
-        ] {
-            bytes.extend(ustar_file(file, &std::fs::read(dir.join(file)).unwrap()));
-        }
-        (finish_tar(bytes), manifest)
     }
 
     /// Every pack from [`all_packs`], with names-v1 replaced by a real
     /// (synthetic) letter pack.
     fn all_packs_with_real_names(version: &str) -> (Vec<serde_json::Value>, ServedFiles, Vec<u8>) {
         let (mut list, mut files, _) = all_packs();
-        let (tar, manifest) = names_tar(version);
+        let (tar, manifest) = sample_packs::names_tar(version);
         let name = crate::names::pack::PACK_NAME;
         for entry in &mut list {
             if entry["name"] == name {

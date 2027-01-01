@@ -280,6 +280,61 @@ fn nothing_is_learned_from_an_untrusted_or_changed_portrait() {
     assert!(!cache_path(dir.path()).exists());
 }
 
+/// What a run that loads `dir` afresh calls frame `k`.
+fn named_after_a_restart(dir: &Path, g: &crate::ActiveGame, k: usize) -> Option<String> {
+    let feed = on(dir);
+    prime(&feed, g, &hero_frame(k));
+    for _ in 0..STABLE_FRAMES {
+        tick(Some(&feed), Some(g), false, &hero_frame(k));
+    }
+    let feed = feed.lock().unwrap();
+    feed.confirmed().map(str::to_string)
+}
+
+/// A picture learned under the wrong hero is dropped and learned again
+/// once two trusted Tabs in a row name the same other hero. The other
+/// pictures stay, and the change is saved.
+#[test]
+fn two_tabs_that_disagree_correct_a_wrong_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = on(dir.path());
+    let g = game("s1");
+    teach(&feed, &g, 0, "D.Va");
+    teach(&feed, &g, 2, "D.Va");
+
+    teach(&feed, &g, 0, "Mercy");
+    assert_eq!(
+        named_after_a_restart(dir.path(), &g, 0).as_deref(),
+        Some("dva")
+    );
+
+    teach(&feed, &game("s2"), 0, "Mercy");
+    assert_eq!(
+        named_after_a_restart(dir.path(), &g, 0).as_deref(),
+        Some("mercy")
+    );
+    assert_eq!(
+        named_after_a_restart(dir.path(), &g, 2).as_deref(),
+        Some("dva")
+    );
+}
+
+/// Tabs that do not agree with each other correct nothing: one wrong Tab
+/// must not undo a right picture.
+#[test]
+fn a_tab_that_agrees_or_names_a_third_hero_starts_the_count_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = on(dir.path());
+    let g = game("s1");
+    for hero in ["D.Va", "Mercy", "D.Va", "Mercy", "Ana", "Mercy"] {
+        teach(&feed, &g, 0, hero);
+    }
+    assert_eq!(
+        named_after_a_restart(dir.path(), &g, 0).as_deref(),
+        Some("dva")
+    );
+}
+
 /// Nit d: a new game (another session, or the open game finishing) resets
 /// the confirmed hero.
 #[test]

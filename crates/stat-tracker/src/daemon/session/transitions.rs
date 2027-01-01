@@ -751,6 +751,18 @@ pub(crate) fn start_screen_blocked(
     }
 }
 
+/// The vote list a new session may hold against a later map read. A list
+/// that misses a card can still tell two games apart, but it would reject
+/// the map that was played, so it is not stored.
+pub(crate) fn whole_vote(candidates: Vec<String>) -> Vec<String> {
+    let maps: std::collections::HashSet<&String> = candidates.iter().collect();
+    if maps.len() == 3 {
+        candidates
+    } else {
+        Vec::new()
+    }
+}
+
 /// Start a session when the poller sees a start screen and nothing is open.
 pub(crate) fn open_detected_game(
     st: &mut SessionState,
@@ -778,7 +790,12 @@ pub(crate) fn open_detected_game(
             "auto-detect: hero select/ban: new game (map vote missed)"
         );
     }
-    let mut g = ActiveGame::open_at(sid, detect::MatchOutcome::Unknown, candidates, now);
+    let mut g = ActiveGame::open_at(
+        sid,
+        detect::MatchOutcome::Unknown,
+        whole_vote(candidates),
+        now,
+    );
     g.awaiting_first_board = true;
     g.note_match_start(now);
     st.active_game = Some(g);

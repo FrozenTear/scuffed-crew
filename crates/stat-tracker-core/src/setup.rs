@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod download;
+
+/// The address always serves the newest file, so it has no sha256 here.
 const FONT_ZIP_URL: &str = "https://font.download/dl/font/koverwatch.zip";
 const FONT_FAMILY: &str = "Koverwatch";
 
@@ -11,6 +14,8 @@ const FONT_FAMILY: &str = "Koverwatch";
 /// we fetch it on demand. Generation already needs network (font download), so
 /// this adds no new requirement.
 const TESSDATA_BEST_ENG_URL: &str = "https://github.com/tesseract-ocr/tessdata_best/raw/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/eng.traineddata";
+const TESSDATA_BEST_ENG_SHA256: &str =
+    "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba";
 
 /// text2image busy-spins forever (100% CPU, no output, no error) when a page's
 /// text does not fit its --ysize — it is not slow, it never finishes, so the
@@ -155,7 +160,7 @@ Hollywood Midtown Numbani Paraiso Neon Junction\n\
 Antarctic Peninsula Busan Ilios Lijiang Tower\n\
 Nepal Oasis Samoa Colosseo Esperanca\n\
 New Queen Street Runasapi New Junk City\n\
-Suravasa Hanaoka Throne of Anubis\n";
+Suravasa Hanaoka Throne of Anubis Aatlis\n";
 
 const TRAINING_MIXED: &str = "\
 VICTORY DEFEAT DRAW\n\
@@ -381,13 +386,7 @@ fn download_and_extract_font(dir: &Path) -> Result<(), Box<dyn std::error::Error
     tracing::info!("downloading Koverwatch font");
     let zip_path = dir.join("koverwatch.zip");
 
-    let output = Command::new("curl")
-        .args(["-sL", FONT_ZIP_URL, "-o"])
-        .arg(&zip_path)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!("curl failed: {}", String::from_utf8_lossy(&output.stderr)).into());
-    }
+    download::fetch(FONT_ZIP_URL, &zip_path)?;
 
     let output = Command::new("unzip")
         .args(["-o"])
@@ -410,29 +409,8 @@ fn download_best_eng_traineddata(
     tracing::info!("downloading tessdata_best eng.traineddata for LSTM training");
     let dest = dir.join("eng.traineddata");
 
-    let output = Command::new("curl")
-        .args(["-sL", TESSDATA_BEST_ENG_URL, "-o"])
-        .arg(&dest)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "curl failed to download best eng.traineddata: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-
-    // The best eng model is ~15MB; anything under 1MB means the download failed
-    // (e.g. an HTML error page from GitHub) rather than the real float model.
-    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-    if size < 1_000_000 {
-        return Err(format!(
-            "downloaded eng.traineddata is too small ({size} bytes), expected ~15MB float 'best' model; download likely failed"
-        )
-        .into());
-    }
-
-    tracing::info!(bytes = size, "downloaded tessdata_best eng.traineddata");
+    download::fetch_pinned(TESSDATA_BEST_ENG_URL, &dest, TESSDATA_BEST_ENG_SHA256)?;
+    tracing::info!("downloaded tessdata_best eng.traineddata");
     Ok(dest)
 }
 
@@ -842,6 +820,33 @@ mod training_heroes_tests {
 #[cfg(test)]
 mod training_maps_tests {
     use super::TRAINING_MAPS;
+
+    /// Every map outside Stadium is in the text, so a new one cannot be
+    /// forgotten. Accents are left out of the text on purpose.
+    #[test]
+    fn the_text_names_every_map_outside_stadium() {
+        let plain = |name: &str| -> String {
+            name.chars()
+                .map(|c| match c {
+                    'â' => 'a',
+                    'ç' => 'c',
+                    'í' => 'i',
+                    'ö' => 'o',
+                    c => c,
+                })
+                .collect()
+        };
+        for map in scuffed_types::MapName::ALL {
+            if map.game_mode() == scuffed_types::GameMode::Stadium {
+                continue;
+            }
+            let name = plain(map.display_name());
+            assert!(name.is_ascii(), "{name}: add its accent here");
+            // The two Watchpoint maps are told apart by the second word.
+            let name = name.trim_start_matches("Watchpoint: ");
+            assert!(TRAINING_MAPS.contains(name), "{name} is missing");
+        }
+    }
 
     #[test]
     fn grimsvotn_training_sample_is_ascii_on_its_own_line() {

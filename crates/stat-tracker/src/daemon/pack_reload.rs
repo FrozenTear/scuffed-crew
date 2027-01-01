@@ -12,11 +12,9 @@
 //! keeps the old templates until it ends.
 //!
 //! A pack that does not load leaves the old templates in memory. The
-//! tracker logs a WARN with the pack group and the error. Rank and
-//! queue-title packs that fail to load are refused before the swap, so
-//! the old folder stays on disk. A hero or bans-picks pack that installs
-//! but does not load stays on disk; after a restart the tracker loads
-//! what is there. Games still record.
+//! tracker logs a WARN with the pack group and the error. Each pack is
+//! loaded once before its swap and refused if that fails, so the old folder
+//! stays on disk. Games still record.
 //!
 //! Covered: the hero portrait matcher (heroes-v1, heroes-v2,
 //! heroes-v2-1080), bans-picks-v1, rank-v1 and queue-title-v1. names-v1

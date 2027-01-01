@@ -626,6 +626,22 @@ impl HudPortraitCache {
         }
     }
 
+    /// Drop the templates of `hero_id` that name it for the portrait `p`
+    /// (at least [`MatchConfig::min_score`]), and say how many went. Its
+    /// other looks stay. A hero left with none leaves the cache.
+    pub fn forget_look(&mut self, p: &Portrait, hero_id: &str) -> usize {
+        let min_score = self.config.min_score;
+        let Some(variants) = hero_label(hero_id).and_then(|key| self.heroes.get_mut(key)) else {
+            return 0;
+        };
+        let z = normalize(&p.masked);
+        let before = variants.len();
+        variants.retain(|v| v.score(&z) < min_score);
+        let dropped = before - variants.len();
+        self.heroes.retain(|_, variants| !variants.is_empty());
+        dropped
+    }
+
     /// Store a template with no same-variant check and no cap (tests and
     /// the latency bench only).
     /// Visible to this package's tests, including the daemon binary tests.
