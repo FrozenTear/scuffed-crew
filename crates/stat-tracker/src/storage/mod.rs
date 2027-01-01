@@ -207,6 +207,8 @@ pub struct LocalStore {
     snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
     /// Rows the last read of them had to skip (`unreadable.rs`).
     skipped_rows: Arc<std::sync::Mutex<unreadable::SkippedRows>>,
+    /// Games whose upload waits because of a skipped row.
+    held_uploads: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Last compact snapshot, never persisted.
     snapshot_cache: Arc<snapshot_cache::SnapshotCache>,
     /// Writes that have started and not yet finished. A swap waits until
@@ -398,6 +400,7 @@ impl LocalStore {
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
             snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
             skipped_rows: Arc::default(),
+            held_uploads: Arc::default(),
             snapshot_cache: Arc::new(snapshot_cache::SnapshotCache::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,

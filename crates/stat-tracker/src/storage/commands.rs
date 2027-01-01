@@ -112,10 +112,22 @@ impl LocalStore {
 /// Reads of a command file that may fail before this process skips it.
 pub(super) const READ_TRIES: u32 = 5;
 
-/// Failed reads by file, [`READ_TRIES`] for a file that is skipped. Memory
-/// only: a restart, or another version, tries each file again.
-static READ_FAILURES: std::sync::Mutex<BTreeMap<PathBuf, u32>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// A command file this process could not read.
+#[derive(Default)]
+struct Unread {
+    /// Failed reads, [`READ_TRIES`] for a file that is skipped.
+    failed: u32,
+    /// The game it is about, when the file still says so.
+    game: Option<String>,
+}
+
+/// The unread files. Memory only: a restart, or another version, tries each
+/// file again.
+static UNREAD: std::sync::Mutex<BTreeMap<PathBuf, Unread>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn unread() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Unread>> {
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn commands_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("commands")
@@ -153,7 +165,8 @@ pub fn queue_command(
 /// After a read error the commands behind it wait too, as they may change the
 /// same game, and the file is tried again up to [`READ_TRIES`] times. A file
 /// that does not parse (a command of a later version) is skipped at once.
-/// Either way the next start looks at it again.
+/// Either way the next start looks at it again, unless a newer command of the
+/// same game was done by then ([`remove_command_file`]).
 pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
     let Ok(entries) = std::fs::read_dir(commands_dir(data_dir)) else {
         return Vec::new();
@@ -164,10 +177,10 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     files.sort();
-    let mut failures = READ_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut unread = unread();
     let mut cmds = Vec::new();
     for f in files {
-        let failed = failures.get(&f).copied().unwrap_or(0);
+        let failed = unread.get(&f).map_or(0, |u| u.failed);
         if failed >= READ_TRIES {
             continue;
         }
@@ -185,7 +198,7 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
                         "could not read a queued command; its file is kept"
                     );
                 }
-                failures.insert(f, failed + 1);
+                unread.entry(f).or_default().failed = failed + 1;
                 if gives_up {
                     continue;
                 }
@@ -194,7 +207,7 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
         };
         match serde_json::from_slice(&bytes) {
             Ok(cmd) => {
-                failures.remove(&f);
+                unread.remove(&f);
                 cmds.push((f, cmd));
             }
             Err(e) => {
@@ -203,7 +216,11 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
                     error = %e,
                     "this version does not know a queued command; skipped, its file is kept"
                 );
-                failures.insert(f, READ_TRIES);
+                let game = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .and_then(|c| Some(c.get("session_id")?.as_str()?.to_string()));
+                let failed = READ_TRIES;
+                unread.insert(f, Unread { failed, game });
             }
         }
     }
@@ -213,14 +230,44 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
 /// Forget the failed reads of the files in `data_dir`, as a restart does.
 #[cfg(test)]
 pub(super) fn forget_read_failures(data_dir: &Path) {
-    READ_FAILURES
-        .lock()
-        .unwrap()
-        .retain(|file, _| !file.starts_with(data_dir));
+    unread().retain(|file, _| !file.starts_with(data_dir));
 }
 
-/// Second phase of the command queue: drop a command file once its command has
-/// been successfully applied.
-pub fn remove_command_file(path: &Path) {
+/// Second phase of the command queue: drop a command file once its command is
+/// done with.
+///
+/// An older file of the same game that [`read_commands`] skipped leaves the
+/// queue first, under the name `<file>.skipped`. Applied at a later start, it
+/// would put the member's older choice over this one. A skipped file that
+/// does not say its game may be about this one.
+pub fn remove_command_file(path: &Path, cmd: &StoreCommand) {
+    if let Some(game) = cmd.session_id() {
+        unread().retain(|file, skipped| {
+            let older = file.parent() == path.parent()
+                && file.as_path() < path
+                && skipped.failed >= READ_TRIES
+                && skipped.game.as_deref().is_none_or(|g| g == game);
+            if older {
+                set_aside(file);
+            }
+            !older
+        });
+    }
     let _ = std::fs::remove_file(path);
+}
+
+fn set_aside(file: &Path) {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".skipped");
+    match std::fs::rename(file, &name) {
+        Ok(()) => tracing::warn!(
+            file = %Path::new(&name).display(),
+            "a skipped command is older than one just done for the same game; set aside, its file is kept"
+        ),
+        Err(e) => tracing::warn!(
+            file = %file.display(),
+            error = %e,
+            "could not set a skipped command aside; the next start may apply it"
+        ),
+    }
 }

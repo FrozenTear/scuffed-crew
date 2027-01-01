@@ -321,14 +321,28 @@ impl LocalStore {
     pub(super) async fn timeline_marker(
         &self,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let marker: Option<SchemaMarker> = self
+        let marker: Vec<Value> = self
             .db()
             .await
             .query("SELECT * FROM $rid")
             .bind(("rid", marker_id()))
             .await?
             .take(0)?;
-        Ok(marker.is_some_and(|m| m.timeline_v >= TIMELINE_V))
+        let Some(marker) = marker.into_iter().next() else {
+            return Ok(false);
+        };
+        match SchemaMarker::from_value(marker) {
+            Ok(marker) => Ok(marker.timeline_v >= TIMELINE_V),
+            // A marker is only written after the move. Moving again would
+            // replace the records with the rows' old lists.
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "cannot read the store's layout marker; taking the store as moved"
+                );
+                Ok(true)
+            }
+        }
     }
 
     pub(super) async fn write_timeline_marker(

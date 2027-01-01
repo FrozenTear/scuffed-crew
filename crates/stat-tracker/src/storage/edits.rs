@@ -129,8 +129,9 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
-        let snaps = self.get_session_snapshots(session_id).await?;
-        if snaps.is_empty() {
+        let (snaps, skipped) = self.session_rows(session_id).await?;
+        // A list made without the skipped rows would replace a better one.
+        if snaps.is_empty() || skipped > 0 {
             return Ok(());
         }
         // Resolutions are stamped uniformly across a session's rows; gather the
@@ -164,9 +165,9 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let stored = self.get_timeline(session_id).await?;
         if self.timeline_is_unreadable(session_id) {
-            return Err(Box::new(super::Refused(
-                "refused: this version cannot read the game's stored hero timeline".into(),
-            )));
+            // Not `Refused`: a member's decision stays queued for a version
+            // that can.
+            return Err("this version cannot read the game's stored hero timeline".into());
         }
         let current = stored
             .as_ref()
@@ -245,7 +246,7 @@ impl LocalStore {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         super::require_session_id(session_id)?;
         let _rev = self.rev_guard_session(session_id);
-        let mut snaps = self.get_session_snapshots(session_id).await?;
+        let mut snaps = self.rows_to_edit(session_id).await?;
         if snaps.is_empty() {
             return Ok(());
         }
@@ -415,14 +416,17 @@ impl LocalStore {
         let _edits = self.edit_lock.lock().await;
         let stored = crate::model::stored_outcome(outcome, source);
         let now = SurrealDatetime::from(chrono::Utc::now());
-        let mut snaps = self.get_session_snapshots(session_id).await?;
         let (write_rows, rows) = match &edit {
             Some(edit) => {
+                let mut snaps = self.rows_to_edit(session_id).await?;
                 // Clears the outcome's suspect names too.
                 snaps.retain_mut(|m| apply_match_edit(m, edit, now));
                 (WRITE_EDITED_ROWS, snaps)
             }
-            None => (WRITE_SUSPECTS, rows_with_cleared_suspects(snaps, "outcome")),
+            None => {
+                let snaps = self.get_session_snapshots(session_id).await?;
+                (WRITE_SUSPECTS, rows_with_cleared_suspects(snaps, "outcome"))
+            }
         };
         self.write(format!(
             "UPDATE match_session SET final_outcome = $outcome, outcome_source = $source \
@@ -472,7 +476,7 @@ impl LocalStore {
         let _rev = self.rev_guard_session(session_id);
         let _edits = self.edit_lock.lock().await;
         let now = SurrealDatetime::from(chrono::Utc::now());
-        let mut rows = self.get_session_snapshots(session_id).await?;
+        let mut rows = self.rows_to_edit(session_id).await?;
         rows.retain_mut(|m| apply_match_edit(m, edit, now));
         if !rows.is_empty() {
             self.write(WRITE_EDITED_ROWS).bind(("rows", rows)).await?;

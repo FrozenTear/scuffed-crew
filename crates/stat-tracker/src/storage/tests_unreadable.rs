@@ -117,6 +117,8 @@ async fn a_game_with_a_newer_skipped_row_is_not_uploaded() {
         store.insert_match(old).await.unwrap();
     }
     assert_eq!(ids(&store.get_unsynced().await.unwrap()), ["good"]);
+    let held = || store.held_uploads.lock().unwrap().clone();
+    assert!(held().iter().eq(["bad", "no_time"]), "{:?}", held());
 
     // A row newer than the skipped one is the game's newest. The game's
     // timeline is still one this version cannot read.
@@ -132,11 +134,93 @@ async fn a_game_with_a_newer_skipped_row_is_not_uploaded() {
         ids(&store.get_unsynced().await.unwrap()),
         ["bad", "bad", "good"]
     );
+    assert!(held().iter().eq(["no_time"]), "{:?}", held());
+}
+
+/// An edit stored only on the rows this version can read would be gone once
+/// a later version shows the skipped one. It fails, so its command waits.
+#[tokio::test]
+async fn an_edit_of_a_game_with_a_skipped_row_waits() {
+    let (_dir, store) = later_store(true).await;
+    store.write("DELETE hero_timeline:bad").await.unwrap();
+    for (sid, readable) in [("bad", true), ("no_time", false)] {
+        if readable {
+            store.insert_match(snap(sid, 2)).await.unwrap();
+            store
+                .upsert_timeline(sid, &[], &[])
+                .await
+                .expect("a list made with every row");
+        }
+        let before = store.raw_rows().await.unwrap();
+        let session_id = sid.to_string();
+        for cmd in [
+            StoreCommand::SetOutcome {
+                session_id: session_id.clone(),
+                outcome: "defeat".into(),
+            },
+            StoreCommand::EditMatch {
+                session_id: session_id.clone(),
+                edit: MatchEdit {
+                    elims: Some(20),
+                    ..MatchEdit::default()
+                },
+            },
+            StoreCommand::ResolveSegment {
+                session_id: session_id.clone(),
+                segment: 0,
+                action: SEGMENT_CONFIRM.into(),
+            },
+        ] {
+            let err = store.apply_command(&cmd).await.expect_err("not stored");
+            assert!(!err.is::<Refused>(), "the command stays queued: {err}");
+        }
+        store.refresh_session_hero_timeline(sid).await.unwrap();
+        assert_eq!(store.raw_rows().await.unwrap(), before, "{sid}");
+
+        // The member can still delete the game, and nothing waits after it.
+        let delete = StoreCommand::DeleteSession {
+            session_id: session_id.clone(),
+        };
+        store.apply_command(&delete).await.unwrap();
+        store
+            .apply_command(&StoreCommand::SetOutcome {
+                session_id,
+                outcome: "defeat".into(),
+            })
+            .await
+            .expect("nothing left to change");
+    }
+}
+
+/// The marker is only written after the move, so one it cannot read means a
+/// moved store. The records stay as they are.
+#[tokio::test]
+async fn a_layout_marker_it_cannot_read_counts_as_moved() {
+    let (dir, store) = later_store(true).await;
+    store
+        .write("UPDATE store_meta:schema SET timeline_v = 'two'")
+        .await
+        .unwrap();
+    let before = store.raw_rows().await.unwrap();
+    drop(store);
+    wait_closed(dir.path()).await;
+    let store = LocalStore::open(dir.path()).await.expect("opens");
+    assert!(store.timeline_migrated());
+    store
+        .migrate_timeline_if_needed(&TimelineBackup::Ready(None))
+        .await
+        .unwrap();
+    assert_eq!(store.raw_rows().await.unwrap(), before);
 }
 
 #[tokio::test]
 async fn a_timeline_it_cannot_read_is_not_written_over() {
     let (_dir, store) = later_store(true).await;
+    // Every row of the game reads, only its timeline does not.
+    store
+        .write("DELETE personal_match WHERE session_id = 'bad'")
+        .await
+        .unwrap();
     store.insert_match(snap("bad", 2)).await.unwrap();
     let timeline = || async {
         let mut r = store
@@ -153,7 +237,10 @@ async fn a_timeline_it_cannot_read_is_not_written_over() {
         .refresh_session_hero_timeline("bad")
         .await
         .expect_err("not stored");
-    assert!(err.is::<Refused>(), "{err}");
+    assert!(
+        !err.is::<Refused>(),
+        "a member's decision stays queued: {err}"
+    );
     store.upsert_timeline("bad", &[], &[]).await.unwrap();
     assert_eq!(timeline().await, before);
 }

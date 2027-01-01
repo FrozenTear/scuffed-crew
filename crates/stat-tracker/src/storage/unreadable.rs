@@ -93,7 +93,8 @@ impl LocalStore {
 
     /// Drop the rows of games this version knows only in part. The site keeps
     /// the last snapshot it is sent, so an older one sent in place of a newer
-    /// skipped row would replace better stats there.
+    /// skipped row would replace better stats there. The log names each held
+    /// game once.
     pub(super) fn without_half_read_games(&self, rows: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
         // The newest skipped row of a game. `None`: it can be the newest.
         let mut skipped: HashMap<String, Option<SurrealDatetime>> = HashMap::new();
@@ -108,9 +109,6 @@ impl LocalStore {
                     .or_insert(row.played_at);
             }
         }
-        if skipped.is_empty() {
-            return rows;
-        }
         let mut newest: HashMap<String, SurrealDatetime> = HashMap::new();
         for row in &rows {
             newest
@@ -118,12 +116,22 @@ impl LocalStore {
                 .and_modify(|at| *at = row.played_at.max(*at))
                 .or_insert(row.played_at);
         }
+        newest.retain(|sid, newest| {
+            skipped
+                .get(sid)
+                .is_some_and(|at| at.is_none_or(|at| at >= *newest))
+        });
+        let held: BTreeSet<String> = newest.into_keys().collect();
+        let mut logged = self.held_uploads.lock().unwrap_or_else(|e| e.into_inner());
+        for session_id in held.difference(&logged) {
+            tracing::warn!(
+                session_id,
+                "not uploaded: this version cannot read the game's newest stored row or its hero timeline"
+            );
+        }
+        logged.clone_from(&held);
         rows.into_iter()
-            .filter(|row| {
-                skipped
-                    .get(&row.session_id)
-                    .is_none_or(|at| at.is_some_and(|at| at < newest[&row.session_id]))
-            })
+            .filter(|row| !held.contains(&row.session_id))
             .collect()
     }
 }

@@ -374,15 +374,44 @@ impl LocalStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.session_rows(session_id).await?.0)
+    }
+
+    /// [`Self::get_session_snapshots`], and how many more rows the game has
+    /// that this version cannot read.
+    pub(super) async fn session_rows(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<PersonalMatch>, usize), Box<dyn std::error::Error + Send + Sync>> {
         let mut result = self
             .db()
             .await
             .query("SELECT * FROM personal_match WHERE session_id = $sid ORDER BY played_at ASC")
             .bind(("sid", session_id.to_string()))
             .await?;
-        let mut matches: Vec<PersonalMatch> = self.readable(result.take(0)?);
+        let rows: Vec<surrealdb_types::Value> = result.take(0)?;
+        let stored = rows.len();
+        let mut matches: Vec<PersonalMatch> = self.readable(rows);
+        let skipped = stored - matches.len();
         self.hydrate_rows(&mut matches).await?;
-        Ok(matches)
+        Ok((matches, skipped))
+    }
+
+    /// A game's rows for a member's edit, or an error when this version
+    /// cannot read all of them. Stored on the others only, the edit would be
+    /// lost as soon as a later version shows the skipped row. Not
+    /// [`super::Refused`]: the command stays queued for that version.
+    pub(super) async fn rows_to_edit(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
+        match self.session_rows(session_id).await? {
+            (rows, 0) => Ok(rows),
+            (_, skipped) => Err(format!(
+                "this version cannot read {skipped} stored rows of the game; the edit waits"
+            )
+            .into()),
+        }
     }
 
     pub async fn clear_all_data(&self) -> Result<(), Box<dyn std::error::Error>> {

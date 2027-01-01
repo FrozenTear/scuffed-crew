@@ -27,8 +27,8 @@ fn command_queue_roundtrip() {
     // Two-phase: still queued until the caller removes the files...
     assert_eq!(read_commands(dir.path()).len(), 2);
     // ...and gone once each applied command's file is removed.
-    for (path, _) in &cmds {
-        remove_command_file(path);
+    for (path, cmd) in &cmds {
+        remove_command_file(path, cmd);
     }
     assert!(read_commands(dir.path()).is_empty());
     #[cfg(unix)]
@@ -109,4 +109,44 @@ fn a_read_error_keeps_the_file_and_the_order_up_to_a_limit() {
     write_command(dir.path(), "cmd_1.json", DELETE);
     super::commands::forget_read_failures(dir.path());
     assert_eq!(read_commands(dir.path()).len(), 3, "a restart reads it");
+}
+
+/// Applied at the next start, a skipped command would put the member's older
+/// choice over the newer one.
+#[test]
+fn a_skipped_command_leaves_the_queue_when_a_newer_one_of_its_game_is_done() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let later = |sid: &str| format!(r#"{{"op":"from_later","session_id":"{sid}"}}"#);
+    let same_game = write_command(dir.path(), "cmd_1.json", &later("s2"));
+    let other_game = write_command(dir.path(), "cmd_2.json", &later("s1"));
+    let blocked = dir.path().join("commands").join("cmd_3.json");
+    std::fs::create_dir_all(&blocked).unwrap();
+    write_command(dir.path(), "cmd_4.json", DELETE);
+    let newer = write_command(dir.path(), "cmd_5.json", &later("s2"));
+    for _ in 1..super::commands::READ_TRIES {
+        assert!(read_commands(dir.path()).is_empty());
+    }
+    let cmds = read_commands(dir.path());
+    let [(path, cmd)] = cmds.as_slice() else {
+        panic!("one command: {cmds:?}");
+    };
+    remove_command_file(path, cmd);
+    assert!(!path.exists());
+
+    let aside = |name: &str| dir.path().join("commands").join(format!("{name}.skipped"));
+    assert!(!same_game.exists());
+    assert_eq!(
+        std::fs::read_to_string(aside("cmd_1.json")).unwrap(),
+        later("s2"),
+        "kept as it was"
+    );
+    assert!(!blocked.exists());
+    assert!(aside("cmd_3.json").exists(), "it may be the same game");
+    assert!(other_game.exists() && newer.exists(), "still queued");
+
+    // After a restart the older choice is not read again.
+    super::commands::forget_read_failures(dir.path());
+    std::fs::remove_dir(aside("cmd_3.json")).unwrap();
+    std::fs::write(aside("cmd_3.json"), DELETE).unwrap();
+    assert!(read_commands(dir.path()).is_empty());
 }
