@@ -340,6 +340,11 @@ async fn a_refused_session_or_delete_write_is_an_error() {
         "insert_match",
         store.insert_match(snap("s2", 7))
     );
+    let mut tombstone = Value::from_t(surrealdb_types::Object::new());
+    if let Value::Object(row) = &mut tombstone {
+        row.insert("id", surrealdb_types::RecordId::new("deleted_session", "c"));
+        row.insert("session_id", "c".to_string());
+    }
     assert_all_or_nothing!(
         store,
         "deleted_session",
@@ -351,8 +356,8 @@ async fn a_refused_session_or_delete_write_is_an_error() {
         store,
         "deleted_session",
         "$event = 'CREATE'",
-        "insert_tombstone",
-        store.insert_tombstone("c")
+        "put_raw_row",
+        store.put_raw_row(&tombstone)
     );
     assert_all_or_nothing!(
         store,
@@ -373,7 +378,7 @@ async fn a_refused_session_or_delete_write_is_an_error() {
     assert!(store.get_all_matches().await.unwrap().is_empty());
 }
 
-/// The hero names are fixed on every open. A write that fails there must not
+/// The hero names are fixed when the store opens. A write that fails there must not
 /// lock the member out of all their games, and the next open tries again and
 /// still queues the game for the site.
 #[tokio::test]
@@ -392,6 +397,7 @@ async fn a_refused_hero_rename_still_opens_and_is_tried_again() {
                 store.fill_timelines(None).await.unwrap();
                 store.write_timeline_marker().await.unwrap();
             }
+            store.forget_pack_key_pass().await;
             mark_current(&store).await;
             refuse(
                 &store,

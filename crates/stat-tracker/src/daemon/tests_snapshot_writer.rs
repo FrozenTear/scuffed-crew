@@ -279,6 +279,24 @@ async fn a_vacuum_swap_does_not_race_a_snapshot_write() {
     assert!(writer.write_if_due(false).await, "write after the swap");
 }
 
+/// An edit while the idle clean-up copies the store shows at once, not when
+/// the clean-up ends.
+#[tokio::test]
+async fn an_edit_during_the_copy_is_written_at_once() {
+    let (dir, store) = store().await;
+    let writer = writer_with_gui(&store, &dir, Arc::new(AtomicBool::new(true)));
+    store.set_compact_task(tokio::spawn(std::future::pending()));
+    store
+        .insert_match(crate::main_tests::test_match("edited", "victory"))
+        .await
+        .unwrap();
+    writer.write_after_commands().await;
+    assert!(store.compact_task_running());
+    assert!(!writer.dirty());
+    let shown = std::fs::read_to_string(file(&dir)).unwrap();
+    assert!(shown.contains("edited"), "{shown}");
+}
+
 #[tokio::test]
 async fn a_missing_snapshot_file_is_rewritten_even_when_the_store_is_unchanged() {
     let (dir, store) = store().await;
@@ -475,10 +493,14 @@ async fn a_later_capture_after_a_map_pick_does_not_keep_stale_state() {
     writer.write_after_commands().await;
     let mut later = crate::main_tests::test_match("g1", "victory");
     later.map_name = "King's Row".into();
+    later.damage = 4321;
     store.insert_match(later).await.unwrap();
     writer.mark(false);
     writer.flush_dirty(Duration::from_secs(2)).await;
-    assert_eq!(map_of(&dir, "g1"), "King's Row");
+    // The new board is shown, under the member's map.
+    let snap = stat_tracker::storage::read_snapshot(dir.path()).unwrap();
+    assert_eq!(snap.matches[0].damage, 4321);
+    assert_eq!(map_of(&dir, "g1"), "Ilios");
 }
 
 #[tokio::test]

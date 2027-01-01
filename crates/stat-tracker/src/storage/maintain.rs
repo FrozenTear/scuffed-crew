@@ -54,10 +54,6 @@ pub const DAEMON_LOG_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Keep this many newest `pre-vacuum-*` backups; delete the rest.
 pub const PRE_VACUUM_BACKUPS_KEEP: usize = 1;
 
-/// Longest wait for each store's close in `vacuum`. A close takes well
-/// under a second; the old fixed sleep was 2 s.
-const VACUUM_CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Best-effort recursive size of a file or directory tree.
 pub fn dir_size(path: &Path) -> u64 {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -119,7 +115,14 @@ pub fn list_pre_vacuum_backups(data_dir: &Path) -> Vec<PathBuf> {
 /// Delete older pre-vacuum backups, keeping the `keep` newest. Returns how
 /// many entries were removed.
 pub fn prune_pre_vacuum_backups(data_dir: &Path, keep: usize) -> std::io::Result<usize> {
-    let backups = list_pre_vacuum_backups(data_dir);
+    prune_backups(data_dir, keep, None)
+}
+
+/// [`prune_pre_vacuum_backups`], with `made` counted as the newest whatever
+/// its name says: after the clock was set back it sorts behind older ones.
+fn prune_backups(data_dir: &Path, keep: usize, made: Option<&Path>) -> std::io::Result<usize> {
+    let mut backups = list_pre_vacuum_backups(data_dir);
+    backups.sort_by_key(|path| Some(path.as_path()) != made);
     if backups.len() <= keep {
         return Ok(0);
     }
@@ -198,6 +201,22 @@ pub(super) fn record_vacuum_size(data_dir: &Path, after: u64) {
     }
 }
 
+/// After a swap: record the size the next auto-vacuum compares against, and
+/// keep only `backup`, the one just made, so copies of the store do not pile
+/// up.
+pub(super) fn finish_vacuum(data_dir: &Path, backup: &Path) {
+    record_vacuum_size(data_dir, store_size_bytes(data_dir));
+    if let Ok(n) = prune_backups(data_dir, PRE_VACUUM_BACKUPS_KEEP, Some(backup))
+        && n > 0
+    {
+        tracing::info!(
+            pruned = n,
+            keep = PRE_VACUUM_BACKUPS_KEEP,
+            "pruned older pre-vacuum backups after vacuum"
+        );
+    }
+}
+
 /// Drop the recorded post-vacuum size. Called by every clear path: the size
 /// belongs to the cleared store, and left behind it held the next
 /// auto-vacuum back until the new store grew past it plus
@@ -272,87 +291,42 @@ impl LocalStore {
         if fresh_dir.exists() {
             std::fs::remove_dir_all(&fresh_dir)?;
         }
+        super::idle_vacuum::check_disk_space(data_dir)?;
 
-        // Rows as stored (with any per-row timeline copies they carry), plus
-        // the one-per-game timeline records and the migration marker: an
-        // older vacuum that copied only the rows lost them.
-        let (matches, sessions, tombstones, timelines, migrated) = {
+        // Every row as stored, those of a later version too.
+        let raw = {
             let old = LocalStore::open_with_owner(data_dir, true, owner.clone()).await?;
-            (
-                old.get_all_matches_raw().await?,
-                old.get_all_sessions().await?,
-                old.get_pending_tombstones().await?,
-                old.all_timelines().await?,
-                old.timeline_migrated(),
-            )
+            old.raw_rows().await?
         };
 
-        let fresh = LocalStore::open(&fresh_dir).await?;
-        for m in matches.iter().cloned() {
-            fresh.copy_match_kept(m).await?;
-        }
-        for s in &sessions {
-            fresh.create_session_kept(s).await?;
-        }
-        for t in &tombstones {
-            fresh.insert_tombstone(t).await?;
-        }
-        for t in &timelines {
-            fresh.put_timeline(t).await?;
-        }
-        if migrated {
-            fresh.write_timeline_marker().await?;
-        }
-        drop(fresh);
+        // The same copy and check as the idle clean-up: nothing is swapped in
+        // that misses a row.
+        let never = std::sync::atomic::AtomicBool::new(false);
+        super::idle_vacuum::make_checked_copy(data_dir, &raw, &never, &|| false).await?;
         // Dropping a handle only starts SurrealKV's close: the memtable flush
         // runs on the SDK's router task. Renaming a directory mid-flush makes
         // the flush ENOENT. Every commit is WAL-synced, so nothing is lost
-        // either way, but waiting for both closes swaps the store in fully
+        // either way, but waiting for the close swaps the store in fully
         // flushed and error-free. `old` was dropped at the end of its block.
         // A LOCK that cannot be checked counts as not closed here.
-        for dir in [fresh_dir.as_path(), data_dir] {
-            match super::lock_released_within(dir, VACUUM_CLOSE_WAIT).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(format!(
-                        "store in {} did not finish closing; nothing was swapped",
-                        dir.display()
-                    )
-                    .into());
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "cannot check that the store in {} closed ({err}); nothing was swapped",
-                        dir.display()
-                    )
-                    .into());
-                }
-            }
-        }
+        super::idle_vacuum::wait_closed(data_dir).await?;
 
         let backup = super::idle_vacuum::swap_compact_into_live(data_dir)?;
         drop(owner);
-        // What the next start's auto-vacuum compares against.
-        record_vacuum_size(data_dir, store_size_bytes(data_dir));
-        // Keep only the newest pre-vacuum backup (this one) so data_dir does
-        // not accumulate multi-hundred-MB copies across repeated vacua.
-        if let Ok(n) = prune_pre_vacuum_backups(data_dir, PRE_VACUUM_BACKUPS_KEEP)
-            && n > 0
-        {
-            tracing::info!(
-                pruned = n,
-                keep = PRE_VACUUM_BACKUPS_KEEP,
-                "pruned older pre-vacuum backups after vacuum"
-            );
-        }
+        finish_vacuum(data_dir, &backup);
+        let (matches, sessions, tombstones) = (
+            raw.count("personal_match"),
+            raw.count("match_session"),
+            raw.count("deleted_session"),
+        );
         tracing::info!(
-            matches = matches.len(),
-            sessions = sessions.len(),
-            tombstones = tombstones.len(),
+            matches,
+            sessions,
+            tombstones,
             backup = %backup.display(),
             "store vacuumed"
         );
-        Ok((matches.len(), sessions.len(), tombstones.len()))
+        Ok((matches, sessions, tombstones))
     }
 }
 

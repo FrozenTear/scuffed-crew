@@ -356,3 +356,25 @@ async fn weak_new_frames_of_another_session_do_not_take_the_kept_title() {
     assert_eq!((t.value.as_deref(), t.unsure), (None, true));
     assert_eq!(t.warning(), Some(QUEUE_TITLE_WARNING));
 }
+
+/// A title read that hangs at a stop ends with the time the stop gives the
+/// saver. The rest of the deadline belongs to the store's close.
+#[tokio::test]
+async fn a_slow_title_read_does_not_hold_up_the_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (let_go, hang) = std::sync::mpsc::channel::<()>();
+    let hang = std::sync::Mutex::new(hang);
+    let read: ReadFn = Arc::new(move |_img, _screen| {
+        let _ = hang.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        Field::none()
+    });
+    let mut dump = saver(dir.path(), read);
+    dump.set_session(Some("s1"));
+    dump.send(pregame("20261210_075510"));
+    let started = Instant::now();
+    dump.finish(Duration::from_millis(200)).await;
+    let took = started.elapsed();
+    drop(let_go);
+    assert!(took < Duration::from_secs(5), "the stop waited {took:?}");
+    assert!(!dir.path().join(super::queue_held::HELD_READ_FILE).exists());
+}

@@ -109,6 +109,7 @@ impl IdleVacuum {
         let abort = store.compact_abort();
         abort.store(false, Ordering::Release);
         let store_task = store.clone();
+        let data_dir = data_dir.to_path_buf();
         let failed = self.last_outcome_failed.clone();
         tracing::info!(
             target: "scuffed_stat_tracker",
@@ -144,7 +145,41 @@ impl IdleVacuum {
                     );
                 }
             }
+            restart_if_store_lost(
+                &store_task,
+                stat_tracker::replace::shutdown_requested(),
+                || restart_tracker(&data_dir),
+            );
         });
         store.set_compact_task(handle);
     }
+}
+
+/// Call `restart` when the compact that just ended left no open store: every
+/// read and write waits from then on. Not while the tracker is stopping.
+pub(crate) fn restart_if_store_lost(
+    store: &storage::LocalStore,
+    stopping: bool,
+    restart: impl FnOnce(),
+) {
+    if store.swap_in_progress() && !stopping {
+        tracing::error!(
+            target: "scuffed_stat_tracker",
+            "the stored games could not be opened again after the clean-up; restarting the tracker"
+        );
+        restart();
+    }
+}
+
+/// Start the tracker on disk again, from the task that lost the store: the
+/// daemon loop may be waiting on it. The saved open game is picked up as
+/// after an update. Returns never.
+fn restart_tracker(data_dir: &std::path::Path) {
+    let path = stat_tracker::replace::replaced_binary_path()
+        .map_or_else(std::env::current_exe, Ok)
+        .unwrap_or_default();
+    if let Err(e) = restart_after_close(data_dir, &path) {
+        tracing::error!(target: "scuffed_stat_tracker", error = %e, "the tracker could not restart");
+    }
+    std::process::exit(1);
 }

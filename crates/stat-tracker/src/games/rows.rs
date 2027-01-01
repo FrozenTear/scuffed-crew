@@ -48,8 +48,8 @@ pub fn games_from_snapshot(snap: &Snapshot) -> Vec<Game> {
 }
 
 /// The commands waiting in `commands/`, oldest first. A read-only look:
-/// unlike [`crate::storage::read_commands`] it never removes a file it
-/// can't parse, which is the tracker's call.
+/// unlike [`crate::storage::read_commands`] it does not count a file it
+/// cannot read.
 pub fn queued_commands(data_dir: &Path) -> Vec<crate::storage::StoreCommand> {
     let Ok(entries) = std::fs::read_dir(data_dir.join("commands")) else {
         return Vec::new();
