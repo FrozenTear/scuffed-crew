@@ -4,6 +4,25 @@
 
 use crate::app::TrackerApp;
 use crate::model::local_hm;
+use crate::report::ReportDialog;
+
+/// Ends the label of a game without a saved picture.
+const NO_PICTURE: &str = " · no picture saved";
+
+impl ReportDialog {
+    /// The pictures of the selected game were looked for and none came
+    /// back. The list does not read the files, so it still offers a
+    /// damaged picture: the label says so from here on.
+    pub(crate) fn note_no_picture(&mut self) {
+        let sid = self.game_session.as_deref();
+        let mut choices = self.game_choices.iter_mut();
+        if let Some(choice) = choices.find(|c| Some(c.session_id.as_str()) == sid)
+            && !choice.label.ends_with(NO_PICTURE)
+        {
+            choice.label.push_str(NO_PICTURE);
+        }
+    }
+}
 
 impl TrackerApp {
     pub(crate) fn game_choices(&self, selected: Option<&str>) -> Vec<crate::report::GameChoice> {
@@ -43,11 +62,7 @@ impl TrackerApp {
                         .with_timezone(&chrono::Local)
                         .format("%Y-%m-%d"),
                     local_hm(game.played_at),
-                    if has_picture {
-                        ""
-                    } else {
-                        " · no picture saved"
-                    }
+                    if has_picture { "" } else { NO_PICTURE }
                 ),
                 has_kit,
             });
@@ -59,6 +74,58 @@ impl TrackerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Message;
+    use crate::report::{GameCategory, ReportMessage};
+
+    /// A damaged picture is only found when it is loaded. From then on the
+    /// picker says the game has none, before a category is picked and after.
+    #[tokio::test]
+    async fn a_damaged_picture_is_named_in_the_picker_once_it_was_loaded() {
+        use crate::fixtures_games::{NORMAL, UNSURE};
+        use stat_tracker::report::kit::{SCOREBOARD_PNG, session_dir};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cli = crate::fixtures::test_cli(tmp.path());
+        cli.fixture = Some(crate::cli::FixtureKind::Games);
+        let mut app = TrackerApp::new(cli).0;
+        let png = session_dir(tmp.path(), UNSURE).unwrap();
+        std::fs::write(png.join(SCOREBOARD_PNG), b"damaged").unwrap();
+        fn noted(app: &mut TrackerApp, sid: &str) -> bool {
+            let d = app.report_dialog_mut().unwrap();
+            let c = d.game_choices.iter().find(|c| c.session_id == sid);
+            c.unwrap().label.ends_with(NO_PICTURE)
+        }
+
+        for (sid, damaged) in [(NORMAL, false), (UNSURE, true)] {
+            for category in [None, Some(GameCategory::WrongStats)] {
+                let ctx = format!("{sid} {category:?}");
+                let _ = app.update(Message::Report(ReportMessage::OpenGame {
+                    session_id: Some(sid.into()),
+                    category,
+                    training: false,
+                    choices: Vec::new(),
+                }));
+                assert!(!noted(&mut app, sid), "{ctx}: not loaded yet");
+                let mut config = app.saved_config.clone();
+                config.data_dir = tmp.path().to_path_buf();
+                let d = app.report_dialog_mut().unwrap();
+                let done = if let Some(category) = category {
+                    let backend = stat_tracker::capture::CaptureBackend::None;
+                    let req = d.game_build_request(config, sid.into(), category, backend);
+                    let built = crate::report::build_game(req).await;
+                    assert!(built.is_ok(), "{ctx}: {built:?}");
+                    ReportMessage::Built(d.building.unwrap(), built)
+                } else {
+                    let images = crate::report::load_kit_preview(config.data_dir, sid.into());
+                    ReportMessage::KitLoaded(d.kit_loading.unwrap(), images.await)
+                };
+                let _ = app.update(Message::Report(done));
+                assert_eq!(noted(&mut app, sid), damaged, "{ctx}");
+                let other = if damaged { NORMAL } else { UNSURE };
+                assert!(!noted(&mut app, other), "{ctx}: only the selected game");
+                let _ = app.update(Message::Report(ReportMessage::Close));
+            }
+        }
+    }
 
     /// Kits are kept for 300 games: the picker lists the newest 50 games
     /// with a picture and the newest 8 without, plus a selected older game.
