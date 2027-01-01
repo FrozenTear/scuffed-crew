@@ -31,12 +31,19 @@ impl Replaced {
     fn start(app: &mut TrackerApp, dir: &std::path::Path) -> Self {
         let bin = dir.join(daemon::DAEMON_BIN);
         write_fake_tracker(&bin);
-        let child = spawn_retrying_busy(&bin);
+        let tracker = Self(spawn_retrying_busy(&bin));
+        let pid = tracker.0.id();
+        // Spawn can return just before /proc shows the new program.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !daemon::pid_is_live_tracker(pid) {
+            assert!(Instant::now() < deadline, "the tracker never showed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::remove_file(&bin).unwrap();
         std::fs::write(&bin, "new").unwrap();
-        app.daemon.pid = Some(child.id());
-        assert_eq!(replace::pid_binary_replaced(child.id()), Some(true));
-        Self(child)
+        app.daemon.pid = Some(pid);
+        assert_eq!(replace::pid_binary_replaced(pid), Some(true));
+        tracker
     }
 }
 
@@ -94,9 +101,54 @@ fn a_waiting_restart_goes_ahead_once_the_game_is_saved() {
     std::fs::remove_file(dir.path().join("active_game.json")).unwrap();
     let _ = app.update(Message::Tick);
     assert!(app.daemon_busy, "the tracker restarts first");
-    assert!(app.restart_wait.is_none());
+    assert_eq!(waiting_bar(&app), Some(Bar::Waiting(WAITS_FOR_WORK)));
     let _ = app.update(Message::RestartGuiReady(Ok(String::new())));
     assert!(relaunched(&app) && !app.daemon_busy, "{:?}", app.toast);
+    assert!(app.restart_wait.is_none());
+}
+
+#[test]
+fn cancel_while_the_tracker_restarts_keeps_the_app_open() {
+    let (dir, mut app) = in_game();
+    let _tracker = Replaced::start(&mut app, dir.path());
+    std::fs::remove_file(dir.path().join("active_game.json")).unwrap();
+    let _ = app.update(Message::RestartGui);
+    assert!(app.daemon_busy && app.restart_bar_visible());
+    let _ = app.update(Message::CancelRestart);
+    assert!(app.daemon_busy, "the tracker's restart goes on");
+    let _ = app.update(Message::RestartGuiReady(Ok(String::new())));
+    assert!(!app.daemon_busy && app.toast.is_none(), "{:?}", app.toast);
+}
+
+/// Typed while the restart waits for the game, and while the tracker
+/// restarts.
+#[test]
+fn typed_settings_text_holds_a_waiting_restart_back() {
+    let (dir, mut app) = in_game();
+    let _tracker = Replaced::start(&mut app, dir.path());
+    let saved = app.settings.cooldown_secs.clone();
+    let type_cooldown = |app: &mut TrackerApp, value: &str| {
+        let field = crate::settings::SettingsField::Cooldown;
+        let _ = app.update(Message::SettingsText(field, value.into()));
+    };
+    let _ = app.update(Message::RestartGui);
+    type_cooldown(&mut app, "45");
+    std::fs::remove_file(dir.path().join("active_game.json")).unwrap();
+    let _ = advance(&mut app, Instant::now());
+    assert!(!app.daemon_busy, "held back");
+    assert_eq!(waiting_bar(&app), Some(Bar::Waiting(WAITS_FOR_DRAFTS)));
+    type_cooldown(&mut app, &saved);
+    let _ = advance(&mut app, Instant::now());
+    assert!(app.daemon_busy, "goes ahead");
+
+    type_cooldown(&mut app, "45");
+    let _ = app.update(Message::RestartGuiReady(Ok(String::new())));
+    assert!(!relaunched(&app) && app.settings.cooldown_secs == "45");
+    assert_eq!(waiting_bar(&app), Some(Bar::Waiting(WAITS_FOR_DRAFTS)));
+    app.daemon.pid = None;
+    type_cooldown(&mut app, &saved);
+    let _ = advance(&mut app, Instant::now());
+    assert!(relaunched(&app), "{:?}", app.toast);
 }
 
 #[test]

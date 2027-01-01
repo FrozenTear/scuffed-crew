@@ -1,7 +1,9 @@
+use std::time::{Duration, Instant};
+
 use super::*;
 use crate::app::Message;
 use crate::daemon::DaemonVerb;
-use crate::status_pill::{Item, items, refresh_tracker};
+use crate::status_pill::{Item, STAYED_UP, items, refresh_tracker};
 use crate::tests_fake_tracker::LiveDaemon;
 use crate::uninstall::UninstallDialog;
 use crate::update::{GATE_PROCEEDING, UpdateGate, UpdateInfo, test_set_waiting};
@@ -101,14 +103,33 @@ fn a_delete_frees_the_app_again_when_it_ends() {
 }
 
 #[test]
-fn the_start_error_goes_when_the_tracker_comes_up_later() {
+fn the_start_error_goes_when_the_tracker_comes_up_later_and_stays() {
     let (dir, mut app) = app();
+    let now = Instant::now();
     let _ = app.update(Message::Daemon(DaemonVerb::Start));
     let _ = app.update(Message::DaemonDone(Err("it stopped".into())));
-    refresh_tracker(&mut app);
+    refresh_tracker(&mut app, now);
     assert_eq!(items(&app), [Item::Troubleshooting, Item::Retry]);
+
+    // systemd's retries: each tracker is up for one look and dies again.
+    for retry in 1..=3 {
+        let at = now + STAYED_UP * retry;
+        let crashes = LiveDaemon::start(dir.path());
+        refresh_tracker(&mut app, at);
+        assert_eq!(app.daemon.pid, Some(crashes.pid));
+        assert!(app.pill.failure.is_some(), "up once is not enough");
+        crashes.stop();
+        refresh_tracker(&mut app, at + Duration::from_secs(1));
+        assert_eq!(app.daemon.pid, None);
+        assert_eq!(items(&app), [Item::Troubleshooting, Item::Retry]);
+    }
+
     let tracker = LiveDaemon::start(dir.path());
-    refresh_tracker(&mut app);
+    let up = now + STAYED_UP * 4;
+    refresh_tracker(&mut app, up);
+    refresh_tracker(&mut app, up + STAYED_UP - Duration::from_millis(1));
+    assert!(app.pill.failure.is_some());
+    refresh_tracker(&mut app, up + STAYED_UP);
     assert_eq!(app.pill.failure, None);
     assert_eq!(items(&app), [Item::Restart, Item::Stop]);
 
@@ -116,5 +137,6 @@ fn the_start_error_goes_when_the_tracker_comes_up_later() {
     let _ = app.update(Message::Daemon(DaemonVerb::Restart));
     let _ = app.update(Message::DaemonDone(Err("it did not stop".into())));
     assert_eq!(app.daemon.pid, Some(tracker.pid));
+    refresh_tracker(&mut app, up + STAYED_UP * 9);
     assert!(app.pill.failure.is_some());
 }

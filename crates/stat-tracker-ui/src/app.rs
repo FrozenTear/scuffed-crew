@@ -1565,7 +1565,7 @@ impl TrackerApp {
                         self.replace_toast(e);
                     }
                 }
-                crate::status_pill::refresh_tracker(self);
+                crate::status_pill::refresh_tracker(self, std::time::Instant::now());
                 if self.quit_gate.update_finished() {
                     tracing::info!("update finished: running the quit that waited for it");
                     return self.exit_now();
@@ -2106,7 +2106,7 @@ impl TrackerApp {
                 self.reload_games();
                 self.clock = Utc::now();
             }
-            crate::status_pill::refresh_tracker(self);
+            crate::status_pill::refresh_tracker(self, std::time::Instant::now());
             self.refresh_token_rejected();
             let status = stat_tracker::ocr_switch::read_status(&self.data_dir);
             self.ocr_switch.daemon_off =

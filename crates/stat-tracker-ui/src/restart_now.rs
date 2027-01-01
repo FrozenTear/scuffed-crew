@@ -1,7 +1,8 @@
 //! "Restart now": start the installed app and quit this one. When the
 //! tracker still runs a replaced binary it restarts first, after the open
 //! game is saved. The wait is looked at once a Tick, so it locks nothing
-//! and Cancel only has to forget it.
+//! and Cancel only has to forget it, up to the moment the app restarts.
+//! Typed Settings text that is not saved holds the restart back.
 
 use std::time::Instant;
 
@@ -15,6 +16,7 @@ use crate::tray::TrayAction;
 
 pub(crate) const WAITS_FOR_GAME: &str = "The app restarts once this game is saved.";
 pub(crate) const WAITS_FOR_WORK: &str = "The app restarts once the current task is done.";
+pub(crate) const WAITS_FOR_DRAFTS: &str = "The app restarts once Settings changes are saved.";
 
 /// [`Message::RestartGui`].
 pub(crate) fn press(app: &mut TrackerApp) -> Task<Message> {
@@ -27,7 +29,7 @@ pub(crate) fn advance(app: &mut TrackerApp, now: Instant) -> Task<Message> {
     let Some(since) = app.restart_wait else {
         return Task::none();
     };
-    if app.work().is_some() {
+    if app.work().is_some() || has_drafts(app) {
         return Task::none();
     }
     let waited = now.saturating_duration_since(since);
@@ -41,7 +43,6 @@ pub(crate) fn advance(app: &mut TrackerApp, now: Instant) -> Task<Message> {
         RestartGuiPlan::Wait => Task::none(),
         RestartGuiPlan::RelaunchGui => relaunch(app),
         RestartGuiPlan::RestartTracker => {
-            app.restart_wait = None;
             app.daemon_busy = true;
             let data_dir = app.data_dir.clone();
             let installed = app.daemon.service_installed;
@@ -53,10 +54,18 @@ pub(crate) fn advance(app: &mut TrackerApp, now: Instant) -> Task<Message> {
     }
 }
 
-/// [`Message::RestartGuiReady`]: the tracker's restart is done.
+/// Settings text was typed since Restart now was pressed and is not saved.
+/// The press itself asks ([`crate::settings_bar::intercept`]).
+fn has_drafts(app: &TrackerApp) -> bool {
+    !crate::settings_bar::drafts(app).is_empty()
+}
+
+/// [`Message::RestartGuiReady`]: the tracker's restart is done. The app
+/// follows, unless that was cancelled meanwhile.
 pub(crate) fn tracker_done(app: &mut TrackerApp, result: Result<String, String>) -> Task<Message> {
     app.daemon_busy = false;
     match result {
+        Ok(_) if app.restart_wait.is_none() || has_drafts(app) => Task::none(),
         Ok(_) => relaunch(app),
         Err(err) => {
             app.restart_wait = None;
@@ -92,6 +101,7 @@ pub(crate) fn waiting_bar(app: &TrackerApp) -> Option<Bar> {
     app.restart_wait?;
     Some(Bar::Waiting(match app.work() {
         Some(_) => WAITS_FOR_WORK,
+        None if has_drafts(app) => WAITS_FOR_DRAFTS,
         None => WAITS_FOR_GAME,
     }))
 }

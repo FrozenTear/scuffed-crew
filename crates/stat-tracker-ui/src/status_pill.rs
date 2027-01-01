@@ -29,6 +29,8 @@
 //! mouse or touch press drops the pill's focus and the Settings bar's
 //! ring. Choosing a menu item drops the pill's focus.
 
+use std::time::{Duration, Instant};
+
 use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, button, column, container, image, mouse_area, opaque, responsive, row, space, stack,
@@ -55,10 +57,13 @@ pub struct PillState {
     /// The verb [`run`] started and that has not answered yet.
     pub in_flight: Option<DaemonVerb>,
     /// The last Start or Restart that failed, until the next verb or until
-    /// the tracker comes up.
+    /// the tracker came up and stayed up.
     pub failure: Option<Failure>,
     /// The tracker's pid when the last verb began.
     pid_before: Option<u32>,
+    /// After a failure: the tracker that came up since, and when it was
+    /// first seen.
+    came_up: Option<(u32, Instant)>,
     /// The pill has the keyboard focus (Tab).
     pub focused: bool,
     /// A Tab is waiting for the focus count.
@@ -317,18 +322,36 @@ pub(crate) fn done(app: &mut TrackerApp, result: Result<String, String>) -> Task
         Ok(m) => m,
         Err(e) => e,
     });
-    refresh_tracker(app);
+    refresh_tracker(app, Instant::now());
     Task::perform(daemon::systemd_enabled(), Message::AutostartReady)
 }
 
+/// How long a tracker that came up after a failure has to run before the
+/// error goes. systemd starts a tracker that crashes at every start again
+/// and again, and each try is up for a moment.
+pub(crate) const STAYED_UP: Duration = Duration::from_secs(5);
+
 /// Look again whether the tracker runs. One that came up after a failed
-/// Start or Restart drops that error, so the menu offers Stop again.
-pub(crate) fn refresh_tracker(app: &mut TrackerApp) {
+/// Start or Restart and stays up drops that error, so the menu offers
+/// Stop again.
+pub(crate) fn refresh_tracker(app: &mut TrackerApp, now: Instant) {
     app.daemon = daemon::refresh_view(&app.data_dir, &app.daemon);
     app.page_state
         .observe_tracker(app.daemon.pid, &app.saved_config);
-    if app.daemon.running() && app.daemon.pid != app.pill.pid_before {
-        app.pill.failure = None;
+    let pill = &mut app.pill;
+    let new = app
+        .daemon
+        .pid
+        .filter(|pid| pill.failure.is_some() && Some(*pid) != pill.pid_before);
+    pill.came_up = new.map(|pid| match pill.came_up {
+        Some(seen) if seen.0 == pid => seen,
+        _ => (pid, now),
+    });
+    if pill
+        .came_up
+        .is_some_and(|(_, since)| now.saturating_duration_since(since) >= STAYED_UP)
+    {
+        pill.failure = None;
     }
 }
 
