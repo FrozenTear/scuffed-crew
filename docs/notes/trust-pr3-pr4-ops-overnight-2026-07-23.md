@@ -1,6 +1,6 @@
 # Trust train follow-on — PR3 / PR4 + ops (overnight-ready)
 
-**Status:** QUEUED for later today / overnight  
+**Status: ARCHIVED.** PR3 merged as #15 (822b0b53). The PR4 content checklist was left to FrozenTear.  
 **Author:** grok (2026-07-23)  
 **Parent plan:** `docs/notes/product-trust-plan-2026-07-23.md`  
 **Baseline after train:** `origin/main` @ **`942e9b2`** (PR1 #13 + PR2 #14 MERGED)

@@ -1,7 +1,7 @@
 # Product Trust Plan — ow.scuffedcrew.no (2026-07-23)
 
 **Author:** grok (grok-build)  
-**Status:** PR1+PR2 MERGED on main @ `942e9b2` (2026-07-23). PR3/PR4 queued → `docs/notes/trust-pr3-pr4-ops-overnight-2026-07-23.md`  
+**Status:** PR1+PR2 MERGED on main @ `942e9b2` (2026-07-23). PR3 merged as #15; PR4 content left to FrozenTear → `docs/notes/trust-pr3-pr4-ops-overnight-2026-07-23.md`  
 **Baseline (original):** origin/main @ `bf6b2e8` (local checkout when plan written)  
 **Evidence:** browser-use reconfirm 2026-07-23 (Helium CDP) — 12/12 markers PASS  
 **Memtrace:** index present (`scuffed-crew`, ~4.5k nodes, last full index older); symbol hits for `list_scrims`; `find_code` timed out this session — plan grounded via graph symbol + tree grep + live API probes.

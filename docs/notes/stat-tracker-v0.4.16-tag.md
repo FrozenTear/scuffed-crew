@@ -1,5 +1,7 @@
 # Tag `stat-tracker-v0.4.16` (author tags after merge)
 
+> **ARCHIVED.** Runbook for `stat-tracker-v0.4.16`, which is tagged and released. Do not follow these steps for a new release; see `.github/workflows/stat-tracker-release.yml`.
+
 Operator runbook; it is not the GitHub Release body. This PR carries the
 fix and the bump together (#138): Iced GUI game times in local time, not
 UTC. Tag `stat-tracker-v0.4.16` only after peer review, merge to `main`,

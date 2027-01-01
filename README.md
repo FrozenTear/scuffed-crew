@@ -44,8 +44,9 @@ shows the record (wins, losses, draws) under "Too few games".
 - `/matches/:id` is the public page for a team fixture: score, map, mode, date,
   and the VOD link and replay code when there are any.
 - `/leaderboards` has Win rate, K/D and Games boards, with hero and season
-  filters. The server only sends players with 5 or more games on the Win rate and
-  K/D boards. The Win rate board ranks players with 10 or more decided games and
+  filters. The server only sends players with 5 or more games on the Win rate
+  board. The K/D board needs 5 or more games where both eliminations and deaths
+  were read with plausible values. The Win rate board ranks players with 10 or more decided games and
   lists the rest below it under "Too few games" with their record. The K/D and
   Games boards are not split that way.
 
@@ -99,9 +100,10 @@ other distro. Setup and troubleshooting are in
 A large share of this codebase is written and reviewed by a small fleet of AI
 coding agents working under human direction, with every change peer-reviewed
 before merge. The coordination rules live in
-[`docs/fleet-protocol.md`](docs/fleet-protocol.md). The short version: agents
-work in isolated worktrees, nobody merges their own branch, and all findings
-land on a shared log. Design and review notes accumulate in
+[`docs/agent-protocol.md`](docs/agent-protocol.md), with
+[`AGENTS.md`](AGENTS.md) as the front door. The short version: agents work in
+isolated worktrees, every change needs approval from someone who did not write
+it before it merges, and all findings land on a shared log. Design and review notes accumulate in
 [`docs/notes/`](docs/notes/).
 
 ## Community

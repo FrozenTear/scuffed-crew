@@ -1,5 +1,7 @@
 # Dioxus Frontend Cleanup — Design
 
+> **ARCHIVED.** Done: shared types in `crates/types/src/api/`, hooks in `crates/app/src/hooks/api.rs`, `ModalController` in the admin pages.
+
 **Date:** 2026-03-04
 **Status:** Approved
 **Approach:** Bottom-Up Extraction (4 incremental steps)

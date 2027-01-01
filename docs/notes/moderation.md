@@ -11,4 +11,4 @@ Ban is “remove from the org.” Lift is “no longer banned,” not “restore
 
 ## Last actionable admin
 
-An **actionable admin** is `org_role = admin`, `is_active = true`, and not currently suspended/banned. Last-admin guards (demote, deactivate, suspend/ban) and first-boot setup (`has_admin_member`) use this count so suspended admins cannot inflate protection and lock the org out.
+An **actionable admin** is `org_role = admin`, `is_active = true`, and not currently suspended/banned. Last-admin guards (demote, deactivate, suspend/ban) use this count so suspended admins cannot inflate protection and lock the org out. First-boot setup does not use it: setup is open only while no member row exists (`has_any_member`), so losing every admin does not reopen it. See [last-admin-recovery.md](last-admin-recovery.md).

@@ -10,8 +10,9 @@ run against a local stack with fake data only. They are not part of CI.
 | `overflow.mjs` | No horizontal page overflow per role and width, measured after each page leaves its loading state (10 s cap; a page still loading, or left on a loading marker that says it failed, is a failure), `/admin/relay` (its facts waited for, a timeout is a failure) wraps its long relay URLs inside the admin area, which clips (`overflow-x: clip`), so no URL is cut off |
 | `focus.mjs` | `/admin/settings` as admin at 1440x900, 390x844, 360x844 and 360x740: Tab from the page header to Save, and no focused control may reach under the stuck Save bar or the phone tab bar (WCAG 2.4.11, QA 706 nit 1); then a failed save (the `PUT` is stubbed to a 500) makes the bar taller with its error line: the bar must have grown, the page's `scroll-padding-bottom` must end on the bar's new top, and the Tab walk and a Shift+Tab walk back must keep every focused control clear of it (QA 706 fix4); on phone, Tab along the admin sub-nav, and each focused link must be fully inside the strip and clear of a showing edge fade (QA 706 nit 2); a mouse click on a checkbox that straddles the Save bar must toggle it without scrolling the page (only keyboard focus is moved clear). Then the server cannot be reached (the `PUT` is aborted with `route.abort`): the bar must read only `Could not save settings. Could not reach the server. Check your connection and try again.` (no raw browser error), stay at most three lines, keep `scroll-padding-bottom` on its top, and the Tab and Shift+Tab walks must keep every focused control clear of it; and a 400 with a 1,200 character reason is clamped to three lines with the full text kept in the line (QA 706 FIX5). Run it once per engine: `BROWSER=chromium` and `BROWSER=firefox` |
 
-Each script prints `PASS` and `FAIL` lines, writes `reports/<name>.json` and
-exits 1 on any failure.
+Each script prints `PASS` and `FAIL` lines, writes `reports/<name>.json`
+(`focus.mjs` writes `reports/focus-chromium.json` or
+`reports/focus-firefox.json`) and exits 1 on any failure.
 
 ## 1. Start a local stack
 
@@ -92,13 +93,14 @@ Settings come from the environment:
 | `HEADED=1` | show the browser |
 | `BROWSER` | `chromium` (default) or `firefox` |
 
-The checks are written for Chromium, and that is the supported run. With
+The checks are written for Chromium, and that is the supported run, except
+`focus.mjs`, which is run in both engines. With
 `BROWSER=firefox` (`npx playwright install firefox` once), `fix2.mjs` and
 `overflow.mjs` pass, but `keys.mjs` reports known Chromium-only assumptions
 as failures: Firefox makes the map picker's scroll box an extra Tab stop (so
 the picker stop count and the Tab-then-Space pick fail), and it does not
 mark a mouse-focused canvas `:focus-visible` after a key. Widths are 1440
-and 390 (overflow also checks 360).
+and 390 (`overflow.mjs` and `focus.mjs` also check 360).
 
 ## 4. Clean up
 

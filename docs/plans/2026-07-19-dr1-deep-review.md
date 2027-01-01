@@ -1,5 +1,7 @@
 # DR-1: Deep Review — Admin Backend, User Accounts, and Codebase Health
 
+> **ARCHIVED.** The review ran on 2026-07-19 and its fix branches are merged. Results: `docs/notes/deep-review-2026-07-19.md`.
+
 Date: 2026-07-19 · Orchestrator: claude (Fable) · Plan reviewer: grok · Sponsor: USER
 
 ## Mandate (USER, verbatim intent)

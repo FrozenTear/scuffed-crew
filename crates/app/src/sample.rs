@@ -3,8 +3,9 @@
 //! - Under 3 games a hero folds away under "Other heroes".
 //! - From 3 games on, under 10 decided games (win, loss or draw) only the
 //!   record shows, e.g. `2W-1L`, and the result reads "Too few games".
-//!   Undecided games never count toward the 10 (ux.md section 17), so 12
-//!   games with 9 decided still read "Too few games".
+//!   Undecided games never count toward the 10 (0.6 redesign spec,
+//!   `ux.md` section 17, not in this repo), so 12 games with 9 decided still
+//!   read "Too few games".
 //! - From 10 decided games the win rate shows.
 //! - An empty map, mode or season shows "No games", never 0%.
 //! - The pooled "Other heroes" row always shows its record, never a win

@@ -1,5 +1,7 @@
 # Research: Matrix as a signup path (grok, 2026-07-17)
 
+> **ARCHIVED.** Written 2026-07-17, before sign-up existed. Local registration (`POST /api/auth/local/register`) and Nostr login are built. Matrix login is not.
+
 **Lane:** complement Claude’s `research-signup-comparison.md` and `research-account-creation-claude.md`.  
 **Constraint:** privacy-first — third-party OAuth must never be the *only* path (user decision).
 

@@ -1,6 +1,6 @@
 # Scuffed Tracker: status pill and pinned Settings bar
 
-Spec for two 0.6 interactions, against `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820`. Frames are in `docs/design/frames/`. Phone review sheets are in `docs/design/frames/sheets/`.
+**Status:** shipped in 0.7.0 (#904 and #921). Read `README.md` in this folder first: it lists the passages that are not in force. Spec for two 0.6 interactions, against `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820`. Frames are in `docs/design/frames/`. Phone review sheets are in `docs/design/frames/sheets/`.
 
 This does not change the daemon. Start, Stop and Restart stay as `daemon::run_verb` (`crates/stat-tracker-ui/src/daemon.rs:627`): the GUI stays open, and only the tracker process is started, stopped or restarted. Instant Settings writes stay instant. The pinned bar is for uncommitted typed drafts and for already saved changes that need a tracker restart.
 

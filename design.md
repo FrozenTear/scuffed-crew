@@ -1,10 +1,6 @@
 # The Scuffed Crew — Design System
 
-> **NOTE (2026-06-10):** File references to `crates/ui` and `crates/site` below
-> describe the removed legacy Leptos stack. The aesthetic direction still
-> applies, but the implementation now lives in the Dioxus app (`crates/app`,
-> styles in `crates/app/assets/`). This document is pending a rewrite as part
-> of the design upgrade.
+> **ARCHIVED. Do not build from this.** It describes the removed Leptos site (`crates/ui`, `crates/site`). The look was replaced too: see `docs/superpowers/specs/2026-06-10-design-revamp-foundation-design.md` for the direction (its fonts have changed since: the app uses Urbanist, IBM Plex Sans and JetBrains Mono). For what is in use today, see `crates/app/src/theme/` (tokens, fonts, light and dark) and `crates/app/src/styles/`. Colours, fonts and layout below are history.
 
 ## Aesthetic Direction
 

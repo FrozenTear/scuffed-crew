@@ -1,5 +1,7 @@
 # My Stats redesign — merged design plan (STATS-PLAN-1)
 
+> **ARCHIVED.** Shipped 2026-07-20 (af2ce88b). The page is now `crates/app/src/pages/stats/`. The critique file named below was never merged.
+
 **Merged from:** claude's critique (scratchpad, fleet `01KXZRRNCR`) + grok's critique
 (`docs/notes/stats-ui-critique-grok.md` @ a8613eb, fleet `01KXZRZHZM`) — written
 independently, then unified. Convergent findings are marked **[BOTH]**; unique finds

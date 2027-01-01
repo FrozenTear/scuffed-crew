@@ -1,5 +1,7 @@
 # Stat Tracker X11 Capture — Fleet Orchestration Plan
 
+> **ARCHIVED.** The X11 backend shipped on 2026-07-21 (d67f259b). The protocol named below is superseded by `docs/agent-protocol.md`. How capture works today: `crates/stat-tracker/README.md` and `crates/stat-tracker/src/capture/`.
+
 > **For agentic workers:** This is an ORCHESTRATION plan, not an implementation
 > plan. The implementation spec is `2026-07-21-stat-tracker-x11.md` (same dir,
 > review cycle R1–R5 closed, implementation-ready). This document tells the

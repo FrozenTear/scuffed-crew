@@ -1,6 +1,6 @@
 # Mobile group sub-nav for #1301
 
-UX spec for Scuffed Site. Written against `wip/0.7.1` at `914e8f89275c957de76eac9d63f84ad0e783a627`. Implementation is a later Site PR. This file is the spec only.
+UX spec for Scuffed Site. Written against `wip/0.7.1` at `914e8f89275c957de76eac9d63f84ad0e783a627`. **Status:** shipped in #1304. The text below is the spec as written before that. "Today" and "currently" mean the site at `914e8f89`.
 
 Refs #1301.
 

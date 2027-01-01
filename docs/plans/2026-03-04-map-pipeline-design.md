@@ -1,5 +1,7 @@
 # OW Map Rendering Pipeline Design
 
+> **ARCHIVED.** Built as `crates/map-pipeline`; there is no `cargo xtask`. `crates/map-renderer` was added to render the floor images because Blender's renderer failed on these scenes. The older Blender script, `scripts/export_map.py`, is still in the repo (floor renders and GLB export).
+
 **Date:** 2026-03-04
 **Status:** Approved
 

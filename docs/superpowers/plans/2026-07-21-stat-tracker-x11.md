@@ -1,5 +1,7 @@
 # Stat Tracker X11 Capture Backend — Implementation Spec (final)
 
+> **ARCHIVED.** The X11 backend shipped on 2026-07-21 (d67f259b). The protocol named below is superseded by `docs/agent-protocol.md`. How capture works today: `crates/stat-tracker/README.md` and `crates/stat-tracker/src/capture/`.
+
 > **For agentic workers:** This spec is executed under
 > `2026-07-21-stat-tracker-x11-orchestration.md` (same dir): Claude
 > orchestrates, lanes A–D run as separate worktree branches with symmetric

@@ -1,5 +1,7 @@
 # DR-1 Merge Plan — all remaining work (2026-07-19)
 
+> **ARCHIVED.** The branches in waves 1 to 4 merged on 2026-07-19. NOSTR-011 (step-up sign-in for key operations) was left out and is still a follow-up note in `crates/site-server/src/routes/nostr.rs`. The tracker refactors in wave 5 were overtaken by the 0.6 split of `main.rs`. The status below is from before the merges.
+
 Status: **AGREED by both agents — awaiting USER go.** claude proposal +
 grok concur (01KXWK1JM3, all 4 open Qs answered). No branch lands until USER
 approves this plan, then per-branch dual-agree.

@@ -1,5 +1,7 @@
 # bootstrap.sh release-channel selection (stable vs prerelease) + uninstaller
 
+> **ARCHIVED.** The channel setting and the uninstaller are built. The interactive prompt described below is not in the script: without `STAT_TRACKER_CHANNEL=prerelease` it installs the newest stable release and does not ask. Current behaviour is in the header of `crates/stat-tracker/dist/bootstrap.sh`.
+
 **Date:** 2026-07-23
 **Scope:** `crates/stat-tracker/dist/{bootstrap.sh,install.sh,uninstall.sh}`,
 `crates/stat-tracker/README.md`, `.github/workflows/stat-tracker-release.yml`

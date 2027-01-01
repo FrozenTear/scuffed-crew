@@ -1,6 +1,6 @@
 # Spike plan: Dioxus 0.8 alpha + Blitz for desktop GUI
 
-**For agents / future session:** User will point you at this note. Follow it.
+> **ARCHIVED. Do not run this spike.** The tracker's desktop app moved to Iced (`crates/stat-tracker-ui`) in v0.4.0, so there is no Dioxus GUI to port.
 
 **When:** Tonight / tomorrow (operator schedule).  
 **Goal:** Try **Dioxus 0.8.0-alpha** so the **desktop GUI** uses the **Blitz / dioxus-native** path (lighter native HTML/CSS+GPU rendering, not WebView).  

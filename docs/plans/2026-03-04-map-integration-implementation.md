@@ -1,6 +1,6 @@
 # Map Registry & Frontend Integration Implementation Plan
 
-> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+> **ARCHIVED, not built as written.** There is no `map` table, `/api/maps` or `--register` flag. The strategy editor uses the static catalogue in `crates/app/src/state/maps.rs`.
 
 **Goal:** Add a map registry in SurrealDB, API endpoints for listing/loading maps, a map picker UI with game mode tabs, and pipeline-to-DB registration.
 

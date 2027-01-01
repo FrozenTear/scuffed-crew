@@ -1,5 +1,7 @@
 # Win rate when a hero was banned
 
+**Status:** shipped in 0.7.0 (#911), top tabs layout only. What was built is under "Display rules" at the end. The dates below are history.
+
 Spec for issue 779, Scuffed Crew 0.7. Against `wip/0.6` at `9ec2bb662cbd3894d4e399006d3958351474e820` and the rc1 shots. Frames are in `docs/design/frames/`. The review sheet is `docs/design/frames/sheets/24-ban-winrate.png`.
 
 Dates, all in Europe/Oslo. Issue 779 itself names only the 0.7 target and does not state these clock times:

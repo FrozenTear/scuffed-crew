@@ -1,7 +1,7 @@
 # Design Revamp — Sub-project 1: Design System Foundation + Direction C Redesign
 
 **Date:** 2026-06-10
-**Status:** Approved design, pending implementation plan
+**Status: ARCHIVED.** The token system and `components/ui` were built. The look and fonts described here were later replaced; current tokens are in `crates/app/src/theme/`.
 **Crate:** `crates/app` (Dioxus 0.7 WASM)
 
 ## Context

@@ -1,5 +1,7 @@
 # Map Registry & Frontend Integration Design
 
+> **ARCHIVED, not built as written.** There is no `map` table, `/api/maps` or `--register` flag. The strategy editor uses the static catalogue in `crates/app/src/state/maps.rs`.
+
 **Date:** 2026-03-04
 **Status:** Approved
 **Depends on:** `2026-03-04-map-pipeline-design.md` (map asset generation)

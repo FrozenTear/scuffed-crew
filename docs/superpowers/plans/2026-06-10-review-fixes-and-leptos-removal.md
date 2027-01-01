@@ -1,6 +1,6 @@
 # Review Fixes + Legacy Leptos Removal Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **ARCHIVED.** Done in June 2026. The Leptos crates are removed.
 
 **Goal:** Apply the three verified high-priority review fixes, delete the legacy Leptos stack (`crates/site`, `crates/admin`, `crates/ui`), and update `CLAUDE.md`.
 

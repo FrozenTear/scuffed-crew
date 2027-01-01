@@ -1,5 +1,7 @@
 # USER ESCALATION — DR1-NOSTR-001 Nostr challenge deterministic-key fallback
 
+> **RESOLVED 2026-07-19 (af363a84).** The server refuses to start without `NOSTR_CHALLENGE_SECRET` outside dev mode, and `install.sh` and `update.sh` generate it. No action is needed. The text below describes the code before the fix.
+
 **RESOLVED SEVERITY: HIGH** (grok filed CRIT; independent replay verifier settled
 it at HIGH — not CRIT). Real bug, real fix, but **not remotely exploitable by a
 passive attacker** — the deciding barrier is capture-feasibility (see below).

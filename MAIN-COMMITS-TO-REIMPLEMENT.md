@@ -1,5 +1,7 @@
 # Main-only commits to re-implement after merging `feat/desktop-canvas-rendering`
 
+> **ARCHIVED.** Checklist for the merge of `feat/desktop-canvas-rendering` (d923b98e). Identity (NIP-07), blog, events and polls are all in the tree today. Nothing here is left to do.
+
 When merging `feat/desktop-canvas-rendering` into `main` with feat winning all conflicts (`-X theirs`), the four commits below get overwritten. Each implements a feature the feat branch *also* touched, but feat's versions either have different scope or use a different protocol. This doc captures what specifically gets lost so it can be rebuilt on top of the merged branch.
 
 ## Reference commits (on `main`, prior to merge)

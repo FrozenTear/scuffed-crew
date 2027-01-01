@@ -17,10 +17,12 @@ local stack with fake data only. They are not part of CI.
 viewed at full size.
 
 `fix1.mjs` and `keys.mjs` print `PASS` and `FAIL` lines, write
-`reports/report-<name>.json` and exit 1 on any failure. Both take an optional
-filter: `node fix1.mjs apply` runs only the groups whose name contains
-`apply`, `node shots.mjs guest-390` only the captures whose
-`role-width-theme` key contains `guest-390`.
+`reports/report-<name>.json` and exit 1 on any failure. `keys.mjs` always runs
+everything. `fix1.mjs`, `shots.mjs` and `bars.mjs` take an optional filter:
+`node fix1.mjs apply` runs only the groups whose name contains `apply`,
+`node shots.mjs guest-390` only the captures whose `role-width-theme` key
+contains `guest-390`, and `node bars.mjs blog` only the pages whose path
+contains `blog`.
 
 ## 1. Start a local stack
 
@@ -50,20 +52,21 @@ rate-limits sign-ins: every sign-in, setup and register call waits out a
 prints `SEED FAILED` and exits 1: start again from an empty database. Seed output and saved sessions go to `.state/`
 (gitignored).
 
-The `withdraw` group in `fix1.mjs` withdraws Applicant01's application.
-`npm run reapply` gives Applicant01 a pending application again; run it after
-every `fix1` run, before `keys` (which checks the withdraw trigger) or another
-`fix1`.
+The `withdraw` group in `fix1.mjs` withdraws Applicant01's application, so run
+`fix1` last. `keys` and `shots` need the pending application. The server
+refuses a new application for 60 minutes after a withdraw (429), and
+`npm run reapply` prints that status but still exits 0. To run them again,
+wait an hour, run `npm run reapply` and check that the POST did not return
+429, or start from a fresh database.
 
 ## 3. Run
 
 ```bash
-npm run fix1
-npm run reapply   # fix1 withdrew Applicant01; keys needs the pending application
 npm run keys
 npm run shots
 npm run bars                      # Chromium
 BROWSER=firefox npm run bars      # Firefox (npx playwright install firefox once)
+npm run fix1                      # last: it withdraws Applicant01's application
 ```
 
 Settings come from the environment:
