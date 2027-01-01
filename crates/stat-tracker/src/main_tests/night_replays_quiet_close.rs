@@ -597,6 +597,7 @@ async fn carried_board_is_not_stored_when_the_current_insert_fails() {
         carried: Some(raw),
         carried_hero: Some("Ana".into()),
         carried_at: Utc::now(),
+        carried_recognizer: None,
         split: false,
         recorded_map: Some("Busan".into()),
         replaced_text_fallback: false,
