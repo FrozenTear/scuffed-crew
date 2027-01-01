@@ -271,11 +271,6 @@ pub(crate) struct BansPicksFeed {
     done: bool,
     frames: Frames,
     fed_at: Option<DateTime<Utc>>,
-    /// The open game at the batch being fed ([`Self::set_open`]).
-    open: Option<String>,
-    /// The open game when the last frame was held, `None` with no open game
-    /// or nothing held.
-    held_for: Option<String>,
     /// The game whose frames were read last (the session it was recorded
     /// under), so a later capture of that game is no game without screens.
     read_for: Option<String>,
@@ -318,8 +313,6 @@ impl BansPicksFeed {
             done: false,
             frames: Frames::default(),
             fed_at: None,
-            open: None,
-            held_for: None,
             read_for: None,
         }
     }
@@ -401,7 +394,6 @@ impl BansPicksFeed {
                         tracing::info!(target: "scuffed_stat_tracker", name = shot.name, slot, game = %shot.folder, "bans and picks: frame held for the reader");
                     }
                     self.fed_at = Some(Utc::now());
-                    self.held_for = self.open.clone();
                 }
                 PregameOp::Promote { folder, name } => {
                     if self.folder.as_deref() == Some(folder)
@@ -441,20 +433,7 @@ impl BansPicksFeed {
             self.frames = Frames::default();
             self.done = false;
             self.fed_at = None;
-            self.held_for = None;
         }
-    }
-
-    /// The open game for the next [`Self::observe`].
-    pub(crate) fn set_open(&mut self, open: Option<&str>) {
-        if self.open.as_deref() != open {
-            self.open = open.map(str::to_string);
-        }
-    }
-
-    /// The open game when the last frame was held.
-    pub(crate) fn held_for(&self) -> Option<&str> {
-        self.held_for.as_deref()
     }
 
     /// Drop the held frames unread and close their folder: the game they
@@ -462,7 +441,6 @@ impl BansPicksFeed {
     pub(crate) fn drop_frames(&mut self) {
         self.frames = Frames::default();
         self.fed_at = None;
-        self.held_for = None;
         self.done = true;
     }
 

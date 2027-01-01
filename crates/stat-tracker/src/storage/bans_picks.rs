@@ -17,16 +17,14 @@ impl LocalStore {
         Ok(snaps.first().map(|m| m.played_at.into()))
     }
 
-    /// The bans and picks result and status stored for `session_id`, each
-    /// `None` when the game has none.
+    /// The bans and picks result stored for `session_id`, `None` when the
+    /// game has none.
     pub async fn session_bans_picks(
         &self,
         session_id: &str,
-    ) -> Result<(Option<String>, Option<BansPicksStatus>), Box<dyn std::error::Error + Send + Sync>>
-    {
+    ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
         let snaps = self.get_session_snapshots(session_id).await?;
-        let status = snaps.iter().rev().find_map(|m| m.bans_picks_status.clone());
-        Ok((snaps.into_iter().rev().find_map(|m| m.bans_picks), status))
+        Ok(snaps.into_iter().rev().find_map(|m| m.bans_picks))
     }
 
     /// Store `json` (the cv-v1 result, `PersonalMatch::bans_picks`) on every

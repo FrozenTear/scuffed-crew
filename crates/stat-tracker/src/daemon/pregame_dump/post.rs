@@ -138,6 +138,7 @@ impl PregameDump {
     /// their ring and end their window.
     pub(crate) fn game_closed(&mut self, now: Instant) {
         self.release(now);
+        self.tracker.note_game_closed(now);
         let (post, mut sink) = self.post_sink();
         post.release(
             now,

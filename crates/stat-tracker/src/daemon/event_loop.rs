@@ -1287,8 +1287,9 @@ pub(crate) async fn with_bridge_hold<K, E, H>(
 /// The pre-game saves' want for the tick polled at `now`, with their
 /// ban-results examples. The match skip is set from the session's open
 /// `game` first ([`daemon::pregame_dump::match_board_read`]), so with no
-/// game folder open the want looks for no loading screen or roster
-/// mid-match. `None` with the switch off, or on a Tab-busy tick
+/// game folder open the want looks for no loading screen or roster once a
+/// board is stored. Before that it looks for a loading screen while bans or
+/// queue title frames are held. `None` with the switch off, or on a Tab-busy tick
 /// (`outcome_only`), which reads no phase and is not fed to them.
 pub(crate) fn pregame_tick_want(
     dump: Option<&mut daemon::pregame_dump::PregameDump>,

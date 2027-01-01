@@ -87,19 +87,44 @@ fn from_the_lobby() -> (Option<BansPicksStatus>, Option<String>) {
 
 const NOTHING: (Option<BansPicksStatus>, Option<String>) = (Some(BansPicksStatus::NoFrames), None);
 
-/// Seconds after the lobby's last screen that is past [`PREGAME_GAME_GAP`].
-const LATER: u64 = 2 + 3 * 60 + 1;
+/// Seconds after the lobby's ban at which a loading screen is another
+/// match's.
+const LATER: u64 = 2 + LOBBY_LOADING_GAP.as_secs();
+/// Seconds at which the lobby's game folder is closed.
+const CLOSED: u64 = 2 + 3 * 60 + 1;
 
 #[tokio::test]
-async fn the_next_match_drops_a_cancelled_lobbys_bans_and_title() {
-    for next in [Seen::Loading, SELECT] {
+async fn the_next_matchs_loading_screen_drops_a_cancelled_lobbys_bans_and_title() {
+    for (at, own) in [(LATER, None), (90, None), (100, Some(20)), (CLOSED, None)] {
         let mut rig = Rig::lobby().await;
-        assert!(rig.dump.want(rig.at(LATER)).loading, "looked for");
-        rig.tick(LATER, next);
-        assert!(!rig.dump.want(rig.at(LATER + 2)).loading, "no more");
+        if let Some(own) = own {
+            rig.tick(own, Seen::Loading);
+        }
+        assert!(rig.dump.want(rig.at(at)).loading, "looked for");
+        rig.tick(at, Seen::Loading);
+        assert!(!rig.dump.want(rig.at(at + 2)).loading, "no more");
+        // The next game's select lands in the lobby's folder: still nothing.
+        rig.tick(at + 10, SELECT);
+        rig.tick(at + 12, Seen::Other);
         // The next game keeps the lobby's session: no start screen opened one.
-        assert_eq!(rig.record("lobby").await, NOTHING, "{next:?}");
+        assert_eq!(rig.record("lobby").await, NOTHING, "{at} {own:?}");
     }
+}
+
+#[tokio::test]
+async fn the_next_matchs_roster_drops_a_cancelled_lobbys_bans_and_title() {
+    let mut rig = Rig::lobby().await;
+    rig.tick(20, SELECT);
+    rig.tick(22, Seen::Other);
+    let at = 20 + CLOSED;
+    // Ticks a poll apart, so two roster samples are needed.
+    for s in 0..3 {
+        rig.tick(at + s, Seen::Other);
+    }
+    rig.tick(at + 3, Seen::Roster);
+    assert!(rig.dump.holds_reader_frames(), "one sample is not enough");
+    rig.tick(at + 4, Seen::Roster);
+    assert_eq!(rig.record("lobby").await, NOTHING);
 }
 
 #[tokio::test]
@@ -107,10 +132,10 @@ async fn the_saver_for_the_queue_title_alone_looks_for_the_loading_screen_too() 
     let mut rig = Rig::lobby().await;
     rig.dump.queue_only = true;
     rig.dump.bans = None;
-    assert!(!rig.dump.want(rig.at(10)).loading);
     assert!(rig.dump.want(rig.at(LATER)).loading);
     rig.tick(LATER, Seen::Loading);
     assert!(!rig.dump.holds_reader_frames());
+    assert!(!rig.dump.want(rig.at(LATER + 2)).loading);
 }
 
 #[tokio::test]
@@ -130,36 +155,47 @@ async fn a_title_kept_for_a_restart_goes_with_the_lobby() {
 }
 
 #[tokio::test]
-async fn the_lobbys_own_loading_and_select_drop_nothing() {
+async fn a_slow_load_that_started_in_time_is_the_lobbys_own() {
     let mut rig = Rig::lobby().await;
-    rig.tick(20, Seen::Loading);
-    rig.tick(40, SELECT);
-    rig.tick(42, Seen::Other);
-    // The select between rounds, or a hero swap, with no Tab before it.
-    rig.tick(42 + LATER, SELECT);
+    for s in (30..240).step_by(30) {
+        assert!(rig.dump.want(rig.at(s)).loading);
+        rig.tick(s, Seen::Loading);
+    }
     assert_eq!(rig.record("lobby").await, from_the_lobby());
 }
 
 #[tokio::test]
-async fn a_new_session_does_not_take_a_lobbys_frames() {
+async fn a_late_hero_select_alone_drops_nothing() {
+    // The match's own select was missed. This is the one between rounds, or
+    // a hero swap, with no Tab before it.
     let mut rig = Rig::lobby().await;
-    // The lobby went idle and the next Tab opened a fresh session.
-    rig.dump.set_session(Some("next"));
-    assert_eq!(rig.record("next").await, NOTHING);
+    rig.tick(20, Seen::Loading);
+    rig.tick(20 + CLOSED, SELECT);
+    assert_eq!(rig.record("lobby").await, from_the_lobby());
 }
 
 #[tokio::test]
-async fn frames_held_while_a_decided_game_was_open_are_the_next_games() {
+async fn the_loading_screen_after_the_game_closed_drops_nothing() {
+    // A crash and a rejoin of the same match, before any Tab.
     let mut rig = Rig::lobby().await;
-    rig.store
-        .insert_match(crate::main_tests::test_match("lobby", "victory"))
-        .await
-        .unwrap();
-    rig.store
-        .attach_bans_picks_status("lobby", &BansPicksStatus::NoFrames)
-        .await
-        .unwrap();
-    rig.dump.set_session(Some("next"));
-    let (status, _) = rig.record("next").await;
-    assert_eq!(status, Some(READ));
+    rig.tick(20, Seen::Loading);
+    rig.dump.game_closed(rig.at(240));
+    assert!(!rig.dump.want(rig.at(300)).loading);
+    rig.tick(300, Seen::Loading);
+    assert_eq!(rig.record("lobby").await, from_the_lobby());
+}
+
+#[tokio::test]
+async fn a_first_tab_22_minutes_after_the_lobby_still_gets_its_bans() {
+    let mut rig = Rig::lobby().await;
+    rig.tick(20, Seen::Loading);
+    // The session went idle and the first Tab opened a fresh one: no other
+    // match was seen, so this is the lobby's.
+    rig.dump.set_session(Some("fresh"));
+    let mut game = crate::main_tests::test_match("fresh", "victory");
+    game.played_at = (Utc::now() + chrono::Duration::minutes(22)).into();
+    rig.store.insert_match(game).await.unwrap();
+    rig.dump.attach_bans_picks(&rig.store, "fresh").await;
+    let row = rig.store.get_session_snapshots("fresh").await.unwrap();
+    assert_eq!(row[0].bans_picks_status, Some(READ));
 }

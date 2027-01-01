@@ -2,7 +2,7 @@
 //! already is told after a restart.
 
 use super::*;
-use crate::daemon::bans_picks::LoadFailure;
+use crate::daemon::bans_picks::{BansPicksFeed, LoadFailure};
 use image::DynamicImage;
 use stat_tracker::ocr_status::{publish_bans_picks_notice, read_status};
 

@@ -8,11 +8,13 @@
 //! flatness is checked per row as well as across the whole middle (the
 //! end-reel flat-UI test); either one passing is enough, so the per-row
 //! test only adds the gradient. A dark scene (a spawn room, footage) has
-//! rows of many colours and no dominant one. Used only by the
-//! opt-in screen saves (the pre-game ones, and the post-game window,
-//! which a loading screen ends); no boundary or outcome reads it.
+//! rows of many colours and no dominant one. Used by the opt-in screen
+//! saves (the pre-game ones, and the post-game window, which a loading
+//! screen ends), and with the saves off too by the bans and queue title
+//! readers: one pass, late enough after a hero ban, drops the frames they
+//! hold for a cancelled lobby. No boundary or outcome reads it.
 //!
-//! The saves use the stricter [`is_entering_game`]: the same check plus
+//! They all use the stricter [`is_entering_game`]: the same check plus
 //! one line of white text centred on the strip, so a navy band with its
 //! text off centre, wider than half the screen or with a bar far under it
 //! fails, and so does a band with no text yet (the fade-in). There is no
@@ -122,8 +124,7 @@ const TEXT_PIECE_MIN: f32 = 0.15;
 /// width, and not exactly two words with the second at least
 /// [`WORD_RATIO_REJECT`] of the first. A navy band with no text (the
 /// fade-in), its text elsewhere or the `APPLYING UPDATE` words is not the
-/// loading screen. Only the pre-game saves use it; [`is_loading_screen`]
-/// is unchanged.
+/// loading screen.
 pub fn is_entering_game(rgb: &RgbImage) -> bool {
     is_loading_screen(rgb) && entering_game_text(rgb)
 }
