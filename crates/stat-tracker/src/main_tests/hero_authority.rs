@@ -181,3 +181,40 @@ async fn an_unsure_own_row_does_not_switch_the_hero_by_portrait() {
         assert_eq!(active.hero_auth.accepted_hero.as_deref(), want, "{trust:?}");
     }
 }
+
+/// Q17: on an unsure row the hero comes from elsewhere, so the row's
+/// portrait is not saved as that hero's reference (`collect_portraits`).
+#[tokio::test]
+async fn an_unsure_own_row_does_not_seed_a_portrait_reference() {
+    use detect::own_row::{OwnRow, Source, Trust};
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    for (trust, saved) in [(Trust::Suspect, false), (Trust::Sure, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = DaemonCtx {
+            collect_portraits: true,
+            ..o8_ctx(dir.path(), true).await
+        };
+        let now = test_now();
+        let mut active = game(detect::MatchOutcome::Unknown, None, now);
+        active.map = Some("Busan".into());
+        active.session_created = false;
+        active.hero_auth.accepted_hero = Some("Mercy".into());
+        let (mut analysis, mut board) = guard_tab(None, None);
+        analysis.team_size = 6;
+        analysis.scoreboard = std::sync::Arc::new(image::DynamicImage::new_rgb8(1600, 900));
+        analysis.own_row = Some(OwnRow {
+            row: Some(0),
+            trust,
+            source: Source::SeedOnly,
+        });
+        board.as_mut().unwrap().team_size = Some(6);
+        *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture { analysis, board });
+        let req = build_capture_request(&active, false, now);
+        handle_capture(&ctx, req).await.unwrap();
+        let path = detect::hero_portrait::portrait_reference_path(
+            &detect::hero_portrait::portraits_dir(dir.path()),
+            "Mercy",
+        );
+        assert_eq!(path.exists(), saved, "{trust:?}");
+    }
+}

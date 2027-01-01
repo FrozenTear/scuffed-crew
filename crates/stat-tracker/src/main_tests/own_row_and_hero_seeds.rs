@@ -1093,7 +1093,8 @@ fn read_own_hero_reads_only_the_switched_source() {
 
 /// A split still follows the original read. A row that was sure only
 /// because it matched the previous game's last sure row does not store
-/// that board's stats as sure on the new game.
+/// that board's stats as sure on the new game, and its icon does not name
+/// the new game's hero (Q17).
 #[tokio::test]
 async fn a_split_drops_trust_that_came_only_from_the_previous_games_row() {
     use detect::own_row::{OwnRow, Source, Trust, combine};
@@ -1116,7 +1117,8 @@ async fn a_split_drops_trust_that_came_only_from_the_previous_games_row() {
     let mut seen = Vec::new();
     for (gap, cells, own_row, continuity_only_sure) in tabs {
         now += Duration::from_secs(gap);
-        let mut analysis = o8_analysis(None, Some("ana"));
+        let icon = if continuity_only_sure { "mercy" } else { "ana" };
+        let mut analysis = o8_analysis(None, Some(icon));
         analysis.own_row = own_row;
         analysis.continuity_only_sure = continuity_only_sure;
         *INJECTED_CAPTURE.lock().unwrap() = Some(InjectedCapture {
@@ -1127,6 +1129,7 @@ async fn a_split_drops_trust_that_came_only_from_the_previous_games_row() {
         let sid = req.session_id.clone();
         let report = handle_capture(&ctx, req).await.unwrap();
         seen.push((report.split, report.recorded, report.session_id.clone()));
+        assert_eq!(report.career_panel, !continuity_only_sure);
         apply_capture_report(&mut st, &ctx.store, &ctx.data_dir, &sid, Ok(report), now).await;
     }
     assert!(!seen[1].0, "the first fresh board is held: {seen:?}");
@@ -1140,5 +1143,11 @@ async fn a_split_drops_trust_that_came_only_from_the_previous_games_row() {
     assert!(
         new_rows.is_empty(),
         "the split board's stats are not stored as sure: {new_rows:?}"
+    );
+    let auth = &st.active_game.as_ref().unwrap().hero_auth;
+    assert_eq!(auth.accepted_hero.as_deref(), Some("Ana"));
+    assert!(
+        !auth.career_ever_ok,
+        "a later sure Tab or portrait may fix it"
     );
 }

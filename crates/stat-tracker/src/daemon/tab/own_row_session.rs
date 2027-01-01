@@ -1,5 +1,6 @@
 //! Last confident own row of the open game, kept on the seed store so a
-//! later suspect-row fallback can reuse it.
+//! later suspect-row fallback can reuse it, and what a split drops when its
+//! row was sure only by that.
 
 use crate::*;
 
@@ -39,6 +40,32 @@ pub(crate) fn own_row_for_storage(
         }
         own
     })
+}
+
+/// A split whose row was sure only by the previous game's last sure row: the
+/// row may be a teammate's, so its icon and portrait name no hero for the new
+/// game. A hero the career panel names stays. Otherwise the hero is the one
+/// held `before` this Tab, with no authority.
+pub(crate) fn drop_row_hero_on_split(
+    panel: Option<&shadow::heroes::PanelRead>,
+    before: &HeroAuthState,
+    pack_hero: &mut Option<String>,
+    parsed: &mut storage::PersonalMatch,
+    source: &mut HeroSource,
+    hero_auth: &mut HeroAuthState,
+) {
+    if pack_hero.is_some() && panel.and_then(|read| read.accepted()) == pack_hero.as_deref() {
+        return;
+    }
+    *pack_hero = None;
+    (parsed.hero, *source, *hero_auth) =
+        hero_auth::resolve_hero_new_reader(None, None, before, parse::canonical_hero);
+    parsed.role = parse::guess_role_public(&parsed.hero);
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        hero = %parsed.hero,
+        "split on an unsure own row: its hero is not taken for the new game"
+    );
 }
 
 /// Record a [`detect::own_row::Trust::Sure`] row, or clear on a split.
