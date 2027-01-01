@@ -43,14 +43,38 @@ impl SavedInstall {
         })
     }
 
-    /// The tracker itself has to be saved for a rollback to restart anything.
-    pub(crate) fn has_tracker(&self) -> bool {
+    /// Put the saved files back when `install` failed, and say so in its
+    /// message. Also returns whether that worked. The tracker itself has to
+    /// be saved for a rollback to restart anything.
+    pub(crate) fn restore_if_failed(
+        &self,
+        prefix: &Path,
+        install: Result<String, String>,
+    ) -> (Result<String, String>, bool) {
+        let msg = match install {
+            Err(msg) if self.has_tracker() => msg,
+            other => return (other, false),
+        };
+        match self.restore(prefix) {
+            Ok(()) => {
+                tracing::warn!(error = %msg, "update failed: previous version restored");
+                let msg = format!("{msg} The previous version was put back.");
+                (Err(msg), true)
+            }
+            Err(e) => {
+                let msg = format!("{msg} Putting the previous version back failed too: {e}.");
+                (Err(msg), false)
+            }
+        }
+    }
+
+    fn has_tracker(&self) -> bool {
         self.binaries.contains(&"scuffed-stat-tracker")
     }
 
     /// Put every saved file back, and remove libraries the failed install
     /// added: nothing else would list them for the uninstaller.
-    pub(crate) fn restore(&self, prefix: &Path) -> io::Result<()> {
+    fn restore(&self, prefix: &Path) -> io::Result<()> {
         for lib in &self.libs {
             replace_file(&self.backup.join(lib), &prefix.join(lib))?;
         }

@@ -488,7 +488,12 @@ if [[ "${SCUFFED_LOCK_WAIT:-}" =~ ^[1-9][0-9]*$ ]]; then
 fi
 mkdir -p "$BIN_DIR"
 if command -v flock >/dev/null 2>&1 && [[ -r "$BIN_DIR" ]]; then
-    exec {LOCK_FD}<"$BIN_DIR"
+    # The app holds the lock for its whole update and hands it over as an open
+    # descriptor. Locking that one again succeeds at once.
+    LOCK_FD="${SCUFFED_INSTALL_LOCK_FD:-}"
+    if [[ ! "$LOCK_FD" =~ ^[0-9]+$ || ! "/dev/fd/$LOCK_FD" -ef "$BIN_DIR" ]]; then
+        exec {LOCK_FD}<"$BIN_DIR"
+    fi
     lock_rc=0
     flock -n -E 75 "$LOCK_FD" 2>/dev/null || lock_rc=$?
     if [[ "$lock_rc" -eq 75 ]]; then
@@ -620,6 +625,9 @@ put_back_libs() {
     fi
 }
 roll_back() {
+    # Runs once and to the end. A signal half way would start it again from
+    # `finish`, which would take the files just put back for the new ones.
+    trap '' HUP INT TERM
     local ok=1
     put_back_libs || ok=0
     put_back "$BIN_DIR/scuffed-stat-tracker" "$DAEMON_HOLD" || ok=0

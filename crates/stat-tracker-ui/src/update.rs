@@ -21,6 +21,7 @@ use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, PAD_INNER, SIZE_BODY, SIZE_META, SIZE_TITLE, TEXT,
     TEXT_2, TEXT_3,
 };
+use crate::update_lock::InstallLock;
 use crate::update_rollback::SavedInstall;
 
 pub(crate) const REPO: &str = "FrozenTear/scuffed-crew";
@@ -838,7 +839,7 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// writes kills it with SIGPIPE, mid-install.
 pub const INSTALL_LOG: &str = "update-install.log";
 
-trait UpdateIo {
+pub(crate) trait UpdateIo {
     async fn control_daemon(
         &self,
         data_dir: &Path,
@@ -859,6 +860,7 @@ trait UpdateIo {
         tag: &str,
         log: &Path,
         keep_stopped: bool,
+        lock: &InstallLock,
     ) -> Result<String, String>;
     /// How long [`UpdateIo::install`] may run before it is dropped.
     fn install_timeout(&self) -> Duration {
@@ -891,8 +893,9 @@ impl UpdateIo for LiveUpdateIo {
         tag: &str,
         log: &Path,
         keep_stopped: bool,
+        lock: &InstallLock,
     ) -> Result<String, String> {
-        download_and_run_bootstrap(url, script, latest, prefix, tag, log, keep_stopped).await
+        download_and_run_bootstrap(url, script, latest, prefix, tag, log, keep_stopped, lock).await
     }
 }
 
@@ -1031,7 +1034,7 @@ impl Drop for GateReset<'_> {
     }
 }
 
-async fn run_planned_update(
+pub(crate) async fn run_planned_update(
     req: &UpdateRunRequest,
     plan: UpdatePlan,
     io: &impl UpdateIo,
@@ -1056,12 +1059,16 @@ async fn run_planned_update(
                 return Err(UPDATE_CANCELLED.into());
             }
         }
-        if let Err(e) = io
+    }
+    // Held until this returns, so the files saved and put back below are
+    // never another install's.
+    let lock = InstallLock::take(&prefix).await?;
+    if req.stop_daemon
+        && let Err(e) = io
             .control_daemon(&req.data_dir, DaemonVerb::Stop, req.service_installed)
             .await
-        {
-            tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
-        }
+    {
+        tracing::warn!(error = %e, "update: stopping the tracker failed; installing anyway");
     }
 
     // The sequence number keeps two runs in the same millisecond (parallel
@@ -1115,6 +1122,7 @@ async fn run_planned_update(
             &tag,
             &log,
             !req.stop_daemon,
+            &lock,
         ),
     )
     .await
@@ -1125,21 +1133,7 @@ async fn run_planned_update(
             Err(install_timeout_message(limit))
         }
     };
-    let mut rolled_back = false;
-    let install = match install {
-        Ok(msg) => Ok(msg),
-        Err(msg) if saved.has_tracker() => match saved.restore(&prefix) {
-            Ok(()) => {
-                rolled_back = true;
-                tracing::warn!(error = %msg, "update failed: previous version restored");
-                Err(format!("{msg} The previous version was put back."))
-            }
-            Err(e) => Err(format!(
-                "{msg} Putting the previous version back failed too: {e}."
-            )),
-        },
-        Err(msg) => Err(msg),
-    };
+    let (install, rolled_back) = saved.restore_if_failed(&prefix, install);
     let _ = std::fs::remove_dir_all(&work);
     let start = if should_restart_daemon(req.stop_daemon, install.is_ok(), rolled_back) {
         Some(
@@ -1223,6 +1217,7 @@ async fn download_and_run_bootstrap(
     tag: &str,
     log: &Path,
     keep_stopped: bool,
+    lock: &InstallLock,
 ) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .user_agent("scuffed-stat-tracker-gui")
@@ -1255,6 +1250,7 @@ async fn download_and_run_bootstrap(
         &installer_download_dir(script),
         keep_stopped,
     );
+    lock.share_with(&mut cmd);
     let status = run_logged(cmd, log).await?;
     let combined = std::fs::read_to_string(log).unwrap_or_default();
     if !status.success() {
@@ -2683,6 +2679,7 @@ mod tests {
             _tag: &str,
             _log: &Path,
             keep_stopped: bool,
+            _lock: &InstallLock,
         ) -> Result<String, String> {
             *self.keep_stopped.lock().expect("keep_stopped") = Some(keep_stopped);
             self.urls.lock().expect("urls").push(url.to_string());

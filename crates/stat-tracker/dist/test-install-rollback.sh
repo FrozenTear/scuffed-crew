@@ -113,6 +113,31 @@ grep -q 'The install was cut off. The previous copies were put back.' "$TMP/err"
     || fail "TERM was not explained: $(cat "$TMP/err")"
 pass "an install that is cut off puts everything back"
 
+# TERM while the files are being put back: right after each of these moves.
+for held in previous .scuffed-stat-tracker.previous .stat-tracker-gui.previous; do
+    mkdir -p "$TMP/shim-back"
+    cat > "$TMP/shim-back/mv" <<STUB
+#!/bin/bash
+"$REAL_MV" "\$@" || exit
+for arg in "\$@"; do
+    [[ "\$arg" == */$held ]] && { echo "\$arg" >> "$TMP/terms"; kill -TERM "\$PPID"; }
+done
+exit 0
+STUB
+    chmod +x "$TMP/shim-back/mv"
+    rm -f "$TMP/terms"
+    H="$TMP/home-back-$held"
+    old_home "$H"
+    before="$(files_of "$H")"
+    INSTALL_PKG="$BROKEN" run_install "$H" PATH="$TMP/shim-back:$PATH" \
+        && fail "an app that cannot load was installed"
+    [[ -s "$TMP/terms" ]] || fail "no signal was sent when $held was moved back"
+    [[ "$(files_of "$H")" == "$before" ]] \
+        || fail "TERM after $held was put back changed the install: $(files_of "$H")"
+done
+pass "a signal while the files are put back does not undo that"
+
+H="$TMP/home-term"
 run_install "$H" || fail "install failed: $(cat "$TMP/err")"
 grep -qx new "$H/.local/$OCR_REL/liblept.so.5" || fail "the new library is not installed"
 [[ ! -e "$H/.local/$OCR_REL/libtesseract.so.4" ]] || fail "the old Tesseract was left"
@@ -138,6 +163,21 @@ if command -v flock >/dev/null 2>&1; then
     grep -q 'Waiting for it to finish' "$TMP/err" || fail "install did not say it waits"
     wait
     pass "a second install waits for the first"
+
+    # The app locks the folder for its whole update and hands the lock on.
+    (
+        exec 200<"$H/.local/bin"
+        flock 200
+        run_install "$H" SCUFFED_LOCK_WAIT=1 SCUFFED_INSTALL_LOCK_FD=200
+    ) || fail "install did not use the app's lock: $(cat "$TMP/err")"
+    grep -q 'Another install' "$TMP/err" && fail "install waited for the app that runs it"
+    # A number that is not this folder is not the app's lock.
+    (
+        exec 200<"$H/.local/bin" 201<"$TMP"
+        flock 200
+        run_install "$H" SCUFFED_LOCK_WAIT=1 SCUFFED_INSTALL_LOCK_FD=201
+    ) && fail "install took another folder's lock for its own"
+    pass "an install run by the app shares the app's lock"
 else
     echo "SKIP: flock is not installed" >&2
 fi
