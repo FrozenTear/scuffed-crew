@@ -239,7 +239,16 @@ async fn a_sealed_hint_keeps_its_mark_unless_a_board_came_after_it() {
 async fn run_commands(st: &mut SessionState, store: &storage::LocalStore, dir: &std::path::Path) {
     let backoff = std::sync::Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
     let mut sync_task = None;
-    apply_queued_commands(st, store, dir, &mut sync_task, &backoff, None).await;
+    apply_queued_commands(
+        st,
+        store,
+        dir,
+        &mut sync_task,
+        &backoff,
+        None,
+        &RunNames::default(),
+    )
+    .await;
 }
 
 fn queue(dir: &std::path::Path, sid: &str, set: &str, edit: &str) {

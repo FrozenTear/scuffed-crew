@@ -181,6 +181,14 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
     cmds
 }
 
+/// When the command in `path` was queued, from the name [`queue_command`]
+/// gave it. `None` for a file named another way.
+pub fn command_queued_at(path: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
+    let name = path.file_stem()?.to_str()?;
+    let nanos = name.strip_prefix("cmd_")?.split('_').next()?;
+    Some(chrono::DateTime::from_timestamp_nanos(nanos.parse().ok()?))
+}
+
 /// Second phase of the command queue: drop a command file once its command has
 /// been successfully applied.
 pub fn remove_command_file(path: &Path) {

@@ -60,8 +60,8 @@ fn the_daemon_hands_config_rank_reader_to_both_readers() {
          &ctx.data_dir);",
     );
     let call = at(
-        "let result = run_loop( Arc::clone(&ctx), early_sigterm, &mut sync_task, &mut \
-         restart_to, &mut pregame_dump, &mut rank_feed, ) .await;",
+        "let result = run_loop( Arc::clone(&ctx), early_sigterm, &run_names, &mut sync_task, \
+         &mut restart_to, &mut pregame_dump, &mut rank_feed, ) .await;",
     );
     assert!(queue < readers && readers < rank && rank < call);
     assert_eq!(run.matches("QueueTitleFeed::for_config(").count(), 1);

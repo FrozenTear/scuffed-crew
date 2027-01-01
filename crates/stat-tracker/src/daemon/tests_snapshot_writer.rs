@@ -348,7 +348,16 @@ async fn a_gui_command_is_removed_when_applied_and_is_not_applied_again() {
         stat_tracker::sync::SyncBackoff::default(),
     ));
     let mut sync_task = None;
-    crate::apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    crate::apply_queued_commands(
+        &mut st,
+        &store,
+        dir.path(),
+        &mut sync_task,
+        &backoff,
+        None,
+        &crate::RunNames::default(),
+    )
+    .await;
     assert!(
         stat_tracker::storage::read_commands(dir.path()).is_empty(),
         "the command file is removed when the command is applied"
@@ -356,7 +365,16 @@ async fn a_gui_command_is_removed_when_applied_and_is_not_applied_again() {
     assert_eq!(store.get_pending_tombstones().await.unwrap(), ["gone"]);
     // Restart without a snapshot flush: the file is already gone, so the
     // delete is not applied again.
-    crate::apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    crate::apply_queued_commands(
+        &mut st,
+        &store,
+        dir.path(),
+        &mut sync_task,
+        &backoff,
+        None,
+        &crate::RunNames::default(),
+    )
+    .await;
     assert_eq!(
         store.get_pending_tombstones().await.unwrap(),
         ["gone"],
@@ -373,7 +391,16 @@ async fn apply_cmds(store: &stat_tracker::storage::LocalStore, dir: &tempfile::T
         stat_tracker::sync::SyncBackoff::default(),
     ));
     let mut sync_task = None;
-    crate::apply_queued_commands(&mut st, store, dir.path(), &mut sync_task, &backoff, None).await;
+    crate::apply_queued_commands(
+        &mut st,
+        store,
+        dir.path(),
+        &mut sync_task,
+        &backoff,
+        None,
+        &crate::RunNames::default(),
+    )
+    .await;
 }
 
 fn map_of(dir: &tempfile::TempDir, sid: &str) -> String {

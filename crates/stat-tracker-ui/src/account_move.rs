@@ -100,12 +100,23 @@ pub(crate) fn rows(app: &TrackerApp) -> Vec<Element<'_, Message>> {
                     lines.push(hint(format!(
                         "Once moved, they cannot be told apart from the other games of {to}."
                     )));
+                    if app.sync_on() {
+                        lines.push(hint(website_line(to)));
+                    }
                 }
                 target_control(app, from, to)
             };
             setting_row(title_line(ROW_TITLE, false, &[]), lines, control)
         })
         .collect()
+}
+
+/// The move also changes who can see the games on the website: a name the
+/// website has not seen starts hidden there when the member has others.
+fn website_line(to: &str) -> String {
+    format!(
+        "On the website they move to {to} too, and others see them only if {to} is shown there. A new name can start hidden. Check your Overwatch accounts on the website's stats page."
+    )
 }
 
 /// The name picked for `from`'s games, while it is still a saved one.

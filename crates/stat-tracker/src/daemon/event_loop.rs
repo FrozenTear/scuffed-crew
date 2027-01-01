@@ -8,6 +8,7 @@ use crate::*;
 pub(crate) async fn run_loop(
     ctx: Arc<DaemonCtx>,
     early_sigterm: Option<tokio::signal::unix::Signal>,
+    run_names: &RunNames,
     // Left with the caller, which settles it before the store's close.
     sync_task: &mut Option<tokio::task::JoinHandle<()>>,
     // Set when the binary on disk was replaced: `run` restarts into it
@@ -1186,6 +1187,7 @@ pub(crate) async fn run_loop(
                         sync_task,
                         &sync_backoff,
                         sync_client,
+                        run_names,
                     )
                     .await;
                     maybe_spawn_idle_sync(

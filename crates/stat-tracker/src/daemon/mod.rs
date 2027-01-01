@@ -41,6 +41,8 @@ mod sync_sched;
 mod tab;
 mod tab_keys;
 #[cfg(test)]
+mod tests_account_move;
+#[cfg(test)]
 mod tests_commands;
 #[cfg(test)]
 mod tests_companion_stage;

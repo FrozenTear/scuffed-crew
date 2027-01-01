@@ -145,7 +145,16 @@ async fn a_member_set_outcome_stores_manual() {
     .unwrap();
     let backoff = std::sync::Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
     let mut sync_task = None;
-    apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    apply_queued_commands(
+        &mut st,
+        &store,
+        dir.path(),
+        &mut sync_task,
+        &backoff,
+        None,
+        &RunNames::default(),
+    )
+    .await;
     assert_eq!(
         st.active_game.unwrap().outcome_source.as_deref(),
         Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL)

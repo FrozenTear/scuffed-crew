@@ -43,7 +43,11 @@ fn move_old() -> StoreCommand {
 #[tokio::test]
 async fn only_the_old_names_games_move_and_upload_again() {
     let (dir, store) = tagged_store().await;
+    let in_flight = SyncClaim::capture(&store.get_all_matches().await.unwrap());
     store.apply_command(&move_old()).await.unwrap();
+    // An upload that read the games before the move sent the old name, so
+    // its end must not count as theirs.
+    store.mark_synced(&in_flight).await.unwrap();
     for row in store.get_all_matches().await.unwrap() {
         let moved = row.session_id == "old";
         // The untagged newest capture is queued too: an older one alone

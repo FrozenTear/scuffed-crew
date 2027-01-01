@@ -394,6 +394,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let read_at = chrono::Utc::now();
     let mut config = config::Config::load()
         .map_err(anyhow::Error::from_boxed)
         .context("failed to load config")?;
@@ -804,9 +805,14 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let mut rank_feed = daemon::rank::RankFeed::for_config(config.rank_reader, &ctx.data_dir);
     // A rank or queue title pack that lands later makes its feed then.
     daemon::pack_reload::LIVE_PACKS.set_rank_reader(config.rank_reader);
+    let run_names = RunNames {
+        names: config.own_player_names(),
+        read_at,
+    };
     let result = run_loop(
         Arc::clone(&ctx),
         early_sigterm,
+        &run_names,
         &mut sync_task,
         &mut restart_to,
         &mut pregame_dump,

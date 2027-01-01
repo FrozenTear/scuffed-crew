@@ -85,7 +85,9 @@ pub use crate::model::{
 };
 
 pub use clear::{NotDeleted, delete_learned_pictures, force_clear_data_dir};
-pub use commands::{StoreCommand, queue_command, read_commands, remove_command_file};
+pub use commands::{
+    StoreCommand, command_queued_at, queue_command, read_commands, remove_command_file,
+};
 pub use files::{Snapshot, SnapshotReadError, append_match_log, read_match_log, read_snapshot};
 pub use rules::{
     MatchEdit, apply_segment_action, carry_member_hero_edit, collect_segment_resolutions,

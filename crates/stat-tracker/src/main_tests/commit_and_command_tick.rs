@@ -187,6 +187,7 @@ async fn set_outcome_on_the_command_tick_uploads_the_open_session() {
         &mut sync_task,
         &backoff,
         Some(&client),
+        &RunNames::default(),
     )
     .await;
     assert!(st.active_game.as_ref().unwrap().finished());
@@ -232,6 +233,7 @@ async fn a_delete_command_sends_its_tombstone_on_the_same_tick() {
         &mut sync_task,
         &backoff,
         Some(&client),
+        &RunNames::default(),
     )
     .await;
     let handle = sync_task.expect("a delete schedules an upload");
@@ -289,7 +291,16 @@ async fn an_offline_delete_survives_restarts_and_its_tombstone_waits_for_the_sit
     let backoff = std::sync::Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
     let mut sync_task = None;
     let mut st = session(None, test_now());
-    apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    apply_queued_commands(
+        &mut st,
+        &store,
+        dir.path(),
+        &mut sync_task,
+        &backoff,
+        None,
+        &RunNames::default(),
+    )
+    .await;
     assert!(
         storage::read_commands(dir.path()).is_empty(),
         "applied once"
@@ -923,7 +934,16 @@ async fn a_command_queued_with_an_empty_session_id_is_dropped_and_changes_nothin
         let backoff = std::sync::Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
         let mut sync_task = None;
         let mut st = session(None, test_now());
-        apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+        apply_queued_commands(
+            &mut st,
+            &store,
+            dir.path(),
+            &mut sync_task,
+            &backoff,
+            None,
+            &RunNames::default(),
+        )
+        .await;
         let after = store.get_all_matches().await.unwrap();
         assert_eq!(
             after, before,

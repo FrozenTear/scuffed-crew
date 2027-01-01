@@ -52,6 +52,30 @@ fn finish_command(file: &Path) {
     retries().remove(file);
 }
 
+/// The saved names this run tags its games with, and when it read them.
+#[derive(Debug, Default)]
+pub(crate) struct RunNames {
+    pub(crate) names: Vec<String>,
+    pub(crate) read_at: chrono::DateTime<Utc>,
+}
+
+impl RunNames {
+    /// An account move queued since this run read its names, while it still
+    /// tags games with the name they move away from. Applied now, a game in
+    /// progress would end up under two names and later ones under the old
+    /// one. It stays queued until the tracker restarts.
+    fn holds(&self, file: &Path, cmd: &storage::StoreCommand) -> bool {
+        let storage::StoreCommand::MoveAccountGames { from, .. } = cmd else {
+            return false;
+        };
+        storage::command_queued_at(file).is_some_and(|at| at > self.read_at)
+            && self
+                .names
+                .iter()
+                .any(|name| stat_tracker::account::names_eq(name, from))
+    }
+}
+
 /// Forget the waits of the commands queued in `data_dir`, as a restart does.
 #[cfg(test)]
 pub(crate) fn forget_command_waits(data_dir: &Path) {
@@ -67,7 +91,8 @@ pub(crate) fn forget_command_waits(data_dir: &Path) {
 /// growing wait ([`RETRY_FIRST`]). Until it lands, the later commands of the
 /// same game wait behind it: applied first, the newer edit would lose to the
 /// older one. A delete does not wait, and leaves the older ones nothing to
-/// change.
+/// change. Account moves wait behind each other the same way, and for a
+/// restart while [`RunNames::holds`] them.
 pub(crate) async fn apply_queued_commands(
     st: &mut SessionState,
     store: &storage::LocalStore,
@@ -75,16 +100,21 @@ pub(crate) async fn apply_queued_commands(
     sync_task: &mut Option<tokio::task::JoinHandle<()>>,
     sync_backoff: &Arc<std::sync::Mutex<sync::SyncBackoff>>,
     sync_client: Option<&sync::SyncClient>,
+    run_names: &RunNames,
 ) {
     let cmds = storage::read_commands(data_dir);
     let mut held: HashSet<&str> = HashSet::new();
+    let mut moves_held = false;
     let mut finished = false;
     for (cmd_file, cmd) in &cmds {
         let game = cmd.session_id();
+        let is_move = matches!(cmd, storage::StoreCommand::MoveAccountGames { .. });
         let behind = game.is_some_and(|sid| held.contains(sid))
-            && !matches!(cmd, storage::StoreCommand::DeleteSession { .. });
-        if behind || command_waits(cmd_file, Instant::now()) {
+            && !matches!(cmd, storage::StoreCommand::DeleteSession { .. })
+            || is_move && moves_held;
+        if behind || run_names.holds(cmd_file, cmd) || command_waits(cmd_file, Instant::now()) {
             held.extend(game);
+            moves_held |= is_move;
             continue;
         }
         tracing::info!(target: "scuffed_stat_tracker", cmd = %cmd.for_log(), "applying GUI command");
@@ -118,6 +148,7 @@ pub(crate) async fn apply_queued_commands(
             Err(e) => {
                 let wait = note_command_failure(cmd_file, Instant::now());
                 held.extend(game);
+                moves_held |= is_move;
                 tracing::warn!(
                     target: "scuffed_stat_tracker",
                     error = %e,

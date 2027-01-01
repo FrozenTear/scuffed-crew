@@ -127,6 +127,28 @@ fn nothing_moves_before_the_button_and_then_only_the_old_names_games() {
     assert_eq!(read_commands(dir.path()).len(), 1);
 }
 
+/// A move can hide the games from the crew on the website, or show hidden
+/// ones, so the row says so before the button is pressed.
+#[test]
+fn a_linked_member_is_told_what_the_move_does_on_the_website() {
+    let (_dir, mut app) = renamed_app();
+    let said = |app: &TrackerApp| {
+        card_texts(app)
+            .iter()
+            .any(|t| *t == website_line("PlayerNew"))
+    };
+    let pick = Msg::PickAccountMove(Some(("PlayerOld".into(), "PlayerNew".into())));
+    send(&mut app, pick);
+    assert!(!said(&app), "no website is set");
+    app.saved_config.sync = Some(stat_tracker::config::SyncConfig {
+        server_url: "https://crew.example".into(),
+        token: "token".into(),
+    });
+    assert!(said(&app));
+    app.page_state.account_move = None;
+    assert!(!said(&app), "nothing is picked");
+}
+
 #[test]
 fn a_pick_that_is_no_longer_saved_moves_nothing() {
     let (dir, mut app) = renamed_app();

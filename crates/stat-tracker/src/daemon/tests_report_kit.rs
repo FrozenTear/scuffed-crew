@@ -385,7 +385,16 @@ async fn a_queued_delete_removes_the_kit_and_records_a_deleted_game() {
     let mut st = session(None, test_now());
     let backoff = Arc::new(Mutex::new(sync::SyncBackoff::default()));
     let mut sync_task = None;
-    apply_queued_commands(&mut st, &store, dir.path(), &mut sync_task, &backoff, None).await;
+    apply_queued_commands(
+        &mut st,
+        &store,
+        dir.path(),
+        &mut sync_task,
+        &backoff,
+        None,
+        &RunNames::default(),
+    )
+    .await;
 
     assert!(
         !kit::has_reads(dir.path(), "delete-me"),
