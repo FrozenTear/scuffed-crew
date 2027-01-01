@@ -584,11 +584,12 @@ impl TrackerApp {
         let daemon_up = daemon::is_daemon_running(&self.data_dir);
         let gui_only = only_update_channel_changed(&self.saved_file, &config);
         let route_changed = capture_route_changed(&self.saved_file, &config);
+        let tracker_free = self.work_on_tracker().is_none();
         let restart_for_screen = classic
             && daemon_up
-            && !self.daemon_busy
+            && tracker_free
             && capture_output_changed(&self.saved_file, &config);
-        let restart_for_route = classic && daemon_up && !self.daemon_busy && route_changed;
+        let restart_for_route = classic && daemon_up && tracker_free && route_changed;
         let env_overrides_route = self
             .outside_var(stat_tracker::config::CAPTURE_ENV)
             .is_some_and(|value| !value.trim().is_empty());

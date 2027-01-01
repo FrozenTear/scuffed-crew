@@ -6,6 +6,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, Element, Fill, Padding, Theme};
 
+use crate::aggregate::HeroAgg;
 use crate::app::{Message, TrackerApp};
 use crate::heroes_page::Msg as PageMsg;
 use crate::heroes_teammates::{
@@ -133,8 +134,13 @@ fn pill_btn(hero: &str, pill: &Pill) -> Element<'static, Message> {
 }
 
 /// Cards footer: Top teammates, All (N) or Hide, then pills or the empty line.
-pub fn card_footer(app: &TrackerApp, hero: &str) -> Element<'static, Message> {
-    let preview = mates::card_preview(app, hero);
+pub fn card_footer(
+    app: &TrackerApp,
+    h: &HeroAgg,
+    page: &mates::ByHero,
+) -> Element<'static, Message> {
+    let hero = h.hero.as_str();
+    let preview = mates::card_preview(app, h, page);
     let open = panel_open_for(app, hero);
     let toggle = toggle_btn(
         mates::cards_toggle_label(open, preview.n),

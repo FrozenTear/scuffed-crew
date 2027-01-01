@@ -1671,16 +1671,16 @@ pub(crate) fn data_body(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
                 .color(theme::DANGER),
         );
     }
-    if app.vacuum_busy {
+    if let Some(job) = app.store_job {
         copy = copy.push(
-            text("Compacting…")
+            text(job.label())
                 .size(SIZE_META)
                 .font(FONT_MEDIUM)
                 .color(TEXT_3),
         );
     }
 
-    let show_actions = !demo && !running && !app.vacuum_busy;
+    let show_actions = !demo && !running && app.store_job.is_none();
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if show_actions {
         actions = actions.push(action_btn("Compact stored data", false, Message::Vacuum));

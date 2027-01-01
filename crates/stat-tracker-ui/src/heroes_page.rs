@@ -327,11 +327,11 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         col = col.push(list(app, &list_groups(&t), &last, now));
     } else {
         if !t.rated.is_empty() {
-            col = col.push(grid(app, &t.rated, across, roomy));
+            col = col.push(grid(app, &shown, &t.rated, across, roomy));
         }
         if !t.record.is_empty() {
             col = col.push(divider(TOO_FEW));
-            col = col.push(grid(app, &t.record, across, roomy));
+            col = col.push(grid(app, &shown, &t.record, across, roomy));
         }
     }
     if !t.others.is_empty() || unknown > 0 {
@@ -339,7 +339,7 @@ pub fn view(app: &TrackerApp, content_width: f32) -> Element<'_, Message> {
         if page.show_others && !t.others.is_empty() {
             col = col.push(match page.view {
                 HeroView::List => list(app, &[(String::new(), t.others.clone())], &last, now),
-                HeroView::Cards => grid(app, &t.others, across, roomy),
+                HeroView::Cards => grid(app, &shown, &t.others, across, roomy),
             });
         }
     }
@@ -396,15 +396,17 @@ fn divider(label: &str) -> Element<'static, Message> {
 
 fn grid(
     app: &TrackerApp,
+    shown: &[&Game],
     heroes: &[&HeroAgg],
     across: usize,
     roomy: bool,
 ) -> Element<'static, Message> {
+    let by_hero = crate::heroes_teammates::ByHero::new(shown);
     let mut col = Column::new().spacing(GAP).width(Fill);
     for chunk in heroes.chunks(across) {
         let mut r = Row::new().spacing(GAP).width(Fill);
         for h in chunk {
-            r = r.push(card(app, h, roomy));
+            r = r.push(card(app, h, &by_hero, roomy));
         }
         for _ in chunk.len()..across {
             r = r.push(space().width(Fill));
@@ -448,7 +450,12 @@ fn head(h: &HeroAgg, size: f32) -> Element<'static, Message> {
 
 /// A hero card: its rate on the shared bar from 10 decided games, else
 /// its record with one dash per decided game out of ten.
-fn card(app: &TrackerApp, h: &HeroAgg, roomy: bool) -> Element<'static, Message> {
+fn card(
+    app: &TrackerApp,
+    h: &HeroAgg,
+    by_hero: &crate::heroes_teammates::ByHero,
+    roomy: bool,
+) -> Element<'static, Message> {
     let (portrait_px, pad) = card_metrics(roomy);
     let (value, meter, sub) = match rate(&h.record) {
         Some(p) => (
@@ -469,7 +476,7 @@ fn card(app: &TrackerApp, h: &HeroAgg, roomy: bool) -> Element<'static, Message>
             text(value).size(24).font(FONT_EXTRABOLD).color(ink(h).0),
             meter,
             text(sub).size(SIZE_LABEL).font(FONT_MEDIUM).color(TEXT_3),
-            crate::heroes_teammates_view::card_footer(app, &h.hero),
+            crate::heroes_teammates_view::card_footer(app, h, by_hero),
         ]
         .spacing(10),
     )
@@ -984,7 +991,7 @@ mod tests {
                 5
             };
             let roomy = crate::overview_page::window_for(width) >= ROOMY_FROM;
-            let mut element = grid(&app, &heroes, across, roomy);
+            let mut element = grid(&app, &shown, &heroes, across, roomy);
             let mut tree = iced::advanced::widget::Tree::new(&element);
             let node = element
                 .as_widget_mut()

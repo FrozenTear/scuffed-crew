@@ -6,6 +6,9 @@
 #   check-bundled-glibc.sh <max> <file-or-dir>...
 #   check-bundled-glibc.sh --expect-ok <version> <max>
 #   check-bundled-glibc.sh --expect-fail <version> <max>
+#
+# A missing file, or an argument with no ELF in it, also fails: a check that
+# looked at nothing must not pass. Other files in a directory are skipped.
 set -euo pipefail
 
 version_le() {
@@ -54,16 +57,24 @@ shift
     echo "no files or directories to scan" >&2
     exit 1
 }
+command -v readelf >/dev/null 2>&1 || {
+    echo "readelf is not installed, so nothing can be checked" >&2
+    exit 1
+}
 
 fail=0
+scanned=0
 scan_one() {
     local f="$1" ver
     if [[ ! -e "$f" ]]; then
+        echo "missing file: ${f}" >&2
+        fail=1
         return 0
     fi
     if ! readelf -h "$f" >/dev/null 2>&1; then
         return 0
     fi
+    scanned=$((scanned + 1))
     while read -r ver; do
         [[ -n "${ver}" ]] || continue
         ver="${ver#GLIBC_}"
@@ -75,12 +86,17 @@ scan_one() {
 }
 
 for arg in "$@"; do
+    before="${scanned}"
     if [[ -d "${arg}" ]]; then
         while IFS= read -r -d '' f; do
             scan_one "$f"
         done < <(find "${arg}" \( -type f -o -type l \) -print0)
     else
         scan_one "${arg}"
+    fi
+    if [[ -e "${arg}" && "${scanned}" -eq "${before}" ]]; then
+        echo "no ELF file to check in ${arg}" >&2
+        fail=1
     fi
 done
 

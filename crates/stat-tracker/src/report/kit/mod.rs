@@ -28,12 +28,14 @@ pub use crate::config::{DEFAULT_MAX_GAMES, DEFAULT_MAX_MB, Retention};
 pub use crate::reader_apply::ReaderRead;
 
 mod blanking;
+mod listed;
 mod outcome;
 mod rank;
 mod reads;
 mod store;
 
 pub use blanking::{forget_portraits, record_scoreboard, record_scoreboard_at};
+pub use listed::lists_kit;
 pub use outcome::{rank_outcome_allowed, rank_outcome_png, record_outcome_png};
 pub use rank::{
     RANK_CROP_MAX_EDGE, RankScreenPngs, fit_edge, rank_screen_pngs, record_rank_screen_pngs,

@@ -316,15 +316,20 @@ fn a_decided_open_game_stays_open_when_last_activity_is_ahead_of_the_snapshot_cl
         Some("sess-rank"),
         "the wall clock at last_activity still holds the decided game"
     );
-    let table = include_str!("games_table.rs");
+    let reads = include_str!("page_reads.rs");
     assert!(
-        table.contains("crate::games_state::now(app)"),
+        reads.contains("crate::games_state::now(app)"),
         "the Rank cell reads the wall clock, not app.clock"
     );
-    assert!(
-        !table.contains("app.clock"),
-        "games_table.rs must not read app.clock"
-    );
+    for (file, source) in [
+        ("page_reads.rs", reads),
+        ("games_table.rs", include_str!("games_table.rs")),
+    ] {
+        assert!(
+            !source.contains("app.clock"),
+            "{file} must not read app.clock"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

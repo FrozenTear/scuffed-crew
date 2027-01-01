@@ -912,13 +912,20 @@ pub fn listens(app: &TrackerApp) -> bool {
     (app.expanded.is_some() || row_focus) && app.nav_style == crate::nav::NavStyle::TopTabs
 }
 
-/// The kit's scoreboard picture, opened in the desktop's image viewer.
-/// The error is the toast's words.
-pub fn open_scoreboard(data_dir: &std::path::Path, sid: &str) -> Result<(), String> {
-    use stat_tracker::report::kit::{SCOREBOARD_PNG, session_dir};
+/// [`open_scoreboard_now`] off the UI thread: it reads the whole picture.
+pub async fn open_scoreboard(data_dir: std::path::PathBuf, sid: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || open_scoreboard_now(&data_dir, &sid))
+        .await
+        .map_err(|_| "Could not open the scoreboard picture.".to_string())?
+}
+
+/// The kit's scoreboard picture, opened in the desktop's image viewer once
+/// its hash is checked. The error is the toast's words.
+fn open_scoreboard_now(data_dir: &std::path::Path, sid: &str) -> Result<(), String> {
+    use stat_tracker::report::kit::{SCOREBOARD_PNG, has_kit, session_dir};
     let path = session_dir(data_dir, sid)
+        .filter(|_| has_kit(data_dir, sid))
         .map(|dir| dir.join(SCOREBOARD_PNG))
-        .filter(|p| p.is_file())
         .ok_or_else(|| "No scoreboard picture saved for this game".to_string())?;
     std::process::Command::new("xdg-open")
         .arg(&path)
@@ -965,9 +972,41 @@ mod tests {
     fn a_missing_scoreboard_picture_says_so() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            open_scoreboard(dir.path(), "nope"),
+            open_scoreboard_now(dir.path(), "nope"),
             Err("No scoreboard picture saved for this game".into())
         );
+    }
+
+    /// The list does not read the pictures, so a damaged one is found when
+    /// it is opened, and no image viewer starts for it.
+    #[test]
+    fn a_damaged_picture_is_listed_but_not_opened() {
+        use stat_tracker::report::kit::{SCOREBOARD_PNG, session_dir};
+        let dir = tempfile::tempdir().unwrap();
+        let mut cli = crate::fixtures::test_cli(dir.path());
+        cli.fixture = Some(crate::cli::FixtureKind::Games);
+        let mut app = crate::app::TrackerApp::new(cli).0;
+        let sid = crate::fixtures_games::NORMAL;
+        let png = session_dir(dir.path(), sid).unwrap().join(SCOREBOARD_PNG);
+        std::fs::write(&png, b"damaged").unwrap();
+        app.refresh_kit_sessions();
+        assert!(app.sessions_with_kit.contains(sid));
+
+        app.toast = None;
+        let task = crate::games_table::update(&mut app, Msg::OpenScoreboard(sid.into()));
+        assert_eq!(task.units(), 1, "opened off the UI thread");
+        assert_eq!(app.toast, None);
+        let opened = open_scoreboard_now(dir.path(), sid);
+        assert!(opened.is_err());
+        let _ = crate::games_table::update(&mut app, Msg::ScoreboardOpened(opened));
+        assert_eq!(
+            app.toast.as_deref(),
+            Some("No scoreboard picture saved for this game")
+        );
+
+        std::fs::remove_file(&png).unwrap();
+        app.refresh_kit_sessions();
+        assert!(!app.sessions_with_kit.contains(sid));
     }
 
     /// STATS reads Edited for a stat fix only; a map, hero or result fix

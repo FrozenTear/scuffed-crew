@@ -104,14 +104,17 @@ mod overview_main;
 mod overview_mouse;
 mod overview_page;
 mod overview_side;
+mod page_reads;
 mod per_map;
 pub mod report;
 mod report_choices;
 mod report_update;
+mod restart_now;
 pub mod restart_prompt;
 mod scroll_gutter;
 pub mod seasons;
 pub mod seasons_tab;
+mod service_poll;
 mod session_bits;
 mod session_window;
 pub mod settings;
@@ -145,11 +148,17 @@ mod unsure_reads;
 pub mod update;
 mod update_check;
 #[cfg(test)]
+mod update_flow_tests;
+mod update_installer;
+mod update_lock;
+#[cfg(test)]
 mod update_pretag06_tests;
+mod update_rollback;
 pub mod vision_size_notice;
 mod what_leaves;
 pub mod widgets;
 mod winrate_bar;
+pub mod work;
 
 #[cfg(test)]
 mod tests_companion_autojump;

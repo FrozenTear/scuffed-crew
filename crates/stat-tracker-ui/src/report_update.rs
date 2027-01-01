@@ -175,6 +175,9 @@ pub(crate) fn on_report(app: &mut TrackerApp, message: ReportMessage) -> Task<Me
                         (Ok(zip), true) => crate::report::kit_images_from_zip(zip),
                         _ => Vec::new(),
                     };
+                    if result.is_ok() && d.kit_images.is_empty() {
+                        d.note_no_picture();
+                    }
                     d.built = Some(result);
                 }
             }
@@ -187,6 +190,9 @@ pub(crate) fn on_report(app: &mut TrackerApp, message: ReportMessage) -> Task<Me
                 d.kit_loading = None;
                 if d.generation == generation && d.building.is_none() {
                     d.kit_images = crate::report::kit_images_from_report_images(images);
+                    if d.kit_images.is_empty() {
+                        d.note_no_picture();
+                    }
                 }
             }
             Task::none()

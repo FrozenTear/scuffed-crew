@@ -29,7 +29,6 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -723,57 +722,12 @@ pub fn stop_stale_guis(
     stopped
 }
 
-/// SIGTERM `pid` when `/proc/<pid>/exe` still reads `exe`. The check and
-/// the signal go through one pidfd, so a pid that exits and is reused
-/// after the check is not signalled. Without pidfds (kernel before 5.3) it
-/// falls back to a check and `kill`.
+/// SIGTERM `pid` when `/proc/<pid>/exe` still reads `exe`, both through one
+/// pidfd ([`stat_tracker::proc_id::sigterm_if`]).
 pub fn sigterm_if_exe(pid: u32, exe: &str) -> io::Result<()> {
-    let raw =
-        libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    if raw <= 0 {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    let same_exe = || read_exe(&Path::new("/proc").join(pid.to_string())).as_deref() == Some(exe);
-    // SAFETY: pidfd_open takes a pid and flags and returns a new fd or -1.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw, 0) };
-    if fd < 0 {
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::ENOSYS) {
-            return Err(err);
-        }
-        if !same_exe() {
-            return Err(io::Error::other("the process changed before the signal"));
-        }
-        // SAFETY: kill only sends a signal to one positive pid.
-        return if unsafe { libc::kill(raw, libc::SIGTERM) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        };
-    }
-    // SAFETY: `fd` is a pidfd this function owns from here on.
-    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) };
-    // The signal goes only to the process the pidfd refers to. If that
-    // process died and the pid was reused before this check, the check
-    // reads the new process, but the signal then fails with ESRCH.
-    if !same_exe() {
-        return Err(io::Error::other("the process changed before the signal"));
-    }
-    // SAFETY: pidfd_send_signal on an owned pidfd with no siginfo.
-    let sent = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            fd.as_raw_fd(),
-            libc::SIGTERM,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
-        )
-    };
-    if sent == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    stat_tracker::proc_id::sigterm_if(pid, || {
+        read_exe(&Path::new("/proc").join(pid.to_string())).as_deref() == Some(exe)
+    })
 }
 
 #[cfg(test)]

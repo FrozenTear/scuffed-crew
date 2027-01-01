@@ -40,6 +40,8 @@ pub enum Msg {
     EditSubmit,
     /// Open a game's saved scoreboard picture.
     OpenScoreboard(String),
+    /// The picture was opened, or why not.
+    ScoreboardOpened(Result<(), String>),
     /// A row clicked: open it, or close it when it is the open one.
     Toggle(String),
     /// Delete game: show the confirm strip, focus on Cancel.
@@ -156,10 +158,13 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
         Msg::Retry(sid) => crate::games_retry::retry(app, Some(&sid)),
         Msg::RetryAll => crate::games_retry::retry(app, None),
         Msg::OpenScoreboard(sid) => {
-            if let Err(e) = crate::games_panel::open_scoreboard(&app.data_dir, &sid) {
-                app.replace_toast(e);
-            }
+            return iced::Task::perform(
+                crate::games_panel::open_scoreboard(app.data_dir.clone(), sid),
+                |opened| Message::Games(Msg::ScoreboardOpened(opened)),
+            );
         }
+        Msg::ScoreboardOpened(Ok(())) => {}
+        Msg::ScoreboardOpened(Err(e)) => app.replace_toast(e),
         Msg::ToggleMouseNumbers => {
             app.games_tab.mouse_numbers_open = !app.games_tab.mouse_numbers_open;
         }
@@ -563,12 +568,7 @@ fn table<'a>(
 ) -> Element<'a, Message> {
     let cols = games_rows::columns(grid);
     let live = app.live_game_session.as_deref();
-    let open_session = crate::overlay::open_session_id(
-        &app.data_dir,
-        app.saved_config.session_window_secs,
-        crate::games_state::now(app),
-        app.game_running,
-    );
+    let open_session = app.page_reads.open_session.as_deref();
     let mut body = column![].width(Fill);
     if let Some(copy) = deleted_note {
         body = body
@@ -579,8 +579,7 @@ fn table<'a>(
     for g in games {
         body = body.push(line());
         let in_progress = game_card_in_progress(&g.session_id, g.outcome, live);
-        let rank_waiting =
-            crate::games_rank_gap::rank_waiting(g, in_progress, open_session.as_deref());
+        let rank_waiting = crate::games_rank_gap::rank_waiting(g, in_progress, open_session);
         let open = app.expanded.as_deref() == Some(g.session_id.as_str());
         let focused = app.games_tab.focus == Focus::Row(g.session_id.clone());
         body = body.push(game_row(

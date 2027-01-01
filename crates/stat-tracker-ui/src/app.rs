@@ -12,13 +12,14 @@ use crate::settings::{self, SettingsField, SettingsForm, SettingsToggle};
 use crate::snapshot::{self, games_from_snapshot};
 use crate::tray::{self, TrayAction, TrayHandle};
 use crate::update::{self, UpdateInfo, UpdatePlan, UpdateProgress};
+use crate::work::StoreJob;
 use chrono::{DateTime, Utc};
 use iced::widget::image::Handle;
 use iced::{Element, Subscription, Task, window};
 use stat_tracker::capture::CaptureBackend;
 use stat_tracker::config::Config;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 /// Save must not replace a config.toml that did not parse.
 pub(crate) const SETTINGS_SAVE_REFUSED: &str =
@@ -53,8 +54,8 @@ struct QuitGate {
 
 impl QuitGate {
     /// True: exit now. False: the quit runs when the update finishes. An
-    /// update that is still waiting for the open game has stopped nothing
-    /// yet, so it is cancelled and the app exits at once (F4 on #425).
+    /// update that still waits for the open game or downloads has stopped
+    /// nothing yet, so it is cancelled and the app exits at once (F4 on #425).
     fn request(&mut self, progress: &UpdateProgress, update: &update::UpdateGate) -> bool {
         if !matches!(progress, UpdateProgress::Running) || update.cancel_waiting() {
             return true;
@@ -181,6 +182,8 @@ pub enum Message {
     UpdateFinished(Result<String, String>),
     /// "Restart now" after an update: start the new binary, then quit.
     RestartGui,
+    /// Cancel, while Restart now waits.
+    CancelRestart,
     /// Tracker restart finished (or was skipped). Then start the new window.
     RestartGuiReady(Result<String, String>),
     /// `systemctl show` finished off the UI thread.
@@ -289,19 +292,6 @@ pub fn window_settings() -> window::Settings {
     }
 }
 
-fn live_game_session_now(
-    data_dir: &Path,
-    window_secs: u64,
-    fixture: bool,
-    now: DateTime<Utc>,
-    process_running: bool,
-) -> Option<String> {
-    if fixture {
-        return None;
-    }
-    overlay::in_progress_session_id(data_dir, window_secs, now, process_running)
-}
-
 pub struct TrackerApp {
     pub data_dir: PathBuf,
     pub fixture: Option<FixtureKind>,
@@ -334,7 +324,7 @@ pub struct TrackerApp {
     pub toast: Option<String>,
     /// Optional press on the toast. Cleared only when this toast is replaced.
     pub(crate) toast_action: Option<Message>,
-    /// Sessions whose report kit was present the last time games were loaded.
+    /// Sessions with a saved picture the last time games were loaded.
     pub sessions_with_kit: HashSet<String>,
     /// When the unreadable-config toast was shown. Cleared with the toast.
     pub(crate) toast_shown_at: Option<SystemTime>,
@@ -399,7 +389,7 @@ pub struct TrackerApp {
     /// Pack state, a refused toggle's reason, and the tracker's notice for
     /// the classic OCR switch.
     pub ocr_switch: settings::OcrSwitchView,
-    pub vacuum_busy: bool,
+    pub store_job: Option<StoreJob>,
     pub(crate) snapshot_mtime: Option<SystemTime>,
     /// Parse error for `live_snapshot.json` when the file is present.
     /// `None` when it is missing or valid.
@@ -412,7 +402,7 @@ pub struct TrackerApp {
     pub(crate) last_update_check: Option<std::time::Instant>,
     quit_gate: QuitGate,
     /// The running update's gate: `update::LIVE_GATE`, or a test's own.
-    update_gate: &'static update::UpdateGate,
+    pub(crate) update_gate: &'static update::UpdateGate,
     window_id: Option<window::Id>,
     tick_count: u64,
     pub(crate) tray: Option<TrayHandle>,
@@ -423,6 +413,8 @@ pub struct TrackerApp {
     process_check: overlay::ProcessCheck,
     /// Open session shown as the Games in-progress card. `None` once it closes.
     pub live_game_session: Option<String>,
+    /// What the page on screen shows from files ([`crate::page_reads`]).
+    pub(crate) page_reads: crate::page_reads::PageReads,
     pub overlay_hotkey: OverlayHotkey,
     companion_toggle_mtime: Option<SystemTime>,
     pub page_keys: crate::companion_keys::PageKeys,
@@ -431,7 +423,9 @@ pub struct TrackerApp {
     /// This process's path at launch, for [`TrackerApp::restart_target`].
     own_exe: PathBuf,
     /// Watches the installed GUI binary for a changed build (G3).
-    restart_watch: RestartWatch,
+    pub(crate) restart_watch: RestartWatch,
+    /// Restart now was pressed and waits since then ([`crate::restart_now`]).
+    pub(crate) restart_wait: Option<std::time::Instant>,
     /// Puts text on the system clipboard ([`crate::clipboard::copy_text`]).
     /// Tests swap it so they never reach the real clipboard.
     copy_text: fn(&str) -> Result<crate::clipboard::ClipboardBackend, String>,
@@ -524,7 +518,7 @@ impl TrackerApp {
             now,
             process_running,
         );
-        let live_game_session = live_game_session_now(
+        let live_game_session = crate::page_reads::live_game_session_now(
             &cli.data_dir,
             saved_config.session_window_secs,
             cli.fixture.is_some(),
@@ -639,7 +633,7 @@ impl TrackerApp {
             tessdata_busy: false,
             tessdata_installed: cli.fixture.is_some() || capture::tessdata_installed(),
             ocr_switch: settings::OcrSwitchView::default(),
-            vacuum_busy: false,
+            store_job: None,
             snapshot_mtime,
             snapshot_error: loaded.unreadable.clone(),
             snapshot_warn_logged: None,
@@ -659,6 +653,7 @@ impl TrackerApp {
             game_running,
             process_check,
             live_game_session,
+            page_reads: Default::default(),
             overlay_hotkey,
             companion_toggle_mtime: None,
             page_keys,
@@ -666,6 +661,7 @@ impl TrackerApp {
             setup,
             own_exe,
             restart_watch,
+            restart_wait: None,
             copy_text: crate::clipboard::copy_text,
             // Tests start on the 0.6 layout whatever the shell exports.
             nav_style: if cfg!(test) {
@@ -705,10 +701,7 @@ impl TrackerApp {
                 app.data_dir.clone(),
                 &app.saved_config,
             ));
-            tasks.push(Task::perform(
-                daemon::refresh_service_cache(),
-                Message::ServiceInstallRefreshed,
-            ));
+            tasks.push(crate::service_poll::check());
             tasks.push(Task::perform(
                 stat_tracker::capture::detect_backend(),
                 Message::BackendReady,
@@ -730,10 +723,6 @@ impl TrackerApp {
                 Message::SettingsPage(crate::settings_update::Msg::UpdatesChecked(found))
             }));
             app.last_update_check = Some(std::time::Instant::now());
-            tasks.push(Task::perform(
-                daemon::systemd_enabled(),
-                Message::AutostartReady,
-            ));
         }
         (app, Task::batch(tasks))
     }
@@ -795,7 +784,7 @@ impl TrackerApp {
             now,
             process_running,
         );
-        self.live_game_session = live_game_session_now(
+        self.live_game_session = crate::page_reads::live_game_session_now(
             &self.data_dir,
             self.saved_config.session_window_secs,
             self.fixture.is_some(),
@@ -826,8 +815,10 @@ impl TrackerApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let tick = matches!(message, Message::Tick);
         let task = self.update_body(message);
         crate::heroes_teammates::reconcile_panel(self);
+        crate::page_reads::after_message(self, tick, self.window_id.is_some());
         task
     }
 
@@ -1135,7 +1126,10 @@ impl TrackerApp {
             Message::Pill(msg) => crate::status_pill::update(self, msg),
             Message::ToggleAutostart => {
                 // Its own busy mark: the pill names no verb, none starts.
-                if self.fixture.is_some() || self.daemon_busy || !self.daemon.service_installed {
+                if self.fixture.is_some()
+                    || !self.daemon.service_installed
+                    || self.must_wait(self.work_on_tracker())
+                {
                     return Task::none();
                 }
                 self.daemon_busy = true;
@@ -1211,17 +1205,17 @@ impl TrackerApp {
                 Task::none()
             }
             Message::Vacuum => {
-                if self.fixture.is_some() || self.vacuum_busy {
+                if self.fixture.is_some() || self.must_wait(self.work()) {
                     return Task::none();
                 }
-                self.vacuum_busy = true;
+                self.store_job = Some(StoreJob::Compact);
                 Task::perform(
                     capture::vacuum_store(self.data_dir.clone()),
                     Message::VacuumReady,
                 )
             }
             Message::VacuumReady(result) => {
-                self.vacuum_busy = false;
+                self.store_job = None;
                 self.replace_toast(match result {
                     Ok(m) => m,
                     Err(e) => e,
@@ -1233,16 +1227,18 @@ impl TrackerApp {
                 Task::none()
             }
             Message::ClearData => {
-                if self.fixture.is_some() {
+                if self.fixture.is_some() || self.must_wait(self.work()) {
                     return Task::none();
                 }
                 self.confirm_clear = false;
+                self.store_job = Some(StoreJob::Delete);
                 Task::perform(
                     capture::clear_store(self.data_dir.clone()),
                     Message::ClearReady,
                 )
             }
             Message::ClearReady(result) => {
+                self.store_job = None;
                 let ok = result.is_ok();
                 self.replace_toast(match result {
                     Ok(m) => m,
@@ -1255,28 +1251,22 @@ impl TrackerApp {
                 crate::settings_open::resize(self)
             }
             Message::UpdateChecked(info) => {
+                if matches!(self.update_progress, UpdateProgress::Running) {
+                    // The banner stays on the version being installed. Check
+                    // again on the first Tick after that.
+                    self.last_update_check = Some(update::long_ago());
+                    return Task::none();
+                }
+                if update::offer_changed(self.update.as_ref(), info.as_ref()) {
+                    // The result shown was about the version this replaces.
+                    self.update_progress = UpdateProgress::Idle;
+                }
                 self.update_open_details.clear();
                 self.update_show_older = false;
                 self.update_notes_expanded = update::update_notes_expanded_default();
                 self.update_notes = info
                     .as_ref()
-                    .map(|i| {
-                        let remote: Vec<notes::RemoteRelease<'_>> = i
-                            .release_bodies
-                            .iter()
-                            .map(|body| notes::RemoteRelease {
-                                version: body.version.as_str(),
-                                body: body.body.as_str(),
-                                published_at: body.published_at.as_deref(),
-                            })
-                            .collect();
-                        notes::render(notes::notes_for_update(
-                            notes::BUNDLED_CHANGELOG,
-                            &i.current,
-                            &i.latest,
-                            &remote,
-                        ))
-                    })
+                    .map(UpdateInfo::shown_notes)
                     .unwrap_or_default();
                 self.update_plan = info
                     .as_ref()
@@ -1291,10 +1281,6 @@ impl TrackerApp {
             Message::UpdateRechecked(info) => {
                 if !update::recheck_applies(self.update.as_ref(), info.as_ref()) {
                     return Task::none();
-                }
-                if matches!(self.update_progress, UpdateProgress::Failed(_)) {
-                    // The old error was about the version this replaces.
-                    self.update_progress = UpdateProgress::Idle;
                 }
                 self.update(Message::UpdateChecked(info))
             }
@@ -1419,7 +1405,7 @@ impl TrackerApp {
                 else {
                     return Task::none();
                 };
-                if self.uninstall_busy {
+                if self.must_wait(self.work()) {
                     return Task::none();
                 }
                 self.uninstall_busy = true;
@@ -1526,6 +1512,9 @@ impl TrackerApp {
                 let Some(info) = self.update.clone() else {
                     return Task::none();
                 };
+                if self.must_wait(self.work()) {
+                    return Task::none();
+                }
                 let plan = update::evaluate_plan_for(&info.latest, self.package_probe());
                 self.update_plan = plan.clone();
                 if let UpdatePlan::Blocked { reason, hint } = &plan {
@@ -1561,9 +1550,7 @@ impl TrackerApp {
                         self.replace_toast(e);
                     }
                 }
-                self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
-                self.page_state
-                    .observe_tracker(self.daemon.pid, &self.saved_config);
+                crate::status_pill::refresh_tracker(self, std::time::Instant::now());
                 if self.quit_gate.update_finished() {
                     tracing::info!("update finished: running the quit that waited for it");
                     return self.exit_now();
@@ -1580,67 +1567,16 @@ impl TrackerApp {
                 self.restart_watch.later();
                 Task::none()
             }
-            Message::RestartGui => {
-                let data_dir = self.data_dir.clone();
-                let installed = self.daemon.service_installed;
-                let pid = self.daemon.pid;
-                let game_open = stat_tracker::replace::game_file_in_progress(&data_dir);
-                let binary_replaced = pid.is_some_and(|pid| {
-                    stat_tracker::replace::pid_binary_replaced(pid).unwrap_or(false)
-                });
-                if stat_tracker::replace::plan_restart_gui(game_open, binary_replaced)
-                    == stat_tracker::replace::RestartGuiPlan::Wait
-                {
-                    self.replace_toast(
-                        "Waiting until this game is saved before restarting".to_string(),
-                    );
-                }
-                self.daemon_busy = true;
-                Task::perform(
-                    async move {
-                        let started = std::time::Instant::now();
-                        while stat_tracker::replace::game_file_in_progress(&data_dir)
-                            && !stat_tracker::replace::game_wait_should_stop(
-                                started.elapsed(),
-                                stat_tracker::replace::GAME_WAIT_MAX,
-                            )
-                        {
-                            tokio::time::sleep(stat_tracker::replace::GAME_WAIT_STEP).await;
-                        }
-                        let stale = pid.is_some_and(|pid| {
-                            stat_tracker::replace::pid_binary_replaced(pid).unwrap_or(false)
-                        });
-                        if stale {
-                            daemon::run_verb(data_dir, DaemonVerb::Restart, installed).await
-                        } else {
-                            Ok(String::new())
-                        }
-                    },
-                    Message::RestartGuiReady,
-                )
+            Message::RestartGui => crate::restart_now::press(self),
+            Message::CancelRestart => {
+                self.restart_wait = None;
+                Task::none()
             }
             Message::ServiceInstallRefreshed(installed) => {
                 self.daemon.service_installed = installed;
                 Task::none()
             }
-            Message::RestartGuiReady(result) => {
-                self.daemon_busy = false;
-                if let Err(err) = result {
-                    self.replace_toast(format!(
-                        "Could not restart the tracker ({err}). Quit Stat Tracker and start it again."
-                    ));
-                    return Task::none();
-                }
-                match crate::instance::spawn_replacement(Some(&self.restart_prefix())) {
-                    Ok(()) => self.apply_tray(TrayAction::Quit),
-                    Err(e) => {
-                        self.replace_toast(format!(
-                        "Could not start the new version ({e}). Quit Stat Tracker and start it again."
-                    ));
-                        Task::none()
-                    }
-                }
-            }
+            Message::RestartGuiReady(result) => crate::restart_now::tracker_done(self, result),
             Message::WindowOpened(id) => {
                 self.window_id = Some(id);
                 window::gain_focus(id)
@@ -1699,13 +1635,29 @@ impl TrackerApp {
     }
 
     /// Which prompt is drawn: the update banner or the restart bar, never
-    /// both.
+    /// both. While a restart waits, the bar has its Cancel on every screen.
     fn prompt_layout(&self) -> restart_prompt::PromptLayout {
+        if self.restart_wait.is_some() {
+            return restart_prompt::PromptLayout {
+                banner: false,
+                bar: true,
+            };
+        }
         restart_prompt::prompt_layout(
             &self.restart_watch,
             &self.update_progress,
-            restart_prompt::update_banner_on_screen(self.update.is_some(), self.screen),
+            restart_prompt::update_banner_on_screen(self.offered_update().is_some(), self.screen),
         )
+    }
+
+    /// The update to show: not one that was installed from a terminal since
+    /// this app started.
+    pub(crate) fn offered_update(&self) -> Option<&UpdateInfo> {
+        use UpdateProgress::{Running, Succeeded};
+        self.update.as_ref().filter(|info| {
+            matches!(self.update_progress, Running | Succeeded(_))
+                || !self.restart_watch.has_version(&info.latest)
+        })
     }
 
     pub fn restart_bar_visible(&self) -> bool {
@@ -1746,7 +1698,7 @@ impl TrackerApp {
         self.retoast_update_success(before);
         let stamp = probe?;
         Some(Task::perform(
-            restart_prompt::probe_build_id(target),
+            restart_prompt::probe_installed(target),
             move |result| Message::GuiBuildProbed { stamp, result },
         ))
     }
@@ -1755,7 +1707,7 @@ impl TrackerApp {
         self.sessions_with_kit = self
             .games
             .iter()
-            .filter(|game| crate::report::has_kit(&self.data_dir, &game.session_id))
+            .filter(|game| crate::report::lists_kit(&self.data_dir, &game.session_id))
             .map(|game| game.session_id.clone())
             .collect();
     }
@@ -2097,7 +2049,9 @@ impl TrackerApp {
         } else {
             Task::none()
         };
-        Task::batch([report, self.tick_rest()])
+        let rest = self.tick_rest();
+        let restart = crate::restart_now::advance(self, std::time::Instant::now());
+        Task::batch([report, rest, restart])
     }
 
     /// Show the Edit just queued on game `sid` now, as the next reload
@@ -2137,9 +2091,7 @@ impl TrackerApp {
                 self.reload_games();
                 self.clock = Utc::now();
             }
-            self.daemon = daemon::refresh_view(&self.data_dir, &self.daemon);
-            self.page_state
-                .observe_tracker(self.daemon.pid, &self.saved_config);
+            crate::status_pill::refresh_tracker(self, std::time::Instant::now());
             self.refresh_token_rejected();
             let status = stat_tracker::ocr_switch::read_status(&self.data_dir);
             self.ocr_switch.daemon_off =
@@ -2220,15 +2172,10 @@ impl TrackerApp {
         }
 
         self.tick_count = self.tick_count.saturating_add(1);
-        if self.fixture.is_none() && self.tick_count.is_multiple_of(10) {
-            tasks.push(Task::perform(
-                daemon::systemd_enabled(),
-                Message::AutostartReady,
-            ));
-            tasks.push(Task::perform(
-                daemon::refresh_service_cache(),
-                Message::ServiceInstallRefreshed,
-            ));
+        if self.fixture.is_none()
+            && crate::service_poll::due(self.tick_count, self.window_id.is_some())
+        {
+            tasks.push(crate::service_poll::check());
         }
 
         if update::update_recheck_due(
@@ -2269,7 +2216,7 @@ impl TrackerApp {
         }
     }
 
-    fn apply_tray(&mut self, action: TrayAction) -> Task<Message> {
+    pub(crate) fn apply_tray(&mut self, action: TrayAction) -> Task<Message> {
         match action {
             TrayAction::Quit => {
                 if self
@@ -2331,7 +2278,12 @@ impl TrackerApp {
             TrayWindowOp::Open => {
                 let (id, open) = window::open(window_settings());
                 self.window_id = Some(id);
-                open.map(Message::WindowOpened)
+                let open = open.map(Message::WindowOpened);
+                if self.fixture.is_some() {
+                    return open;
+                }
+                // Not looked at while the window was closed.
+                Task::batch([open, crate::service_poll::check()])
             }
             TrayWindowOp::Close(_) => Task::none(),
         }

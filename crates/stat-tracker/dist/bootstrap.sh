@@ -35,9 +35,13 @@
 #                       set by this script (epoch seconds) for install.sh,
 #                       which starts a stopped tracker again only when it
 #                       stopped right before the install began.
+#   STAT_TRACKER_STEP   set by the app's updater, which runs this script twice:
+#                       `download` gets, checks and extracts the release into
+#                       STAT_TRACKER_DIR and installs nothing; `install` then
+#                       installs what is there. Unset: both at once.
 #   STAT_TRACKER_KEEP_STOPPED
 #                       1 from the app's updater when the tracker was not
-#                       running as the update began: install.sh then never
+#                       running before the install: install.sh then never
 #                       starts it. Passed through unchanged (the re-exec and
 #                       the install.sh run inherit the environment).
 #   SKIP_INTEGRATION    non-empty ⇒ install binaries/libs only (no desktop entry
@@ -65,9 +69,6 @@ ASSET_NAME="scuffed-stat-tracker-linux-x86_64.tar.gz"
 PREFIX="${STAT_TRACKER_PREFIX:-$HOME/.local}"
 API="https://api.github.com/repos/${REPO}/releases"
 GH_HEADERS=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
-if [[ -n "${GITHUB_TOKEN:-}${GH_TOKEN:-}" ]]; then
-    GH_HEADERS+=(-H "Authorization: Bearer ${GITHUB_TOKEN:-$GH_TOKEN}")
-fi
 
 # Minisign public key (full .pub file). Empty until the maintainer generates a
 # key offline and embeds the public half here. Never commit a secret key.
@@ -97,21 +98,45 @@ bootstrap_url_for_ref() {
 
 assert_safe_tag() {
     local tag="$1"
-    if [[ -z "$tag" || ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    if [[ -z "$tag" || ! "$tag" =~ ^[A-Za-z0-9._+-]+$ ]]; then
         error "refusing unsafe release tag '${tag}'"
         return 1
     fi
 }
 
+# Release files come from the project's own downloads, by https.
+assert_release_url() {
+    local url="$1" want="https://github.com/${REPO}/releases/download/"
+    # After it: TAG/FILE. Neither may start with a dot, plain or as %2e: curl
+    # would follow `..` out of the project.
+    local rest='^[A-Za-z0-9][A-Za-z0-9._+%-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+    # Any case: GitHub ignores it, and STAT_TRACKER_REPO is typed by hand.
+    if [[ "${url,,}" != "${want,,}"* || ! "${url:${#want}}" =~ $rest ]]; then
+        error "refusing a release file that is not from ${want}: '${url}'"
+        return 1
+    fi
+}
+
 # HTTPS only. --proto '=https' refuses http, file, and a redirect onto them.
-# A stalled connection must fail instead of hanging: the in-app update stops
-# the tracker before it runs this script, so a curl that never returns left
-# the tracker stopped. Give up when the connect takes over 15 s, or when the
-# transfer stays under 1 KiB/s for 60 s. A slow download that still moves is
-# not cut off.
+# A stalled connection must fail instead of hanging: the in-app update waits
+# for this script, and an older app stops the tracker before it runs it. Give
+# up when the connect takes over 15 s, or when the transfer stays under 1 KiB/s
+# for 60 s. A slow download that still moves is not cut off.
 CURL_TIMEOUT_ARGS=(--connect-timeout 15 --speed-limit 1024 --speed-time 60)
 curl_https() {
     curl --proto '=https' -fsSL "${CURL_TIMEOUT_ARGS[@]}" "$@"
+}
+
+# A GitHub API read. The token goes in on stdin: arguments show in the
+# process list, and printf is a shell builtin, not a process.
+curl_api() {
+    local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+    if [[ -n "$token" ]]; then
+        printf 'Authorization: Bearer %s\n' "$token" \
+            | curl_https "${GH_HEADERS[@]}" -H @- "$@"
+    else
+        curl_https "${GH_HEADERS[@]}" "$@"
+    fi
 }
 
 fetch_to() {
@@ -268,7 +293,7 @@ RELEASE_MAX_PAGES=5
 
 # One page of the release list (JSON array) on stdout.
 fetch_release_page() {
-    curl_https "${GH_HEADERS[@]}" "${API}?per_page=${RELEASE_PAGE_SIZE}&page=$1"
+    curl_api "${API}?per_page=${RELEASE_PAGE_SIZE}&page=$1"
 }
 
 # Number of releases in the JSON array on stdin.
@@ -361,7 +386,7 @@ resolve_release() {
     local json url tag
     if [[ -n "${STAT_TRACKER_TAG:-}" ]]; then
         info "Fetching release ${STAT_TRACKER_TAG}…"
-        json="$(curl_https "${GH_HEADERS[@]}" "${API}/tags/${STAT_TRACKER_TAG}")"
+        json="$(curl_api "${API}/tags/${STAT_TRACKER_TAG}")"
     else
         info "Fetching latest GitHub releases for ${REPO}…"
         local listing_cut=0 listing_rc=0
@@ -474,7 +499,11 @@ maybe_reexec_tag_bootstrap() {
     # default, as before this file set the trap. A tag that has the trap
     # sets it again itself.
     trap - PIPE
-    exec bash "$dest"
+    # Open the script, then delete it: exec never comes back to clean up,
+    # and an older tag's script does not know about this file.
+    exec 9<"$dest"
+    rm -f -- "$dest"
+    exec bash /dev/fd/9
 }
 
 configured_minisign_pub() {
@@ -744,6 +773,21 @@ case "$CHANNEL" in
         ;;
 esac
 
+STEP="${STAT_TRACKER_STEP:-}"
+case "$STEP" in
+    "") ;;
+    download|install)
+        if [[ -z "${STAT_TRACKER_DIR:-}" ]]; then
+            error "STAT_TRACKER_STEP needs STAT_TRACKER_DIR"
+            exit 1
+        fi
+        ;;
+    *)
+        error "invalid STAT_TRACKER_STEP='${STEP}' (expected 'download' or 'install')"
+        exit 1
+        ;;
+esac
+
 # When this install began, handed to install.sh: it starts the tracker
 # again only when the tracker stopped right before this (the in-app
 # updater's stop), never a stop from long before. A re-exec keeps the
@@ -771,18 +815,6 @@ fi
 
 maybe_reexec_tag_bootstrap
 
-mapfile -t _rel < <(resolve_release)
-TAG="${_rel[0]:-}"
-if [[ -z "$TAG" ]]; then
-    error_no_release
-    exit 1
-fi
-URL="${_rel[1]}"
-SHA_URL="${_rel[2]:-}"
-SIG_URL="${_rel[3]:-}"
-
-info "Using ${TAG}: ${URL}"
-
 WORKDIR="${STAT_TRACKER_DIR:-$(mktemp -d -t scuffed-stat-tracker-XXXXXX)}"
 CLEANUP_WORKDIR=0
 if [[ -z "${STAT_TRACKER_DIR:-}" ]]; then
@@ -792,20 +824,44 @@ trap '[[ $CLEANUP_WORKDIR -eq 1 ]] && rm -rf "$WORKDIR"' EXIT
 
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
-info "Downloading ${ASSET_NAME}…"
-curl_https -o "$ASSET_NAME" "$URL"
 
-verify_release_checksum "$WORKDIR/$ASSET_NAME"
+if [[ "$STEP" != install ]]; then
+    mapfile -t _rel < <(resolve_release)
+    TAG="${_rel[0]:-}"
+    if [[ -z "$TAG" ]]; then
+        error_no_release
+        exit 1
+    fi
+    URL="${_rel[1]}"
+    SHA_URL="${_rel[2]:-}"
+    SIG_URL="${_rel[3]:-}"
+    assert_safe_tag "$TAG" || exit 1
+    for _url in "$URL" ${SHA_URL:+"$SHA_URL"} ${SIG_URL:+"$SIG_URL"}; do
+        assert_release_url "$_url" || exit 1
+    done
 
-verify_release_signature "$ASSET_NAME"
+    info "Using ${TAG}: ${URL}"
 
-info "Extracting…"
-safe_extract "$WORKDIR/$ASSET_NAME" "$WORKDIR"
+    info "Downloading ${ASSET_NAME}…"
+    curl_https -o "$ASSET_NAME" "$URL"
+
+    verify_release_checksum "$WORKDIR/$ASSET_NAME"
+
+    verify_release_signature "$ASSET_NAME"
+
+    info "Extracting…"
+    safe_extract "$WORKDIR/$ASSET_NAME" "$WORKDIR"
+fi
 # Tarball root is scuffed-stat-tracker-linux-x86_64/
 STAGE="$(find "$WORKDIR" -maxdepth 1 -type d -name 'scuffed-stat-tracker-linux-x86_64*' | head -1)"
 if [[ -z "$STAGE" || ! -f "$STAGE/install.sh" ]]; then
     error "tarball missing install.sh at package root"
     exit 1
+fi
+
+if [[ "$STEP" == download ]]; then
+    info "Downloaded and checked ${TAG}."
+    exit 0
 fi
 
 chmod +x "$STAGE/install.sh" "$STAGE"/bin/* 2>/dev/null || true
