@@ -50,7 +50,7 @@
 //!   Assemble Your Team screen, so it never raises Bans and picks.
 //! - `hero_select` / `hero_ban` no longer current: [`Stage::MatchStart`].
 //!   Detect publishes no loading or live-match phase (its loading-screen
-//!   check feeds only the opt-in screen saves), so the select or ban
+//!   check feeds only the pre-game screen watcher), so the select or ban
 //!   screen going away with no known screen after it is the match start.
 //!   That errs toward Tonight: a gap between Preferred Hero and the ban
 //!   returns early. The in-match flag stays clear until a ban has been

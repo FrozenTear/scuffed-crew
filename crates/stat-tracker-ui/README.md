@@ -5,7 +5,7 @@ Native **Iced 0.14** (wgpu) tracker GUI for the Scuffed Crew stat tracker.
 - Package: `scuffed-stat-tracker-ui`
 - Binary: `stat-tracker-gui` (the only desktop UI entry; install paths and the `.desktop` file stay this name)
 - Reads the daemon snapshot via `stat_tracker::storage::read_snapshot` (`live_snapshot.json`)
-- Writes `StoreCommand` files under `<data_dir>/commands/` (`SetOutcome`, `EditMatch`, `DeleteSession`, `ResolveSegment`, `RetryUpload`, `RetryRejectedUploads`)
+- Writes `StoreCommand` files under `<data_dir>/commands/` (the commands are listed in `crates/stat-tracker/src/storage/commands.rs`)
 - Fetches `GET /api/public/seasons` on launch and every 30 minutes; cache is `<data_dir>/seasons.json`. The season choice (the season control on the stats screens) persists in `<data_dir>/ui_state.json`.
 - Settings write `~/.config/scuffed-stat-tracker/config.toml` through `Config::save` (0600). Same keys as the daemon.
 - Capture preview is a one-shot screenshot of the selected output through the existing capture backends.

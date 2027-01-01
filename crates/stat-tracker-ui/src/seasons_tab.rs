@@ -1,4 +1,4 @@
-//! The 0.6 Seasons tab (spec r1.1 `maps-seasons.md`, variant A).
+//! The 0.6 Seasons tab.
 //!
 //! A current-season card (dates, days left, Win rate, Last 20 with its
 //! form strip and the change against the season, Not counted), then the
