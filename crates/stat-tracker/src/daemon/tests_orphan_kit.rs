@@ -91,7 +91,7 @@ fn orphan_kits(data_dir: &std::path::Path) -> Vec<String> {
 
 fn has_rank_crops(data_dir: &std::path::Path, session_id: &str) -> bool {
     let kit = kit::load(data_dir, session_id);
-    kit.outcome_png.is_some() && kit.rank_png.is_some() && kit.rank_banner_png.is_some()
+    kit.outcome_png.is_some() && kit.rank_png.is_some()
 }
 
 /// One Tab whose frame the capture rejected as not a scoreboard, with

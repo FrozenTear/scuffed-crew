@@ -436,6 +436,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     }
     let _pid_guard = acquire_pid_guard(&config.data_dir)?;
     sync::drop_unnamed_auth_pause(&config.data_dir);
+    stat_tracker::report::kit::remove_old_rank_banners(&config.data_dir);
     stat_tracker::companion_game::reconcile_on_start(
         &config.data_dir,
         chrono::Utc::now().timestamp(),

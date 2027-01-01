@@ -1,8 +1,7 @@
-//! The opt-in rank screen crops (`crops/rank.png`, `crops/rank_banner.png`):
-//! off by default, only with the box ticked, `rank_update` only, and never a
+//! The opt-in rank screen crop (`crops/rank.png`): off by default, only with the box ticked, `rank_update` only, and never a
 //! reason for a report to fail.
 
-use image::{DynamicImage, GenericImageView, Rgb, RgbImage};
+use image::{DynamicImage, Rgb, RgbImage};
 use serde_json::Value;
 
 use super::bundle::{
@@ -117,7 +116,7 @@ fn a_kit_from_before_the_rank_crops_loads_without_them() {
     kit::record_outcome_png(tmp.path(), "sess-1", &png).unwrap();
     let loaded = kit::load(tmp.path(), "sess-1");
     assert!(loaded.scoreboard_png.is_some() && loaded.outcome_png.is_some());
-    assert_eq!((loaded.rank_png, loaded.rank_banner_png), (None, None));
+    assert_eq!(loaded.rank_png, None);
     // ticked, the report still builds, with the crops it has
     let zip = build_game_report(&ticked(tmp.path())).unwrap();
     assert!(rank_paths(&zip).is_empty());
@@ -128,7 +127,7 @@ fn a_kit_from_before_the_rank_crops_loads_without_them() {
 fn off_puts_no_rank_crop_in_the_report() {
     let tmp = seeded(true);
     let inp = input(tmp.path(), GameCategory::WrongStats);
-    assert!(inp.kit.rank_png.is_some() && inp.kit.rank_banner_png.is_some());
+    assert!(inp.kit.rank_png.is_some());
     assert!(!inp.rank_included);
     let zip = build_game_report(&inp).unwrap();
     assert!(rank_paths(&zip).is_empty(), "{:?}", listed(&zip));
@@ -167,11 +166,6 @@ fn ticked_with_a_rank_frame_carries_the_rank_panel_as_rank_update() {
         assert_eq!(class == RANK_SCREEN_CLASS, rank, "{path}: {class}");
     }
     let sent = files.get("crops/rank.png").expect("rank panel");
-    assert_ne!(
-        Some(sent),
-        inp.kit.rank_png.as_ref(),
-        "the banner overlap is filled before the panel leaves"
-    );
     let img = zip
         .images
         .iter()
@@ -209,7 +203,6 @@ fn an_over_cap_or_unreadable_rank_crop_is_left_out_and_the_report_builds() {
     );
 
     inp.kit.rank_png = Some(b"not a png".to_vec());
-    inp.kit.rank_banner_png = Some(Vec::new());
     let zip = build_game_report(&inp).unwrap();
     assert!(rank_paths(&zip).is_empty());
     assert_eq!(zip.images.len(), 2);
@@ -225,10 +218,10 @@ fn an_over_cap_or_unreadable_rank_crop_is_left_out_and_the_report_builds() {
 fn rank_crops_that_would_push_the_zip_over_10_mb_are_dropped() {
     let tmp = seeded(true);
     let mut inp = ticked(tmp.path());
-    // A large outcome picture (it is not capped per file) leaves no room.
-    inp.kit.outcome_png = Some(noise_png(1700, 1700, 1));
-    inp.kit.rank_png = Some(noise_png(800, 800, 2));
-    inp.kit.rank_banner_png = Some(noise_png(800, 800, 3));
+    // A large outcome picture (it is not capped per file) leaves no room
+    // for the tier part, about 380 KB of noise here.
+    inp.kit.outcome_png = Some(noise_png(1830, 1830, 1));
+    inp.kit.rank_png = Some(noise_png(980, 613, 2));
     assert!(inp.kit.rank_png.as_ref().unwrap().len() <= RANK_CROP_MAX_BYTES);
     let zip = build_game_report(&inp).unwrap();
     assert!(rank_paths(&zip).is_empty());
@@ -247,13 +240,7 @@ fn rank_screen_crops_follow_the_outcome_rule_and_the_edge_cap() {
     // Not the rank screen: no crops at all.
     assert!(kit::rank_screen_pngs(None, &rank_frame()).is_none());
     assert!(kit::rank_screen_pngs(Some(OutcomeSource::ResultWord), &rank_frame()).is_none());
-    // rank_banner.png is the top-right mode banner at native resolution:
-    // playfield x 755 to 985, y 70 to 150, never scaled.
-    for (w, h, banner) in [
-        (1920, 1080, (442, 87)),
-        (2560, 1440, (589, 116)),
-        (3840, 2160, (883, 173)),
-    ] {
+    for (w, h) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
         let frame = DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([24, 20, 18])));
         let pngs = kit::rank_screen_pngs(Some(OutcomeSource::RankScreen), &frame).unwrap();
         // outcome.png is unchanged by the rank crops
@@ -261,17 +248,13 @@ fn rank_screen_crops_follow_the_outcome_rule_and_the_edge_cap() {
             Some(&pngs.outcome),
             kit::rank_outcome_png(Some(OutcomeSource::RankScreen), &frame).as_ref()
         );
-        let banner_png = pngs.rank_banner.unwrap();
-        let img = image::load_from_memory(&banner_png).unwrap();
-        assert_eq!(img.dimensions(), banner, "{w}x{h}");
-        for png in [pngs.rank.unwrap(), banner_png] {
-            let img = image::load_from_memory(&png).unwrap();
-            assert!(
-                img.width().max(img.height()) <= kit::RANK_CROP_MAX_EDGE,
-                "{w}x{h}"
-            );
-            assert!(png.len() <= RANK_CROP_MAX_BYTES);
-        }
+        let png = pngs.rank.unwrap();
+        let img = image::load_from_memory(&png).unwrap();
+        assert!(
+            img.width().max(img.height()) <= kit::RANK_CROP_MAX_EDGE,
+            "{w}x{h}"
+        );
+        assert!(png.len() <= RANK_CROP_MAX_BYTES);
     }
 }
 

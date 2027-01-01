@@ -543,7 +543,7 @@ pub struct GameReportInput {
     /// Training box. Off unless the member ticked it.
     pub training: bool,
     /// "Include rank screen" box. Off unless the member ticked it: only
-    /// then do `crops/rank.png` and `crops/rank_banner.png` leave the PC.
+    /// then does `crops/rank.png` leave the PC.
     pub rank_included: bool,
     pub scrub: ScrubContext,
     pub window: LogWindow,
@@ -851,10 +851,10 @@ pub fn build_game_report(input: &GameReportInput) -> Result<ReportZip, ReportErr
 /// The kit's rank panel for a report with "Include rank screen" ticked,
 /// and the crop left out. `crops/rank_banner.png` never leaves: voice
 /// overlays on that banner can show other people's names (#954). The
-/// panel's overlap with the banner is filled first. A crop the kit does
-/// not have is not listed (debug log only); one that is not a readable
-/// PNG, is over [`MAX_IMAGE_SIDE`] or over [`RANK_CROP_MAX_BYTES`] is
-/// left out with a warning and listed for the preview. Never an error.
+/// panel shows only the parts [`super::rank_privacy`] allows. A crop the
+/// kit does not have is not listed (debug log only); one that is not a
+/// readable PNG, is over [`MAX_IMAGE_SIDE`] or over [`RANK_CROP_MAX_BYTES`]
+/// is left out with a warning and listed for the preview. Never an error.
 pub fn rank_crop_images(kit: &super::kit::Kit) -> (Vec<ReportImage>, Vec<LeftOut>) {
     let mut out = Vec::new();
     let mut left_out = Vec::new();
@@ -875,7 +875,7 @@ pub fn rank_crop_images(kit: &super::kit::Kit) -> (Vec<ReportImage>, Vec<LeftOut
         });
         return (out, left_out);
     }
-    let Some(blanked) = super::rank_privacy::blank_rank_panel_banner(png) else {
+    let Some(blanked) = super::rank_privacy::blank_stored_rank_panel(png) else {
         tracing::warn!(
             path,
             "report: rank screen crop left out, not a readable picture"

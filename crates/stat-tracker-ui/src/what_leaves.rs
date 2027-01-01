@@ -39,8 +39,9 @@ const COL_SPACING: f32 = 16.0;
 pub(crate) const BANS_PICKS_LINE: &str = "With Read bans and picks on (it starts on): the bans and picks the tracker read (bans at 2560x1440 or 1920x1080, picks at 2560x1440 only), sent with the game as values only, never a picture.";
 
 /// The rank fields in the game upload: read values only, never a picture.
-/// Rank screen pictures go only as training crops, when that kind is on.
-pub(crate) const RANK_LINE: &str = "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, Quick Play, Stadium, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. A Quick Play, Unranked or Stadium game sends the queue and the queue title, never the Competitive rank screen fields. A Stadium map with no queue title still sends stadium. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. Arcade and Custom games send none of this. A confident Arcade or Custom title on a Stadium map stays on this PC.";
+/// Rank screen pictures go only as training crops or in a report, each only
+/// when the member turns it on.
+pub(crate) const RANK_LINE: &str = "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, Quick Play, Stadium, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. A Quick Play, Unranked or Stadium game sends the queue and the queue title, never the Competitive rank screen fields. A Stadium map with no queue title still sends stadium. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on, or in a report you send with Include rank screen on. Arcade and Custom games send none of this. A confident Arcade or Custom title on a Stadium map stays on this PC.";
 
 /// Heading and lines for each thing that is sent.
 pub(crate) const SECTIONS: [(&str, &[&str]); 7] = [
@@ -93,7 +94,7 @@ pub(crate) const SECTIONS: [(&str, &[&str]); 7] = [
     (
         "Not sent",
         &[
-            "Screen captures, debug images and the stored games stay on this computer, apart from the training crops above (parts of a Tab and of the rank screen). Share stat pictures and Report pictures are not read by this version and start off when they come.",
+            "Screen captures, debug images and the stored games stay on this computer, apart from the training crops above (parts of a Tab and of the rank screen) and a report you send. Share stat pictures and Report pictures are not read by this version and start off when they come.",
             "Mouse stats stay on this PC.",
         ],
     ),
@@ -255,7 +256,7 @@ mod tests {
         assert_eq!(SECTIONS[0].1[3], RANK_LINE);
         assert_eq!(
             RANK_LINE,
-            "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, Quick Play, Stadium, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. A Quick Play, Unranked or Stadium game sends the queue and the queue title, never the Competitive rank screen fields. A Stadium map with no queue title still sends stadium. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on. Arcade and Custom games send none of this. A confident Arcade or Custom title on a Stadium map stays on this PC."
+            "With Read my rank after Comp games on: what the tracker read on the rank screen after the game (role, rank, division, progress and its change, its labels, the share of players you rank above, hero SR and its change, the next mode banner) and on the queue title before it, each with how sure the reader was, and the queue the game was played in (role or open queue, 5v5 or 6v6, Quick Play, Stadium, or unknown). A Competitive game with no rank screen read still sends the queue when the queue title was read as role or open queue. A Quick Play, Unranked or Stadium game sends the queue and the queue title, never the Competitive rank screen fields. A Stadium map with no queue title still sends stadium. Only the values it read are sent with the game, never a picture of either screen. Parts of the rank screen go only as training crops (below), when you turn that kind on, or in a report you send with Include rank screen on. Arcade and Custom games send none of this. A confident Arcade or Custom title on a Stadium map stays on this PC."
         );
         let help = crate::settings_keys::RANK_HELP;
         assert!(
@@ -295,6 +296,8 @@ mod tests {
             }
         }
         assert!(SECTIONS[6].0 == "Not sent" && SECTIONS[6].1[0].contains("rank screen"));
+        // A report sends pictures too.
+        assert!(SECTIONS[6].1[0].contains("and a report you send"));
     }
 
     /// What the daemon asks the website at start besides the uploads

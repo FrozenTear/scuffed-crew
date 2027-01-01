@@ -291,8 +291,8 @@ fn note_rank_crops_left_out(session_id: &str) {
     );
 }
 
-/// Report kit: the rank screen crops of one poll tick (`outcome.png`,
-/// `rank.png`, `rank_banner.png`), for the open game. The rank screen
+/// Report kit: the rank screen crops of one poll tick (`outcome.png` and
+/// `rank.png`), for the open game. The rank screen
 /// follows the game it belongs to: a game quiet for longer than
 /// [`RANK_OUTCOME_MAX_IDLE`] gets no crop, and neither does a game with no
 /// stored board that no start screen opened ([`rank_crops_belong_to`],

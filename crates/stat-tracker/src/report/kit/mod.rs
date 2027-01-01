@@ -9,9 +9,9 @@
 //!   writes no picture, only the reads.
 //! - `outcome.png`: the result word box of the competitive rank screen
 //!   ([`super::blank::outcome_band`]), when the tracker saw that screen.
-//! - `rank.png` and `rank_banner.png`: the rank update screen and its
-//!   top-right mode banner ([`rank`]), cut from the same frames as
-//!   `outcome.png`. A report carries them only when the member opts in.
+//! - `rank.png`: the role line, emblem and progress bar of the rank update
+//!   screen ([`rank`]), cut from the same frames as `outcome.png`. A report
+//!   carries it only when the member opts in.
 //! - `reads.json`: the reads of the capture `scoreboard.png` came from.
 //!
 //! Up to [`Retention::max_games`] sessions are kept, within
@@ -37,10 +37,11 @@ pub use blanking::{forget_portraits, record_scoreboard, record_scoreboard_at};
 pub use outcome::{rank_outcome_allowed, rank_outcome_png, record_outcome_png};
 pub use rank::{
     RANK_CROP_MAX_EDGE, RankScreenPngs, fit_edge, rank_screen_pngs, record_rank_screen_pngs,
+    remove_old_rank_banners,
 };
 pub use reads::{KitRead, KitReads, result_is_unknown};
 pub use store::{
-    KIT_DIR, KitRemoval, MAX_AGE, NAMES_JSON, OUTCOME_PNG, RANK_BANNER_PNG, RANK_PNG, READS_JSON,
+    KIT_DIR, KitRemoval, MAX_AGE, NAMES_JSON, OUTCOME_PNG, RANK_PNG, READS_JSON,
     REMOVED_KITS_JSONL, SCOREBOARD_PNG, encode_png, kit_root, retention, session_dir,
     set_retention,
 };
@@ -56,8 +57,6 @@ pub struct Kit {
     pub outcome_png: Option<Vec<u8>>,
     /// `rank.png`, when the tracker saw the rank update screen.
     pub rank_png: Option<Vec<u8>>,
-    /// `rank_banner.png`, from the same frame as `rank_png`.
-    pub rank_banner_png: Option<Vec<u8>>,
     pub reads: Option<KitReads>,
 }
 
@@ -173,7 +172,6 @@ pub fn load(data_dir: &Path, session_id: &str) -> Kit {
                 scoreboard_png: None,
                 outcome_png: fs::read(dir.join(OUTCOME_PNG)).ok(),
                 rank_png: fs::read(dir.join(RANK_PNG)).ok(),
-                rank_banner_png: fs::read(dir.join(RANK_BANNER_PNG)).ok(),
                 reads: Some(reads),
             };
         }
@@ -189,7 +187,6 @@ pub fn load(data_dir: &Path, session_id: &str) -> Kit {
             scoreboard_png: Some(png),
             outcome_png: fs::read(dir.join(OUTCOME_PNG)).ok(),
             rank_png: fs::read(dir.join(RANK_PNG)).ok(),
-            rank_banner_png: fs::read(dir.join(RANK_BANNER_PNG)).ok(),
             reads: Some(reads),
         };
     }
