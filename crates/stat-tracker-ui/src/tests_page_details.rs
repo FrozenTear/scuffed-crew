@@ -52,6 +52,29 @@ fn an_idle_window_leaves_tonight_when_the_day_is_over() {
     assert!(bar.iter().any(|t| t.contains(&day)), "{day}: {bar:?}");
 }
 
+/// The classic Overview keeps the evening past midnight, until 05:00.
+#[test]
+fn the_classic_tonight_shelf_keeps_the_evening_past_midnight() {
+    let (_dir, mut app) = crate::fixtures::test_app();
+    app.nav_style = crate::nav::NavStyle::ClassicSidebar;
+    app.games = vec![played("s1", local(18, 23, 30), local(18, 23, 50))];
+    for (now, empty) in [
+        (local(19, 0, 5), false),
+        (local(19, 4, 59), false),
+        (local(19, 5, 0), true),
+    ] {
+        app.clock = now;
+        let page = texts_of(crate::overview::view(&app, 1200.0));
+        let said = page.iter().any(|t| t == crate::overview::TONIGHT_EMPTY);
+        assert_eq!(said, empty, "{now}: {page:?}");
+    }
+    // A game after midnight is the evening before's, not the next one's.
+    let late = [played("s2", local(19, 0, 10), local(19, 0, 30))];
+    let tonight = |now| crate::overview::tonight_games(&late, now).len();
+    assert_eq!(tonight(local(18, 23, 0)), 1);
+    assert_eq!(tonight(local(19, 20, 0)), 0);
+}
+
 #[test]
 fn overview_and_games_start_a_session_at_the_same_minute() {
     let games = [

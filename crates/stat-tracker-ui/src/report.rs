@@ -805,13 +805,7 @@ pub async fn send(server_url: String, token: String, bytes: Arc<ReportZip>) -> S
         Ok(url) => url,
         Err(e) => return SendOutcome::Failed(format!("The report was not sent. {e}")),
     };
-    // The upload carries the sync token and the zip: a redirect is followed
-    // only on the site's own scheme, host and port.
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .redirect(stat_tracker::sync::token_safe_redirects())
-        .build()
-    {
+    let client = match send_client(Duration::from_secs(15)) {
         Ok(client) => client,
         Err(_) => return SendOutcome::Failed(not_sent_unreachable()),
     };
@@ -830,6 +824,19 @@ pub async fn send(server_url: String, token: String, bytes: Arc<ReportZip>) -> S
     let retry_after = retry_after_secs(response.headers());
     let body = stat_tracker::sync::read_text_capped(response).await;
     outcome_for(status, retry_after, &body, my_reports_url(&server_url))
+}
+
+/// The upload's client. `connect` limits the lookup, the connection and the
+/// TLS handshake. It is shorter than the whole upload's limit, so a stall
+/// there counts as a failed connection, which sent nothing ([`send_error`]).
+fn send_client(connect: Duration) -> reqwest::Result<reqwest::Client> {
+    // The upload carries the sync token and the zip: a redirect is followed
+    // only on the site's own scheme, host and port.
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .timeout(Duration::from_secs(60))
+        .redirect(stat_tracker::sync::token_safe_redirects())
+        .build()
 }
 
 /// What to say when the upload got no answer. Only a failed connection is

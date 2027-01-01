@@ -246,3 +246,19 @@ async fn no_answer_says_the_report_may_have_been_sent() {
         .expect_err("refused");
     assert_eq!(send_error(&refused), not_sent_unreachable());
 }
+
+/// The TLS handshake stalls, so nothing of the report left this computer
+/// and the line says it was not sent.
+#[tokio::test]
+async fn a_stalled_handshake_says_not_sent() {
+    // The system takes the connection, and nothing ever answers on it.
+    let site = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let err = send_client(Duration::from_millis(300))
+        .expect("client")
+        .post(format!("https://{}", site.local_addr().expect("addr")))
+        .body("zip")
+        .send()
+        .await
+        .expect_err("no handshake");
+    assert_eq!(send_error(&err), not_sent_unreachable(), "{err:?}");
+}

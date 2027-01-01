@@ -6,6 +6,7 @@ use crate::aggregate::{aggregate, aggregate_filtered};
 use crate::app::{Message, TrackerApp};
 use crate::layout::{heroes_columns, tonight_compact_columns};
 use crate::model::{Game, Screen, SeasonSel, game_card_in_progress};
+use crate::session_bits::day_part;
 use crate::theme::{self, FONT_SEMIBOLD, GRID_GAP};
 use crate::widgets;
 
@@ -171,15 +172,14 @@ fn heroes_shelf(
     col.push(cards).into()
 }
 
-/// Games on `clock`'s local calendar day, newest first (one row per game).
-/// Callers in tests should pass a clock on the same instant as a tonight
-/// game, a fixed "22:00 UTC" is the next calendar day east of UTC+2.
+/// Games of `clock`'s local day, newest first (one row per game). The day
+/// ends at 05:00 ([`day_part`]), so an evening that runs past midnight stays
+/// whole. Callers in tests should pass a clock on the same instant as a
+/// tonight game: a fixed UTC hour is another local day in some time zones.
 pub fn tonight_games(games: &[Game], clock: DateTime<Utc>) -> Vec<&Game> {
-    let today = clock.with_timezone(&Local).date_naive();
-    games
-        .iter()
-        .filter(|g| g.played_at.with_timezone(&Local).date_naive() == today)
-        .collect()
+    let day = |t: DateTime<Utc>| day_part(t.with_timezone(&Local)).0;
+    let today = day(clock);
+    games.iter().filter(|g| day(g.played_at) == today).collect()
 }
 
 #[cfg(test)]
