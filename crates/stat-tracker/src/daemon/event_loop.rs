@@ -152,6 +152,7 @@ pub(crate) async fn run_loop(
     // Set when the post-game saves bring the next poll tick forward: the
     // regular tick it comes before ([`tick_brought_forward_too_soon`]).
     let mut post_regular_tick: Option<tokio::time::Instant> = None;
+    let rank_crops = daemon::rank_crops::RankCropWriter::default();
     let mut rank_fast = daemon::rank_fast::RankFastPoll::default();
     let mut pregame_fast = daemon::pregame_fast::PregameFastPoll::default();
 
@@ -273,6 +274,10 @@ pub(crate) async fn run_loop(
                         // Focus gate: ignored like a closed game, nothing
                         // in the session changes. Unreadable reads on.
                         if daemon::focus::tab_skip(Instant::now()).await {
+                            // With no process list, nothing says the game runs.
+                            if game_gate.is_enabled() {
+                                daemon::focus::note_ignored_tab();
+                            }
                             if daemon::focus::tab_ignored_is_info() {
                                 tracing::info!(target: "scuffed_stat_tracker", pregame = daemon::focus::in_pregame(), "Tab ignored: another window is focused");
                             } else {
@@ -799,7 +804,7 @@ pub(crate) async fn run_loop(
                         };
                         // Report kit: this tick's rank screen crops, for the
                         // open game when it was active within the idle limit.
-                        record_rank_crops(data_dir, st.active_game.as_ref(), rank_pngs.as_ref());
+                        let _ = rank_crops.queue(data_dir, st.active_game.as_ref(), rank_pngs);
                         // Reader on: hold this tick's rank screen read for the
                         // open game (same idle rule as the outcome crop), or
                         // settle and store the held ones once the screen is gone.
@@ -1282,8 +1287,9 @@ pub(crate) async fn with_bridge_hold<K, E, H>(
 /// The pre-game saves' want for the tick polled at `now`, with their
 /// ban-results examples. The match skip is set from the session's open
 /// `game` first ([`daemon::pregame_dump::match_board_read`]), so with no
-/// game folder open the want looks for no loading screen or roster
-/// mid-match. `None` with the switch off, or on a Tab-busy tick
+/// game folder open the want looks for no loading screen or roster once a
+/// board is stored. Before that it looks for a loading screen while bans or
+/// queue title frames are held. `None` with the switch off, or on a Tab-busy tick
 /// (`outcome_only`), which reads no phase and is not fed to them.
 pub(crate) fn pregame_tick_want(
     dump: Option<&mut daemon::pregame_dump::PregameDump>,

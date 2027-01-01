@@ -110,18 +110,27 @@ pub fn set_notice_sink(sink: impl Fn(&str) + Send + Sync + 'static) {
     let _ = NOTICE_SINK.set(Box::new(sink));
 }
 
-/// The sentence the app shows under the capture method: the route notice
-/// ([`route_notice`]) and what the screenshot portal is up to. Empty when
-/// there is nothing to say.
-pub fn capture_notice() -> String {
-    let base = notice_text(&route_notice().unwrap_or_default(), portal_state());
-    let extra = window_notice();
-    match (base.is_empty(), extra.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => base,
-        (true, false) => extra,
-        (false, false) => format!("{base}. {extra}"),
+/// Hand [`capture_notice`] as it is now to the daemon's sink.
+pub(super) fn publish_notice() {
+    if let Some(sink) = NOTICE_SINK.get() {
+        sink(&capture_notice());
     }
+}
+
+/// The sentence the app shows under the capture method: the route notice
+/// ([`route_notice`]), what the screenshot portal is up to, and what went
+/// wrong after the start ([`super::health`]). Empty when there is nothing
+/// to say.
+pub fn capture_notice() -> String {
+    [
+        notice_text(&route_notice().unwrap_or_default(), portal_state()),
+        window_notice(),
+        super::health::text(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .reduce(|all, part| format!("{}. {part}", all.trim_end_matches('.')))
+    .unwrap_or_default()
 }
 
 static WINDOW_NOTICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -142,9 +151,7 @@ pub(crate) fn set_window_notice(text: &str) -> bool {
     }
     text.clone_into(&mut slot);
     drop(slot);
-    if let Some(sink) = NOTICE_SINK.get() {
-        sink(&capture_notice());
-    }
+    publish_notice();
     true
 }
 

@@ -17,10 +17,10 @@
 //! its name or deleted. With the switch off no tracker exists.
 //!
 //! The loading screen (`ENTERING GAME`) is never held or saved to disk:
-//! [`Seen::Loading`] is checked only to settle a pending ban-results wait
-//! or to end a post-game save window ([`post`]). An accepted roster
-//! ([`roster_samples`] in a row) settles that wait the same way: the
-//! roster is the next screen after the results. A single [`Seen::Roster`]
+//! [`Seen::Loading`] is checked to settle a pending ban-results wait, to end
+//! a post-game save window ([`post`]) or a lost lobby ([`lobby`]). An accepted
+//! roster ([`roster_samples`] in a row) settles that wait the same way: it is
+//! the next screen after the results. A single [`Seen::Roster`]
 //! sample is not enough at polls under 3 s, so a one-tick false pass
 //! cannot cut the results off while they are still filling in.
 //!
@@ -93,6 +93,7 @@ mod ban_slots;
 mod bans;
 mod classify;
 mod folders;
+mod lobby;
 mod pending;
 mod post;
 mod queue;
@@ -264,8 +265,8 @@ pub(crate) const ROSTER_GONE: Duration = Duration::from_secs(4);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PregameWant {
     /// Run the loading-screen check on a frame that is no pre-game phase
-    /// (to settle a ban-results wait or end a post-game save window; no
-    /// loading frame is kept or saved).
+    /// (to settle a ban-results wait, end a post-game save window or a lost
+    /// lobby, [`lobby`]; no loading frame is kept or saved).
     pub(crate) loading: bool,
     /// Hand over a ban-results frame.
     pub(crate) other_frame: bool,
@@ -447,6 +448,8 @@ pub(crate) struct PregameTracker<F> {
     next_tick: Duration,
     /// This tick's map-vote read and the open game's vote end ([`vote_end`]).
     vote: VoteTrack,
+    /// What tells another match from the last game folder's ([`lobby`]).
+    lobby: lobby::LobbyWatch,
 }
 
 impl<F> PregameTracker<F> {
@@ -473,6 +476,7 @@ impl<F> PregameTracker<F> {
             window: BAN_RESULTS_WINDOW + poll,
             next_tick: poll + poll / 2,
             vote: VoteTrack::default(),
+            lobby: lobby::LobbyWatch::default(),
         }
     }
 }
@@ -719,8 +723,8 @@ impl<F: Clone> PregameTracker<F> {
             self.settle_ban_results(now, shots);
         }
         let continues = self.on_screen.is_some();
-        // The vote's result back after a cover ends that vote ([`vote_end`]).
-        let back = self.vote_result_back(phase, now);
+        // Back after a cover: the vote's result ([`vote_end`]), or the ban.
+        let back = self.vote_result_back(phase, now) || self.ban_back(phase, now);
         let new_game = match self.game_open(now) {
             // Only the vote or the ban starts a game: a lone hero select is
             // the one between rounds.
@@ -755,7 +759,7 @@ impl<F: Clone> PregameTracker<F> {
             return;
         };
         // A phase back long after it ended (the hero select between
-        // rounds, a late ban screen) belongs to no pre-game. A post-ban
+        // rounds, a ban after it) belongs to no pre-game. A post-ban
         // hero select still closes the roster wait even when preferred
         // hero ran earlier in the same game.
         if !continues && !back && game.came_back_late(phase, now) {
@@ -1111,8 +1115,8 @@ pub(crate) struct PregameDump {
     /// reader off ([`super::queue_title`]).
     queue: Option<super::queue_title::QueueTitleFeed>,
     /// The saver runs for the queue title reader alone (the saves and the
-    /// bans and picks reader off): no loading, roster or ban-results checks
-    /// per tick, and no pre-game summary per game.
+    /// bans and picks reader off): no roster or ban-results checks per tick,
+    /// loading only for a lost lobby ([`lobby`]), no summary per game.
     queue_only: bool,
     /// Why the game has no hero-select frame or no picks ([`trail`]).
     trail: trail::PregameTrail,
@@ -1276,13 +1280,13 @@ impl PregameDump {
     }
 
     /// The checks the tick at `now` should run. A saver for the queue title
-    /// reader alone wants none of them: the reader takes only hero ban and
-    /// hero select frames, which every tick hands over anyway.
+    /// reader alone wants only the loading check that ends a lost lobby
+    /// ([`lobby`]): every tick hands over the frames the reader takes.
     pub(crate) fn want(&self, now: Instant) -> PregameWant {
         if self.queue_only {
-            return PregameWant::default();
+            return self.with_lobby_loading(PregameWant::default());
         }
-        self.with_post_loading(self.tracker.want(now))
+        self.with_lobby_loading(self.with_post_loading(self.tracker.want(now)))
     }
 
     /// The tracker (tests).
@@ -1306,6 +1310,7 @@ impl PregameDump {
     ) {
         let mut checked: Classified = seen.into();
         self.saw_loading = checked.seen == Seen::Loading;
+        self.end_lobby_at_loading(now, checked.seen);
         checked.seen = self.pre_seen(now, checked.seen);
         let seen = checked.seen;
         let root = &self.root;
@@ -1321,6 +1326,7 @@ impl PregameDump {
         if let Some(why) = self.tracker.select_skip.take() {
             self.trail.select_skipped(why);
         }
+        self.end_lobby_at_roster(&shots);
         self.send(shots);
         self.note_open_game(now);
     }

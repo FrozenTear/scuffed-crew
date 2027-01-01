@@ -516,3 +516,30 @@ fn a_fallback_accept_confirms_without_learning() {
     );
     let _ = g;
 }
+
+/// A fallback that accepts the same hero on every poll logs one line, not
+/// one for each poll.
+#[test]
+fn an_accepted_fallback_read_is_logged_once_while_it_stays_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = on(dir.path());
+    let mut f = feed.lock().unwrap();
+    f.follow_game(Some("s1"));
+    f.seed_template("ana", masked_u8(&parity_masked(0, 0, 0, false)));
+    let glow = portrait_from_masked(parity_masked_glow(0, 0, 0, true, 22, 74));
+    let log = super::tests_report_kit::Logged::at(tracing::Level::INFO);
+    log.during(|| {
+        for _ in 0..10 {
+            f.observe(Ok(glow.clone()), Instant::now());
+            f.wait_edge();
+        }
+    });
+    let lines: Vec<String> = log
+        .all()
+        .into_iter()
+        .filter(|l| l.contains("HUD hero reader: edge fallback"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("accepted=true"), "{}", lines[0]);
+    assert_eq!(f.confirmed(), Some("ana"), "the reads themselves go on");
+}

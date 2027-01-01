@@ -104,6 +104,7 @@ fn every_field_set() -> Config {
         session_window_secs: 900,
         finished_game_close_secs: 240,
         game_process_names: vec!["Overwatch.exe".to_string(), "wine64".to_string()],
+        game_window_ids: vec!["steam_app_0".to_string()],
         debug_ocr: true,
         debug_save_pregame_screens: true,
         report_kit_max_games: Some(80),
@@ -162,6 +163,7 @@ game_process_names = [
     \"Overwatch.exe\",
     \"wine64\",
 ]
+game_window_ids = [\"steam_app_0\"]
 debug_ocr = true
 debug_save_pregame_screens = true
 report_kit_max_games = 80
@@ -282,6 +284,7 @@ fn pin_key_order() {
             "session_window_secs",
             "finished_game_close_secs",
             "game_process_names",
+            "game_window_ids",
             "debug_ocr",
             "debug_save_pregame_screens",
             "report_kit_max_games",
@@ -354,6 +357,7 @@ fn pin_minimal_file_field_values() {
     assert_eq!(c.session_window_secs, 1800);
     assert_eq!(c.finished_game_close_secs, 180);
     assert_eq!(c.game_process_names, ["Overwatch.exe"]);
+    assert!(c.game_window_ids.is_empty());
     assert!(!c.debug_ocr);
     assert!(!c.debug_save_pregame_screens);
     assert_eq!(c.report_kit_max_games, None);

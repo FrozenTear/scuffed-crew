@@ -20,6 +20,9 @@ use crate::capture::tab;
 mod buffer;
 mod ffi;
 mod pause;
+mod request;
+#[cfg(test)]
+pub(super) mod tests_streams;
 mod thread;
 
 use ffi::{
@@ -444,7 +447,7 @@ impl Handle {
             self.state.need_arrived_ms.store(ready, Ordering::Release);
             NeedReset(&self.state.need_arrived_ms)
         });
-        self.state.want.store(true, Ordering::Release);
+        let _request = request::Request::open(&self.state);
         let started = std::time::Instant::now();
         let poll_deadline = started + timeout;
         loop {
@@ -467,7 +470,6 @@ impl Handle {
                         return Ok(self.finish_frame(frame, fresh, started, true));
                     }
                     framebuf::TabFrameChoice::Miss => {
-                        self.state.want.store(false, Ordering::Release);
                         let delay_ms = now_ms.saturating_sub(press_ms);
                         return Ok(GrabOutcome::TabMiss { delay_ms });
                     }
@@ -482,7 +484,6 @@ impl Handle {
                 || self.state.core_fault.load(Ordering::Acquire)
                 || crate::replace::shutdown_requested()
             {
-                self.state.want.store(false, Ordering::Release);
                 return Err("screencast stream ended".into());
             }
             let now = std::time::Instant::now();
@@ -497,13 +498,9 @@ impl Handle {
             tokio::select! {
                 _ = &mut notified => {}
                 _ = tokio::time::sleep(left) => {}
-                _ = crate::replace::shutdown_notified() => {
-                    self.state.want.store(false, Ordering::Release);
-                    return Err("shutting down".into());
-                }
+                _ = crate::replace::shutdown_notified() => return Err("shutting down".into()),
             }
         }
-        self.state.want.store(false, Ordering::Release);
         if let Some(press) = tab_press {
             let press_ms = rel_ms(self.state.started, press);
             let now_ms = rel_ms(self.state.started, std::time::Instant::now());
@@ -560,7 +557,6 @@ impl Handle {
         let ns = started.elapsed().as_nanos() as u64;
         self.state.grabs.fetch_add(1, Ordering::Relaxed);
         self.state.grab_ns.fetch_add(ns, Ordering::Relaxed);
-        self.state.want.store(false, Ordering::Release);
         GrabOutcome::Frame { frame, is_new }
     }
 }

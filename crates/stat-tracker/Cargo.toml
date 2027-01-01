@@ -36,6 +36,9 @@ reqwest = { version = "0.12", features = ["json"] }
 # host in both its punycode and Unicode forms.
 idna = "1"
 libwayshot = "0.7"
+# Already in the tree through libwayshot, which does not re-export its
+# Connection. The wayshot time limit needs the socket under it.
+wayland-client = "0.31"
 # Task 0 decision (fleet::x11-capture): pure-Rust X11; randr + image helpers.
 # No shm. Closure evidence: no new native libs vs baseline.
 x11rb = { version = "0.14", features = ["randr", "image"] }

@@ -34,14 +34,14 @@ impl Engine for Spy {
 }
 
 /// A frame with a team ring of colour `c` where the game draws it.
-fn ringed(w: u32, h: u32, c: [u8; 3]) -> Arc<DynamicImage> {
+fn ringed(w: u32, h: u32, c: [u8; 3]) -> Held {
     let mut img = RgbImage::new(w, h);
     for y in 430..475.min(h) {
         for x in 64..70.min(w) {
             img.put_pixel(x, y, Rgb(c));
         }
     }
-    Arc::new(DynamicImage::ImageRgb8(img))
+    Held::Frame(Arc::new(DynamicImage::ImageRgb8(img)))
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn a_1080p_ban_vote_gives_its_ring_from_the_upscaled_frame() {
     }
     let spy = Spy(Mutex::new(Vec::new()));
     let frames = Frames {
-        vote: Some(Arc::new(DynamicImage::ImageRgb8(img))),
+        vote: Some(Held::Frame(Arc::new(DynamicImage::ImageRgb8(img)))),
         results: Some(ringed(FRAME_1080_W, FRAME_1080_H, [0, 0, 0])),
         ..Frames::default()
     };

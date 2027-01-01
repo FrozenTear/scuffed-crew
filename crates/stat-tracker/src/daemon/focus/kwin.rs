@@ -103,7 +103,9 @@ impl KwinState {
     }
 
     /// The focus as of `now`: unreadable with no report yet or a stale one;
-    /// no window when the report is empty; else the window's two ids.
+    /// no window when the report is empty; else the window's two ids, the
+    /// class last as in `WM_CLASS`. For a native Wayland window the class is
+    /// the app id, and the name only the program file KWin saw.
     pub(crate) fn read(&self, now: Instant) -> FocusRead {
         let Some((report, at)) = &self.report else {
             let why = self
@@ -115,7 +117,7 @@ impl KwinState {
         if now.saturating_duration_since(*at) > KWIN_STALE {
             return FocusRead::Unreadable("the KWin focus script's last report is stale".into());
         }
-        let ids: Vec<String> = [&report.class, &report.name]
+        let ids: Vec<String> = [&report.name, &report.class]
             .into_iter()
             .filter(|id| !id.is_empty())
             .cloned()
