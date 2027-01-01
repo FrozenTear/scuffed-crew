@@ -16,16 +16,17 @@ UNINSTALL="$DIST/uninstall.sh"
 # M19 / tracker lows: tag-pinned bootstrap, atomic binary replace, tar extract.
 bash "$DIST/test-bootstrap-pin.sh"
 bash "$DIST/test-atomic-install.sh"
+# Folder overrides, and a ~/.local/bin that is a link.
+bash "$DIST/test-install-dirs.sh"
+# Failed, cut off and simultaneous installs, and the reading models.
+bash "$DIST/test-install-rollback.sh"
 bash "$DIST/test-safe-extract.sh"
 # The tessdata check always runs; its wording follows `ocr` in config.toml.
 bash "$DIST/test-ocr-off.sh"
-# glibc floor comparator used by the release clean-room step.
-bash "$DIST/check-bundled-glibc.sh" --expect-ok 2.35 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-ok 2.34 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-ok 2.2.5 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-fail 2.36 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-fail 2.35.1 2.35
-echo "PASS  glibc floor comparator"
+# The glibc floor check used by the release clean-room step.
+bash "$DIST/test-bundled-glibc.sh"
+# Checksums in the PKGBUILD copies.
+bash "$DIST/test-aur-packages.sh"
 FAILS=0
 
 pass() { echo "PASS  $*"; }
@@ -1087,8 +1088,12 @@ EOF
     SIG_PKG="$TMP/pkg-smoke-sig"
     mkdir -p "$SIG_PKG/bin"
     smoke_pkg "$SIG_PKG"
+    # The signal goes out once this stub runs, not once the stage exists. A
+    # signal sent while bash forks for the load check is lost in the new
+    # subshell, and install.sh then acts on it only when the check ends.
     cat > "$SIG_PKG/bin/scuffed-stat-tracker" << 'EOF'
 #!/bin/sh
+: > "$PREFIX/check-running"
 exec sleep 30
 EOF
     chmod +x "$SIG_PKG/bin/scuffed-stat-tracker"
@@ -1107,8 +1112,8 @@ EOF
             "$TMP/signal-reset" "$SIG_PKG/install.sh" >"$TMP/sig-$sig_name.out" 2>"$TMP/sig-$sig_name.err" &
         sig_pid=$!
         sig_seen=0
-        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-            if [[ -d "$SIG_PREFIX/lib/.scuffed-stat-tracker-smoke" ]]; then
+        for _ in {1..300}; do
+            if [[ -e "$SIG_PREFIX/check-running" && -d "$SIG_PREFIX/lib/.scuffed-stat-tracker-smoke" ]]; then
                 sig_seen=1
                 break
             fi

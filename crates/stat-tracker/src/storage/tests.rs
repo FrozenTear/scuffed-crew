@@ -158,8 +158,41 @@ async fn writer_lock_survives_store_drop_until_process_exit() {
     drop(store);
     expect_busy(
         LocalStore::open(dir.path()).await,
-        "leaked dup must still hold the flock",
+        "the kept lock must still hold the flock",
     );
+}
+
+/// A child shares this process's open files between fork and exec, as a
+/// cloned fd does here. It must not keep a dropped lock held.
+#[test]
+fn a_dropped_store_lock_is_free_while_a_child_is_starting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for lock in [lock_owner_file, lock_store_dir] {
+        let held = lock(dir.path()).expect("first lock");
+        let _in_child = held.0.try_clone().expect("clone");
+        assert!(lock(dir.path()).is_err(), "the lock is exclusive");
+        drop(held);
+        lock(dir.path()).expect("free once dropped");
+    }
+}
+
+/// The close check takes SurrealKV's lock itself. A child started in that
+/// moment must not keep it, or the next check or open finds it held.
+#[tokio::test]
+async fn the_close_check_leaves_the_lock_free_while_children_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("stats.surrealkv")).unwrap();
+    std::fs::write(dir.path().join("stats.surrealkv/LOCK"), "").unwrap();
+    let starter = std::thread::spawn(|| {
+        for _ in 0..300 {
+            std::process::Command::new("true").status().expect("true");
+        }
+    });
+    while !starter.is_finished() {
+        let free = wait_for_engine_close(dir.path(), std::time::Duration::ZERO).await;
+        assert!(free, "a check left the lock held");
+    }
+    starter.join().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

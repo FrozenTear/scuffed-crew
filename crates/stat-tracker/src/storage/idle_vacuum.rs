@@ -638,10 +638,8 @@ impl LocalStore {
         };
         let engine: Engine = super::open_engine_with_lock(data_dir, writer_lock).await?;
         *self.writer_lock.lock().unwrap_or_else(|e| e.into_inner()) = engine.writer_lock.clone();
-        if self.hold_lock_until_exit.load(Ordering::Acquire)
-            && let Ok(dup) = engine.writer_lock.0.try_clone()
-        {
-            std::mem::forget(dup);
+        if self.hold_lock_until_exit.load(Ordering::Acquire) {
+            std::mem::forget(engine.writer_lock.clone());
         }
         *slot = Some(engine);
         Ok(())

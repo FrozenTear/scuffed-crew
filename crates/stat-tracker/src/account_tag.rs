@@ -429,8 +429,13 @@ mod tests {
         assert!(!read.spent);
     }
 
+    /// The attempt map is shared by the whole process, and filling it clears
+    /// it, so the tests that count in it take turns.
+    static COUNTING: Mutex<()> = Mutex::new(());
+
     #[test]
     fn rejected_or_rowless_frames_do_not_spend_attempts() {
+        let _alone = COUNTING.lock().unwrap_or_else(|e| e.into_inner());
         let session = "no-spend";
         let board = DynamicImage::new_rgb8(8, 8);
         let rowless = account_read_from_frame(
@@ -488,6 +493,7 @@ mod tests {
 
     #[test]
     fn the_attempt_map_stays_bounded() {
+        let _alone = COUNTING.lock().unwrap_or_else(|e| e.into_inner());
         for i in 0..(MAX_TRACKED_SESSIONS + 8) {
             note_attempt(&format!("bound-{i}"));
         }

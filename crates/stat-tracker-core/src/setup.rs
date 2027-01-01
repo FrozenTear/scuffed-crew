@@ -318,19 +318,40 @@ fn replace_file_atomically(src: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 /// Folders a release keeps its bundled models in, best first:
-/// `PREFIX/share/scuffed-stat-tracker/tessdata` for the install prefix the
-/// app runs from, then the system package's
-/// `/usr/share/scuffed-stat-tracker/tessdata`.
+/// `PREFIX/lib/scuffed-stat-tracker/tessdata` for the install prefix the app
+/// runs from (install.sh writes it), then the system package's
+/// `/usr/share/scuffed-stat-tracker/tessdata`. `PREFIX/share` is not one: for
+/// `~/.local` that is [`tessdata_dir`], the folder the copy goes to.
 pub fn bundled_tessdata_dirs(install_prefix: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(prefix) = install_prefix {
-        dirs.push(prefix.join("share/scuffed-stat-tracker/tessdata"));
+        dirs.push(prefix.join("lib/scuffed-stat-tracker/tessdata"));
     }
-    let system = PathBuf::from("/usr/share/scuffed-stat-tracker/tessdata");
-    if !dirs.contains(&system) {
-        dirs.push(system);
-    }
+    dirs.push(PathBuf::from("/usr/share/scuffed-stat-tracker/tessdata"));
     dirs
+}
+
+/// Where to keep `model` before it is replaced: `.bak`, then `.bak.1` and so
+/// on, so an older backup is never overwritten. A backup with the same bytes
+/// is used again. install.sh names them the same way.
+fn model_backup_path(model: &Path) -> std::io::Result<PathBuf> {
+    let content = std::fs::read(model)?;
+    let base = model.as_os_str().to_owned();
+    let mut n = 0;
+    loop {
+        let mut name = base.clone();
+        name.push(".bak");
+        if n > 0 {
+            name.push(format!(".{n}"));
+        }
+        let bak = PathBuf::from(name);
+        match std::fs::read(&bak) {
+            Ok(kept) if kept != content => n += 1,
+            Ok(_) => return Ok(bak),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(bak),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// What [`restore_bundled_koverwatch`] did.
@@ -339,7 +360,8 @@ pub enum ModelRestore {
     /// The installed model already matched the bundled one.
     AlreadyCurrent,
     /// The bundled model was copied in. `backup` holds a different model
-    /// that was there before (`koverwatch.traineddata.bak`).
+    /// that was there before (`koverwatch.traineddata.bak`, or `.bak.1` and
+    /// so on when that name is taken).
     Restored {
         from: PathBuf,
         backup: Option<PathBuf>,
@@ -350,7 +372,7 @@ pub enum ModelRestore {
 
 /// Put the model that ships with the release back into `dest_dir`, from the
 /// first of `bundled_dirs` that has one. Same rule as install.sh: a
-/// different existing model is kept as `.bak`. Never trains on this host.
+/// different existing model is kept as a backup. Never trains on this host.
 pub fn restore_bundled_koverwatch(
     bundled_dirs: &[PathBuf],
     dest_dir: &Path,
@@ -368,7 +390,7 @@ pub fn restore_bundled_koverwatch(
         if std::fs::read(&dest)? == std::fs::read(&src)? {
             return Ok(ModelRestore::AlreadyCurrent);
         }
-        let bak = dest_dir.join(format!("{KOVERWATCH_MODEL}.bak"));
+        let bak = model_backup_path(&dest)?;
         replace_file_atomically(&dest, &bak)?;
         backup = Some(bak);
     }
@@ -984,6 +1006,27 @@ mod model_file_tests {
     }
 
     #[test]
+    fn a_second_restore_keeps_the_first_backup() {
+        let bundle = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(bundle.path().join(KOVERWATCH_MODEL), b"ci-trained").unwrap();
+        let model = user.path().join(KOVERWATCH_MODEL);
+        let bak = |suffix: &str| user.path().join(format!("{KOVERWATCH_MODEL}.bak{suffix}"));
+        let mut kept = Vec::new();
+        for content in ["first", "second", "first"] {
+            std::fs::write(&model, content).unwrap();
+            match restore_bundled_koverwatch(&[bundle.path().to_path_buf()], user.path()).unwrap() {
+                ModelRestore::Restored { backup, .. } => kept.push(backup.unwrap()),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(kept, [bak(""), bak(".1"), bak("")]);
+        assert_eq!(std::fs::read(bak("")).unwrap(), b"first");
+        assert_eq!(std::fs::read(bak(".1")).unwrap(), b"second");
+        assert!(!bak(".2").exists());
+    }
+
+    #[test]
     fn restore_leaves_a_current_model_alone() {
         let bundle = tempfile::tempdir().unwrap();
         let user = tempfile::tempdir().unwrap();
@@ -1015,13 +1058,9 @@ mod model_file_tests {
         assert_eq!(
             bundled_tessdata_dirs(Some(Path::new("/home/u/.local"))),
             vec![
-                PathBuf::from("/home/u/.local/share/scuffed-stat-tracker/tessdata"),
+                PathBuf::from("/home/u/.local/lib/scuffed-stat-tracker/tessdata"),
                 PathBuf::from("/usr/share/scuffed-stat-tracker/tessdata"),
             ]
-        );
-        assert_eq!(
-            bundled_tessdata_dirs(Some(Path::new("/usr"))),
-            vec![PathBuf::from("/usr/share/scuffed-stat-tracker/tessdata")]
         );
     }
 }
