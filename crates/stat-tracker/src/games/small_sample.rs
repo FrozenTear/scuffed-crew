@@ -1,7 +1,7 @@
-//! The one small-sample rule the 0.6 stats pages use (ux.md section 17),
-//! next to the shared bar (the GUI's `winrate_bar`). The pages ask this
-//! module for the rate and the "Too few games" words instead of keeping
-//! their own copy, so the rule cannot drift between them.
+//! The one small-sample rule the 0.6 stats pages use, next to the shared
+//! bar (the GUI's `winrate_bar`). The pages ask this module for the rate
+//! and the "Too few games" words instead of keeping their own copy, so the
+//! rule cannot drift between them.
 //!
 //! - Under [`FOLD_UNDER`] games in total: folded into "Other".
 //! - Under [`RATE_MIN`] decided games (win, loss or draw; undecided never

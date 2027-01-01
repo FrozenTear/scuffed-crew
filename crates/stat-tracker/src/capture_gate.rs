@@ -2,9 +2,8 @@
 //!
 //! Overwatch scoreboard counters are cumulative within a single match, so a
 //! later capture that reads a counter *below* the last accepted value is a
-//! misread, not real play. Two field failure modes (2026-07-18 night shift,
-//! see `docs/notes/night-shift-backlog.md` item 8 and the step-0 drift
-//! analysis) corrupt real games:
+//! misread, not real play. Two field failure modes corrupt real
+//! games:
 //!
 //! * **collapse** — a two-digit kill column clips to one digit ("13" → "1"),
 //!   or a four-digit accumulator tail-clips ("2341" → "234"). Both are

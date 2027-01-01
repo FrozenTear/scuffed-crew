@@ -14,7 +14,7 @@ mod stream;
 mod tab;
 mod types;
 pub mod wayshot;
-/// Native X11 capture (pure X11 sessions). Wired into selection by Lane C.
+/// Native X11 capture (pure X11 sessions).
 pub mod x11;
 
 pub use geom::auto_output_index;

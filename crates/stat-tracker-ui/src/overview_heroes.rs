@@ -155,8 +155,8 @@ pub fn too_few_line(r: &crate::aggregate::Record) -> String {
     format!("{TOO_FEW} · {}", r.games_label())
 }
 
-/// The strip with no card: before the first game there is no filter row
-/// (ux.md section 17), so that line names no filters.
+/// The strip with no card: before the first game there is no filter row,
+/// so that line names no filters.
 pub fn empty_text(no_games: bool) -> String {
     if no_games {
         "No heroes yet. They show here once the tracker saves a game.".to_string()

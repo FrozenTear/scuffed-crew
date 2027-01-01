@@ -1,6 +1,5 @@
-//! Delete game in the open Games row (UX Spec, games-delete.md): the
-//! outlined button at the end of the actions, the inline confirm strip
-//! that replaces them, and the "Game deleted." line over the table. The
+//! Delete game in the open Games row: the outlined button at the end of
+//! the actions, the inline confirm strip that replaces them, and the "Game deleted." line over the table. The
 //! keys and the focus are [`crate::games_table::update`]'s; iced 0.14
 //! buttons take no keyboard focus, so the ring here is drawn from
 //! [`Focus`].

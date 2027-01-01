@@ -3,8 +3,6 @@
 //! Selected only after a real X connection/output probe succeeds. Connection
 //! work runs inside `spawn_blocking` to match wayshot. MVP: connect-per-call,
 //! no connection cache (decision R3-2).
-//!
-//! This module is complete-but-unwired at PR-2; Lane C adds the enum arm.
 
 use std::cmp::Ordering;
 use std::fmt;

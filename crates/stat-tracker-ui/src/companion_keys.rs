@@ -284,7 +284,7 @@ pub fn consume_page_triggers(data_dir: &Path, last: &mut TriggerMtimes) -> Optio
 /// Assemble Your Team, the in-match hero select, and the status file does
 /// not say which screen it was, so a hero select never raises Bans and
 /// picks. Detect publishes no loading or live-match phase (its
-/// loading-screen check feeds only the opt-in screen saves), so a hero
+/// loading-screen check feeds only the pre-game screen watcher), so a hero
 /// select or hero ban that is no longer
 /// [`stat_tracker::companion_stage::stage_is_current`] (the screen went
 /// away and no known screen followed) is `MatchStart`, and the page goes

@@ -1,4 +1,4 @@
-//! The 0.6 Maps tab (spec r1.1 `maps-seasons.md`, variant A).
+//! The 0.6 Maps tab.
 //!
 //! One table card (placeholder tile, Map, Games, W-L-D, Undecided, the
 //! win-rate bar and the printed %) and a rail with Best 3, Worst 3 and the
