@@ -63,6 +63,7 @@ mod migrate;
 mod migrate_timeline;
 mod queue_title;
 mod rank_update;
+mod raw_copy;
 mod rows;
 mod rules;
 mod snapshot_cache;
@@ -70,6 +71,7 @@ mod snapshot_dirty;
 mod teammate_heroes;
 mod timeline;
 mod tombstones;
+mod unreadable;
 mod upload_queue;
 mod write;
 
@@ -203,6 +205,8 @@ pub struct LocalStore {
     rev: Arc<std::sync::atomic::AtomicU64>,
     /// Sessions changed since the last snapshot export, or Full.
     snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
+    /// Rows the last read of them had to skip (`unreadable.rs`).
+    skipped_rows: Arc<std::sync::Mutex<unreadable::SkippedRows>>,
     /// Last compact snapshot, never persisted.
     snapshot_cache: Arc<snapshot_cache::SnapshotCache>,
     /// Writes that have started and not yet finished. A swap waits until
@@ -393,6 +397,7 @@ impl LocalStore {
             edit_lock: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
             snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
+            skipped_rows: Arc::default(),
             snapshot_cache: Arc::new(snapshot_cache::SnapshotCache::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
@@ -787,6 +792,9 @@ mod tests_migrate;
 
 #[cfg(test)]
 mod tests_commands;
+
+#[cfg(test)]
+mod tests_unreadable;
 
 #[cfg(test)]
 mod tests_files;

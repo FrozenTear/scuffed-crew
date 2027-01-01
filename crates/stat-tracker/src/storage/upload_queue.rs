@@ -115,14 +115,15 @@ impl LocalStore {
                 "SELECT * FROM personal_match WHERE synced = false AND outcome != 'unknown' ORDER BY played_at ASC"
             })
             .await?;
-        let mut matches: Vec<PersonalMatch> = result.take(0)?;
+        let mut matches: Vec<PersonalMatch> = self.readable(result.take(0)?);
         // The upload sends display_hero/display_role, which come from the
         // game's stored timeline.
         self.hydrate_rows(&mut matches).await?;
         if unknown_only {
             Ok(matches)
         } else {
-            Ok(matches
+            Ok(self
+                .without_half_read_games(matches)
                 .into_iter()
                 .filter(|row| row.upload_rejection().is_none() || row.upload_retry_pending())
                 .collect())
@@ -339,7 +340,7 @@ impl LocalStore {
                  WHERE upload_reject != NONE AND upload_reject != ''",
             )
             .await?;
-        let rejected: Vec<PersonalMatch> = result.take(0)?;
+        let rejected: Vec<PersonalMatch> = self.readable(result.take(0)?);
         if rejected.is_empty() {
             return Ok(Vec::new());
         }
@@ -360,7 +361,7 @@ impl LocalStore {
                 )
                 .bind(("sids", sessions))
                 .await?;
-            let synced: Vec<PersonalMatch> = result.take(0)?;
+            let synced: Vec<PersonalMatch> = self.readable(result.take(0)?);
             for row in synced {
                 let at: chrono::DateTime<chrono::Utc> = row.played_at.into();
                 newest_synced

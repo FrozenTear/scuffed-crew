@@ -163,6 +163,11 @@ impl LocalStore {
         resolutions: &[SegmentResolution],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let stored = self.get_timeline(session_id).await?;
+        if self.timeline_is_unreadable(session_id) {
+            return Err(Box::new(super::Refused(
+                "refused: this version cannot read the game's stored hero timeline".into(),
+            )));
+        }
         let current = stored
             .as_ref()
             .is_some_and(|t| t.heroes_played == segments && t.segment_resolutions == resolutions);

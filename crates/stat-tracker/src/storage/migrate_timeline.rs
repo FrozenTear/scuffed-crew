@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use surrealdb_types::{RecordId, SurrealValue};
+use surrealdb_types::{RecordId, SurrealValue, Value};
 
 use super::maintain::{STORE_DIR_NAME, dir_size};
 use super::{LocalStore, PersonalMatch, collect_segment_resolutions};
@@ -394,10 +394,10 @@ impl LocalStore {
         &self,
         stop_after: Option<usize>,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
-        let mut after: Option<String> = None;
+        let mut after: Option<Value> = None;
         let (mut visited, mut written) = (0usize, 0usize);
         loop {
-            let keys: Vec<SessionKey> = match &after {
+            let page: Vec<Value> = match &after {
                 None => self
                     .db()
                     .await
@@ -417,9 +417,14 @@ impl LocalStore {
                     .await?
                     .take(0)?,
             };
-            let Some(last) = keys.last().map(|k| k.session_id.clone()) else {
+            let Some(last) = page.last().map(|k| k.get("session_id").clone()) else {
                 break;
             };
+            let full = page.len() == FILL_PAGE;
+            let keys: Vec<SessionKey> = page
+                .into_iter()
+                .filter_map(|k| SessionKey::from_value(k).ok())
+                .collect();
             let have = self
                 .load_timelines(keys.iter().map(|k| k.session_id.as_str()))
                 .await?;
@@ -464,7 +469,7 @@ impl LocalStore {
                     .await?;
                 written += 1;
             }
-            if keys.len() < FILL_PAGE {
+            if !full {
                 break;
             }
             after = Some(last);
@@ -477,12 +482,12 @@ impl LocalStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<PersonalMatch>, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(self
+        let mut result = self
             .db()
             .await
             .query("SELECT * FROM personal_match WHERE session_id = $sid ORDER BY played_at ASC")
             .bind(("sid", session_id.to_string()))
-            .await?
-            .take(0)?)
+            .await?;
+        Ok(self.readable(result.take(0)?))
     }
 }

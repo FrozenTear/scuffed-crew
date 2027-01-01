@@ -207,11 +207,7 @@ pub(super) fn swap_compact_into_live_with(
 }
 
 struct Snapshot {
-    matches: Vec<super::PersonalMatch>,
-    sessions: Vec<super::MatchSession>,
-    tombstones: Vec<String>,
-    timelines: Vec<super::timeline::TimelineRecord>,
-    migrated: bool,
+    raw: super::raw_copy::RawRows,
     rev: u64,
 }
 
@@ -247,22 +243,9 @@ where
         if abort.load(Ordering::Acquire) {
             return Err("aborted".into());
         }
-        let matches = store.get_all_matches_raw().await?;
-        if abort.load(Ordering::Acquire) {
-            return Err("aborted".into());
-        }
-        let sessions = store.get_all_sessions().await?;
-        let tombstones = store.get_pending_tombstones().await?;
-        let timelines = store.all_timelines().await?;
+        let raw = store.raw_rows().await?;
         if store.writes_in_progress() == 0 && store.rev() == rev {
-            return Ok(Snapshot {
-                matches,
-                sessions,
-                tombstones,
-                timelines,
-                migrated: store.timeline_migrated(),
-                rev,
-            });
+            return Ok(Snapshot { raw, rev });
         }
     }
     Err("could not take a stable store snapshot".into())
@@ -273,26 +256,11 @@ async fn write_snapshot(
     snap: &Snapshot,
     abort: &AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    for m in snap.matches.iter().cloned() {
+    for row in snap.raw.rows() {
         if abort.load(Ordering::Acquire) {
             return Err("aborted".into());
         }
-        fresh.copy_match_kept(m).await?;
-    }
-    for s in &snap.sessions {
-        if abort.load(Ordering::Acquire) {
-            return Err("aborted".into());
-        }
-        fresh.create_session_kept(s).await?;
-    }
-    for t in &snap.tombstones {
-        fresh.insert_tombstone(t).await?;
-    }
-    for t in &snap.timelines {
-        fresh.put_timeline(t).await?;
-    }
-    if snap.migrated {
-        fresh.write_timeline_marker().await?;
+        fresh.put_raw_row(row).await?;
     }
     Ok(())
 }
@@ -310,25 +278,15 @@ async fn verify_copy(
         drop(check);
         return Err("aborted".into());
     }
-    let matches = check.get_all_matches_raw().await?.len();
-    let sessions = check.get_all_sessions().await?.len();
-    let tombstones = check.get_pending_tombstones().await?.len();
-    let timelines = check.all_timelines().await?.len();
+    let copied = check.raw_rows().await?;
     drop(check);
     if abort.load(Ordering::Acquire) {
         return Err("aborted".into());
     }
-    if matches != snap.matches.len()
-        || sessions != snap.sessions.len()
-        || tombstones != snap.tombstones.len()
-        || timelines != snap.timelines.len()
-    {
+    let (copied, stored) = (copied.counts(), snap.raw.counts());
+    if copied != stored {
         return Err(format!(
-            "compacted copy did not verify: matches {matches}/{}, sessions {sessions}/{}, tombstones {tombstones}/{}, timelines {timelines}/{}",
-            snap.matches.len(),
-            snap.sessions.len(),
-            snap.tombstones.len(),
-            snap.timelines.len()
+            "compacted copy did not verify: rows per table {copied:?}, in the store {stored:?}"
         )
         .into());
     }
@@ -470,16 +428,16 @@ where
                 "pruned older pre-vacuum backups after vacuum"
             );
         }
-        tracing::info!(
-            matches = snap.matches.len(),
-            sessions = snap.sessions.len(),
-            tombstones = snap.tombstones.len(),
-            "store vacuumed while idle"
+        let (matches, sessions, tombstones) = (
+            snap.raw.count("personal_match"),
+            snap.raw.count("match_session"),
+            snap.raw.count("deleted_session"),
         );
+        tracing::info!(matches, sessions, tombstones, "store vacuumed while idle");
         return Ok(CompactOutcome::Swapped {
-            matches: snap.matches.len(),
-            sessions: snap.sessions.len(),
-            tombstones: snap.tombstones.len(),
+            matches,
+            sessions,
+            tombstones,
         });
     }
 

@@ -93,9 +93,9 @@ impl LocalStore {
         let mut result = self
             .db()
             .await
-            .query("SELECT session_id FROM deleted_session")
+            .query("SELECT id, session_id FROM deleted_session")
             .await?;
-        let rows: Vec<DeletedSession> = result.take(0)?;
+        let rows: Vec<DeletedSession> = self.readable(result.take(0)?);
         Ok(rows.into_iter().map(|r| r.session_id).collect())
     }
 
@@ -110,19 +110,6 @@ impl LocalStore {
         }
         self.write("DELETE deleted_session WHERE session_id IN $sids")
             .bind(("sids", session_ids))
-            .await?;
-        Ok(())
-    }
-
-    /// Re-create a tombstone row (vacuum copies pending ones into the fresh
-    /// store so un-acked server-side deletes still propagate).
-    pub(super) async fn insert_tombstone(
-        &self,
-        session_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let _rev = self.rev_guard();
-        self.write("CREATE deleted_session SET session_id = $sid, deleted_at = time::now()")
-            .bind(("sid", session_id.to_string()))
             .await?;
         Ok(())
     }
