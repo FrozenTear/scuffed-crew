@@ -318,6 +318,43 @@ pub fn sr_glyphs(img: &RgbImage, e: &Entry) -> Vec<Glyph> {
     gl.split_off(k)
 }
 
+/// Whether the SR band holds ink beside the cuts `gl` that may be a digit
+/// they lost: one dimmed by an overlay edge ([`band_ink`] scales the band as
+/// one, so it vanishes), or one cut a little taller than its neighbours. The
+/// rest is scaled to its local peak, and a cut counts when it is next to a
+/// kept one, about as tall as a digit, and too narrow to be a rank icon.
+pub fn sr_ink_left(img: &RgbImage, e: &Entry, gl: &[Glyph]) -> bool {
+    let (Some(s), Some(last)) = (Scale::from_img(img), gl.last()) else {
+        return false;
+    };
+    let (hx0, _, hx1, _) = hero_box(s);
+    let x1 = hx1.min(e.right + s.n(3));
+    let y0 = e.sr.0.saturating_sub(s.n(2));
+    let mut rest = neutral_plane(img, hx0, y0, x1, e.sr.1 + s.n(2));
+    // the kept cuts and the soft edge around them
+    for g in gl {
+        let a = g.bbox[0].saturating_sub(hx0 + s.n(2)) as usize;
+        let b = ((g.bbox[2] + s.n(2) - hx0) as usize).min(rest.w);
+        for x in a..b {
+            for y in 0..rest.h {
+                rest.set(x, y, 0.0);
+            }
+        }
+    }
+    let h = last.bbox[3] - last.bbox[1];
+    let ink = adaptive_local(&rest, s.n(6) as usize, 25.0);
+    glyphs(&ink, hx0, y0, 1.0, h * 4 / 5).iter().any(|c| {
+        let w = c.bbox[2] - c.bbox[0];
+        // a digit is at most about 0.75 of its height wide, an icon about 1
+        let digit_wide = w >= s.n(4) && (w as f32) < 0.8 * h as f32;
+        digit_wide
+            && gl.iter().any(|g| {
+                let gap = c.bbox[0].saturating_sub(g.bbox[2]) + g.bbox[0].saturating_sub(c.bbox[2]);
+                gap as f32 <= 0.75 * h as f32
+            })
+    })
+}
+
 /// The hero SR change digits under the SR line and their sign (green up,
 /// red down). The caret and minus are dropped as short columns.
 pub fn change_glyphs(img: &RgbImage, e: &Entry) -> (Vec<Glyph>, Option<i32>) {
