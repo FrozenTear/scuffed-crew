@@ -16,16 +16,17 @@ UNINSTALL="$DIST/uninstall.sh"
 # M19 / tracker lows: tag-pinned bootstrap, atomic binary replace, tar extract.
 bash "$DIST/test-bootstrap-pin.sh"
 bash "$DIST/test-atomic-install.sh"
+# Folder overrides, and a ~/.local/bin that is a link.
+bash "$DIST/test-install-dirs.sh"
+# Failed, cut off and simultaneous installs, and the reading models.
+bash "$DIST/test-install-rollback.sh"
 bash "$DIST/test-safe-extract.sh"
 # The tessdata check always runs; its wording follows `ocr` in config.toml.
 bash "$DIST/test-ocr-off.sh"
-# glibc floor comparator used by the release clean-room step.
-bash "$DIST/check-bundled-glibc.sh" --expect-ok 2.35 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-ok 2.34 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-ok 2.2.5 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-fail 2.36 2.35
-bash "$DIST/check-bundled-glibc.sh" --expect-fail 2.35.1 2.35
-echo "PASS  glibc floor comparator"
+# The glibc floor check used by the release clean-room step.
+bash "$DIST/test-bundled-glibc.sh"
+# Checksums in the PKGBUILD copies.
+bash "$DIST/test-aur-packages.sh"
 FAILS=0
 
 pass() { echo "PASS  $*"; }
