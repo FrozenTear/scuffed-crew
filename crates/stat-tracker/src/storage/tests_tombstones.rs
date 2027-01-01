@@ -216,7 +216,7 @@ async fn a_pending_tombstone_without_a_delete_does_not_block_rows() {
     append_match_log(dir.path(), &snap("dm", 1));
     store.insert_match(snap("dm", 1)).await.unwrap();
     // Stands in for a server-side removal queued for a game kept here.
-    store.insert_tombstone("dm").await.unwrap();
+    store.queue_tombstones(&["dm".to_string()]).await.unwrap();
     append_match_log(dir.path(), &snap("dm", 2));
     store.insert_match(snap("dm", 2)).await.unwrap();
     store

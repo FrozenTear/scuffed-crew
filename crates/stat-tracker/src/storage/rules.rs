@@ -42,36 +42,74 @@ fn mark_edited(fields: &mut Vec<String>, name: &str) {
     }
 }
 
-/// The member's own hero pick on a session's rows: the newest row that
-/// carries a `corrected_hero`. [`LocalStore::edit_match`] writes the same
-/// pick onto every row the session had at that time.
-///
-/// [`LocalStore::edit_match`]: super::LocalStore::edit_match
-pub fn member_hero_edit(rows: &[PersonalMatch]) -> Option<&PersonalMatch> {
-    rows.iter().rev().find(|m| m.corrected_hero.is_some())
-}
-
-/// Copy a member's hero pick from `edited` (a row of the same session) onto
-/// a capture row written after the edit, so the pick is never overridden by
-/// that row's read: `corrected_hero`, `corrected_role` when the edit set one,
-/// the `hero` / `role` edit marks, `edited_at`, and the cleared `hero`
-/// suspect. The row's own read (`hero`, `role`) stays as read. Returns
-/// whether `edited` carried a pick.
-pub fn carry_member_hero_edit(edited: &PersonalMatch, row: &mut PersonalMatch) -> bool {
-    let Some(hero) = edited.corrected_hero.clone() else {
+/// Put the member's edits of a game on `row`, a new row of that game.
+/// `stored` are the game's rows, oldest first. An edit is a fix for that
+/// moment, not a lock: a stat or hero that a board captured after the edit
+/// read for sure wins. The edit stays when the read is suspect or missing, or
+/// is the read the member corrected. (With ocr-v1 only a cell the capture
+/// gate held is marked suspect.) The gate compares reads with the edit
+/// (`capture_gate/member_fix.rs`), so a lower read is held and does not win:
+/// an edit that is too high stays until the member corrects it. The map and
+/// the result do not change during a game, so they stay, and so does a role
+/// edited without a hero.
+/// Returns whether `row` got an edit.
+pub(super) fn carry_member_edits(stored: &[PersonalMatch], row: &mut PersonalMatch) -> bool {
+    let Some(edited) = stored.iter().rev().find(|m| m.is_edited()) else {
         return false;
     };
-    row.corrected_hero = Some(hero);
-    mark_edited(&mut row.edited_fields, "hero");
-    crate::suspect::clear_edited_suspects(&mut row.suspect_fields, "hero");
-    if let Some(role) = edited.corrected_role.clone() {
-        row.corrected_role = Some(role);
-        mark_edited(&mut row.edited_fields, "role");
+    let edited_at = edited.edited_at.unwrap_or(edited.played_at);
+    let time = chrono::DateTime::<chrono::Utc>::from;
+    let after_edit = time(row.played_at) > time(edited_at);
+    // A newest row without an edit has won every field already.
+    if row.is_edited() || (after_edit && stored.last().is_some_and(|m| !m.is_edited())) {
+        return false;
     }
-    if row.edited_at.is_none() {
-        row.edited_at = edited.edited_at;
-    }
-    true
+    let wins = |field: &str, same_read: bool| {
+        let names = crate::suspect::suspect_names_for_edit(field);
+        let suspect = row
+            .suspect_fields
+            .iter()
+            .filter_map(|f| crate::suspect::flat_suspect_name(f))
+            .any(|f| names.contains(&f));
+        after_edit && !same_read && !suspect
+    };
+    let stat = |field: &str, edit: Option<u32>, was: u32, read: u32| {
+        edit.filter(|&v| v == read || !wins(field, read == was))
+    };
+    let hero = edited.corrected_hero.clone().filter(|h| {
+        *h == row.hero
+            || crate::parse::hero_is_unknown_label(&row.hero)
+            || !wins("hero", row.hero == edited.hero)
+    });
+    let swapped = edited.corrected_hero.is_some() && hero.is_none();
+    let edit = MatchEdit {
+        role: edited.corrected_role.clone().filter(|_| !swapped),
+        hero,
+        map_name: edited.corrected_map_name.clone(),
+        outcome: edited.corrected_outcome.clone(),
+        elims: stat("elims", edited.corrected_elims, edited.elims, row.elims),
+        deaths: stat("deaths", edited.corrected_deaths, edited.deaths, row.deaths),
+        assists: stat(
+            "assists",
+            edited.corrected_assists,
+            edited.assists,
+            row.assists,
+        ),
+        damage: stat("damage", edited.corrected_damage, edited.damage, row.damage),
+        healing: stat(
+            "healing",
+            edited.corrected_healing,
+            edited.healing,
+            row.healing,
+        ),
+        mitigation: stat(
+            "mitigation",
+            edited.corrected_mitigation,
+            edited.mitigation,
+            row.mitigation,
+        ),
+    };
+    apply_match_edit(row, &edit, edited_at)
 }
 
 /// Overlay a [`MatchEdit`] onto a row: for every `Some(_)` field, set the
@@ -214,6 +252,11 @@ pub fn collect_segment_resolutions(snapshots: &[PersonalMatch]) -> Vec<SegmentRe
 /// 1-snapshot run is recorded but unconfirmed. Manual `resolutions` (by
 /// segment index) are then applied: confirm forces `confirmed`, dismiss marks
 /// the segment a misread.
+///
+/// When the newest row has no hero pick but older ones do, the member picked
+/// a hero and swapped later: the picked rows count as the picked hero, and so
+/// does a later read of the misread the pick fixed. Runs still split on the
+/// read hero, so a stored decision keeps its segment index.
 pub fn derive_hero_segments(
     snapshots: &[PersonalMatch],
     resolutions: &[SegmentResolution],
@@ -223,29 +266,56 @@ pub fn derive_hero_segments(
         let dt: chrono::DateTime<chrono::Utc> = m.played_at.into();
         dt
     });
+    let swapped = ordered.last().is_some_and(|m| m.corrected_hero.is_none());
+    let picked = ordered.iter().rev().find(|m| m.corrected_hero.is_some());
+    // The newest pick, its role, and the read it fixed.
+    let pick = picked.filter(|_| swapped).and_then(|p| {
+        let hero = p.corrected_hero.as_deref()?;
+        let guess = || crate::parse::guess_role_public(hero);
+        let role = p.corrected_role.clone().unwrap_or_else(guess);
+        Some((hero, role, p.hero.as_str()))
+    });
     let mut segments: Vec<HeroSegment> = Vec::new();
+    // The hero read in the last segment. None: picked rows with no read yet.
+    let mut run: Option<&str> = None;
     for m in ordered {
-        if m.hero.is_empty() || m.hero == "Unknown" {
+        let read = Some(m.hero.as_str()).filter(|h| !h.is_empty() && *h != "Unknown");
+        let as_pick = pick.as_ref().filter(|(_, _, misread)| {
+            m.corrected_hero.is_some() || read.is_some_and(|h| h == *misread)
+        });
+        if read.is_none() && as_pick.is_none() {
             continue;
         }
+        let same_run = read.is_none() || read == run || (run.is_none() && as_pick.is_some());
+        run = read.or(run);
         match segments.last_mut() {
-            Some(seg) if seg.hero == m.hero => {
+            Some(seg) if same_run => {
                 seg.last_seen = m.played_at;
                 seg.snapshots += 1;
             }
-            _ => segments.push(HeroSegment {
-                hero: m.hero.clone(),
-                role: m.role.clone(),
-                first_seen: m.played_at,
-                last_seen: m.played_at,
-                snapshots: 1,
-                confirmed: false,
-                resolution: None,
-            }),
+            _ => {
+                let (hero, role) = match as_pick {
+                    Some((hero, role, _)) => (hero.to_string(), role.clone()),
+                    None => (m.hero.clone(), m.role.clone()),
+                };
+                segments.push(HeroSegment {
+                    hero,
+                    role,
+                    first_seen: m.played_at,
+                    last_seen: m.played_at,
+                    snapshots: 1,
+                    confirmed: false,
+                    resolution: None,
+                });
+            }
         }
     }
+    // The pick can be split over runs of several reads: count them together.
+    let is_pick = |s: &HeroSegment| pick.as_ref().is_some_and(|(hero, ..)| s.hero == *hero);
+    let picks = segments.iter().filter(|s| is_pick(s));
+    let picks: u32 = picks.map(|s| s.snapshots).sum();
     for seg in &mut segments {
-        seg.confirmed = seg.snapshots >= 2;
+        seg.confirmed = seg.snapshots >= 2 || (is_pick(seg) && picks >= 2);
     }
     for r in resolutions {
         if let Some(seg) = segments.get_mut(r.segment as usize) {
@@ -310,7 +380,8 @@ pub(super) fn name_recognizer_absent(id: &Option<String>) -> bool {
 /// from the session snapshots present in the input, so legacy data shows the
 /// same swap history and majority primary as fresh captures.
 pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
-    let mut seen = std::collections::HashSet::new();
+    // Where each game is in `games`.
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut legacy: std::collections::HashMap<String, Vec<PersonalMatch>> =
         std::collections::HashMap::new();
     let mut accounts: std::collections::HashMap<String, Vec<Option<String>>> =
@@ -325,24 +396,25 @@ pub fn latest_per_game(matches: Vec<PersonalMatch>) -> Vec<PersonalMatch> {
             .entry(m.session_id.clone())
             .or_default()
             .push(m.account.clone());
-        if seen.insert(m.session_id.clone()) {
+        let Some(&at) = seen.get(&m.session_id) else {
+            seen.insert(m.session_id.clone(), games.len());
             if m.heroes_played.is_empty() {
                 legacy.insert(m.session_id.clone(), vec![m.clone()]);
             }
             games.push(m);
-        } else {
-            // The newest snapshot is the uploaded row. If it did not read a
-            // name, keep the recognizer from an earlier snapshot of the same
-            // match so a resend does not clear it on the server.
-            if let Some(game) = games.iter_mut().find(|g| g.session_id == m.session_id)
-                && name_recognizer_absent(&game.name_recognizer)
-                && !name_recognizer_absent(&m.name_recognizer)
-            {
-                game.name_recognizer = m.name_recognizer.clone();
-            }
-            if let Some(snaps) = legacy.get_mut(&m.session_id) {
-                snaps.push(m);
-            }
+            continue;
+        };
+        // The newest snapshot is the uploaded row. If it did not read a
+        // name, keep the recognizer from an earlier snapshot of the same
+        // match so a resend does not clear it on the server.
+        let game = &mut games[at];
+        if name_recognizer_absent(&game.name_recognizer)
+            && !name_recognizer_absent(&m.name_recognizer)
+        {
+            game.name_recognizer = m.name_recognizer.clone();
+        }
+        if let Some(snaps) = legacy.get_mut(&m.session_id) {
+            snaps.push(m);
         }
     }
     for g in &mut games {

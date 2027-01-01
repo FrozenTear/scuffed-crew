@@ -505,7 +505,7 @@ fn the_own_row_goes_through_the_reader_switch() {
     ));
     // the offer sits on the new reader's own read path (O10)
     assert!(hc_body.contains(
-        "if let Some(board) = new_board { let guesses = reader_apply::own_row_guesses(&board, board_row); offer_own_name_seed("
+        "if let Some(board) = new_board { let mut guesses = reader_apply::own_row_guesses(&board, board_row); offer_own_name_seed("
     ));
     // no name is matched for the board's row
     assert!(
@@ -527,12 +527,14 @@ fn the_own_row_goes_through_the_reader_switch() {
         "the suspect bit comes only from the original own-row read"
     );
     assert!(!hc_body.contains("reread_own_row_after_split"));
-    assert_eq!(hc_body.matches("plan_from_board(").count(), 1);
+    assert_eq!(hc_body.matches("plan_with_member_fixes(").count(), 1);
     assert!(hc_body.contains("suspect_row: own_row_suspect,"));
     assert!(
         hc_body.contains("let stats_suspect = own_row_suspect || (split && continuity_only_sure);")
     );
-    let plan_at = hc_body.find("plan_from_board(").expect("plan_from_board");
+    let plan_at = hc_body
+        .find("plan_with_member_fixes(")
+        .expect("plan_with_member_fixes");
     let lower_at = hc_body
         .find("let stats_suspect = own_row_suspect || (split && continuity_only_sure);")
         .expect("split may lower trust");
@@ -949,7 +951,7 @@ async fn ocr_v1_hero_still_comes_from_the_career_panel() {
 }
 
 #[tokio::test]
-async fn new_reader_never_overrides_a_member_hero_pick() {
+async fn a_member_hero_pick_stays_when_the_new_reader_repeats_the_misread() {
     let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let ctx = o8_ctx(dir.path(), true).await;
@@ -970,16 +972,41 @@ async fn new_reader_never_overrides_a_member_hero_pick() {
     }
 }
 
+/// Both readers: another hero read for sure after the pick is a swap.
 #[tokio::test]
-async fn ocr_v1_rows_after_a_hero_pick_are_written_as_before() {
+async fn a_hero_read_after_a_member_pick_is_a_swap() {
+    let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
+    for new_reader in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = o8_ctx(dir.path(), new_reader).await;
+        let tab = |key: &str, name: &str| {
+            if new_reader {
+                (o8_analysis(None, Some(key)), Some(o8_board(Some(key))))
+            } else {
+                (o8_analysis(Some(name), None), None)
+            }
+        };
+        let tabs = vec![tab("zenyatta", "Zenyatta"), tab("ana", "Ana")];
+        let (rows, _) = o8_tabs(&ctx, tabs, pick_reinhardt).await;
+        assert_eq!(rows[0].display_hero(), "Reinhardt");
+        assert_eq!(rows[1].hero, "Ana");
+        assert_eq!(rows[1].corrected_hero, None, "new reader = {new_reader}");
+        let played: Vec<_> = rows[1].heroes_played.iter().map(|s| &*s.hero).collect();
+        assert_eq!(played, ["Reinhardt", "Ana"]);
+    }
+}
+
+#[tokio::test]
+async fn a_member_hero_pick_stays_when_ocr_v1_repeats_the_misread() {
     let _serial = INJECTED_CAPTURE_SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let ctx = o8_ctx(dir.path(), false).await;
     let tab = || (o8_analysis(Some("Zenyatta"), None), None);
     let (rows, _) = o8_tabs(&ctx, vec![tab(), tab()], pick_reinhardt).await;
-    assert_eq!(rows[0].display_hero(), "Reinhardt");
-    // ocr-v1 is unchanged: a later row carries no overlay of its own
-    assert_eq!(rows[1].corrected_hero, None);
+    for row in &rows {
+        assert_eq!(row.hero, "Zenyatta", "the read stays as read");
+        assert_eq!(row.display_hero(), "Reinhardt");
+    }
 }
 
 #[test]

@@ -264,8 +264,8 @@ fn a_held_column_is_not_a_clean_read_for_an_unconfirmed_latch() {
 fn a_game_with_no_held_cell_never_uses_the_held_state() {
     // ocr-v1 has a number for every column on every capture. Through a
     // noisy game (drops, a rate cap, a fallback, an inject, an un-latch)
-    // nothing of the held machinery may switch on: no column is unread,
-    // no held time builds up behind a gate hold, no cell is `Unread`.
+    // nothing of the held machinery may switch on: no column is unread, no
+    // cell is `Unread`, and held time builds up only behind an extra digit.
     let reads = [
         (c(3, 1, 0, 900, 0, 120), CLEAN, true),
         (c(5, 1, 1, 1500, 0, 300), CLEAN, true),
@@ -285,7 +285,20 @@ fn a_game_with_no_held_cell_never_uses_the_held_state() {
         let prev = state.map(|s| (s, secs(20)));
         let out = apply_gate_with_trust(prev, raw, suspect, false, trusted);
         assert_eq!(out.state.unread, [false; GATE_COLS], "step {i}");
-        assert_eq!(out.state.held_secs, [0; GATE_COLS], "step {i}");
+        for col in 0..GATE_COLS {
+            let extra_digit = Hold {
+                col,
+                kind: HoldKind::DigitInject,
+                raw: raw.to_array()[col],
+                held: out.accepted.to_array()[col],
+            };
+            let want = if out.holds.contains(&extra_digit) {
+                20
+            } else {
+                0
+            };
+            assert_eq!(out.state.held_secs[col], want, "step {i} col {col}");
+        }
         assert!(out.state.unread_cols().is_empty(), "step {i}");
         assert!(
             out.holds.iter().all(|hold| hold.kind != HoldKind::Unread),
@@ -386,7 +399,8 @@ fn a_sure_read_after_a_held_run_is_not_a_trailing_digit_inject() {
     assert_eq!(inject.holds[0].kind, HoldKind::DigitInject);
     assert!(unsure_fields(&inject.holds).is_empty());
     assert_eq!(held_fields(&inject.holds), vec!["h"]);
-    assert_eq!(inject.state.held_secs, [0; GATE_COLS]);
+    // that hold starts the count itself
+    assert_eq!(inject.state.held_secs, [0, 0, 0, 0, 20, 0]);
 }
 
 /// F266-3, the second trace: elims 10, held, then a sure 25 after 20 s.

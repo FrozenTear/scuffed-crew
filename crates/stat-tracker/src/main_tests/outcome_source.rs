@@ -301,6 +301,7 @@ async fn create_session_gates_a_missing_read_and_a_skeleton_keeps_its_result() {
         "Busan",
         "victory",
         None,
+        None,
         night_counters(3, 1, 0, 400, 100, 0),
         Utc::now(),
     )

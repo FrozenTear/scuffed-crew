@@ -69,6 +69,8 @@ fn startup_takes_the_pid_guard_before_the_site_and_always_starts_the_pack_keeper
     // The update restart runs after its close, from `run`, not the loop.
     let restart = at("restart_after_close(&data_dir, &path)");
     assert!(closes[0].0 < restart);
+    // The shared restart also runs for a lost store, so `run` says why.
+    assert!(at("binary on disk was replaced; restarting") < restart);
     assert!(!fn_source("run_loop").contains("restart_for_replaced_binary("));
     assert!(at("maybe_vacuum(") < at("marker::start_run("));
     // S5-CAP-8: perf.log starts after the guard and the vacuum exit.
@@ -716,7 +718,12 @@ async fn close_store_within_closes_a_sole_owner() {
         .await
         .unwrap();
     assert_eq!(
-        close_store_within(ctx, Duration::from_secs(5)).await,
+        close_store_within(
+            ctx,
+            &daemon::snapshot_writer::SnapshotWriter::new(),
+            Duration::from_secs(5)
+        )
+        .await,
         StoreClose::Closed
     );
     let reopened = storage::LocalStore::open(dir.path())
@@ -733,7 +740,12 @@ async fn close_store_within_leaves_a_shared_context_at_once() {
     let held = std::sync::Arc::clone(&ctx);
     let started = std::time::Instant::now();
     assert_eq!(
-        close_store_within(ctx, Duration::from_secs(5)).await,
+        close_store_within(
+            ctx,
+            &daemon::snapshot_writer::SnapshotWriter::new(),
+            Duration::from_secs(5)
+        )
+        .await,
         StoreClose::Shared
     );
     assert!(started.elapsed() < Duration::from_secs(1), "no wait");
@@ -752,7 +764,12 @@ async fn close_store_within_runs_out_while_a_store_clone_lives() {
     let ctx = std::sync::Arc::new(o8_ctx(dir.path(), false).await);
     let clone = ctx.store.clone();
     assert_eq!(
-        close_store_within(ctx, Duration::from_millis(50)).await,
+        close_store_within(
+            ctx,
+            &daemon::snapshot_writer::SnapshotWriter::new(),
+            Duration::from_millis(50)
+        )
+        .await,
         StoreClose::NotClosed
     );
     drop(clone);

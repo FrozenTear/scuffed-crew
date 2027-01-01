@@ -157,6 +157,34 @@ async fn a_delete_does_not_wait_behind_a_failed_edit() {
     );
 }
 
+/// An older command this version does not know is set aside once the tick
+/// applied a newer one of its game: no later start, and not the app, puts
+/// the older choice back.
+#[tokio::test]
+async fn a_newer_command_sets_an_older_skipped_one_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = storage::LocalStore::open(dir.path()).await.unwrap();
+    store
+        .insert_match(test_match("open", "unknown"))
+        .await
+        .unwrap();
+    let older = dir.path().join("commands").join("cmd_1.json");
+    std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+    std::fs::write(&older, r#"{"op":"from_later","session_id":"open"}"#).unwrap();
+    queue_command(dir.path(), &set_outcome("open", "defeat")).unwrap();
+    tick(&mut session(None, test_now()), &store, dir.path()).await;
+    assert_eq!(outcome_of(&store, "open").await, "defeat");
+
+    // The same file as a version that knows it reads it.
+    let aside = older.with_extension("json.skipped");
+    assert!(!older.exists() && aside.exists());
+    let known = serde_json::to_vec(&set_outcome("open", "victory")).unwrap();
+    std::fs::write(&aside, known).unwrap();
+    assert!(stat_tracker::games::rows::queued_commands(dir.path()).is_empty());
+    tick(&mut session(None, test_now()), &store, dir.path()).await;
+    assert_eq!(outcome_of(&store, "open").await, "defeat");
+}
+
 #[test]
 fn the_wait_doubles_up_to_five_minutes() {
     let dir = tempfile::tempdir().unwrap();
