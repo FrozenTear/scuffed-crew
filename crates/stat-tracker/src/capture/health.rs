@@ -1,5 +1,5 @@
 //! What goes wrong after a good start, for [`capture_notice`]: grabs that
-//! keep failing, Tabs that cannot be saved, and a window in front the
+//! keep failing, Tabs that cannot be read or saved, and a window in front the
 //! tracker does not know as the game.
 //!
 //! A failure shows once it has repeated and lasted ([`Run`]), and goes with
@@ -22,11 +22,12 @@ const LASTED: Duration = Duration::from_secs(10);
 /// Screen grabs keep failing.
 pub const GRABS_FAIL_NOTICE: &str = "The last screen captures failed, so games may not be recorded. If this stays, restart the tracker or pick another capture method in Settings.";
 
-/// Tabs were read but not saved.
-pub const TABS_NOT_SAVED_NOTICE: &str = "The last Tab captures could not be saved. Check that the disk is not full, then restart the tracker. The tracker log has the reason.";
+/// Tabs were grabbed but not read or not saved.
+pub const TABS_NOT_SAVED_NOTICE: &str = "The last Tab captures could not be read or saved. The tracker log has the reason. A full disk is one cause. If this stays, restart the tracker.";
 
 /// How a Tab capture's error starts when the grab itself failed. Those are
-/// counted at the grab, not as a Tab that could not be saved.
+/// counted at the grab, not as a Tab that could not be
+/// read or saved.
 pub const GRAB_FAILED: &str = "screen capture failed";
 
 /// Failures of one kind since the last success.
@@ -154,7 +155,8 @@ pub(super) fn note_grab_worked(kind: CaptureKind) {
     update(|health| health.grab_worked(kind));
 }
 
-/// A Tab capture ended in `err`, so its board was not saved.
+/// A Tab capture ended in `err`, in the read or the store, so its board was
+/// not saved.
 pub fn note_tab_failed(err: &str, now: Instant) {
     if !err.starts_with(GRAB_FAILED) {
         update(|health| health.saves.failed(now));

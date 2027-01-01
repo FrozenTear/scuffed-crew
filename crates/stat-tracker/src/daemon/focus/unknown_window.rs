@@ -27,7 +27,8 @@ impl IgnoredTabs {
     /// ([`super::window_of`]). The id to show: the one most Tabs went to,
     /// so a few Tabs in a browser do not replace the game.
     pub(super) fn ignored(&mut self, label: &str) -> Option<String> {
-        // Both `WM_CLASS` strings are in the label. Either one will do.
+        // The class or app id is last from every source. The one before it
+        // can be a name many windows share (`wine64-preloader`).
         let id = label.split(',').rfind(|id| !id.trim().is_empty())?;
         if self.seen_game || id == "none" || id == "unknown" || id.len() > ID_MAX {
             return None;

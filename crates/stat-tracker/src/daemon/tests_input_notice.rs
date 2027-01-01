@@ -33,18 +33,23 @@ fn each_keyboard_health_has_its_own_sentence() {
 }
 
 /// The retry that opens the keyboards finds every one of them grabbed: the
-/// notice it published stays, and only the old one is cleared.
+/// notice it published stays. When one can be read, the log says so too.
 #[tokio::test(start_paused = true)]
 async fn a_reopen_keeps_the_notice_the_open_published() {
     for health in [KeyboardHealth::AllGrabbed, KeyboardHealth::Readable] {
+        let log = crate::main_tests::test_log::TestLog::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _sub = tracing::subscriber::set_default(sub);
+        tracing::callsite::rebuild_interest_cache();
         let dir = tempfile::tempdir().expect("tempdir");
         let open_dir = dir.path().to_path_buf();
         let open = move || {
-            // What the real open does for `Readable` is a no-op here, so
-            // the clear below is `KeyboardInput`'s own.
-            if health != KeyboardHealth::Readable {
-                stat_tracker::ocr_status::publish_input_notice(&open_dir, keyboard_notice(health));
-            }
+            // As the real open does before it returns.
+            stat_tracker::ocr_status::publish_input_notice(&open_dir, keyboard_notice(health));
             Ok(Silent)
         };
         let retry = Duration::from_secs(30);
@@ -58,6 +63,12 @@ async fn a_reopen_keeps_the_notice_the_open_published() {
         }
         assert!(input.available());
         assert_eq!(notice(dir.path()), keyboard_notice(health));
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            log.matches("keyboard input available").count(),
+            usize::from(health == KeyboardHealth::Readable),
+            "{log}"
+        );
     }
 }
 

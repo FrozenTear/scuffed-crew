@@ -108,13 +108,13 @@ fn the_capture_notice_carries_the_health() {
     set_unknown_window(None);
     let notice = capture_notice();
     assert!(!notice.contains("failed"), "{notice}");
-    assert!(!notice.contains("could not be saved"), "{notice}");
+    assert!(!notice.contains("could not be read or saved"), "{notice}");
     assert!(!notice.contains("game_window_ids"), "{notice}");
     // A grab error is counted at the grab, not as a lost save.
     for secs in [20, 30, 40] {
         note_tab_failed(&format!("{GRAB_FAILED}: {ENDED}"), at(t0, secs));
     }
-    assert!(!capture_notice().contains("could not be saved"));
+    assert!(!capture_notice().contains("could not be read or saved"));
 }
 
 /// Every route's grab ends in the one match that counts it.

@@ -52,8 +52,9 @@ pub(crate) const FOCUS_READ_TIMEOUT: Duration = Duration::from_millis(50);
 /// One focus read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FocusRead {
-    /// The focused window, by its ids (niri's app id, or both `WM_CLASS`
-    /// strings). Empty when the window has none.
+    /// The focused window, by its ids: niri's app id, or the instance and
+    /// then the class (X11, KWin). The last one names the window to the
+    /// member. Empty when the window has none.
     Window(Vec<String>),
     /// The source reliably says no window is focused.
     NoWindow,
@@ -791,9 +792,9 @@ pub(crate) async fn tab_skip(now: Instant) -> bool {
     pause
 }
 
-/// A Tab press was skipped ([`tab_skip`]). When Overwatch was never seen in
-/// front, the app shows which window was: it may be the game under an id
-/// the tracker does not know.
+/// A Tab press was skipped ([`tab_skip`]) while the game process was seen
+/// running. When Overwatch was never seen in front, the app shows which
+/// window was: it may be the game under an id the tracker does not know.
 pub(crate) fn note_ignored_tab() {
     if let Some(id) = GUARD.get().and_then(FocusGuard::note_ignored_tab) {
         stat_tracker::capture::set_unknown_window(Some(&id));

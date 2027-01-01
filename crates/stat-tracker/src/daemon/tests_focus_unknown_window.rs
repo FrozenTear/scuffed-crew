@@ -53,6 +53,23 @@ async fn both_class_strings_give_one_id_and_no_window_gives_none() {
     }
 }
 
+/// KWin reports the class first. For a native Wayland window that is the app
+/// id, and the name is the program file, which every Wine window shares.
+#[tokio::test]
+async fn kwin_names_the_app_id_and_not_the_program_file() {
+    use super::focus::kwin::{KwinState, parse_kwin_report};
+    let mut state = KwinState::default();
+    state.note_report(
+        parse_kwin_report(("app-id".into(), "wine64-preloader".into())),
+        Instant::now(),
+    );
+    let (source, guard) = guard_on("x");
+    source.set(state.read(Instant::now()));
+    tab(&guard).await;
+    tab(&guard).await;
+    assert_eq!(tab(&guard).await.as_deref(), Some("app-id"));
+}
+
 #[tokio::test]
 async fn nothing_is_named_once_overwatch_was_in_front() {
     let (source, guard) = guard_on("overwatch.exe");
@@ -73,15 +90,22 @@ async fn nothing_is_named_once_overwatch_was_in_front() {
     assert_eq!(tab(&guard).await.as_deref(), Some("discord"));
 }
 
-/// The Tab arm counts each press it skips, and the daemon takes the
-/// config's ids before the gate is set up.
+/// The Tab arm counts each press it skips, unless `game_process_names` is
+/// empty: then nothing says the game runs. The daemon takes the config's ids
+/// before the gate is set up.
 #[test]
 fn the_daemon_counts_skipped_tabs_and_takes_the_config_ids() {
-    let squash = |text: &str| -> String { text.split_whitespace().collect() };
+    let squash = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
+    };
     let event_loop = squash(include_str!("event_loop.rs"));
     assert!(event_loop.contains(
-        "ifdaemon::focus::tab_skip(Instant::now()).await{daemon::focus::note_ignored_tab();"
+        "ifdaemon::focus::tab_skip(Instant::now()).await{ifgame_gate.is_enabled(){daemon::focus::note_ignored_tab();}"
     ));
+    assert_eq!(event_loop.matches("note_ignored_tab(").count(), 1);
     let lifecycle = squash(include_str!("lifecycle.rs"));
     let ids = lifecycle
         .find("stat_tracker::game_window::set_extra_ids(&config.game_window_ids);")

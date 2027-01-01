@@ -86,3 +86,35 @@ fn a_reader_that_ends_after_the_scan_brings_the_next_scan_forward() {
     assert!(clock.due(mtime(2), false, at(78)), "the slow full scan");
     assert!(!clock.due(mtime(2), false, at(81)));
 }
+
+/// The parts above are used where they matter. Checked in the source: real
+/// devices are needed to run those tasks.
+#[test]
+fn the_reader_and_the_scanner_use_them() {
+    let text: String = include_str!("input.rs").split_whitespace().collect();
+    let between = |from: &str, to: &str| {
+        let start = text.find(from).expect(from);
+        let len = text[start..].find(to).expect(to);
+        text[start..start + len].to_string()
+    };
+    let reader = between("asyncfnrun_device(", "structScanClock");
+    let recheck = &reader[reader.find("_=recheck.tick()=>{").expect("the recheck")..];
+    assert!(recheck.contains("ifchanged{"), "{recheck}");
+    assert!(recheck.contains("registry.report_health();"), "{recheck}");
+    assert!(
+        recheck.contains("}registry.reader_gone(&path);}"),
+        "the reader's last step: {recheck}"
+    );
+    let scanner = between("asyncfnhotplug_scanner(", "#[cfg(test)]");
+    assert!(
+        scanner.contains(
+            "letreader_ended=registry.reader_ended.swap(false,Ordering::AcqRel);\
+             if!clock.due(mtime(),reader_ended,Instant::now()){continue;}"
+        ),
+        "{scanner}"
+    );
+    assert!(
+        scanner.ends_with("registry.report_health();}}"),
+        "after every scan: {scanner}"
+    );
+}

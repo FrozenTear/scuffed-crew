@@ -227,12 +227,15 @@ where
                 self.reopen_at = None;
                 if self.warned {
                     self.warned = false;
-                    // The open may have published a notice of its own
-                    // (every keyboard is grabbed). That one stays.
-                    if stat_tracker::ocr_status::read_status(&self.data_dir)
-                        .is_some_and(|status| status.input_notice == NO_KEYBOARD_NOTICE)
-                    {
+                    // The real open has published the keyboards' health by
+                    // now. Its own notice (every one is grabbed) stays.
+                    let notice = stat_tracker::ocr_status::read_status(&self.data_dir)
+                        .map(|status| status.input_notice)
+                        .unwrap_or_default();
+                    if notice == NO_KEYBOARD_NOTICE {
                         stat_tracker::ocr_status::publish_input_notice(&self.data_dir, "");
+                    }
+                    if notice.is_empty() || notice == NO_KEYBOARD_NOTICE {
                         tracing::info!(target: "scuffed_stat_tracker", "keyboard input available: Tab captures can fire");
                     }
                 }
