@@ -62,9 +62,13 @@ pub(crate) fn keep_unstored_rank(
     }
 }
 
-/// Read the bans and picks for an open game that has a board and no stored
-/// row, once, and keep them with it. The held pre-game frames are dropped
-/// when the next game's screens come, so this does not wait for the close.
+/// Read the bans and picks for an open game whose own first board was read
+/// but not stored, once, and keep them with it. The held pre-game frames are
+/// dropped when the next game's screens come, so this does not wait for the
+/// close.
+///
+/// A board taken over from the game before is no reason to read: the game
+/// can have opened seconds ago, and its ban screens are still to come.
 pub(crate) async fn keep_unstored_bans(
     dump: Option<&mut PregameDump>,
     st: &mut SessionState,
@@ -76,12 +80,8 @@ pub(crate) async fn keep_unstored_bans(
     if g.session_created || g.late.bans.is_some() {
         return;
     }
-    // When the row this game will store was taken: its first record.
-    let started = match &g.best_guess {
-        Some(row) => Some(row.played_at.into()),
-        None => g.deferred_at.filter(|_| g.deferred_imported),
-    };
-    let Some(started) = started else {
+    // The row this game will store: its time is the game's first record.
+    let Some(started) = g.best_guess.as_ref().map(|row| row.played_at.into()) else {
         return;
     };
     g.late.bans = match dump {
