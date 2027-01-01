@@ -66,7 +66,30 @@ impl<F> BanResults<F> {
     }
 }
 
+/// A hero ban back at most this long after its last frame, with no later
+/// screen seen, is that ban after a cover (the Settings menu, another
+/// window), like [`VOTE_RESULT_BACK`] for the vote.
+pub(crate) const BAN_BACK: Duration = Duration::from_secs(45);
+
 impl<F: Clone> PregameTracker<F> {
+    /// Whether a `phase` frame at `now` is the open game's hero ban, back
+    /// after a cover ([`BAN_BACK`]): its last frame then holds the final
+    /// bans. Not once a screen after the ban was seen
+    /// (`roster_closed`: the hero select).
+    pub(super) fn ban_back(&self, phase: PregamePhase, now: Instant) -> bool {
+        let Some(g) = self.game_open(now) else {
+            return false;
+        };
+        let Some(ban) = g.last_seen[PregamePhase::HeroBan.index()] else {
+            return false;
+        };
+        phase == PregamePhase::HeroBan
+            && now.saturating_duration_since(ban) <= BAN_BACK
+            && !g.roster_closed
+            && !g.ban_results_saved
+            && !g.roster_done
+    }
+
     /// A frame with the ban-results title `since` after the ban ended,
     /// with its ban slots: the first candidate, or the replacement of the
     /// held one. A replacement shows the results still up, more of the bans
@@ -140,3 +163,7 @@ impl<F: Clone> PregameTracker<F> {
 #[cfg(test)]
 #[path = "tests_ban_choice.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests_ban_back.rs"]
+mod tests_back;

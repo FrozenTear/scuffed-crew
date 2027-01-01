@@ -719,8 +719,8 @@ impl<F: Clone> PregameTracker<F> {
             self.settle_ban_results(now, shots);
         }
         let continues = self.on_screen.is_some();
-        // The vote's result back after a cover ends that vote ([`vote_end`]).
-        let back = self.vote_result_back(phase, now);
+        // Back after a cover: the vote's result ([`vote_end`]), or the ban.
+        let back = self.vote_result_back(phase, now) || self.ban_back(phase, now);
         let new_game = match self.game_open(now) {
             // Only the vote or the ban starts a game: a lone hero select is
             // the one between rounds.
@@ -755,7 +755,7 @@ impl<F: Clone> PregameTracker<F> {
             return;
         };
         // A phase back long after it ended (the hero select between
-        // rounds, a late ban screen) belongs to no pre-game. A post-ban
+        // rounds, a ban after it) belongs to no pre-game. A post-ban
         // hero select still closes the roster wait even when preferred
         // hero ran earlier in the same game.
         if !continues && !back && game.came_back_late(phase, now) {
