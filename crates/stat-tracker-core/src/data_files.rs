@@ -219,7 +219,9 @@ pub const DATA_FILES: &[DataFile] = &[
     other("companion_safe"),
     // The app: its state, and its lock when there is no runtime folder.
     other("ui_state.json"),
+    other("ui_state.json.tmp"),
     other("seasons.json"),
+    other("seasons.json.tmp"),
     other("show_window"),
     other("quit_window"),
     other("scuffed-stat-tracker-gui.lock"),

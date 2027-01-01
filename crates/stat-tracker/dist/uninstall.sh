@@ -724,7 +724,8 @@ tracker_data_name() {
         companion_lock_session.json|companion_lock_session.json.tmp|\
         companion_page.json|companion_page.json.*|companion.pid|companion_toggle|\
         companion_next|companion_prev|companion_safe|\
-        ui_state.json|seasons.json|show_window|quit_window|\
+        ui_state.json|ui_state.json.tmp|seasons.json|seasons.json.tmp|\
+        show_window|quit_window|\
         scuffed-stat-tracker-gui.lock|update-install.log|\
         daemon.pid|tracker.sock|run.marker|run.marker.tmp|last_crash.marker|\
         perf.log|perf.log.1|ocr_switch.json|ocr_switch.json.tmp|\

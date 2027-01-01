@@ -877,19 +877,17 @@ impl TrackerApp {
                             tracing::warn!(error = %e, "failed to write seasons.json cache");
                         }
                         let from_network = !list.is_empty();
-                        let keep = self.season.clone();
+                        self.season = seasons::selection_after_fetch(
+                            &self.data_dir,
+                            &self.season,
+                            &self.seasons.seasons,
+                            &list,
+                        );
                         self.seasons = SeasonCache {
                             seasons: list,
                             fetched_at: Some(Utc::now()),
                             from_network,
                         };
-                        if keep
-                            .as_id()
-                            .is_some_and(|id| !self.seasons.seasons.iter().any(|s| s.id == id))
-                        {
-                            self.season = seasons::default_selection(&self.seasons.seasons);
-                            seasons::persist_selection(&self.data_dir, &self.season);
-                        }
                         self.refresh_health();
                     }
                     Err(e) => {

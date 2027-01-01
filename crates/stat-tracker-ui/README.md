@@ -66,7 +66,7 @@ cargo run -p scuffed-stat-tracker-ui -- --data-dir "$HOME/.local/share/scuffed-s
 
 - **Screen:** the **Seasons** tab (sidebar **Seasons** in the classic layout) lists each server season (name, UTC window, current marker) plus an **All time** row, each with games / W-L-D / win rate. Selecting a row sets the season switch. Read-only, no admin CRUD in the desktop app (`/admin/seasons` on the website).
 - **Fetch:** live mode GETs `/api/public/seasons` on launch and every 30 minutes. Written to `<data_dir>/seasons.json`. Offline uses that cache and shows **Last refreshed … · cached** on the Seasons screen.
-- **Selection:** default = the season marked `is_current`, else all time. Persisted in `<data_dir>/ui_state.json`. No seasons → picker hidden (same as the website).
+- **Selection:** default = the season marked `is_current`, else all time. Only a season you pick is persisted, in `<data_dir>/ui_state.json`. No seasons → picker hidden (same as the website).
 - **Window:** `starts_at <= played_at < ends_at` (UTC), matching `crates/db/src/queries/personal_stats.rs` (`played_at >= $season_start AND played_at < $season_end`).
 
 ### How to verify season numbers against the website
