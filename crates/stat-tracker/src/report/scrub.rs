@@ -66,8 +66,8 @@ pub const OCR_TEXT_KEYS: &[&str] = &[
     "cell_text",
 ];
 
-/// Values the scrub removes. Empty strings and `None` are ignored.
-#[derive(Debug, Clone, Default)]
+/// Values the scrub removes. Empty ones are ignored. No `Debug`: a token.
+#[derive(Clone, Default)]
 pub struct ScrubContext {
     /// Configured sync token, removed on exact match.
     pub sync_token: Option<String>,

@@ -92,8 +92,15 @@ pub struct BarState {
 
 /// The typed text of every draft group, to tell whether an error is
 /// still about what is typed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DraftText([String; 5], bool);
+
+/// By hand: one of the texts is the sync token.
+impl std::fmt::Debug for DraftText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DraftText([redacted])")
+    }
+}
 
 impl DraftText {
     fn of(form: &SettingsForm) -> Self {

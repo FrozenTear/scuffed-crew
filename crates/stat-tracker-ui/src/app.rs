@@ -129,7 +129,7 @@ pub enum Message {
     },
     RetryUpload(String),
     RetryRejectedUploads,
-    SettingsText(SettingsField, String),
+    SettingsText(SettingsField, crate::typed_text::TypedText),
     SettingsToggle(SettingsToggle, bool),
     SelectOutput(Option<String>),
     SelectCaptureRoute(stat_tracker::config::CaptureRoute),
@@ -1035,7 +1035,7 @@ impl TrackerApp {
                 Task::none()
             }
             Message::SettingsText(field, value) => {
-                self.settings.set_text(field, value);
+                self.settings.set_text(field, value.0);
                 Task::none()
             }
             Message::SettingsToggle(SettingsToggle::ClassicOcr, want_classic) => {

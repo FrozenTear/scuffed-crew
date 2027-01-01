@@ -360,6 +360,7 @@ pub async fn fetch_seasons(url: String) -> Result<Vec<Season>, String> {
         .map_err(|e| e.to_string())?;
     let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
+        let url = stat_tracker::config::url_for_log(&url);
         return Err(format!("GET {url} → {}", resp.status()));
     }
     stat_tracker::sync::read_body_capped(resp, MAX_SEASONS_BYTES)

@@ -317,7 +317,7 @@ fn discard_puts_typed_text_back_and_leaves_switches_alone() {
     type_text(&mut app, SettingsField::SyncUrl, "https://crew.example");
     type_text(&mut app, SettingsField::OverlayHotkey, "Super+Shift+K");
     let _ = app.update(bar(Msg::Discard));
-    assert_eq!(app.settings, saved);
+    assert!(app.settings == saved);
     assert!(app.settings.debug_ocr, "the switch stays");
     assert!(on_disk(&dir).debug_ocr);
     assert!(!app.daemon_busy, "Discard never restarts");

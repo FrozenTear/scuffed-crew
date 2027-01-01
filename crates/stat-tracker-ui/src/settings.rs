@@ -673,7 +673,7 @@ Turn off to get only stable releases.";
 pub(crate) const PRERELEASE_UPDATES_APPLIES: &str =
     "This app checks again when you save. No restart needed.";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)] // No Debug: it holds the sync token.
 pub struct SettingsForm {
     pub capture_output: String,
     /// `capture_route`. Automatic, the screen stream, or the older screenshot.
@@ -1841,7 +1841,7 @@ fn field_input<'a>(
         .secure(secret)
         .width(Fill);
     if !demo {
-        input = input.on_input(move |v| Message::SettingsText(field, v));
+        input = input.on_input(move |v| Message::SettingsText(field, v.into()));
     }
     let input = container(input)
         .width(Fill)

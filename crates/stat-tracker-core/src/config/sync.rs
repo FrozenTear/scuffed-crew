@@ -5,10 +5,20 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 pub struct SyncConfig {
     pub server_url: String,
     pub token: String,
+}
+
+/// By hand, so neither the token nor a password in the URL reaches a log.
+impl std::fmt::Debug for SyncConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncConfig")
+            .field("server_url", &url_for_log(&self.server_url))
+            .field("token", &"[redacted]")
+            .finish()
+    }
 }
 
 impl SyncConfig {
@@ -30,6 +40,25 @@ pub fn normalize_server_url(raw: &str) -> String {
     raw.trim()
         .trim_end_matches(|c: char| c == '/' || c.is_whitespace())
         .to_string()
+}
+
+/// `raw` as it may go in a log: without a user name or password in it. Text
+/// with an `@` that does not parse as a web address is left out whole, since
+/// it cannot be told where a password in it ends.
+pub fn url_for_log(raw: &str) -> String {
+    match url::Url::parse(raw.trim()) {
+        Ok(mut url) if url.has_host() => {
+            if url.username().is_empty() && url.password().is_none() {
+                return raw.to_string();
+            }
+            // These fail only for a URL without a host.
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.to_string()
+        }
+        _ if raw.contains('@') => "[not a web address]".to_string(),
+        _ => raw.to_string(),
+    }
 }
 
 /// `[sync]` as written in config.toml, before the "no token means off" rule.

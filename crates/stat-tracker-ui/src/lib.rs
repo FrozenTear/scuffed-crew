@@ -141,6 +141,7 @@ pub mod theme;
 pub mod tracker_status;
 mod training_card;
 pub mod tray;
+mod typed_text;
 pub mod uninstall;
 mod unsure_reads;
 pub mod update;
@@ -168,6 +169,8 @@ mod tests_season_files;
 mod tests_settings_to_config;
 #[cfg(test)]
 mod tests_site_urls;
+#[cfg(test)]
+mod tests_token_debug;
 #[cfg(test)]
 mod tests_uninstall_names;
 #[cfg(test)]

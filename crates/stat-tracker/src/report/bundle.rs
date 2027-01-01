@@ -133,7 +133,7 @@ pub struct Resolution {
 
 /// Everything [`build_log_report`] needs. Build it with
 /// [`LogReportInput::from_config`] in the app; tests fill it by hand.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LogReportInput {
     pub category: LogOnlyCategory,
     /// Member's free text. Scrubbed, then cut to 500 characters.
@@ -531,7 +531,7 @@ impl GameCategory {
 
 /// Everything [`build_game_report`] needs. Build it with
 /// [`GameReportInput::from_config`] in the app; tests fill it by hand.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GameReportInput {
     pub session_id: String,
     pub category: GameCategory,

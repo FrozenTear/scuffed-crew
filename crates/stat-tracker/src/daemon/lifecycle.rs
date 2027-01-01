@@ -1126,7 +1126,7 @@ pub(crate) fn open_sync_client(sync_cfg: Option<&config::SyncConfig>) -> Option<
         Err(e) => {
             tracing::error!(
                 target: "scuffed_stat_tracker",
-                server_url = %sync_cfg.server_url,
+                server_url = %config::url_for_log(&sync_cfg.server_url),
                 error = %e,
                 "sync disabled: refusing to send the bearer token over an unsafe server URL"
             );

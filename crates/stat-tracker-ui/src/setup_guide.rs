@@ -981,7 +981,7 @@ impl std::fmt::Debug for SetupMessage {
             Self::SkipStep => f.write_str("SkipStep"),
             Self::Back => f.write_str("Back"),
             Self::Next => f.write_str("Next"),
-            Self::SyncUrl(url) => f.debug_tuple("SyncUrl").field(url).finish(),
+            Self::SyncUrl(_) => f.write_str("SyncUrl([redacted])"),
             Self::PasteToken(_) => f.write_str("PasteToken([redacted])"),
             Self::TogglePaste => f.write_str("TogglePaste"),
             Self::RequestCapture => f.write_str("RequestCapture"),

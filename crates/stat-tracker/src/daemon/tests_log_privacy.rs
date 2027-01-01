@@ -1,5 +1,5 @@
 //! What the daemon keeps out of its log: the board's text, which is mostly
-//! other players' names.
+//! other players' names, and a login in the website URL.
 
 use std::sync::{Arc, Mutex};
 
@@ -65,4 +65,17 @@ async fn a_tab_logs_the_length_of_the_board_text_and_not_the_text() {
     assert!(line.contains(&format!("text_len={len}")), "{line}");
     assert!(!text.contains("QXSTRANGER"), "{text}");
     assert!(!text.contains("QXOTHERTEAM"), "{text}");
+}
+
+#[test]
+fn a_refused_website_url_is_logged_without_its_login() {
+    let log = Log::default();
+    let _guard = log.start();
+    let sync = config::SyncConfig::new("http://bob:hunter2@crew.example", "tok-secret");
+    assert!(open_sync_client(Some(&sync)).is_none());
+    let text = log.text();
+    assert!(text.contains("server_url=http://crew.example/"), "{text}");
+    for secret in ["bob", "hunter2", "tok-secret"] {
+        assert!(!text.contains(secret), "{text}");
+    }
 }

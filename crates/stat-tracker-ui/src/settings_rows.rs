@@ -439,7 +439,7 @@ pub(crate) fn session_window_row(app: &TrackerApp) -> Element<'_, Message> {
         |w: SessionWindow| {
             apply(Message::SettingsText(
                 SettingsField::SessionWindow,
-                w.0.to_string(),
+                w.0.to_string().into(),
             ))
         },
     );
@@ -526,7 +526,7 @@ pub(crate) fn page_field<'a>(
         .secure(secret)
         .width(FIELD_WIDTH);
     if !demo {
-        input = input.on_input(move |v| Message::SettingsText(field, v));
+        input = input.on_input(move |v| Message::SettingsText(field, v.into()));
         if let Some(commit) = commit {
             input = input.on_submit(Message::SettingsPage(Msg::Commit(commit)));
         }
