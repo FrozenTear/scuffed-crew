@@ -446,6 +446,8 @@ to screenshots. Where a screenshot is already safe, including GNOME when
 the stream was forced, screenshots continue. One log line and the app
 status say why. The saved permission is kept. Other desktops (niri, Sway,
 Hyprland, X11) keep their direct capture unless you force the stream.
+A stream the portal reports as one monitor is never cut, also when it is
+not the chosen monitor.
 When the stream is the whole desktop, it is cut to your monitor with the
 monitor layout the tracker keeps for 30 seconds (5 when it could not be
 read); the layout is read again sooner when it cannot explain the frame.
@@ -474,6 +476,9 @@ gap, up to 5 minutes, so a stream that stalls again is reopened again
 rather than left dead. A new game clears the miss streak and drops the gap
 back to 1 minute. It does not clear the clock.
 Without a saved permission the stream stays up and one warning is logged.
+If that stream has ended, the tracker asks for the share again when
+Overwatch is next started. A window share that ended is closed, and a new
+one follows the same gap and the same rule.
 A permission dialog that times out is a No until the next Overwatch
 launch only when no restore token was sent. A timeout after a token was
 sent waits 30 seconds and asks again. Stopping the tracker cancels the

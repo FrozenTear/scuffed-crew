@@ -11,6 +11,7 @@ use ashpd::desktop::screencast::{
 use ashpd::desktop::{PersistMode, Session};
 use futures_util::StreamExt;
 
+use super::fit::reports_one_monitor;
 use super::policy::{is_share_declined, must_close_session};
 use super::token::{read_token_for, remove_mode_token, write_token_for};
 use super::window::{self, ListedSource};
@@ -138,6 +139,10 @@ pub(super) async fn open_session(
     output_name: Option<&str>,
     max_fps: u32,
 ) -> Result<Live, String> {
+    if cfg!(test) {
+        // A test that runs `capture` must never ask the real desktop.
+        return Err("no screencast portal in tests".into());
+    }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     portal_backend::log_answered(&desktop);
     let mode = super::super::state::prefs().mode;
@@ -305,6 +310,7 @@ async fn open_once(
             ))
             .await);
     };
+    let one_monitor = reports_one_monitor(chosen.position(), chosen.size(), &outputs);
     let node = chosen.pipe_wire_node_id();
     tracing::info!(node, "screencast stream ready");
     let fd = match proxy
@@ -350,6 +356,7 @@ async fn open_once(
         _fd: fd,
         stream: Some(std::sync::Arc::new(handle)),
         close_session: Some(hold),
+        one_monitor,
     })
 }
 

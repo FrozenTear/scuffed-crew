@@ -62,11 +62,11 @@ use policy::{
     SHARE_CLOSED_UNTIL_GAME, STALL_WARN_WINDOW, START_BACKOFF, ShotMethod, Stall, StallSite,
     StreamHealth, TabTimeoutAction, capture_while_declined, classify_stall, clears_share_decline,
     decline_notice, drop_unstarted_stream, fallback_line_for, first_shot_method,
-    fresh_miss_should_restart, health_is_dead, may_open_share, open_error_action, open_permit,
-    poll_wait, portal_warn_due, quiet_poll_shot_due, reopen_step, reset_stall_on_game_start,
-    screenshot_fallback_is_safe, screenshot_skip_step, session_health_dead, share_prompt_allowed,
-    should_try_stream, stall_fallback_at, tab_timeout_action, warn_share_declined,
-    watch_after_close,
+    fresh_miss_should_restart, health_is_dead, may_open_after_death, may_open_share,
+    open_error_action, open_permit, poll_wait, portal_warn_due, quiet_poll_shot_due, reopen_step,
+    reset_stall_on_game_start, screenshot_fallback_is_safe, screenshot_skip_step,
+    session_health_dead, share_prompt_allowed, should_try_stream, stall_fallback_at,
+    tab_timeout_action, warn_share_declined, watch_after_close, watch_after_death,
 };
 use session::{clear_portal_warn, open_session};
 use token::read_token_for;
@@ -120,6 +120,8 @@ struct Live {
     /// Dropping this asks the task that owns the portal session to call
     /// `Session::close`. Drop alone does not close it.
     close_session: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The portal says this stream is one monitor, so it is never cropped.
+    one_monitor: bool,
 }
 
 impl Drop for Live {
@@ -269,10 +271,13 @@ fn apply_share_decline(
 /// while it holds the session lock, so this function does not take that lock.
 static STALL_RESET: AtomicBool = AtomicBool::new(false);
 
-fn apply_stall_reset(watch: &mut ReopenWatch) {
-    if STALL_RESET.swap(false, Ordering::AcqRel) {
+/// Returns whether a new game started since the last call.
+fn apply_stall_reset(watch: &mut ReopenWatch) -> bool {
+    let new_game = STALL_RESET.swap(false, Ordering::AcqRel);
+    if new_game {
         reset_stall_on_game_start(watch);
     }
+    new_game
 }
 
 fn note_game_edge(was_running: bool, running: bool) -> bool {
@@ -381,7 +386,18 @@ async fn stop_for_window(
     if retired.is_some() {
         mark_share(false, state.data_dir.as_deref());
     }
-    state.watch = watch_after_close(std::mem::take(&mut state.watch));
+    let died = retired
+        .as_ref()
+        .and_then(|live| live.stream.as_ref())
+        .is_some_and(|stream| session_health_dead(stream.alive(), health_now(stream)));
+    let watch = std::mem::take(&mut state.watch);
+    state.watch = if died {
+        watch_after_death(watch)
+    } else if watch.released_dead {
+        watch
+    } else {
+        watch_after_close(watch)
+    };
     drop(state);
     release_live(retired).await;
     if ready == WindowReady::GiveUp {
@@ -437,7 +453,7 @@ pub async fn capture(
 ) -> Result<super::types::CapturedFrame, Box<dyn std::error::Error + Send + Sync>> {
     let max_fps = super::state::prefs().max_fps.max(1);
     let mut state = CAST.lock().await;
-    apply_stall_reset(&mut state.watch);
+    let new_game = apply_stall_reset(&mut state.watch);
     state.data_dir = Some(data_dir.to_path_buf());
     if !share_prompt_allowed(share_is_declined()) {
         let prefs = super::state::prefs();
@@ -511,15 +527,15 @@ pub async fn capture(
             .await
             .map(fresh_capture);
     }
+    let token_saved = restore_token_saved_for(data_dir, super::state::prefs().mode);
     let restart = match open_permit(state.opening, state.live.is_some()) {
         OpenPermit::Busy => {
             drop(state);
             return while_opening(output_name).await.map(fresh_capture);
         }
-        OpenPermit::Reuse => state
-            .live
-            .as_ref()
-            .is_some_and(|live| live.stream.as_ref().is_some_and(|stream| !stream.alive())),
+        // A dead share is not reopened here: `reopen_step` below keeps the
+        // gap and the no-token rule. With no token, only a new game asks.
+        OpenPermit::Reuse => new_game && held_dead && !token_saved,
         OpenPermit::Open => true,
     };
     if restart {
@@ -528,6 +544,10 @@ pub async fn capture(
         match window::apply_reopen_gate(window_mode, held_dead) {
             WindowReady::Open => {}
             other => return stop_for_window(state, output_name, other).await,
+        }
+        if !may_open_after_death(token_saved, Instant::now(), &mut state.watch) {
+            drop(state);
+            return give_up_without_a_window(output_name).await;
         }
         // Drop a dead session before asking for another, so the portal is
         // not holding two screen shares. The dialog runs in its own task.
@@ -629,7 +649,6 @@ pub async fn capture(
     };
     let streamed = stream.has_streamed();
     let health = health_now(&stream);
-    let token_saved = restore_token_saved_for(data_dir, super::state::prefs().mode);
     // A poll is where a deferred reopen runs. A Tab never reopens here, so
     // the scoreboard it just read is not thrown away while the share opens.
     if kind == CaptureKind::Poll && (streamed || state.watch.pending.is_some()) {
@@ -813,6 +832,7 @@ pub async fn capture(
                 state.compare_saved,
                 COMPARE_LIMIT,
             );
+            let one_monitor = state.live.as_ref().is_some_and(|live| live.one_monitor);
             let index = state.compare_saved;
             if compare {
                 state.compare_saved += 1;
@@ -841,7 +861,7 @@ pub async fn capture(
             let img = if window::skip_output_fit(mode) {
                 img
             } else {
-                fit_stream(img, output_name).await?
+                fit_stream(img, output_name, one_monitor).await?
             };
             if mode.is_window() {
                 let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -873,9 +893,11 @@ pub async fn capture(
         }
         Err(err) => {
             let streamed_now = stream.has_streamed();
+            // A dead share stays up, and the next poll's `reopen_step` decides.
+            let died = streamed_now && session_health_dead(alive, health);
             let uptime = stream.running_for();
             drop(stream);
-            if err == pw::NO_STREAM_FRAME {
+            if err == pw::NO_STREAM_FRAME && !died {
                 state.fresh_misses = state.fresh_misses.saturating_add(1);
                 if fresh_miss_should_restart(state.fresh_misses, FRESH_MISS_LIMIT) {
                     state.fresh_misses = 0;
@@ -891,7 +913,7 @@ pub async fn capture(
                         .map(fresh_capture);
                 }
             }
-            if !alive && !keep_session {
+            if !alive && !died && !keep_session {
                 state.last_fail = Some(Instant::now());
                 let retired = state.live.take();
                 mark_share(false, Some(data_dir));
@@ -1204,6 +1226,8 @@ fn log_screenshot_skipped(why: &str) {
     }
 }
 
+#[cfg(test)]
+mod tests_dead_share;
 #[cfg(test)]
 mod tests_pregame_shot;
 

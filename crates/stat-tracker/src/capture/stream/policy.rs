@@ -59,6 +59,8 @@ pub(super) const REOPEN_DEAD: &str = "screencast stream ended; reopening";
 pub(super) const REOPEN_TABS: &str = "screencast stream had no fresh frame on two Tabs; reopening";
 pub(super) const REOPEN_NO_TOKEN: &str =
     "screencast stream needs a reopen but no restore token is saved; keeping the stream";
+pub(super) const REOPEN_NEXT_GAME: &str =
+    "the shared window ended and no restore token is saved; not asking again until the next game";
 
 /// What the capture loop can see without holding the PipeWire thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,9 @@ pub(super) struct ReopenWatch {
     /// Reopens in this game. Each one doubles the gap before the next, from
     /// [`REOPEN_GAP_MIN`] up to [`REOPEN_GAP_MAX`]. A new game clears it.
     pub(super) reopens_this_game: u32,
+    /// The share died and was closed (window mode does that at once). The
+    /// next open is then a reopen. A new game clears it.
+    pub(super) released_dead: bool,
 }
 
 /// A new game clears the miss streak and the gap escalation. The gap clock
@@ -122,6 +127,37 @@ pub(super) fn watch_after_close(watch: ReopenWatch) -> ReopenWatch {
     ReopenWatch {
         last_reopen: watch.last_reopen,
         ..ReopenWatch::default()
+    }
+}
+
+/// [`watch_after_close`] for a share that was closed because it died. The
+/// gap escalation of this game stays.
+pub(super) fn watch_after_death(watch: ReopenWatch) -> ReopenWatch {
+    ReopenWatch {
+        reopens_this_game: watch.reopens_this_game,
+        released_dead: true,
+        ..watch_after_close(watch)
+    }
+}
+
+/// Whether a new share may open. One that replaces a closed dead share
+/// follows [`reopen_step`]: the gap, and no new prompt without a token.
+pub(super) fn may_open_after_death(has_token: bool, now: Instant, watch: &mut ReopenWatch) -> bool {
+    if !watch.released_dead {
+        return true;
+    }
+    let health = StreamHealth::Unconnected;
+    match reopen_step(Observe::Poll { health }, has_token, now, watch) {
+        ReopenStep::Reopen(why) => {
+            tracing::warn!("{why}");
+            watch.released_dead = false;
+            true
+        }
+        ReopenStep::KeepNoToken => {
+            tracing::warn!("{REOPEN_NEXT_GAME}");
+            false
+        }
+        ReopenStep::Keep | ReopenStep::HoldForPoll => false,
     }
 }
 
