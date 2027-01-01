@@ -59,6 +59,8 @@
 //! [`may_collect_hero_icons`] checks only the member's `hero_icon` consent
 //! at an undeclared size: a no on file sends no request at all, and
 //! otherwise only that consent on the website lets it through.
+//! [`may_cut_hero_icon`] is the check the daemon makes before it cuts a
+//! training crop.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -421,6 +423,21 @@ impl Asker {
                 self.settled.insert(size, up);
                 Some(decision)
             }
+        }
+    }
+}
+
+/// May the daemon cut a hero icon training crop at `size`, as far as the
+/// capture size notice goes? The website consent is the caller's check. At a
+/// declared size there is no ask, so yes. Otherwise a no on file is a no, and
+/// so is a pack record or an answers file that does not read, as the notice
+/// says. Reads at most two small files and makes no request.
+pub fn may_cut_hero_icon(data_dir: &Path, size: ScreenSize) -> bool {
+    match support_in(data_dir, size) {
+        Support::Supported => true,
+        Support::Unreadable(_) => false,
+        Support::Unsupported | Support::NotYetKnown => {
+            Asks::load(data_dir).is_ok_and(|asks| !asks.declined(size))
         }
     }
 }

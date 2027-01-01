@@ -1478,6 +1478,8 @@ async fn a_crop_that_cannot_be_written_warns_and_the_tab_still_records() {
 
 #[path = "tests_training_crops_bytecap.rs"]
 mod bytecap;
+#[path = "tests_training_crops_declined.rs"]
+mod declined;
 #[path = "tests_training_crops_digit_timing.rs"]
 mod digit_timing;
 #[path = "tests_training_crops_miss.rs"]

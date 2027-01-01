@@ -4,7 +4,8 @@
 //! only from a Tab the trust gates accepted (a rejected capture never gets
 //! here), only for a known game, and only while the site's last answer has
 //! that kind's consent on (`sync::keep_tab_crops`). With consent off nothing
-//! is cut and nothing is kept.
+//! is cut and nothing is kept. A hero icon also needs the member's answer to
+//! the capture size notice to allow it ([`may_cut_hero_icon`]).
 //!
 //! * `hero_icon`: the career panel's portrait card near the box the
 //!   heroes-v2 read found (`PanelRead::box_px`), cut from the full frame,
@@ -75,6 +76,7 @@ use crate::*;
 use stat_tracker::detect::own_row::{OwnRow, Trust};
 use stat_tracker::games::stat_reads::TabReads;
 use stat_tracker::ocr::preprocess::StatColumns;
+use stat_tracker::packs::layout::vision_sizes::{ScreenSize, may_cut_hero_icon};
 use stat_tracker::report::blank::{Chat, chat_over_board};
 use stat_tracker::shadow::heroes::PanelRead;
 
@@ -218,7 +220,8 @@ pub(crate) fn archive_tab_training_crops(
     // nothing of that kind (no cell cut, every crop refused or lost, or
     // consent turned off mid-save) or loses a digit cell, so a later Tab
     // retries.
-    let hero = sync::training_kind_on(data_dir, HeroIcon)
+    let size = ScreenSize::new(frame.width(), frame.height());
+    let hero = (sync::training_kind_on(data_dir, HeroIcon) && may_cut_hero_icon(data_dir, size))
         .then(|| hero_icon_crop(frame, session_id, source.panel, source.pack_hero))
         .flatten()
         .filter(|crop| claim_offered(offer_key(session_id, HeroIcon, crop.offer_hero())));
