@@ -16,7 +16,7 @@ use crate::detect::match_end::OutcomeSource;
 
 /// A plain dark 1920x1080 frame: the rank screen detector's word was seen
 /// on it and it is not a scoreboard, so it gives the rank screen crops.
-fn rank_frame() -> DynamicImage {
+pub(super) fn rank_frame() -> DynamicImage {
     DynamicImage::ImageRgb8(RgbImage::from_pixel(1920, 1080, Rgb([24, 20, 18])))
 }
 

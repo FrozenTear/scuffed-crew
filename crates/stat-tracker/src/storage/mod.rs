@@ -231,11 +231,14 @@ pub struct LocalStore {
     /// Set while a swap has closed the live engine and not yet reopened. It
     /// stays set when no store opens again ([`Self::swap_in_progress`]).
     swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
-    /// Test hold: a swap waits here after the live engine is closed.
+    /// Test hold: a swap waits here after the live engine is closed. Not
+    /// `cfg(test)`: the daemon's own tests use it through the built library.
     swap_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Test hold: a writer waits here after it marks dirty, before it commits.
+    #[cfg(test)]
     write_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Test hold: an export waits here after it reads, before it clears dirty.
+    #[cfg(test)]
     export_clear_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Test count of reads of whole rows ([`LocalStore::hydrate_rows`]).
     #[cfg(test)]
@@ -419,7 +422,9 @@ impl LocalStore {
             compact_task: Arc::new(std::sync::Mutex::new(None)),
             swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_hold: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
             write_hold: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
             export_clear_hold: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             row_reads: Arc::default(),
@@ -556,7 +561,7 @@ impl LocalStore {
     }
 
     /// Hold the next writer after it marks dirty, until the returned notify
-    /// is signalled. Production never arms this.
+    /// is signalled.
     #[cfg(test)]
     pub(super) fn hold_write_for_test(&self) -> Arc<tokio::sync::Notify> {
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -564,16 +569,10 @@ impl LocalStore {
         notify
     }
 
+    /// Does nothing outside tests.
     pub(super) async fn wait_if_write_held(&self) {
-        let hold = self
-            .write_hold
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(notify) = hold {
-            notify.notify_waiters();
-            notify.notified().await;
-        }
+        #[cfg(test)]
+        wait_if_held(&self.write_hold).await;
     }
 
     /// Hold the next export after it reads, before it clears dirty.
@@ -587,16 +586,10 @@ impl LocalStore {
         notify
     }
 
+    /// Does nothing outside tests.
     pub(super) async fn wait_if_export_clear_held(&self) {
-        let hold = self
-            .export_clear_hold
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(notify) = hold {
-            notify.notify_waiters();
-            notify.notified().await;
-        }
+        #[cfg(test)]
+        wait_if_held(&self.export_clear_hold).await;
     }
 
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
@@ -611,6 +604,16 @@ impl LocalStore {
             return std::future::pending().await;
         }
         DbGuard { guard }
+    }
+}
+
+/// Tell the test that armed `hold` the wait has begun, and wait for it.
+#[cfg(test)]
+async fn wait_if_held(hold: &std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>) {
+    let armed = hold.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(notify) = armed {
+        notify.notify_waiters();
+        notify.notified().await;
     }
 }
 

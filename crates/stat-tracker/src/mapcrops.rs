@@ -8,9 +8,9 @@
 //! with no timer trim and no brighten or invert. The reader still trims
 //! when it reads. The cap is 100 games, not 100 files. Both files of a game
 //! are removed together. These files themselves are never handed to
-//! [`crate::sync`] and are not part of the rolling debug rings. Report zips
-//! must leave `debug/mapcrops/` out. The helpers here are not called by a
-//! report builder yet.
+//! [`crate::sync`] and are not part of the rolling debug rings. No report zip
+//! may hold anything from `debug/mapcrops/`: the report builders never read
+//! that folder (pinned in `report/tests_mapcrops.rs`).
 //!
 //! Training crops (opt-in): while the member's `map_name` consent on the
 //! site is on, the daemon copies a slot 1 crop it just wrote into the
@@ -130,62 +130,6 @@ pub fn commit_mapcrop(job: MapcropJob) -> bool {
     true
 }
 
-/// Save the map-name crop that this Tab is due to write.
-/// Returns whether this call created a file.
-pub fn save_mapcrop(data_dir: &Path, session_id: &str, frame: &DynamicImage) -> bool {
-    let Some(job) = prepare_mapcrop(data_dir, session_id, frame) else {
-        return false;
-    };
-    let dest = job.path();
-    commit_mapcrop(job);
-    dest.is_file()
-}
-
-/// True when a report zip must not contain this relative path.
-/// `debug/mapcrops` and anything under it are local only.
-pub fn excluded_from_report_bundle(rel: &str) -> bool {
-    is_mapcrop_report_path(rel)
-}
-
-/// Manifest `files` paths. `debug/mapcrops/` is never listed.
-///
-/// Nothing in the daemon calls this yet. The real report builder must use
-/// it when that flow lands, so a manifest cannot name a map-label crop.
-pub fn report_manifest_paths(candidates: &[&str]) -> Vec<String> {
-    candidates
-        .iter()
-        .copied()
-        .filter(|path| !excluded_from_report_bundle(path))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Stored zip of `wanted` paths under `data_dir`.
-///
-/// A path under `debug/mapcrops` is left out even when that file exists and
-/// the caller listed it. Nothing in the daemon calls this yet. The real
-/// report builder must use the same exclusion when reports land.
-pub fn build_report_bundle(data_dir: &Path, wanted: &[&str]) -> Vec<u8> {
-    let mut files = Vec::new();
-    for rel in wanted {
-        if excluded_from_report_bundle(rel) {
-            continue;
-        }
-        if !safe_report_rel(rel) {
-            continue;
-        }
-        let path = data_dir.join(rel);
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        files.push(((*rel).to_string(), bytes));
-    }
-    write_stored_zip(&files)
-}
-
 fn mapcrop_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("debug").join("mapcrops")
 }
@@ -255,26 +199,6 @@ fn second_crop_due(first_mtime: Option<SystemTime>) -> bool {
         Ok(age) => age >= SECOND_CROP_AFTER,
         Err(_) => false,
     }
-}
-
-fn is_mapcrop_report_path(rel: &str) -> bool {
-    let segs: Vec<&str> = rel
-        .split(['/', '\\'])
-        .filter(|seg| !seg.is_empty() && *seg != ".")
-        .collect();
-    segs.windows(2).any(|pair| {
-        pair[0].eq_ignore_ascii_case("debug") && pair[1].eq_ignore_ascii_case("mapcrops")
-    })
-}
-
-fn safe_report_rel(rel: &str) -> bool {
-    !rel.is_empty()
-        && !rel.starts_with('/')
-        && !rel.starts_with('\\')
-        && !rel.contains('\\')
-        && !rel
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
 struct GameFiles {
@@ -378,82 +302,17 @@ fn prune_mapcrops(dir: &Path, keep: usize) {
     }
 }
 
-fn write_stored_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut locals = Vec::new();
-    let mut central = Vec::new();
-    let mut offset = 0u32;
-    for (name, data) in files {
-        let name_bytes = name.as_bytes();
-        let crc = crc32(data);
-        let mut local = Vec::new();
-        local.extend_from_slice(&0x04034b50u32.to_le_bytes());
-        local.extend_from_slice(&20u16.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&crc.to_le_bytes());
-        local.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        local.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(name_bytes);
-        local.extend_from_slice(data);
-        let mut cd = Vec::new();
-        cd.extend_from_slice(&0x02014b50u32.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&crc.to_le_bytes());
-        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&offset.to_le_bytes());
-        cd.extend_from_slice(name_bytes);
-        offset += local.len() as u32;
-        locals.extend(local);
-        central.extend(cd);
-    }
-    let mut out = locals;
-    let cd_offset = out.len() as u32;
-    out.extend(&central);
-    let cd_size = central.len() as u32;
-    out.extend_from_slice(&0x06054b50u32.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{Rgb, RgbImage};
     use std::fs::File;
+
+    /// Prepare and write one Tab's crop, as the daemon does. True when this
+    /// call wrote a file.
+    fn save_mapcrop(data_dir: &Path, session_id: &str, frame: &DynamicImage) -> bool {
+        prepare_mapcrop(data_dir, session_id, frame).is_some_and(commit_mapcrop)
+    }
 
     fn frame_with_map(w: u32, h: u32, map_color: [u8; 3], name_color: [u8; 3]) -> DynamicImage {
         let mut img = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
@@ -520,25 +379,6 @@ mod tests {
         let file = File::options().write(true).open(path).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
-    }
-
-    fn zip_entry_names(bytes: &[u8]) -> Vec<String> {
-        let mut names = Vec::new();
-        let mut i = 0;
-        while i + 30 <= bytes.len() && bytes[i..i + 4] == [0x50, 0x4b, 0x03, 0x04] {
-            let name_len = u16::from_le_bytes([bytes[i + 26], bytes[i + 27]]) as usize;
-            let extra_len = u16::from_le_bytes([bytes[i + 28], bytes[i + 29]]) as usize;
-            let comp_size =
-                u32::from_le_bytes([bytes[i + 18], bytes[i + 19], bytes[i + 20], bytes[i + 21]])
-                    as usize;
-            let start = i + 30;
-            let name = std::str::from_utf8(&bytes[start..start + name_len])
-                .unwrap()
-                .to_string();
-            names.push(name);
-            i = start + name_len + extra_len + comp_size;
-        }
-        names
     }
 
     fn game_ids(dir: &Path) -> Vec<String> {
@@ -797,62 +637,5 @@ mod tests {
         ));
         assert!(!dir.path().join("debug").exists());
         assert!(!dir.path().join("escape.png").exists());
-    }
-
-    #[test]
-    fn a_report_bundle_built_while_mapcrops_exist_has_no_mapcrops_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let frame = frame_with_map(640, 360, [220, 220, 220], [240, 20, 20]);
-        assert!(save_mapcrop(dir.path(), "sessreport", &frame));
-        let slot1 = crop_path(dir.path(), "sessreport", 640, 360, 1);
-        age_file(&slot1, 1_700_000_000);
-        assert!(save_mapcrop(dir.path(), "sessreport", &frame));
-        let slot2 = crop_path(dir.path(), "sessreport", 640, 360, 2);
-        assert!(slot1.is_file() && slot2.is_file());
-
-        let rejected = dir.path().join("debug/rejected/keep.png");
-        std::fs::create_dir_all(rejected.parent().unwrap()).unwrap();
-        std::fs::write(&rejected, b"leave-me").unwrap();
-        std::fs::write(dir.path().join("log.txt"), b"synthetic log line\n").unwrap();
-
-        let zip = build_report_bundle(
-            dir.path(),
-            &[
-                "log.txt",
-                "debug/rejected/keep.png",
-                "debug/mapcrops/sessreport-640x360-1.png",
-                "debug/mapcrops/sessreport-640x360-2.png",
-                "Debug/MapCrops/sessreport-640x360-1.png",
-            ],
-        );
-        let names = zip_entry_names(&zip);
-        assert!(names.iter().any(|name| name == "log.txt"), "{names:?}");
-        assert!(
-            names.iter().any(|name| name == "debug/rejected/keep.png"),
-            "{names:?}"
-        );
-        assert!(
-            names
-                .iter()
-                .all(|name| !name.to_ascii_lowercase().contains("mapcrops")),
-            "{names:?}"
-        );
-        assert!(slot1.is_file() && slot2.is_file());
-    }
-
-    #[test]
-    fn report_manifest_paths_leave_mapcrops_out() {
-        let listed = report_manifest_paths(&[
-            "log.txt",
-            "debug/rejected/keep.png",
-            "debug/mapcrops/sess-1920x1080-1.png",
-            "debug/mapcrops/ab-cd-3440x1440-2.png",
-            "Debug/MapCrops/sess-1920x1080-1.png",
-            r"debug\mapcrops\sess-1.png",
-        ]);
-        assert_eq!(
-            listed,
-            vec!["log.txt".to_string(), "debug/rejected/keep.png".to_string(),]
-        );
     }
 }

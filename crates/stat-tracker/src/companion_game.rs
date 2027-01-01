@@ -298,10 +298,6 @@ pub fn note_tick(
                 game.locked_map = None;
             }
             if let Some(vote) = three_vote_maps(maps) {
-                if !game.vote_maps.is_empty() && game.vote_maps != vote && game.locked_map.is_none()
-                {
-                    game.locked_map = None;
-                }
                 game.vote_maps = vote;
                 game.updated_at = now;
             }

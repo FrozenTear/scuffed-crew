@@ -10,9 +10,6 @@
 
 use crate::config::{Config, own_name};
 
-/// Longest account name the upload contract accepts after normalization.
-pub const ACCOUNT_NAME_MAX_CHARS: usize = 32;
-
 /// How the Games (and Heroes, Maps) pages filter by account.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum AccountView {
@@ -121,20 +118,6 @@ pub fn game_in_view(game_account: Option<&str>, view: &AccountView, main: Option
 /// True when the switcher should show: two or more saved names.
 pub fn switcher_visible(saved: &[String]) -> bool {
     saved.len() >= 2
-}
-
-/// Normalize a name for upload: trim, drop a trailing `#` plus ASCII
-/// digits, keep display casing. `None` when the result is missing, shorter
-/// than 3 characters, longer than 32, or holds a control character.
-pub fn normalize_upload_account(raw: &str) -> Option<String> {
-    let name = own_name(raw)?;
-    if name.chars().count() > ACCOUNT_NAME_MAX_CHARS {
-        return None;
-    }
-    if name.chars().any(|c| c.is_control()) {
-        return None;
-    }
-    Some(name.to_string())
 }
 
 fn saved_name(saved: &[String], raw: &str) -> Option<String> {
@@ -269,16 +252,5 @@ mod tests {
         assert!(!switcher_visible(&[]));
         assert!(!switcher_visible(&["PlayerOne".into()]));
         assert!(switcher_visible(&names()));
-    }
-
-    #[test]
-    fn upload_name_drops_the_battletag_number_and_rejects_invalid() {
-        assert_eq!(
-            normalize_upload_account("  PlayerOne#1234  ").as_deref(),
-            Some("PlayerOne")
-        );
-        assert_eq!(normalize_upload_account("ab"), None);
-        assert_eq!(normalize_upload_account(&"A".repeat(33)), None);
-        assert_eq!(normalize_upload_account("Play\u{0007}er"), None);
     }
 }

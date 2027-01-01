@@ -258,21 +258,11 @@ pub fn ensure_koverwatch_tessdata() -> Result<(), Box<dyn std::error::Error + Se
     retrain_model_into(&traineddata, train_koverwatch_model)
 }
 
-/// Train the model again and replace the installed one. The training runs
-/// into a temp dir and the result replaces the model only once it exists, so
-/// a failed or killed training leaves the installed model as it was. It
-/// used to delete the model first and leave nothing on a failure.
-pub fn regenerate_koverwatch_tessdata() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    retrain_model_into(
-        &tessdata_dir().join(KOVERWATCH_MODEL),
-        train_koverwatch_model,
-    )
-}
-
 type TrainError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Run `train` in a fresh temp dir; it returns the path of the model it made
-/// there. Only then is `dest` replaced, through a temp file and a rename.
+/// there. Only then is `dest` replaced, through a temp file and a rename, so a
+/// failed or killed training leaves an installed model as it was.
 fn retrain_model_into(
     dest: &Path,
     train: impl FnOnce(&Path) -> Result<PathBuf, TrainError>,
