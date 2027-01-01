@@ -350,6 +350,9 @@ pub fn show_season_picker(seasons: &[Season]) -> bool {
     !seasons.is_empty()
 }
 
+/// Largest season list read. One season is under 200 bytes.
+const MAX_SEASONS_BYTES: usize = 256 * 1024;
+
 pub async fn fetch_seasons(url: String) -> Result<Vec<Season>, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
@@ -359,7 +362,10 @@ pub async fn fetch_seasons(url: String) -> Result<Vec<Season>, String> {
     if !resp.status().is_success() {
         return Err(format!("GET {url} → {}", resp.status()));
     }
-    resp.json::<Vec<Season>>().await.map_err(|e| e.to_string())
+    stat_tracker::sync::read_body_capped(resp, MAX_SEASONS_BYTES)
+        .await
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| "the season list could not be read".to_string())
 }
 
 pub fn seasons_url_from_server(server_url: &str) -> String {

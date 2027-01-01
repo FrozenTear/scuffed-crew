@@ -838,7 +838,7 @@ pub async fn send(server_url: String, token: String, bytes: Arc<ReportZip>) -> S
     };
     let status = response.status().as_u16();
     let retry_after = retry_after_secs(response.headers());
-    let body = response.text().await.unwrap_or_default();
+    let body = stat_tracker::sync::read_text_capped(response).await;
     outcome_for(status, retry_after, &body, my_reports_url(&server_url))
 }
 

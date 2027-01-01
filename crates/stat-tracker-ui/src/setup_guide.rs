@@ -869,7 +869,7 @@ pub async fn start_link(
     if status.as_u16() == 429 {
         return Err(rate_limit_message(rate_limit_seconds(retry)));
     }
-    let text = response.text().await.unwrap_or_default();
+    let text = stat_tracker::sync::read_text_capped(response).await;
     if status.as_u16() == 404 {
         return Ok(LinkStartOutcome::Unsupported);
     }
@@ -915,7 +915,7 @@ pub async fn poll_link(base: String, device_code: String) -> Result<PollUpdate, 
             seconds: rate_limit_seconds(retry),
         });
     }
-    let text = response.text().await.unwrap_or_default();
+    let text = stat_tracker::sync::read_text_capped(response).await;
     let text = redact_secret(&text, &device_code);
     if !status.is_success() {
         return Err(site_error_message(&text, SITE_TRY_AGAIN).to_string());
@@ -942,7 +942,7 @@ pub async fn check_token(base: String, token: String) -> Result<TokenCheckResult
             seconds: rate_limit_seconds(retry),
         });
     }
-    let body = response.text().await.unwrap_or_default();
+    let body = stat_tracker::sync::read_text_capped(response).await;
     Ok(map_token_check(status, &body, retry))
 }
 

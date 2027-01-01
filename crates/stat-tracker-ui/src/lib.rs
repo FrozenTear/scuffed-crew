@@ -153,6 +153,8 @@ pub mod widgets;
 mod winrate_bar;
 
 #[cfg(test)]
+mod tests_answer_cap;
+#[cfg(test)]
 mod tests_companion_autojump;
 #[cfg(test)]
 mod tests_companion_fast_page;
