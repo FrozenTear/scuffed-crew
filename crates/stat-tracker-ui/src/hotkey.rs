@@ -1,31 +1,24 @@
 //! Companion overlay show/hide shortcut.
 //!
 //! The overlay surface is `KeyboardInteractivity::None` (click-through), so it
-//! cannot see keys. This listens on `/dev/input` the same way the daemon
-//! listens for Tab, evdev, no X11 grab, works on niri / Wayland.
+//! cannot see keys. `hotkey_listen` listens on `/dev/input` the same way the
+//! daemon listens for Tab, evdev, no X11 grab, works on niri / Wayland.
 //!
 //! niri does not implement the xdg-desktop-portal GlobalShortcuts backend, so
 //! that portal is not used. Optional compositor bind: touch
 //! `<data_dir>/companion_toggle` (see README).
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
-use evdev::{Device, EventSummary, KeyCode};
+use evdev::KeyCode;
 use iced::Subscription;
-use iced::futures::SinkExt;
-use iced::futures::stream::BoxStream;
-use tokio::sync::mpsc;
 
 use crate::app::Message;
 
 /// Default bind. Super is the Windows / Meta key.
 pub const DEFAULT_BIND: &str = "Super+Shift+C";
-
-const SCAN_EVERY: Duration = Duration::from_secs(3);
-const IDLE_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayHotkey {
@@ -341,6 +334,21 @@ fn key_label(key: KeyCode) -> &'static str {
     }
 }
 
+/// Super, Ctrl, Alt or Shift, on either side.
+pub(crate) fn is_modifier(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::KEY_LEFTMETA
+            | KeyCode::KEY_RIGHTMETA
+            | KeyCode::KEY_LEFTCTRL
+            | KeyCode::KEY_RIGHTCTRL
+            | KeyCode::KEY_LEFTALT
+            | KeyCode::KEY_RIGHTALT
+            | KeyCode::KEY_LEFTSHIFT
+            | KeyCode::KEY_RIGHTSHIFT
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct ComboState {
     bind: Keybind,
@@ -423,27 +431,23 @@ pub fn toggle_path(data_dir: &Path) -> PathBuf {
     data_dir.join("companion_toggle")
 }
 
-/// True when `<data_dir>/companion_toggle` mtime advanced since `last`.
-/// An existing file at first sight does not fire (startup).
-pub fn consume_toggle(data_dir: &Path, last: &mut Option<SystemTime>) -> bool {
-    let mtime = std::fs::metadata(toggle_path(data_dir))
-        .and_then(|m| m.modified())
-        .ok();
-    match (mtime, *last) {
-        (Some(now), Some(prev)) if now > prev => {
-            *last = Some(now);
-            true
-        }
-        (Some(now), None) => {
-            *last = Some(now);
-            false
-        }
-        (None, _) => {
-            *last = None;
-            false
-        }
-        _ => false,
+/// What the last look at a trigger file found: `None` before the first
+/// look, then its mtime, or `None` inside when there was no file.
+#[derive(Debug, Clone, Default)]
+pub struct TriggerSeen(Option<Option<SystemTime>>);
+
+impl TriggerSeen {
+    /// True when `path` was created or touched since the last look. The
+    /// first look never fires, so a file left from an earlier run does not.
+    pub fn fired(&mut self, path: &Path) -> bool {
+        let now = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        self.0.replace(now).is_some_and(|before| now > before)
     }
+}
+
+/// True when `<data_dir>/companion_toggle` was touched since the last look.
+pub fn consume_toggle(data_dir: &Path, last: &mut TriggerSeen) -> bool {
+    last.fired(&toggle_path(data_dir))
 }
 
 /// Which companion shortcut the evdev thread should fire.
@@ -467,101 +471,10 @@ impl HotkeyAction {
     }
 }
 
-pub fn subscription(bind: Keybind) -> Subscription<Message> {
-    subscription_with(bind, HotkeyAction::Toggle)
-}
-
-pub fn subscription_with(bind: Keybind, action: HotkeyAction) -> Subscription<Message> {
-    Subscription::run_with((bind, action), listen_stream)
-}
-
-fn listen_stream((bind, action): &(Keybind, HotkeyAction)) -> BoxStream<'static, Message> {
-    let bind = *bind;
-    let action = *action;
-    Box::pin(iced::stream::channel(4, async move |mut output| {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        if let Err(e) = std::thread::Builder::new()
-            .name("companion-hotkey".into())
-            .spawn(move || evdev_loop(bind, tx))
-        {
-            tracing::warn!(error = %e, "companion shortcut thread failed to start");
-            return;
-        }
-        let message = action.message();
-        while rx.recv().await.is_some() {
-            if output.send(message.clone()).await.is_err() {
-                break;
-            }
-        }
-    }))
-}
-
-fn is_keyboard(device: &Device) -> bool {
-    device.supported_keys().is_some_and(|keys| {
-        keys.contains(KeyCode::KEY_TAB)
-            && keys.contains(KeyCode::KEY_A)
-            && keys.contains(KeyCode::KEY_ENTER)
-    })
-}
-
-fn evdev_loop(bind: Keybind, tx: mpsc::UnboundedSender<()>) {
-    let mut devices: HashMap<PathBuf, Device> = HashMap::new();
-    let mut combo = ComboState::new(bind);
-    let mut last_scan = Instant::now()
-        .checked_sub(SCAN_EVERY)
-        .unwrap_or_else(Instant::now);
-    loop {
-        if last_scan.elapsed() >= SCAN_EVERY {
-            scan_keyboards(&mut devices);
-            last_scan = Instant::now();
-        }
-        let mut saw = false;
-        let mut gone = Vec::new();
-        for (path, device) in devices.iter_mut() {
-            match device.fetch_events() {
-                Ok(events) => {
-                    for event in events {
-                        saw = true;
-                        if let EventSummary::Key(_, code, value) = event.destructure()
-                            && combo.push(code, value)
-                            && tx.send(()).is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => gone.push(path.clone()),
-            }
-        }
-        for path in gone {
-            devices.remove(&path);
-        }
-        if tx.is_closed() {
-            return;
-        }
-        if !saw {
-            std::thread::sleep(IDLE_POLL);
-        }
-    }
-}
-
-fn scan_keyboards(devices: &mut HashMap<PathBuf, Device>) {
-    for (path, device) in evdev::enumerate() {
-        if devices.contains_key(&path) || !is_keyboard(&device) {
-            continue;
-        }
-        if let Err(e) = device.set_nonblocking(true) {
-            tracing::debug!(path = %path.display(), error = %e, "companion shortcut: nonblocking failed");
-            continue;
-        }
-        tracing::info!(
-            name = %device.name().unwrap_or("unknown"),
-            path = %path.display(),
-            "companion shortcut listening on keyboard"
-        );
-        devices.insert(path, device);
-    }
+/// One listener for every bind. None without a bind.
+pub fn subscription(binds: Vec<(Keybind, HotkeyAction)>) -> Option<Subscription<Message>> {
+    (!binds.is_empty())
+        .then(|| Subscription::run_with(binds, |b| crate::hotkey_listen::listen_stream(b)))
 }
 
 #[cfg(test)]
@@ -689,28 +602,35 @@ mod tests {
     }
 
     #[test]
-    fn toggle_file_fires_only_on_mtime_advance() {
+    fn toggle_file_fires_on_the_first_and_every_later_touch() {
         let dir = tempfile::tempdir().unwrap();
-        let mut last = None;
-        assert!(!consume_toggle(dir.path(), &mut last));
         let path = toggle_path(dir.path());
-        fs::write(&path, b"").unwrap();
+        let touch = |at: u64| {
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+                .unwrap();
+        };
+        let mut last = TriggerSeen::default();
+        assert!(!consume_toggle(dir.path(), &mut last));
+        touch(100);
         assert!(
-            !consume_toggle(dir.path(), &mut last),
-            "first sight of an existing file must not toggle"
+            consume_toggle(dir.path(), &mut last),
+            "the touch that creates the file counts"
         );
-        std::thread::sleep(Duration::from_millis(20));
-        let t = SystemTime::now() + Duration::from_secs(2);
-        let _ = filetime_touch(&path, t);
+        assert!(!consume_toggle(dir.path(), &mut last));
+        touch(101);
         assert!(consume_toggle(dir.path(), &mut last));
         assert!(!consume_toggle(dir.path(), &mut last));
-    }
 
-    fn filetime_touch(path: &Path, t: SystemTime) -> std::io::Result<()> {
-        // Avoid a filetime crate: rewrite so mtime moves.
-        let _ = t;
-        let mut n = fs::read(path).unwrap_or_default();
-        n.push(b'.');
-        fs::write(path, n)
+        fs::remove_file(&path).unwrap();
+        assert!(!consume_toggle(dir.path(), &mut last));
+        touch(102);
+        assert!(consume_toggle(dir.path(), &mut last));
+
+        let mut restarted = TriggerSeen::default();
+        assert!(
+            !consume_toggle(dir.path(), &mut restarted),
+            "a file left from an earlier run must not fire"
+        );
     }
 }

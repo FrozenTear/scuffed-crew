@@ -74,6 +74,7 @@ mod heroes_page;
 mod heroes_teammates;
 mod heroes_teammates_view;
 pub mod hotkey;
+mod hotkey_listen;
 mod hud_own_hero_setting;
 pub mod icons;
 #[cfg(test)]

@@ -424,7 +424,7 @@ pub struct TrackerApp {
     /// Open session shown as the Games in-progress card. `None` once it closes.
     pub live_game_session: Option<String>,
     pub overlay_hotkey: OverlayHotkey,
-    companion_toggle_mtime: Option<SystemTime>,
+    companion_toggle_mtime: hotkey::TriggerSeen,
     pub page_keys: crate::companion_keys::PageKeys,
     pub(crate) page_triggers: crate::companion_keys::TriggerMtimes,
     pub setup: crate::setup_guide::GuideUi,
@@ -660,7 +660,7 @@ impl TrackerApp {
             process_check,
             live_game_session,
             overlay_hotkey,
-            companion_toggle_mtime: None,
+            companion_toggle_mtime: hotkey::TriggerSeen::default(),
             page_keys,
             page_triggers: crate::companion_keys::TriggerMtimes::default(),
             setup,
@@ -757,7 +757,7 @@ impl TrackerApp {
             window::close_events().map(Message::WindowClosed),
             window::close_requests().map(Message::WindowCloseRequested),
         ];
-        subs.extend(crate::companion_keys::hotkey_subscriptions(self));
+        subs.extend(crate::companion_keys::hotkey_subscription(self));
         // Dialogs take Esc themselves; no page key listener while one is open.
         let top = crate::chrome::top_dialog(self);
         let page = top.is_none();
