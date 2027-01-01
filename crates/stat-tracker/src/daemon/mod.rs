@@ -51,6 +51,8 @@ mod tests_focus_pause;
 #[cfg(test)]
 mod tests_focus_sources;
 #[cfg(test)]
+mod tests_focus_unknown_window;
+#[cfg(test)]
 mod tests_forbidden_sync;
 #[cfg(test)]
 mod tests_frame_copies;

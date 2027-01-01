@@ -91,18 +91,25 @@ fn the_capture_notice_carries_the_health() {
         note_grab_failed(CaptureKind::Poll, ENDED, at(t0, secs));
         note_tab_failed("store write failed: disk full", at(t0, secs));
     }
+    set_unknown_window(Some("steam_app_0"));
     let notice = capture_notice();
     assert!(notice.contains(GRABS_FAIL_NOTICE), "{notice}");
     assert!(notice.contains(TABS_NOT_SAVED_NOTICE), "{notice}");
+    assert!(
+        notice.contains("game_window_ids = [\"steam_app_0\"]"),
+        "{notice}"
+    );
     assert!(
         !super::super::monitor_fallback_notice(&notice),
         "not read as a full-screen fallback"
     );
     note_grab_worked(CaptureKind::Tab);
     note_tab_saved();
+    set_unknown_window(None);
     let notice = capture_notice();
     assert!(!notice.contains("failed"), "{notice}");
     assert!(!notice.contains("could not be saved"), "{notice}");
+    assert!(!notice.contains("game_window_ids"), "{notice}");
     // A grab error is counted at the grab, not as a lost save.
     for secs in [20, 30, 40] {
         note_tab_failed(&format!("{GRAB_FAILED}: {ENDED}"), at(t0, secs));

@@ -31,6 +31,7 @@ pub(super) const CRATE_OF: &[(&str, Crate)] = &[
     ("companion_game", Crate::Top),
     ("capture_gate", Crate::Game),
     ("game_running", Crate::Game),
+    ("game_window", Crate::Game),
     ("input", Crate::Game),
     ("mouse", Crate::Game),
     ("capture", Crate::Capture),

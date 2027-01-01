@@ -35,19 +35,11 @@ use std::time::Duration;
 
 pub(crate) mod kwin;
 pub(crate) mod niri;
+mod unknown_window;
 pub(crate) mod x11;
 
+pub(crate) use stat_tracker::game_window::matches_overwatch;
 pub(crate) use stat_tracker::ocr_status::FocusGateStatus;
-
-/// Window ids that count as Overwatch, matched exactly and ignoring ASCII
-/// case. Not a `steam_app_` prefix: other Steam games must not count.
-///
-/// * `overwatch.exe`: Wine's native Wayland driver.
-/// * `steam_app_2357570`: Proton under XWayland (Steam app 2357570).
-///
-/// TODO: Battle.net through Lutris may show `steam_app_0` or a umu id.
-/// Those are unconfirmed, so they are not in this list.
-pub(crate) const OVERWATCH_WINDOW_IDS: &[&str] = &["overwatch.exe", "steam_app_2357570"];
 
 /// While the focus stays unreadable, at most one warn line this often.
 pub(crate) const UNREADABLE_WARN_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -75,13 +67,6 @@ pub(crate) trait FocusSource: Send + Sync {
     fn name(&self) -> &'static str;
     /// Read the focused window. Blocking; the caller bounds it.
     fn read(&self) -> FocusRead;
-}
-
-/// True when `id` names Overwatch ([`OVERWATCH_WINDOW_IDS`]).
-pub(crate) fn matches_overwatch(id: &str) -> bool {
-    OVERWATCH_WINDOW_IDS
-        .iter()
-        .any(|known| id.eq_ignore_ascii_case(known))
 }
 
 /// What the gate lets a read do.
@@ -270,6 +255,8 @@ pub(crate) struct FocusGuard {
     data_dir: Option<std::path::PathBuf>,
     /// The last read's window label ([`window_of`]), for the pre-game log.
     last_window: std::sync::Mutex<String>,
+    /// Tabs ignored before the game's window was ever seen in front.
+    ignored_tabs: std::sync::Mutex<unknown_window::IgnoredTabs>,
 }
 
 impl FocusGuard {
@@ -287,6 +274,26 @@ impl FocusGuard {
             raw_pause: std::sync::atomic::AtomicBool::new(false),
             data_dir,
             last_window: std::sync::Mutex::new("unknown".to_string()),
+            ignored_tabs: std::sync::Mutex::default(),
+        }
+    }
+
+    fn ignored_tabs(&self) -> std::sync::MutexGuard<'_, unknown_window::IgnoredTabs> {
+        self.ignored_tabs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// A Tab press was ignored for the window of the last read. The window
+    /// id to tell the member about, when there is one.
+    pub(crate) fn note_ignored_tab(&self) -> Option<String> {
+        self.ignored_tabs().ignored(&self.last_window())
+    }
+
+    /// The game started: count its ignored Tabs from zero.
+    fn game_started(&self) {
+        if self.ignored_tabs().restart(false) {
+            stat_tracker::capture::set_unknown_window(None);
         }
     }
 
@@ -367,6 +374,9 @@ impl FocusGuard {
             matches!(&read, FocusRead::Window(ids) if ids.iter().any(|id| matches_overwatch(id)));
         let unreadable = matches!(read, FocusRead::Unreadable(_));
         stat_tracker::capture::note_overwatch_window(self.source.is_some(), focused, unreadable);
+        if focused && self.ignored_tabs().restart(true) {
+            stat_tracker::capture::set_unknown_window(None);
+        }
         // Kept before the exception rewrites it. The grab has not run yet,
         // so a fallback frame decides again from this.
         self.note_raw(raw.decision == GateDecision::Pause);
@@ -644,6 +654,9 @@ pub(crate) fn game_edge_with(guard: Option<&FocusGuard>, was: bool, running: boo
         && let Some(guard) = guard
     {
         guard.reset();
+        if running {
+            guard.game_started();
+        }
     }
 }
 
@@ -776,6 +789,15 @@ pub(crate) async fn tab_skip(now: Instant) -> bool {
         TAB_STRETCH_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     pause
+}
+
+/// A Tab press was skipped ([`tab_skip`]). When Overwatch was never seen in
+/// front, the app shows which window was: it may be the game under an id
+/// the tracker does not know.
+pub(crate) fn note_ignored_tab() {
+    if let Some(id) = GUARD.get().and_then(FocusGuard::note_ignored_tab) {
+        stat_tracker::capture::set_unknown_window(Some(&id));
+    }
 }
 
 /// Whether a skipped Tab is an info line: every press during the pre-game,

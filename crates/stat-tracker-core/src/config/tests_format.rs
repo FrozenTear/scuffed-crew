@@ -113,6 +113,11 @@ fn sample(full: bool) -> Config {
         } else {
             Vec::new()
         },
+        game_window_ids: if full {
+            vec!["steam_app_0".into()]
+        } else {
+            Vec::new()
+        },
         debug_ocr: full,
         debug_save_pregame_screens: full,
         report_kit_max_games: full.then_some(80),

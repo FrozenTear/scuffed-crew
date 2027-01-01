@@ -1,5 +1,6 @@
 //! What goes wrong after a good start, for [`capture_notice`]: grabs that
-//! keep failing, and Tabs that cannot be saved.
+//! keep failing, Tabs that cannot be saved, and a window in front the
+//! tracker does not know as the game.
 //!
 //! A failure shows once it has repeated and lasted ([`Run`]), and goes with
 //! the next success.
@@ -52,12 +53,13 @@ impl Run {
     }
 }
 
-/// The runs the app is told about.
+/// The runs, and the window the app is told about.
 #[derive(Debug)]
 struct Health {
     poll: Run,
     tab: Run,
     saves: Run,
+    unknown_window: String,
 }
 
 impl Health {
@@ -66,6 +68,7 @@ impl Health {
             poll: Run::NONE,
             tab: Run::NONE,
             saves: Run::NONE,
+            unknown_window: String::new(),
         }
     }
 
@@ -92,6 +95,9 @@ impl Health {
         }
         if self.saves.shown {
             parts.push(TABS_NOT_SAVED_NOTICE);
+        }
+        if !self.unknown_window.is_empty() {
+            parts.push(&self.unknown_window);
         }
         parts.join(" ")
     }
@@ -158,6 +164,19 @@ pub fn note_tab_failed(err: &str, now: Instant) {
 /// A Tab's board was saved.
 pub fn note_tab_saved() {
     update(|health| health.saves = Run::NONE);
+}
+
+/// Tabs are ignored because the window in front, `id`, is not known as the
+/// game. `None` clears the sentence.
+pub fn set_unknown_window(id: Option<&str>) {
+    let text = id.map(unknown_window_notice).unwrap_or_default();
+    update(|health| health.unknown_window = text);
+}
+
+fn unknown_window_notice(id: &str) -> String {
+    format!(
+        "Tab presses are ignored because the window in front is {id:?}, which the tracker does not know as Overwatch. If it is the game, add this line near the top of config.toml and restart the tracker: game_window_ids = [{id:?}]"
+    )
 }
 
 #[cfg(test)]

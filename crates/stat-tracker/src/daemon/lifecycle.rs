@@ -738,6 +738,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let data_dir = config.data_dir.clone();
 
     log_startup_readiness(&config, dump_poll_frames, collect_portraits);
+    stat_tracker::game_window::set_extra_ids(&config.game_window_ids);
     daemon::focus::install(config.capture_only_on_screen, &config.data_dir);
     daemon::mouse::start(&config);
 

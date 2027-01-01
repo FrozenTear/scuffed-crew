@@ -19,7 +19,7 @@ pub mod wayshot;
 pub mod x11;
 
 pub use geom::auto_output_index;
-pub use health::{GRAB_FAILED, note_tab_failed, note_tab_saved};
+pub use health::{GRAB_FAILED, note_tab_failed, note_tab_saved, set_unknown_window};
 pub use select::detect_backend;
 pub use state::{
     PORTAL_PROMPT_NOTICE, PORTAL_STALL_NOTICE, capture_notice, daemon_share_is_open,
