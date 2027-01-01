@@ -154,6 +154,7 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     st.tab_press = Some(press);
+    st.active_game.iter_mut().for_each(forget_edits_during_tab);
     if finished_game_tab_probe(st.active_game.as_ref(), press) {
         return held_tab_request(st, press, true);
     }

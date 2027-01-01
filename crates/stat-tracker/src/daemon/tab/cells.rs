@@ -199,6 +199,7 @@ pub(crate) fn hold_new_reader_stats_with_guesses(
     // showed an unsure read instead of the accepted value compares with
     // that read.
     let opens_game = split || prior.is_none();
+    let guesses = guesses_without_fixed_misreads(prior.filter(|_| !opens_game), guesses);
     let before = if opens_game {
         carried.map(|(board, _)| board)
     } else {

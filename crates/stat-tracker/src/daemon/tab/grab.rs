@@ -585,7 +585,7 @@ pub(crate) async fn handle_capture(
         }),
     };
     match scoreboard_read {
-        Ok((mut parsed, trusted_cells, held_cols)) => {
+        Ok((mut parsed, trusted_cells, mut held_cols)) => {
             // The own-row name reader for this Tab: "ocr-v1" also when the
             // highlighted row's own read named a saved name. Absent when no
             // name named the row (a highlight alone, a seed, or the career
@@ -850,7 +850,8 @@ pub(crate) async fn handle_capture(
             {
                 return Ok(report);
             }
-            let plan = plan_from_board(&req, &facts);
+            let mut plan = plan_with_member_fixes(&req, &mut facts, &mut held_cols);
+            next_game_board_as_read(&mut plan, &mut facts, raw_counters);
             if plan.skip_store {
                 if plan.defer {
                     tracing::info!(
@@ -1112,7 +1113,7 @@ pub(crate) async fn handle_capture(
             // This Tab's sure accepted damage, healing and mitigation (none under ocr-v1).
             let mut big_reads = [None; 3];
             if let Some(board) = new_board {
-                let guesses = reader_apply::own_row_guesses(&board, board_row);
+                let mut guesses = reader_apply::own_row_guesses(&board, board_row);
                 offer_own_name_seed(
                     ctx.own_name.as_ref(),
                     own_name_candidate,
@@ -1137,6 +1138,9 @@ pub(crate) async fn handle_capture(
                     board,
                     pack_hero.as_deref(),
                 );
+                if !split {
+                    add_rejoin_totals(&rejoin, &held_cols, &mut parsed, &mut guesses, &mut tab);
+                }
                 if parsed.outcome_source.as_deref()
                     != Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL)
                     && let Some(source) =
@@ -1205,11 +1209,6 @@ pub(crate) async fn handle_capture(
                     if held_cols[col] {
                         *cell = stored[col];
                     }
-                }
-                // A member's own hero pick on this game is never overridden
-                // by a later Tab's read (O8): this row carries the pick too.
-                if !split && target_session == session_id {
-                    carry_session_hero_edit(store, session_id, &mut parsed).await;
                 }
             } else {
                 note_gate_suspects(

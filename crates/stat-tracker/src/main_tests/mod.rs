@@ -130,7 +130,8 @@ pub(crate) async fn adopt_accolade_map(
 
 /// A game with two boards, a member's map pick (`King's Row`) stamped
 /// on both, and a third board captured after the pick with the
-/// session's map (`later_map`): the pick is not carried to later rows.
+/// session's map (`later_map`) but without the pick, as an older version
+/// stored it.
 pub(crate) async fn insert_game_with_a_mid_game_pick(
     store: &storage::LocalStore,
     session_id: &str,
@@ -155,15 +156,13 @@ pub(crate) async fn insert_game_with_a_mid_game_pick(
         )
         .await
         .unwrap();
-    store.insert_match(row(2, later_map)).await.unwrap();
+    // A row that comes with an edit of its own does not get the game's.
+    let mut later = row(2, later_map);
+    later.edited_fields = vec!["elims".into()];
+    store.insert_match(later).await.unwrap();
     let rows = store.get_session_snapshots(session_id).await.unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|r| r.has_member_map_edit())
-            .collect::<Vec<_>>(),
-        [true, true, false],
-        "the pick is on the rows that existed when it was made"
-    );
+    let picked: Vec<_> = rows.iter().map(|r| r.has_member_map_edit()).collect();
+    assert_eq!(picked, [true, true, false]);
 }
 
 pub(crate) fn request_with_text_fallback() -> (ActiveGame, Instant) {
