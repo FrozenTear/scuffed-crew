@@ -112,6 +112,7 @@ mod vote_end;
 mod writer;
 
 pub(crate) use ban_slots::BanSlots;
+pub(crate) use bans::BansRead;
 pub(crate) use classify::*;
 pub(crate) use folders::*;
 pub(crate) use pending::*;

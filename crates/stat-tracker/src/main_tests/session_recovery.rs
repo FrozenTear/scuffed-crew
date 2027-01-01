@@ -713,6 +713,7 @@ fn stale_persisted_game_is_not_recovered() {
         baseline_at: None,
         text_fallback_locked: false,
         match_times: Default::default(),
+        late: Default::default(),
         outcome_source: None,
     };
     std::fs::write(

@@ -362,7 +362,8 @@ pub(crate) async fn run_loop(
                         // pre-game saves are off.
                         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "bans and picks: status not stored");
                     }
-                    // The open game's real start and end, on its rows.
+                    // The open game's real start and end, and what was read
+                    // before it had a row, on its rows.
                     store_open_game_times(&st, store, &stored_sid).await;
                     refresh_snapshot_after_capture(&st, store, data_dir, &stored_sid).await;
                 }
@@ -443,6 +444,9 @@ pub(crate) async fn run_loop(
                         && daemon::rank::close(feed, store, pregame_dump.as_mut()).await
                     {
                         refresh_snapshot(store, data_dir).await;
+                    }
+                    if let Some(feed) = rank_feed.as_mut() {
+                        keep_unstored_rank(feed, &mut st, data_dir);
                     }
                     continue;
                 }
@@ -824,6 +828,9 @@ pub(crate) async fn run_loop(
                             // tab sees it on its next snapshot
                             refresh_snapshot(store, data_dir).await;
                         }
+                        if let Some(feed) = rank_feed.as_mut() {
+                            keep_unstored_rank(feed, &mut st, data_dir);
+                        }
                         if let Some(dump) = pregame_dump.as_mut()
                             && (signal.is_some() || end_reel || end_title_seen)
                         {
@@ -1191,6 +1198,7 @@ pub(crate) async fn run_loop(
                     )
                     .await;
                 }
+                keep_unstored_bans(pregame_dump.as_mut(), &mut st, data_dir).await;
                 // Opt-in training crops: own task and clock, never awaited.
                 let paused = stats_sync_paused(&sync_backoff);
                 training.tick(sync_client, paused, data_dir, Instant::now());

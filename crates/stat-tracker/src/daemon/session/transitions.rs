@@ -331,7 +331,9 @@ pub(crate) async fn commit_retired_game(
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to seal session outcome");
     }
-    let times_changed = store_match_times(store, &g).await;
+    // The close may just have stored the game's first row.
+    let late_stored = g.late.store(store, &g.session_id).await;
+    let times_changed = store_match_times(store, &g).await || late_stored;
     if sealed {
         refresh_snapshot_game_finished(store, data_dir).await;
     } else if times_changed {

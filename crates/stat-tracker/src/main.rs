@@ -334,6 +334,8 @@ struct ActiveGame {
     /// is no end, and keeps an end already read. Either missing makes the
     /// app fall back to the first to last Tab span, with a warning.
     match_times: stat_tracker::model::MatchTimes,
+    /// The rank change and bans read before the game had a stored row.
+    late: LateReads,
 }
 
 /// On-disk mirror of [`ActiveGame`] (wall-clock timestamps instead of
@@ -421,6 +423,9 @@ struct PersistedGame {
     /// resumed from one has no start or end, and its length falls back.
     #[serde(default)]
     match_times: stat_tracker::model::MatchTimes,
+    /// See [`ActiveGame::late`]. Missing on older skeletons.
+    #[serde(default)]
+    late: LateReads,
 }
 
 /// Identity of a would-be new session (map-vote, Tab, or stat-regression split).

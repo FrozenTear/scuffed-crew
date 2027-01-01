@@ -57,6 +57,7 @@ impl ActiveGame {
             outcome_locked: false,
             last_board_pressed_at: None,
             match_times: Default::default(),
+            late: LateReads::default(),
         }
     }
 
@@ -361,8 +362,9 @@ pub(crate) async fn store_named_result(
     refresh_snapshot_game_finished(store, data_dir).await;
 }
 
-/// After a stored capture: the open game's times on its rows, when the
-/// capture landed on the open game. The run loop and the shutdown drain
+/// After a stored capture: the open game's times on its rows, and what was
+/// read before it had one ([`LateReads`]), when the capture landed on the
+/// open game. The run loop and the shutdown drain
 /// both call this.
 pub(crate) async fn store_open_game_times(
     st: &SessionState,
@@ -375,6 +377,7 @@ pub(crate) async fn store_open_game_times(
         .filter(|g| g.session_id == stored_sid)
     {
         store_match_times(store, g).await;
+        g.late.store(store, &g.session_id).await;
     }
 }
 
@@ -427,6 +430,7 @@ pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&Acti
         best_guess: g.best_guess.clone(),
         rejoin_carry: g.rejoin_carry,
         match_times: g.match_times.clone(),
+        late: g.late.clone(),
     };
     let write = || -> std::io::Result<()> {
         let tmp = path.with_extension("json.tmp");
@@ -478,6 +482,8 @@ pub(crate) struct StaleDrop {
     pub(crate) archive: Option<ArchivedHold>,
     /// See [`ActiveAdmission::Stale`].
     pub(crate) unstored: Option<Box<ActiveGame>>,
+    /// Stored on `session_id` once its board is.
+    pub(crate) late: LateReads,
 }
 
 /// What [`admit_persisted_game`] decided about `active_game.json`.
@@ -492,6 +498,8 @@ pub(crate) enum ActiveAdmission {
         /// The game, when it has a best guess and no stored row: the file
         /// is the only copy of it.
         unstored: Option<Box<ActiveGame>>,
+        /// What was read before the game had a stored row.
+        late: Box<LateReads>,
     },
     Absent,
 }
@@ -530,6 +538,7 @@ pub(crate) fn admit_persisted_game(data_dir: &std::path::Path) -> ActiveAdmissio
         times: persisted.match_times.clone(),
     });
     let unstored = game_with_only_a_best_guess(&persisted).map(Box::new);
+    let late = Box::new(persisted.late.clone());
     let crash_seen = stat_tracker::report::marker::last_crash_seen(data_dir);
     match active_game_from_persisted(persisted, crash_seen) {
         Some(game) => ActiveAdmission::Open(Box::new(game)),
@@ -537,6 +546,7 @@ pub(crate) fn admit_persisted_game(data_dir: &std::path::Path) -> ActiveAdmissio
             session_id,
             hold,
             unstored,
+            late,
         },
     }
 }
@@ -633,6 +643,7 @@ pub(crate) fn active_game_from_persisted(
         outcome_locked: p.outcome.is_decided(),
         last_board_pressed_at: None,
         match_times: p.match_times,
+        late: p.late,
     })
 }
 
@@ -966,6 +977,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
             session_id,
             hold,
             unstored,
+            late,
         } => {
             let archive = hold.map(|hold| {
                 // A fresh hold belongs to the next game. The skeleton map is
@@ -1016,6 +1028,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                 session_id,
                 archive,
                 unstored,
+                late: *late,
             })
         }
         ActiveAdmission::Open(_) | ActiveAdmission::Absent => None,
@@ -1037,6 +1050,7 @@ pub(crate) async fn keep_stale_boards(
     if let Some(archive) = &stale.archive {
         archive_stale_hold(store, archive).await;
     }
+    stale.late.store(store, &stale.session_id).await;
     stale.session_id
 }
 
