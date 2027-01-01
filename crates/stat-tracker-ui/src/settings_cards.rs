@@ -31,6 +31,7 @@ use crate::settings_update::{Msg, apply, apply_with};
 use crate::theme::{
     self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SIZE_BODY, SIZE_LABEL, SIZE_META, TEXT, TEXT_3,
 };
+use crate::update::UpdateProgress;
 
 /// Next to About. The texts are the installed copy of the tarball's license tree.
 const LICENSES_HINT: &str = "Open-source licenses, including SurrealDB's Business Source License 1.1, are in share/licenses/scuffed-stat-tracker.";
@@ -300,7 +301,7 @@ pub(crate) fn website_account(app: &TrackerApp) -> Element<'_, Message> {
 pub(crate) fn updates(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let version = crate::settings_model::strip_version(app.installed_version.as_deref());
     let mut help: Vec<Element<'_, Message>> = Vec::new();
-    match &app.update {
+    match app.offered_update() {
         Some(info) => {
             help.push(
                 text(format!("Version {} is available.", info.latest))
@@ -345,7 +346,8 @@ pub(crate) fn updates(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     )
     .padding(Padding::from([7, 14]))
     .style(theme::ghost_btn());
-    if !demo && !checking {
+    let installing = matches!(app.update_progress, UpdateProgress::Running);
+    if !demo && !checking && !installing {
         check = check.on_press(Message::SettingsPage(Msg::CheckUpdates));
     }
     let version_row = setting_row(

@@ -53,8 +53,8 @@ struct QuitGate {
 
 impl QuitGate {
     /// True: exit now. False: the quit runs when the update finishes. An
-    /// update that is still waiting for the open game has stopped nothing
-    /// yet, so it is cancelled and the app exits at once (F4 on #425).
+    /// update that still waits for the open game or downloads has stopped
+    /// nothing yet, so it is cancelled and the app exits at once (F4 on #425).
     fn request(&mut self, progress: &UpdateProgress, update: &update::UpdateGate) -> bool {
         if !matches!(progress, UpdateProgress::Running) || update.cancel_waiting() {
             return true;
@@ -1255,28 +1255,22 @@ impl TrackerApp {
                 crate::settings_open::resize(self)
             }
             Message::UpdateChecked(info) => {
+                if matches!(self.update_progress, UpdateProgress::Running) {
+                    // The banner stays on the version being installed. Check
+                    // again on the first Tick after that.
+                    self.last_update_check = Some(update::long_ago());
+                    return Task::none();
+                }
+                if update::offer_changed(self.update.as_ref(), info.as_ref()) {
+                    // The result shown was about the version this replaces.
+                    self.update_progress = UpdateProgress::Idle;
+                }
                 self.update_open_details.clear();
                 self.update_show_older = false;
                 self.update_notes_expanded = update::update_notes_expanded_default();
                 self.update_notes = info
                     .as_ref()
-                    .map(|i| {
-                        let remote: Vec<notes::RemoteRelease<'_>> = i
-                            .release_bodies
-                            .iter()
-                            .map(|body| notes::RemoteRelease {
-                                version: body.version.as_str(),
-                                body: body.body.as_str(),
-                                published_at: body.published_at.as_deref(),
-                            })
-                            .collect();
-                        notes::render(notes::notes_for_update(
-                            notes::BUNDLED_CHANGELOG,
-                            &i.current,
-                            &i.latest,
-                            &remote,
-                        ))
-                    })
+                    .map(UpdateInfo::shown_notes)
                     .unwrap_or_default();
                 self.update_plan = info
                     .as_ref()
@@ -1291,10 +1285,6 @@ impl TrackerApp {
             Message::UpdateRechecked(info) => {
                 if !update::recheck_applies(self.update.as_ref(), info.as_ref()) {
                     return Task::none();
-                }
-                if matches!(self.update_progress, UpdateProgress::Failed(_)) {
-                    // The old error was about the version this replaces.
-                    self.update_progress = UpdateProgress::Idle;
                 }
                 self.update(Message::UpdateChecked(info))
             }
@@ -1704,8 +1694,18 @@ impl TrackerApp {
         restart_prompt::prompt_layout(
             &self.restart_watch,
             &self.update_progress,
-            restart_prompt::update_banner_on_screen(self.update.is_some(), self.screen),
+            restart_prompt::update_banner_on_screen(self.offered_update().is_some(), self.screen),
         )
+    }
+
+    /// The update to show: not one that was installed from a terminal since
+    /// this app started.
+    pub(crate) fn offered_update(&self) -> Option<&UpdateInfo> {
+        use UpdateProgress::{Running, Succeeded};
+        self.update.as_ref().filter(|info| {
+            matches!(self.update_progress, Running | Succeeded(_))
+                || !self.restart_watch.has_version(&info.latest)
+        })
     }
 
     pub fn restart_bar_visible(&self) -> bool {
@@ -1746,7 +1746,7 @@ impl TrackerApp {
         self.retoast_update_success(before);
         let stamp = probe?;
         Some(Task::perform(
-            restart_prompt::probe_build_id(target),
+            restart_prompt::probe_installed(target),
             move |result| Message::GuiBuildProbed { stamp, result },
         ))
     }

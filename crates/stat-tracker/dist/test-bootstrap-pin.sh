@@ -674,4 +674,87 @@ set -e
 [[ -f "$TMP/closed-ok" ]] || fail "bootstrap logging died on a closed stderr"
 pass "bootstrap logging survives a closed stderr"
 
+# A release file must be the project's own https download.
+repo_files="https://github.com/FrozenTear/scuffed-crew/releases/download"
+assert_release_url "$repo_files/stat-tracker-v0.9.0/x.tar.gz" || fail "the project's own file was refused"
+for bad in \
+    "http://github.com/FrozenTear/scuffed-crew/releases/download/x" \
+    "https://github.com/other/scuffed-crew/releases/download/x" \
+    "https://github.com.example.invalid/FrozenTear/scuffed-crew/releases/download/x" \
+    "$repo_files/a b" \
+    ""; do
+    (assert_release_url "$bad") 2>/dev/null && fail "'$bad' was accepted as a release file"
+done
+pass "release files only come from the project's downloads"
+
+# The app runs the script twice: download with the tracker running, then
+# install. Real script, stand-in curl and install.sh.
+PKG="scuffed-stat-tracker-linux-x86_64"
+STEPS="$TMP/steps"
+mkdir -p "$STEPS/src/$PKG/bin" "$STEPS/bin" "$STEPS/home"
+cp "$DIST/install-paths.sh" "$STEPS/src/$PKG/"
+cat > "$STEPS/src/$PKG/install.sh" <<'EOF'
+echo installed >> "$STEPS/installs"
+mkdir -p "$PREFIX/share/scuffed-stat-tracker"
+touch "$PREFIX/share/scuffed-stat-tracker/install-manifest.txt"
+EOF
+tar -C "$STEPS/src" -czf "$STEPS/$ASSET" "$PKG"
+(cd "$STEPS" && sha256sum "$ASSET" > "$ASSET.sha256")
+cat > "$STEPS/bin/curl" <<'EOF'
+#!/bin/bash
+out="" url=""
+while (($#)); do
+    case "$1" in
+        -o) out="$2"; shift ;;
+        https://*) url="$1" ;;
+    esac
+    shift
+done
+echo "$url" >> "$STEPS/urls"
+case "$url" in
+    https://api.github.com/*) cat "$STEPS/release.json" ;;
+    *) cp "$STEPS/${url##*/}" "$out" ;;
+esac
+EOF
+chmod +x "$STEPS/bin/curl"
+release_json() {
+    printf '{"tag_name":"%s","assets":[{"name":"%s","browser_download_url":"%s"},{"name":"%s","browser_download_url":"%s"}]}\n' \
+        "$1" "$ASSET" "$2/$ASSET" "$ASSET.sha256" "$2/$ASSET.sha256" > "$STEPS/release.json"
+}
+run_step() {
+    env -u STAT_TRACKER_MINISIGN_PUB -u STAT_TRACKER_BOOTSTRAP_LIB_ONLY -u STAT_TRACKER_REPO \
+        HOME="$STEPS/home" PATH="$STEPS/bin:$PATH" STEPS="$STEPS" \
+        SCUFFED_SYSTEMCTL=/bin/true SKIP_INTEGRATION=1 \
+        STAT_TRACKER_BOOTSTRAP_PINNED=1 STAT_TRACKER_TAG=stat-tracker-v0.9.0 \
+        STAT_TRACKER_PREFIX="$STEPS/prefix" STAT_TRACKER_DIR="$STEPS/dl" \
+        STAT_TRACKER_STEP="$1" bash "$BOOTSTRAP" 2>&1
+}
+release_json stat-tracker-v0.9.0 "$repo_files/stat-tracker-v0.9.0"
+out="$(run_step download)" || fail "the download step failed: $out"
+[[ "$out" == *"Downloaded and checked stat-tracker-v0.9.0"* ]] || fail "download step said: $out"
+[[ ! -e "$STEPS/installs" && ! -e "$STEPS/prefix" ]] || fail "the download step installed something"
+rm "$STEPS/urls"
+out="$(run_step install)" || fail "the install step failed: $out"
+[[ "$(cat "$STEPS/installs")" == installed ]] || fail "the install step did not run install.sh once"
+[[ ! -e "$STEPS/urls" ]] || fail "the install step downloaded again: $(cat "$STEPS/urls")"
+pass "the download step installs nothing and the install step downloads nothing"
+
+rm -rf "$STEPS/dl" "$STEPS/installs" "$STEPS/prefix"
+out="$(run_step install)" && fail "an install step without a download passed"
+out="$(run_step sideways)" && fail "an unknown step was accepted"
+out="$(run_step "")" || fail "a run without a step failed: $out"
+[[ -e "$STEPS/installs" ]] || fail "a run without a step did not install"
+pass "without a step one run does both"
+
+rm -rf "$STEPS/dl" "$STEPS/installs"
+release_json stat-tracker-v0.9.0 "https://example.invalid/releases/download"
+out="$(run_step "")" && fail "a release file from elsewhere was installed"
+[[ "$out" == *"refusing a release file"* ]] || fail "the refusal said: $out"
+# shellcheck disable=SC2016 # the release name is meant to be literal
+release_json 'stat-tracker-v0.9.0$(id)' "$repo_files/stat-tracker-v0.9.0"
+out="$(run_step "")" && fail "an unsafe release name was installed"
+[[ "$out" == *"refusing unsafe release tag"* ]] || fail "the refusal said: $out"
+[[ ! -e "$STEPS/installs" ]] || fail "a refused release ran install.sh"
+pass "a release with a strange name or file link is refused"
+
 echo "All bootstrap pin checks passed."

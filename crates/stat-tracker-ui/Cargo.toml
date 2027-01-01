@@ -38,6 +38,7 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 surrealdb-types = "3"
+tempfile = "3"
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -53,5 +54,4 @@ sha2 = "0.10"
 [dev-dependencies]
 iced_runtime = "0.14"
 sha2 = "0.10"
-tempfile = "3"
 toml = "1"

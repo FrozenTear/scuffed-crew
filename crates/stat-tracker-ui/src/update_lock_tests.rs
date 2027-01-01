@@ -45,9 +45,20 @@ impl UpdateIo for Steps {
 
     async fn pause(&self, _d: Duration) {}
 
-    async fn install(
+    async fn download(
         &self,
         _url: &str,
+        _script: &Path,
+        _latest: &str,
+        _prefix: &Path,
+        _log: &Path,
+    ) -> Result<(), String> {
+        self.note("download");
+        Ok(())
+    }
+
+    async fn install(
+        &self,
         _script: &Path,
         _latest: &str,
         prefix: &Path,
@@ -90,7 +101,12 @@ async fn an_update_holds_the_lock_until_the_old_files_are_back() {
     assert!(err.contains("previous version was put back"), "{err}");
     assert_eq!(
         *io.seen.lock().unwrap(),
-        [("stop", true), ("install", true), ("start", true)]
+        [
+            ("download", false),
+            ("stop", true),
+            ("install", true),
+            ("start", true)
+        ]
     );
     let live = std::fs::read(prefix.path().join("bin/scuffed-stat-tracker")).unwrap();
     assert_eq!(live, b"old");
@@ -107,8 +123,9 @@ async fn an_update_leaves_another_install_alone() {
     };
     let err = update(&io).await;
     assert!(err.starts_with("Another install is running"), "{err}");
-    assert!(
-        io.seen.lock().unwrap().is_empty(),
+    assert_eq!(
+        *io.seen.lock().unwrap(),
+        [("download", true)],
         "the tracker kept running"
     );
 }

@@ -144,6 +144,9 @@ mod uninstall_names;
 mod unsure_reads;
 pub mod update;
 mod update_check;
+#[cfg(test)]
+mod update_flow_tests;
+mod update_installer;
 mod update_lock;
 #[cfg(test)]
 mod update_pretag06_tests;

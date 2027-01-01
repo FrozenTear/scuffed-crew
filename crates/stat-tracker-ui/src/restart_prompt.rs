@@ -41,6 +41,9 @@ pub const BUILD_ID: &str = env!("SST_GUI_BUILD_ID");
 /// different build.
 pub const PROBE_ARGS: [&str; 2] = ["--build-id", "--help"];
 
+/// Asks a binary that knows `--build-id` for its version.
+const VERSION_ARGS: [&str; 2] = ["--version", "--help"];
+
 /// How long the probe may run before it is killed.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -164,6 +167,9 @@ pub struct RestartWatch {
     retry: Option<Retry>,
     /// "Later" was pressed for this stamp.
     dismissed: Option<BinStamp>,
+    /// Version of the newest binary probed. `None` until one changed, or when
+    /// it did not say.
+    version: Option<String>,
 }
 
 impl RestartWatch {
@@ -176,6 +182,7 @@ impl RestartWatch {
             probing: None,
             retry: None,
             dismissed: None,
+            version: None,
         }
     }
 
@@ -222,7 +229,7 @@ impl RestartWatch {
         self.latest = None;
     }
 
-    /// Record a probe's result. `Ok` holds the binary's stdout.
+    /// Record a probe's result. `Ok` holds [`probe_installed`]'s lines.
     pub fn on_probe(&mut self, stamp: BinStamp, result: Result<String, String>) {
         self.on_probe_at(stamp, result, Instant::now());
     }
@@ -237,6 +244,10 @@ impl RestartWatch {
                 self.retry = None;
                 self.checked = Some(stamp);
                 self.verdict = verdict_for(&self.own_id, &stdout);
+                self.version = stdout
+                    .lines()
+                    .skip(1)
+                    .find_map(crate::update::parse_daemon_version_line);
             }
             Err(e) => {
                 let failures = match self.retry {
@@ -250,6 +261,7 @@ impl RestartWatch {
                     self.retry = None;
                     self.checked = Some(stamp);
                     self.verdict = Verdict::Unknown;
+                    self.version = None;
                 } else {
                     let wait = PROBE_BACKOFF[usize::from(failures - 1)];
                     self.retry = Some(Retry {
@@ -260,6 +272,14 @@ impl RestartWatch {
                 }
             }
         }
+    }
+
+    /// True when `latest`, or a newer release, was installed while this app
+    /// ran: there is nothing left to offer, also after "Later".
+    pub fn has_version(&self, latest: &str) -> bool {
+        self.version
+            .as_deref()
+            .is_some_and(|installed| !crate::update::is_newer(latest, installed))
     }
 
     /// Whether the installed binary needs a restart, as far as known now.
@@ -367,19 +387,35 @@ pub fn actions() -> [(&'static str, Message); 2] {
     ]
 }
 
+/// The installed binary's build id, then its version on a later line when it
+/// says one.
+pub async fn probe_installed(path: PathBuf) -> Result<String, String> {
+    let id = probe_build_id(path.clone()).await?;
+    if !is_build_id(id.trim()) {
+        return Ok(id);
+    }
+    match run_installed(path, VERSION_ARGS, PROBE_TIMEOUT).await {
+        Ok(version) => Ok(format!("{}\n{version}", id.trim())),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the installed GUI's version");
+            Ok(id)
+        }
+    }
+}
+
 /// Run `path --build-id --help` and return its stdout. Killed after
 /// [`PROBE_TIMEOUT`].
 pub async fn probe_build_id(path: PathBuf) -> Result<String, String> {
-    probe_build_id_within(path, PROBE_TIMEOUT).await
+    run_installed(path, PROBE_ARGS, PROBE_TIMEOUT).await
 }
 
 /// Spawn attempts when exec fails with ETXTBSY ("Text file busy").
 const PROBE_BUSY_ATTEMPTS: u32 = 10;
 const PROBE_BUSY_PAUSE: Duration = Duration::from_millis(50);
 
-async fn probe_build_id_within(path: PathBuf, limit: Duration) -> Result<String, String> {
+async fn run_installed(path: PathBuf, args: [&str; 2], limit: Duration) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(&path);
-    cmd.args(PROBE_ARGS)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -399,13 +435,14 @@ async fn probe_build_id_within(path: PathBuf, limit: Duration) -> Result<String,
                 tokio::time::sleep(PROBE_BUSY_PAUSE).await;
             }
             Ok(Err(e)) => return Err(format!("could not run {}: {e}", path.display())),
-            Err(_) => return Err(format!("{} --build-id timed out", path.display())),
+            Err(_) => return Err(format!("{} {} timed out", path.display(), args[0])),
         }
     };
     if !out.status.success() {
         return Err(format!(
-            "{} --build-id exited with {}",
+            "{} {} exited with {}",
             path.display(),
+            args[0],
             out.status
         ));
     }
@@ -890,7 +927,7 @@ mod tests {
         assert!(probe_build_id(bad).await.is_err());
         let hang = script(dir.path(), "hang", "exec sleep 30");
         let start = std::time::Instant::now();
-        let err = probe_build_id_within(hang, Duration::from_millis(200))
+        let err = run_installed(hang, PROBE_ARGS, Duration::from_millis(200))
             .await
             .expect_err("timed out");
         assert!(err.contains("timed out"), "{err}");
