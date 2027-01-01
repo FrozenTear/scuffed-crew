@@ -34,6 +34,8 @@ mod redlines_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests_devices;
 #[cfg(all(test, target_os = "linux"))]
+mod tests_slips;
+#[cfg(all(test, target_os = "linux"))]
 mod tests_synth;
 #[cfg(all(test, target_os = "linux"))]
 mod tests_synth_paths;
@@ -45,7 +47,7 @@ pub use baseline::{
     session_tremor,
 };
 #[cfg(target_os = "linux")]
-pub use capture::{MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
+pub use capture::{MouseAccess, MouseCaptureHandle, MouseOpenIssue, probe_mouse_access};
 #[cfg(target_os = "linux")]
 pub use focus::{
     FOCUS_FRESHNESS, FocusSnapshot, MouseFocusRead, MouseFocusSource, OVERWATCH_WINDOW_IDS,

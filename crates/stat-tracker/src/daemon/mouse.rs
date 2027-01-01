@@ -8,8 +8,8 @@
 
 use crate::*;
 use stat_tracker::mouse::{
-    MouseCaptureHandle, MouseFocusRead, MouseFocusSource, MouseOpenIssue, MouseTelemetryConfig,
-    probe_mouse_access,
+    MouseAccess, MouseCaptureHandle, MouseFocusRead, MouseFocusSource, MouseOpenIssue,
+    MouseTelemetryConfig, probe_mouse_access,
 };
 use std::sync::Mutex;
 #[cfg(not(test))]
@@ -60,6 +60,8 @@ struct Runtime {
     /// Summary waiting for the session row after an early confirm.
     held: Option<(String, stat_tracker::mouse::MatchMouseSummary)>,
     data_dir: std::path::PathBuf,
+    /// What the status file says about the mouse.
+    access: Option<MouseAccess>,
 }
 
 impl Runtime {
@@ -72,6 +74,7 @@ impl Runtime {
             finalized: None,
             held: None,
             data_dir: std::path::PathBuf::new(),
+            access: None,
         }
     }
 }
@@ -98,25 +101,15 @@ fn with_runtime<T>(f: impl FnOnce(&mut Runtime) -> T) -> T {
     RUNTIME.with(|runtime| f(&mut runtime.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
-/// Start capture when the config flag is on. Off opens nothing.
-pub(crate) fn start(config: &config::Config) {
-    let data_dir = config.data_dir.clone();
-    if !config.mouse_telemetry {
-        storage::save_mouse_status(&data_dir, &storage::MouseStatus::off());
-        tracing::info!(
-            target: "scuffed_stat_tracker",
-            "mouse telemetry off: no mouse device opened"
-        );
-        return;
-    }
-    tracing::info!(target: "scuffed_stat_tracker", "mouse telemetry: starting");
-    match probe_mouse_access(config.mouse_device.as_deref()) {
+/// Log what the mouse access is and write it for Settings and Games.
+fn report_access(data_dir: &std::path::Path, access: &MouseAccess) {
+    match access {
         Ok(device) => {
             storage::save_mouse_status(
-                &data_dir,
+                data_dir,
                 &storage::MouseStatus {
                     state: "ready".into(),
-                    device: Some(device),
+                    device: Some(device.clone()),
                     message: None,
                 },
             );
@@ -127,7 +120,7 @@ pub(crate) fn start(config: &config::Config) {
                 "mouse telemetry: permission denied on /dev/input"
             );
             storage::save_mouse_status(
-                &data_dir,
+                data_dir,
                 &storage::MouseStatus {
                     state: "needs_permission".into(),
                     device: None,
@@ -140,7 +133,7 @@ pub(crate) fn start(config: &config::Config) {
         Err(MouseOpenIssue::NoMouse) => {
             tracing::error!(target: "scuffed_stat_tracker", "mouse telemetry: no mouse found");
             storage::save_mouse_status(
-                &data_dir,
+                data_dir,
                 &storage::MouseStatus {
                     state: "no_mouse".into(),
                     device: None,
@@ -155,15 +148,31 @@ pub(crate) fn start(config: &config::Config) {
                 "mouse telemetry: could not probe a mouse"
             );
             storage::save_mouse_status(
-                &data_dir,
+                data_dir,
                 &storage::MouseStatus {
                     state: "error".into(),
                     device: None,
-                    message: Some(why),
+                    message: Some(why.clone()),
                 },
             );
         }
     }
+}
+
+/// Start capture when the config flag is on. Off opens nothing.
+pub(crate) fn start(config: &config::Config) {
+    let data_dir = config.data_dir.clone();
+    if !config.mouse_telemetry {
+        storage::save_mouse_status(&data_dir, &storage::MouseStatus::off());
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            "mouse telemetry off: no mouse device opened"
+        );
+        return;
+    }
+    tracing::info!(target: "scuffed_stat_tracker", "mouse telemetry: starting");
+    let access = probe_mouse_access(config.mouse_device.as_deref());
+    report_access(&data_dir, &access);
 
     let focus = daemon::focus::live_source_for_mouse(&data_dir).map(|source| {
         std::sync::Arc::new(LiveFocus(source)) as std::sync::Arc<dyn MouseFocusSource>
@@ -188,6 +197,7 @@ pub(crate) fn start(config: &config::Config) {
                 rt.finalized = None;
                 rt.held = None;
                 rt.data_dir = data_dir;
+                rt.access = Some(access);
             });
         }
         Ok(None) => {}
@@ -211,6 +221,18 @@ pub(crate) fn start(config: &config::Config) {
     }
 }
 
+/// The status file follows the capture thread: a mouse that was unplugged,
+/// plugged in or allowed after the start is reported.
+fn follow_access(rt: &mut Runtime) {
+    let Some(now) = rt.handle.as_ref().and_then(MouseCaptureHandle::access) else {
+        return;
+    };
+    if rt.access.as_ref() != Some(&now) {
+        report_access(&rt.data_dir, &now);
+        rt.access = Some(now);
+    }
+}
+
 /// Keep capture in step with the open game. Does not wait on match end.
 /// A confirmed outcome snapshots the summary here and leaves the buffer
 /// running, so a withdrawn result can keep accumulating.
@@ -219,6 +241,7 @@ pub(crate) fn tick(st: &SessionState) {
         if rt.handle.is_none() {
             return;
         }
+        follow_access(rt);
         if let Some(g) = st.active_game.as_ref()
             && !g.finished()
             && rt.finalized.as_deref() == Some(g.session_id.as_str())
@@ -555,6 +578,16 @@ pub(crate) fn begin_match_for_test(session_id: &str) {
         if handle.match_started(session_id.to_string(), false) {
             rt.capturing = Some(session_id.to_string());
         }
+    });
+}
+
+/// Put an old status in place, as if the mouse had been in use until now.
+#[cfg(test)]
+pub(crate) fn report_ready_for_test(device: &str) {
+    with_runtime(|rt| {
+        let access = Ok(device.to_string());
+        report_access(&rt.data_dir, &access);
+        rt.access = Some(access);
     });
 }
 

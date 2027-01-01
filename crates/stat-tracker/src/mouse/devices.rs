@@ -59,16 +59,17 @@ impl MatchCapture {
         if !keep || t < 0.0 {
             return;
         }
-        if dx == 0 && dy == 0 {
-            if let Some(buf) = self.devices.get_mut(path) {
-                buf.push_delta(t, dx, dy, true);
-            }
-            return;
-        }
-        let Some(buf) = self.device_buf(path) else {
+        let unfocused_ms = self.focus_unconfirmed_ms;
+        let buf = if dx == 0 && dy == 0 {
+            self.devices.get_mut(path)
+        } else {
+            self.device_buf(path)
+        };
+        let Some(buf) = buf else {
             return;
         };
         buf.push_delta(t, dx, dy, true);
+        buf.note_unfocused(unfocused_ms);
     }
 
     pub fn note_syn_dropped(&mut self, path: &str) {

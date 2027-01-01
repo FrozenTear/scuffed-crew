@@ -25,6 +25,9 @@ use crate::theme::{
 /// before the bars and labels collide.
 const STACK_BELOW: f32 = 760.0;
 
+/// The tremor verdict turns on a difference of 0.005, which two digits hide.
+const TREMOR_DIGITS: usize = 3;
+
 pub(crate) fn view(app: &TrackerApp, session_id: &str) -> Option<Element<'static, Message>> {
     let loaded = view_summaries_before(&app.data_dir, &app.games, session_id);
     let summary: MatchMouseSummary = loaded.get(session_id)?;
@@ -394,8 +397,8 @@ fn numbers_table(
         ),
         (
             "Steadiness (6 to 12 Hz tremor)",
-            fmt_opt(summary.tracking.lateral_tremor_ratio, 2),
-            fmt_opt(baseline.and_then(|b| b.tremor), 2),
+            fmt_opt(summary.tracking.lateral_tremor_ratio, TREMOR_DIGITS),
+            fmt_opt(baseline.and_then(|b| b.tremor), TREMOR_DIGITS),
         ),
         (
             "Corrections",
@@ -508,6 +511,19 @@ mod tests {
         assert_eq!(cards[1].verdict, "Not enough tracking");
         assert!(cards[1].bar.is_none());
         assert_eq!(cards[2].verdict, "Not enough flicks");
+    }
+
+    #[test]
+    fn the_numbers_table_shows_the_difference_behind_a_verdict() {
+        let (value, usual) = (0.0549, 0.0451);
+        assert_eq!(
+            compare(value, usual, provisional::TREMOR_USUAL, false),
+            Verdict::Worse
+        );
+        assert_ne!(
+            fmt_opt(Some(value), TREMOR_DIGITS),
+            fmt_opt(Some(usual), TREMOR_DIGITS)
+        );
     }
 
     #[test]

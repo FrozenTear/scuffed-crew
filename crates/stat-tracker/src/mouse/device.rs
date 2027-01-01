@@ -1,7 +1,8 @@
 //! Mouse device discovery filter.
 //!
 //! Accept only relative mice: REL_X + REL_Y + BTN_LEFT, no alphabetic or
-//! editing keys, and no touchpad or multitouch capabilities.
+//! editing keys unless the config names the device, and no touchpad or
+//! multitouch capabilities.
 
 use evdev::{AbsoluteAxisCode, KeyCode, PropType, RelativeAxisCode};
 
@@ -33,25 +34,23 @@ fn is_keyboard_key(code: u16) -> bool {
         || code == KEY_TAB
 }
 
+/// True when `sel` names a device by its path, name or physical path.
+pub fn selector_names(sel: &str, path: &str, name: &str, physical_path: Option<&str>) -> bool {
+    path == sel || name == sel || physical_path == Some(sel) || path.ends_with(sel)
+}
+
 /// True when this device is a mouse we may open for passive delta reads.
+/// A mouse the config names may also have keys. The reader drops them.
 pub fn is_mouse_device(caps: &DeviceCaps, selector: Option<&str>) -> bool {
     if !caps.rel_x || !caps.rel_y || !caps.btn_left {
-        return false;
-    }
-    if caps.keys.iter().copied().any(is_keyboard_key) {
         return false;
     }
     if caps.abs_mt_position_x || caps.btn_tool_finger || caps.buttonpad || caps.direct {
         return false;
     }
     match selector {
-        None | Some("") => true,
-        Some(sel) => {
-            caps.path == sel
-                || caps.name == sel
-                || caps.physical_path.as_deref() == Some(sel)
-                || caps.path.ends_with(sel)
-        }
+        None | Some("") => !caps.keys.iter().copied().any(is_keyboard_key),
+        Some(sel) => selector_names(sel, &caps.path, &caps.name, caps.physical_path.as_deref()),
     }
 }
 
