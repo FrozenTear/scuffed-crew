@@ -32,7 +32,7 @@ source=("scuffed-stat-tracker-seed-tessdata"
         "LICENSE-MIT::https://raw.githubusercontent.com/FrozenTear/scuffed-crew/${_tag}/LICENSE-MIT"
         "LICENSE-APACHE::https://raw.githubusercontent.com/FrozenTear/scuffed-crew/${_tag}/LICENSE-APACHE")
 source_x86_64=("scuffed-stat-tracker-${pkgver}.tar.gz::${url}/releases/download/${_tag}/scuffed-stat-tracker-linux-${CARCH}.tar.gz")
-sha256sums=('976824c0c583ba2066d72eb1d5215961e7066cfc61dd7e09b700a6b446c49c15'
+sha256sums=('8d313410022f62c0aa15bd419f8e36e61c46b59186c51655ab97e99f357806a8'
             'f06096d72781572a2e19344e81d3a235f99b495480d2f2f8b3be703bb286dfef'
             'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30')
 sha256sums_x86_64=('685267eb665b6f580f08695dc777b9f834856882312feec3ce6734de401b9ada')
