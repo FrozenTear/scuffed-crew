@@ -159,7 +159,7 @@ pub enum Message {
     DismissOcrRefusal,
     Vacuum,
     VacuumReady(Result<String, String>),
-    ConfirmClear,
+    ConfirmClear(Option<bool>),
     ClearData,
     ClearReady(Result<String, String>),
     UpdateChecked(Option<UpdateInfo>),
@@ -393,7 +393,7 @@ pub struct TrackerApp {
     /// Resolved once at startup so Settings can pin a tag without spawning
     /// the daemon on every frame.
     pub installed_version: Option<String>,
-    pub confirm_clear: bool,
+    pub confirm_clear: Option<bool>,
     pub tessdata_busy: bool,
     pub tessdata_installed: bool,
     /// Pack state, a refused toggle's reason, and the tracker's notice for
@@ -635,7 +635,7 @@ impl TrackerApp {
             uninstall_dialog: None,
             uninstall_busy: false,
             report: None,
-            confirm_clear: false,
+            confirm_clear: None,
             tessdata_busy: false,
             tessdata_installed: cli.fixture.is_some() || capture::tessdata_installed(),
             ocr_switch: settings::OcrSwitchView::default(),
@@ -844,7 +844,7 @@ impl TrackerApp {
                     crate::games_table::leave(self);
                 }
                 if screen != Screen::Settings {
-                    self.confirm_clear = false;
+                    self.confirm_clear = None;
                     self.page_state.left_page();
                 }
                 if screen == Screen::Settings {
@@ -931,19 +931,7 @@ impl TrackerApp {
                 session_id,
                 outcome,
             } => {
-                let label = outcome.store_label();
-                match crate::commands::set_outcome(&self.data_dir, &session_id, outcome) {
-                    Ok(()) => {
-                        self.replace_toast(format!("Outcome set to {label}"));
-                        self.arm_training_toast(
-                            &session_id,
-                            crate::report::GameCategory::WrongResult,
-                        );
-                    }
-                    Err(e) => {
-                        self.replace_toast(format!("Could not save outcome: {e}"));
-                    }
-                }
+                crate::queued_changes::set_outcome(self, &session_id, outcome);
                 Task::none()
             }
             Message::ConfirmDelete(sid) => {
@@ -1050,17 +1038,7 @@ impl TrackerApp {
                 segment,
                 step,
             } => {
-                self.replace_toast(
-                    match crate::commands::resolve_segment(
-                        &self.data_dir,
-                        &session_id,
-                        segment,
-                        step,
-                    ) {
-                        Ok(()) => step.toast().into(),
-                        Err(e) => format!("Could not update hero swap: {e}"),
-                    },
-                );
+                crate::queued_changes::resolve_segment(self, &session_id, segment, step);
                 Task::none()
             }
             Message::SettingsText(field, value) => {
@@ -1228,17 +1206,17 @@ impl TrackerApp {
                 });
                 crate::settings_open::resize(self)
             }
-            Message::ConfirmClear => {
-                self.confirm_clear = !self.confirm_clear;
+            Message::ConfirmClear(open) => {
+                self.confirm_clear = open;
                 Task::none()
             }
             Message::ClearData => {
                 if self.fixture.is_some() {
                     return Task::none();
                 }
-                self.confirm_clear = false;
+                let learned = self.confirm_clear.take() == Some(true);
                 Task::perform(
-                    capture::clear_store(self.data_dir.clone()),
+                    capture::clear_store(self.data_dir.clone(), learned),
                     Message::ClearReady,
                 )
             }
@@ -1408,14 +1386,10 @@ impl TrackerApp {
                     self.uninstall_dialog = None;
                     return Task::none();
                 }
-                let Some(crate::uninstall::UninstallDialog::Confirm {
-                    home,
-                    prefix,
-                    delete_data,
-                    data_dir,
-                    appimage,
-                    ..
-                }) = self.uninstall_dialog.clone()
+                let Some(req) = self
+                    .uninstall_dialog
+                    .as_ref()
+                    .and_then(crate::uninstall::UninstallRequest::from_dialog)
                 else {
                     return Task::none();
                 };
@@ -1423,16 +1397,10 @@ impl TrackerApp {
                     return Task::none();
                 }
                 self.uninstall_busy = true;
-                let req = crate::uninstall::UninstallRequest {
-                    home: home.clone(),
-                    prefix: prefix.clone(),
-                    data_dir,
-                    appimage,
-                    delete_data,
-                    origin: crate::uninstall::InstallOrigin::Bootstrap { prefix },
-                    systemctl: PathBuf::from("systemctl"),
-                };
-                Task::perform(uninstall_from_app(req), Message::UninstallFinished)
+                Task::perform(
+                    crate::uninstall::stop_and_apply(req),
+                    Message::UninstallFinished,
+                )
             }
             Message::UninstallFinished(result) => {
                 self.uninstall_busy = false;
@@ -1916,7 +1884,7 @@ impl TrackerApp {
             }
             Step::PollReady(result) => {
                 if let Some(patch) = self.setup.poll_ready(result) {
-                    self.persist_setup_patch(patch);
+                    self.save_sign_in(patch);
                 }
                 Task::none()
             }
@@ -1930,7 +1898,7 @@ impl TrackerApp {
             }
             Step::TokenChecked(result) => {
                 if let Some(patch) = self.setup.token_checked(result) {
-                    self.persist_setup_patch(patch);
+                    self.save_sign_in(patch);
                 }
                 Task::none()
             }
@@ -1969,22 +1937,13 @@ impl TrackerApp {
                     return Task::none();
                 }
                 let dir = self.saved_config.data_dir.clone();
-                Task::perform(
-                    async move {
-                        stat_tracker::packs::sync_reader_packs(
-                            &sync.server_url,
-                            &sync.token,
-                            &dir,
-                            stat_tracker::packs::PACK_MAX_BYTES,
-                        )
-                        .await
-                        .guide_result()
-                    },
-                    |result| Message::Setup(Step::PackReady(result)),
-                )
+                Task::perform(crate::setup_guide::download_packs(sync, dir), |done| {
+                    Message::Setup(Step::PackReady(done))
+                })
             }
-            Step::PackReady(result) => {
-                self.setup.download_ready(result);
+            Step::FinishAndRestart => self.finish_guide_and_restart(),
+            Step::PackReady(done) => {
+                self.setup.download_ready(done, self.daemon.pid.is_some());
                 // The classic OCR switch shows which packs are there.
                 check_reader_packs(self.data_dir.clone(), false)
             }
@@ -2026,7 +1985,7 @@ impl TrackerApp {
         )
     }
 
-    fn persist_setup_patch(&mut self, patch: stat_tracker::config::SetupDiskPatch) {
+    pub(crate) fn persist_setup_patch(&mut self, patch: stat_tracker::config::SetupDiskPatch) {
         if self.fixture.is_some() {
             return;
         }
@@ -2105,7 +2064,7 @@ impl TrackerApp {
     /// card and the next Edit form then start from the corrected values,
     /// so a second save before the tracker rewrites `live_snapshot.json`
     /// (or with it stopped) re-sends no stale read.
-    fn refresh_game(&mut self, sid: &str) {
+    pub(crate) fn refresh_game(&mut self, sid: &str) {
         let snap = snapshot::load_snapshot(&self.data_dir);
         if let Some(fresh) = games_from_snapshot(&snap)
             .into_iter()
@@ -2453,20 +2412,6 @@ pub use crate::tracker_status::sync_on_for;
 #[cfg(test)]
 pub(crate) use crate::health::{HEALTH_CANT_READ, HEALTH_READY, HEALTH_WAITING};
 pub(crate) use crate::health::{health_status_for, health_with_ocr_notice};
-
-/// A dead pid is not a running tracker. Uninstall can continue.
-async fn uninstall_from_app(
-    req: crate::uninstall::UninstallRequest,
-) -> Result<crate::uninstall::UninstallReport, String> {
-    match daemon::stop_daemon(&req.data_dir).await {
-        Ok(()) => {}
-        Err(err) if err.allows_restart() => {}
-        Err(_) => {
-            return Err("Could not stop the tracker. Nothing was removed.".into());
-        }
-    }
-    crate::uninstall::apply(&req)
-}
 
 /// How long the package probe may take before the app treats the binary
 /// as a script install (today's behaviour).

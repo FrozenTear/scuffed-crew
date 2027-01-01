@@ -62,8 +62,8 @@ pub enum CompactOutcome {
     Stopped(CompactStop),
 }
 
-/// Drop the swap marker and any `vacuum.tmp` copy. Clear paths call this
-/// so a later open cannot resurrect deleted data.
+/// Drop the swap marker and any `vacuum.tmp` copy, once the live store is
+/// back in place.
 pub fn clear_vacuum_leftovers(data_dir: &Path) {
     let _ = std::fs::remove_file(data_dir.join(SWAP_MARKER_FILE));
     let tmp = data_dir.join(VACUUM_TMP_DIR);

@@ -405,9 +405,9 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // custom data_dir read-only. Fail here with the drop-in to add, instead
     // of dying later inside the store.
     stat_tracker::sandbox::ensure_data_dir_writable(&config.data_dir)?;
-    // Existing installs may have been created with umask 022. Tighten the
-    // tree before the store opens so the DB and command queue are owner-only.
-    stat_tracker::fs_mode::tighten_private_tree(&config.data_dir);
+    // Existing installs may have been created with umask 022. Tighten our
+    // entries before the store opens so the DB and command queue are owner-only.
+    stat_tracker::data_files::tighten_data_dir(&config.data_dir);
 
     // Refuse to start alongside a live daemon. On drop the guard removes
     // daemon.pid only if the file still names this process. Held across
@@ -445,6 +445,13 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // leaves sync off, including the startup player-name fetch, so the
     // bearer token is never sent. The daemon keeps running.
     let sync_client = open_sync_client(config.sync.as_ref());
+    // The daemon takes its client from here on, so a Sign out or a new token
+    // in Settings reaches every user of it.
+    let sync_link = Arc::new(SyncLink::new(
+        sync_client.clone(),
+        config.sync.clone(),
+        config.live_upload,
+    ));
     // heroes-v1 syncs here; the other packs sync in the background once
     // capture is up. The new reader picks up heroes-v2 and heroes-v2-1080
     // on a later board when they land (`shadow::heroes::LiveHeroSet`).
@@ -489,14 +496,13 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         // that has sync set up, whatever the startup sync came to (a busy
         // lock, a 429, packs switched off, no network, or no startup sync
         // at all while the token is paused), and it keeps trying while the
-        // daemon runs. The client clone shares the URL and token with the
-        // sync client, so when the daemon takes a new pair from Settings
-        // (it does that while sync is paused on a rejected token) the job
-        // uses it on its next try.
-        let (data_dir, client) = (config.data_dir.clone(), client.clone());
+        // daemon runs. It asks for the client before each try, so it uses a
+        // new URL or token from Settings on its next try, and sends nothing
+        // after a Sign out.
+        let (data_dir, link) = (config.data_dir.clone(), Arc::clone(&sync_link));
         let mut keeper =
             stat_tracker::packs::PackKeeper::new(&config.data_dir, pack_startup, move || {
-                pack_credentials(&data_dir, &client)
+                pack_credentials(&data_dir, &link.client()?)
             });
         // A names-v1 install (a first start, or a newer pack) reloads the
         // name reader without a restart. 0.5.0-rc.1 loaded it once at
@@ -718,7 +724,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let ctx = Arc::new(DaemonCtx {
         backend,
         store,
-        sync_client: upload_client(sync_client, config.live_upload),
+        sync_link,
         own_names: config.own_player_names(),
         playing_on: stat_tracker::account::resolved_playing_on(&config),
         capture_output: config.capture_output.clone(),
@@ -1130,12 +1136,9 @@ pub(crate) fn open_sync_client(sync_cfg: Option<&config::SyncConfig>) -> Option<
 }
 
 /// The server URL and token for one try of the reader pack job: the sync
-/// client's pair at that moment. The daemon swaps that pair only while sync
-/// is paused on a rejected token (`maybe_resume_sync_after_settings_change`
-/// then re-reads Settings); until then a pair saved in Settings waits for
-/// a restart, for the job as for uploads. `None` while sync is paused on a
-/// rejected or expired token: that token is not sent again. A stats-deletion
-/// hold still sends it.
+/// client's pair at that moment ([`SyncLink`]). `None` while sync is paused
+/// on a rejected or expired token: that token is not sent again. A
+/// stats-deletion hold still sends it.
 pub(crate) fn pack_credentials(
     data_dir: &std::path::Path,
     client: &sync::SyncClient,

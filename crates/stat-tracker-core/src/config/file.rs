@@ -171,6 +171,19 @@ impl Config {
             .map_err(|err| unreadable_config(super::parse_error::describe(content, &err)))
     }
 
+    /// The `data_dir` a config file with this content names, or `None` when
+    /// it leaves the default. An error when it cannot be told: the file does
+    /// not parse, or the folder is not a full path.
+    pub fn named_data_dir(
+        content: &str,
+    ) -> Result<Option<std::path::PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
+        match toml::from_str::<toml::Table>(content)?.get("data_dir") {
+            None => Ok(None),
+            Some(toml::Value::String(path)) if path.starts_with('/') => Ok(Some(path.into())),
+            Some(_) => Err("data_dir is not a full path".into()),
+        }
+    }
+
     /// Read the on-disk file [`Self::load`] starts from, without env overlays.
     pub fn read_stored() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::read_at(&Self::config_path()?)
