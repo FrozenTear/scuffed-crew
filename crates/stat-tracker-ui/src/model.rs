@@ -52,6 +52,9 @@ pub struct EditForm {
     pub damage: String,
     pub healing: String,
     pub mitigation: String,
+    /// The game as it was when the form opened. A field that still holds
+    /// its value was not touched, whatever a Tab read since.
+    pub opened: Option<Box<Game>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +83,7 @@ impl EditForm {
             damage: g.damage.to_string(),
             healing: g.healing.to_string(),
             mitigation: g.mitigation.to_string(),
+            opened: Some(Box::new(g.clone())),
         }
     }
 
@@ -97,32 +101,37 @@ impl EditForm {
         }
     }
 
-    /// Only fields that differ from the game's current effective values.
+    /// Only fields the member changed since the form opened, and that
+    /// differ from the game's current effective values.
     /// With `confirm`, also any stat the reader was unsure of ("Check
-    /// first"), sent even at its shown value: saving it confirms the read
-    /// and clears the mark. [`crate::commands::save_edit`] asks for that
-    /// only when the save would otherwise send nothing.
+    /// first") that the form shows at its current value: saving it confirms
+    /// the read and clears the mark. [`crate::commands::save_edit`] asks for
+    /// that only when the save would otherwise send nothing.
     pub fn diff(&self, g: &Game, confirm: bool) -> stat_tracker::storage::MatchEdit {
+        let was = self.opened.as_deref().unwrap_or(g);
         let mut e = stat_tracker::storage::MatchEdit::default();
-        let txt = |cur: &str, disp: &str| {
+        let txt = |cur: &str, was: &str, disp: &str| {
             let t = cur.trim();
-            (!t.is_empty() && t != disp).then(|| t.to_string())
+            (!t.is_empty() && t != was && t != disp).then(|| t.to_string())
         };
-        e.hero = txt(&self.hero, &g.hero);
-        e.role = txt(&self.role, g.role.label());
-        e.map_name = txt(&self.map_name, &g.map_name);
-        let num = |cur: &str, disp: u32, field: &str| {
-            cur.trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|v| *v != disp || (confirm && g.unsure_now(field)))
+        e.hero = txt(&self.hero, &was.hero, &g.hero);
+        e.role = txt(&self.role, was.role.label(), g.role.label());
+        e.map_name = txt(&self.map_name, &was.map_name, &g.map_name);
+        let num = |cur: &str, was: u32, disp: u32, field: &str| {
+            cur.trim().parse::<u32>().ok().filter(|v| {
+                if *v == disp {
+                    confirm && g.unsure_now(field)
+                } else {
+                    *v != was
+                }
+            })
         };
-        e.elims = num(&self.elims, g.elims, "elims");
-        e.deaths = num(&self.deaths, g.deaths, "deaths");
-        e.assists = num(&self.assists, g.assists, "assists");
-        e.damage = num(&self.damage, g.damage, "damage");
-        e.healing = num(&self.healing, g.healing, "healing");
-        e.mitigation = num(&self.mitigation, g.mitigation, "mitigation");
+        e.elims = num(&self.elims, was.elims, g.elims, "elims");
+        e.deaths = num(&self.deaths, was.deaths, g.deaths, "deaths");
+        e.assists = num(&self.assists, was.assists, g.assists, "assists");
+        e.damage = num(&self.damage, was.damage, g.damage, "damage");
+        e.healing = num(&self.healing, was.healing, g.healing, "healing");
+        e.mitigation = num(&self.mitigation, was.mitigation, g.mitigation, "mitigation");
         e
     }
 

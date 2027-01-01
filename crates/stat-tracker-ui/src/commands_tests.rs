@@ -1233,3 +1233,6 @@ fn an_edit_whose_game_is_gone_says_so() {
         app.toast
     );
 }
+
+#[path = "edit_save_tests.rs"]
+mod edit_save;
