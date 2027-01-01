@@ -505,6 +505,7 @@ async fn held_board_is_inserted_on_the_new_session() {
         "Junkertown",
         "unknown",
         None,
+        None,
         held,
         played_at,
     )
@@ -707,6 +708,7 @@ fn stale_persisted_game_is_not_recovered() {
         deferred: None,
         deferred_hero: None,
         deferred_at: None,
+        deferred_recognizer: None,
         deferred_imported: false,
         progressed_boards: 0,
         baseline_at: None,

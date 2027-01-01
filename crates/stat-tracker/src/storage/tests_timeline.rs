@@ -623,8 +623,8 @@ fn every_row_read_is_hydrated_or_named_raw() {
     // export.rs: RowPages (3 queries), hydrated by compact_snapshot_paged;
     //   raw for the pack-key pass, which compares on the hydrated view.
     // migrate_timeline.rs: session_rows_raw, the move reads rows as stored.
-    // rows.rs: get_all_matches (hydrated), get_all_matches_raw (vacuum),
-    //   get_session_snapshots (hydrated).
+    // rows.rs: get_all_matches (hydrated), get_session_snapshots (hydrated).
+    //   Vacuum reads every table as raw values (raw_copy.rs).
     // upload_queue.rs: pending_upload_rows (hydrated, 2 queries);
     //   set_aside_rows_without_a_newer_synced_snapshot (raw, 2 queries):
     //   only id, session_id and played_at are used, to decide which
@@ -632,7 +632,7 @@ fn every_row_read_is_hydrated_or_named_raw() {
     let expected = [
         ("export.rs", 3),
         ("migrate_timeline.rs", 1),
-        ("rows.rs", 3),
+        ("rows.rs", 2),
         ("upload_queue.rs", 4),
         ("edits.rs", 0),
         ("migrate.rs", 0),

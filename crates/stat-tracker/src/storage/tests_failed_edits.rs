@@ -340,6 +340,11 @@ async fn a_refused_session_or_delete_write_is_an_error() {
         "insert_match",
         store.insert_match(snap("s2", 7))
     );
+    let mut tombstone = Value::from_t(surrealdb_types::Object::new());
+    if let Value::Object(row) = &mut tombstone {
+        row.insert("id", surrealdb_types::RecordId::new("deleted_session", "c"));
+        row.insert("session_id", "c".to_string());
+    }
     assert_all_or_nothing!(
         store,
         "deleted_session",
@@ -351,8 +356,8 @@ async fn a_refused_session_or_delete_write_is_an_error() {
         store,
         "deleted_session",
         "$event = 'CREATE'",
-        "insert_tombstone",
-        store.insert_tombstone("c")
+        "put_raw_row",
+        store.put_raw_row(&tombstone)
     );
     assert_all_or_nothing!(
         store,

@@ -14,6 +14,10 @@
 //! every cell both boards read for sure, is that game's board shown again,
 //! not this game's: it is not stored, and it gives this game no gate, so
 //! this game's own next board is its first.
+//!
+//! A game that went on after a crash and a rejoin stores the totals from
+//! before the crash plus the board, so its last row is never on the screen.
+//! Its board is known by what the row gained since an earlier one (Q11).
 
 use crate::*;
 use stat_tracker::games::stat_reads::STATS;
@@ -79,13 +83,44 @@ fn row_counters(row: &storage::PersonalMatch) -> Counters {
 }
 
 /// The stat columns `row` stored as unsure (its `suspect_fields`, flat
-/// names or the older `rN.field` ones).
+/// names or the older `rN.field` ones), or that a member edited: the edit may
+/// be from earlier in the game than the board.
 fn row_unsure(row: &storage::PersonalMatch) -> [bool; capture_gate::GATE_COLS] {
     std::array::from_fn(|col| {
         row.suspect_fields
             .iter()
             .any(|f| suspect::flat_suspect_name(f) == Some(STATS[col]))
+            || row
+                .edited_fields
+                .iter()
+                .any(|f| suspect::suspect_names_for_edit(f).contains(&STATS[col]))
     })
+}
+
+/// Whether this Tab shows exactly what `last` gained since `before`, an
+/// earlier row of its game: the last board of a game whose scoreboard
+/// started again from zero after `before` ([`rejoin_board`]). Which row that
+/// was is not stored, so the caller tries each one. The rules of
+/// [`shows_finished_board`] hold for the difference: a small one never
+/// counts, and every sure cell has to be equal to the exact number.
+fn shows_board_since(
+    facts: &BoardFacts<'_>,
+    last: &storage::PersonalMatch,
+    before: &storage::PersonalMatch,
+) -> bool {
+    let (total, start) = (
+        gate_cols(row_counters(last)),
+        gate_cols(row_counters(before)),
+    );
+    if (0..capture_gate::GATE_COLS).any(|col| total[col] < start[col]) {
+        return false;
+    }
+    let (last_unsure, before_unsure) = (row_unsure(last), row_unsure(before));
+    shows_finished_board(
+        facts,
+        counters_from_cols(std::array::from_fn(|col| total[col] - start[col])),
+        std::array::from_fn(|col| last_unsure[col] || before_unsure[col]),
+    )
 }
 
 /// Whether `row` was stored on `map`, as read or as the member set it.
@@ -132,6 +167,46 @@ pub(crate) async fn finished_game_shown(
     if map.is_empty() {
         return None;
     }
+    recent_game_showing(store, &req.session_id, Some(&map), facts).await
+}
+
+/// The other game whose last stored board is the one `game` took over from
+/// the game before it, when nothing else is known of `game`: no result and
+/// no map. With no map to compare, the numbers decide alone. No Tab of
+/// `game` compared the board either ([`carried_board_fits`]), so its close
+/// does ([`store_own_board_on_close`]).
+pub(crate) async fn finished_game_held(
+    store: &storage::LocalStore,
+    game: &ActiveGame,
+) -> Option<String> {
+    if game.finished() || game.map.is_some() {
+        return None;
+    }
+    // Every stat of a held board was read for sure.
+    let facts = BoardFacts {
+        counters: game.deferred?,
+        suspect: [false; capture_gate::GATE_COLS],
+        trusted_cells: true,
+        held: [false; capture_gate::GATE_COLS],
+        suspect_row: false,
+        row_id: None,
+        hero: "",
+        map_from_panel: None,
+        panel_from_banner: false,
+        parsed_map: "",
+        frame_outcome: detect::MatchOutcome::Unknown,
+    };
+    recent_game_showing(store, &game.session_id, None, &facts).await
+}
+
+/// The most recent game other than `own_session` whose last stored board is
+/// the one in `facts`, and which was played on `map` when one is given.
+async fn recent_game_showing(
+    store: &storage::LocalStore,
+    own_session: &str,
+    map: Option<&str>,
+    facts: &BoardFacts<'_>,
+) -> Option<String> {
     let sessions = match store.recent_sessions(FINISHED_BOARDS_CHECKED + 1).await {
         Ok(sessions) => sessions,
         Err(e) => {
@@ -141,7 +216,7 @@ pub(crate) async fn finished_game_shown(
     };
     for session in sessions
         .iter()
-        .filter(|s| s.session_id != req.session_id)
+        .filter(|s| s.session_id != own_session)
         .take(FINISHED_BOARDS_CHECKED)
     {
         let rows = match store.get_session_snapshots(&session.session_id).await {
@@ -156,9 +231,12 @@ pub(crate) async fn finished_game_shown(
                 continue;
             }
         };
-        if rows.last().is_some_and(|last| {
-            row_on_map(last, &map)
-                && shows_finished_board(facts, row_counters(last), row_unsure(last))
+        if rows.split_last().is_some_and(|(last, earlier)| {
+            map.is_none_or(|map| row_on_map(last, map))
+                && (shows_finished_board(facts, row_counters(last), row_unsure(last))
+                    || earlier
+                        .iter()
+                        .any(|before| shows_board_since(facts, last, before)))
         }) {
             return Some(session.session_id.clone());
         }

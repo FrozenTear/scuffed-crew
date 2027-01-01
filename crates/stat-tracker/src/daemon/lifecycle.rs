@@ -835,6 +835,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     // The status file's counters as they stand when the run ends.
     ocr_switch.lock().unwrap_or_else(|e| e.into_inner()).check();
     if let Some(path) = restart_to {
+        tracing::info!(
+            target: "scuffed_stat_tracker",
+            "tracker binary on disk was replaced; restarting into it"
+        );
         let data_dir = ctx.data_dir.clone();
         close_store_before_exit(ctx).await;
         return restart_after_close(&data_dir, &path);
@@ -862,7 +866,10 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
 /// that fails too does this process end with an error, the run marker put
 /// back so the next start offers a crash report. The pid file stays gone:
 /// `_pid_guard` would remove it when `run` returns anyway.
-fn restart_after_close(data_dir: &std::path::Path, path: &std::path::Path) -> anyhow::Result<()> {
+pub(crate) fn restart_after_close(
+    data_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
     let marker = stat_tracker::report::marker::release_run_marker(data_dir);
     stat_tracker::replace::release_own_pid_file(data_dir);
     let Err(err) = stat_tracker::replace::restart_for_replaced_binary(path) else {

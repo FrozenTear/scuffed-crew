@@ -5,8 +5,8 @@
 //! land during a rewrite become one follow-up, after [`super::snapshot_policy::DEBOUNCE`]
 //! from the end of the last rewrite. A rewrite is skipped when the store
 //! revision has not moved since the last successful write. The writer
-//! stays off the store while a vacuum swap is in progress, and it does
-//! not start a rewrite while idle compact is running.
+//! stays off the store while a vacuum swap is in progress. While an idle
+//! compact copies, it writes as usual, so an edit shows at once.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -128,18 +128,6 @@ impl SnapshotWriter {
             .clone()
     }
 
-    fn store_blocked(store: &stat_tracker::storage::LocalStore) -> bool {
-        store.swap_in_progress() || store.compact_task_running()
-    }
-
-    fn write_blocked(store: &stat_tracker::storage::LocalStore, shutdown: bool) -> bool {
-        if shutdown {
-            store.swap_in_progress()
-        } else {
-            Self::store_blocked(store)
-        }
-    }
-
     /// Write if the policy says so. Returns whether a rewrite ran.
     pub(crate) async fn write_if_due(&self, force: bool) -> bool {
         let Some(store) = self.store() else {
@@ -155,17 +143,7 @@ impl SnapshotWriter {
         data_dir: &Path,
         force: bool,
     ) -> bool {
-        self.write_snapshot(store, data_dir, force, false).await
-    }
-
-    async fn write_snapshot(
-        &self,
-        store: &stat_tracker::storage::LocalStore,
-        data_dir: &Path,
-        force: bool,
-        shutdown: bool,
-    ) -> bool {
-        if Self::write_blocked(store, shutdown) {
+        if store.swap_in_progress() {
             return false;
         }
         if !force
@@ -178,7 +156,7 @@ impl SnapshotWriter {
             return false;
         }
         let _one = self.write_lock.lock().await;
-        if Self::write_blocked(store, shutdown) {
+        if store.swap_in_progress() {
             return false;
         }
         let generation = {
@@ -203,7 +181,7 @@ impl SnapshotWriter {
             }
         }
 
-        if Self::write_blocked(store, shutdown) {
+        if store.swap_in_progress() {
             self.lock_policy().write_failed();
             self.idle.notify_waiters();
             return false;
@@ -311,26 +289,13 @@ impl SnapshotWriter {
         }
         self.force.store(true, Ordering::Release);
         self.notify.notify_waiters();
-        let _ = self.write_if_due_for_shutdown(true).await;
+        let _ = self.write_if_due(true).await;
         self.force.store(false, Ordering::Release);
         self.wait_idle().await;
         // A mark during the flush still needs to land at shutdown.
         if self.dirty() {
-            let _ = self.write_if_due_for_shutdown(true).await;
+            let _ = self.write_if_due(true).await;
         }
-    }
-
-    /// Like [`Self::write_if_due`], but a compact that is not swapping does
-    /// not block the shutdown write.
-    async fn write_if_due_for_shutdown(&self, force: bool) -> bool {
-        let Some(store) = self.store() else {
-            return false;
-        };
-        if store.swap_in_progress() {
-            return false;
-        }
-        let data_dir = self.data_dir();
-        self.write_snapshot(&store, &data_dir, force, true).await
     }
 
     async fn run_loop(self: Arc<Self>) {
@@ -357,7 +322,7 @@ impl SnapshotWriter {
             };
             let blocked = self
                 .store()
-                .is_some_and(|store| Self::store_blocked(&store) && self.dirty());
+                .is_some_and(|store| store.swap_in_progress() && self.dirty());
             if blocked {
                 tokio::select! {
                     _ = self.notify.notified() => {}

@@ -71,14 +71,13 @@ impl LocalStore {
         for chunk in ids.chunks(LOOKUP_BATCH) {
             let rids: Vec<RecordId> = chunk.iter().map(|sid| timeline_id(sid)).collect();
             // Direct record-id lookups: no index, no table scan.
-            let records: Vec<TimelineRecord> = self
+            let mut result = self
                 .db()
                 .await
                 .query("SELECT * FROM $rids")
                 .bind(("rids", rids))
-                .await?
-                .take(0)?;
-            for r in records {
+                .await?;
+            for r in self.readable::<TimelineRecord>(result.take(0)?) {
                 out.insert(r.session_id.clone(), r);
             }
         }
@@ -110,13 +109,14 @@ impl LocalStore {
     }
 
     /// Store one game's timeline. Idempotent: the record id is the session id.
+    /// A stored one this version cannot read is left as it is.
     pub(super) async fn upsert_timeline(
         &self,
         session_id: &str,
         heroes_played: &[HeroSegment],
         segment_resolutions: &[SegmentResolution],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if session_id.is_empty() {
+        if session_id.is_empty() || self.timeline_is_unreadable(session_id) {
             return Ok(());
         }
         let _rev = self.rev_guard_session(session_id);
@@ -129,19 +129,7 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Every timeline record (vacuum copies them into the fresh store).
-    pub(super) async fn all_timelines(
-        &self,
-    ) -> Result<Vec<TimelineRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(self
-            .db()
-            .await
-            .query("SELECT * FROM hero_timeline")
-            .await?
-            .take(0)?)
-    }
-
-    /// Write a copied record as is (vacuum).
+    /// Write a record as is (the hero rename at open).
     pub(super) async fn put_timeline(
         &self,
         t: &TimelineRecord,
