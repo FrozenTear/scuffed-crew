@@ -703,21 +703,20 @@ pub fn name_after_self_restart() {
 }
 
 /// Log one line and either exit for systemd or re-exec the on-disk binary.
+/// The caller logs why: an update, or a store that did not open again.
 /// Does not return on success. Outside systemd a failed exec of the new
 /// binary starts this one again ([`reexec_or_restart_self`]); an error
 /// comes back only when that failed too.
 pub fn restart_for_replaced_binary(path: &Path) -> anyhow::Result<()> {
     match restart_how(under_systemd()) {
         RestartHow::SystemdExit => {
-            tracing::info!(
-                "tracker binary on disk was replaced; exiting so systemd starts the new version"
-            );
+            tracing::info!("restarting the tracker: exiting so systemd starts it again");
             std::process::exit(RESTART_EXIT_CODE);
         }
         RestartHow::Reexec => {
             tracing::info!(
                 path = %path.display(),
-                "tracker binary on disk was replaced; re-executing the new version"
+                "restarting the tracker: starting the one on disk"
             );
             #[cfg(unix)]
             {

@@ -7,6 +7,7 @@
 
 pub(crate) mod bans_picks;
 pub(crate) mod board_heroes;
+mod command_turn;
 mod commands;
 mod companion_stage;
 mod debug_dumps;
@@ -33,6 +34,7 @@ mod rank_fast;
 mod rank_training;
 mod session;
 mod shutdown;
+mod site_name;
 pub(crate) mod snapshot_policy;
 pub(crate) mod snapshot_writer;
 mod sync_sched;
@@ -61,8 +63,13 @@ mod tests_hud_own_hero;
 #[cfg(test)]
 mod tests_idle_vacuum;
 #[cfg(test)]
+mod tests_idle_work;
+#[cfg(test)]
+mod tests_kwin_script;
+#[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
+mod upload_rows;
 pub(crate) mod vision_size;
 // The loading stand-ins shared with `detect/loading_screen.rs`'s tests;
 // the lib's test-only module is not built for the bin's tests.
@@ -111,13 +118,19 @@ mod tests_report_kit;
 #[cfg(test)]
 mod tests_roster_cadence;
 #[cfg(test)]
+mod tests_site_name;
+#[cfg(test)]
 mod tests_snapshot_policy;
 #[cfg(test)]
 mod tests_snapshot_writer;
 #[cfg(test)]
+mod tests_store_close;
+#[cfg(test)]
 mod tests_training_crops;
 #[cfg(test)]
 mod tests_training_sched;
+#[cfg(test)]
+mod tests_upload_rows;
 #[cfg(test)]
 mod tests_vision_size;
 mod training_crops;
@@ -130,8 +143,10 @@ pub(crate) use live_upload::*;
 pub(crate) use poll::*;
 pub(crate) use session::*;
 pub(crate) use shutdown::*;
+pub(crate) use site_name::SiteName;
 pub(crate) use sync_sched::*;
 pub(crate) use tab::*;
 pub(crate) use tab_keys::*;
 pub(crate) use training_crops::*;
 pub(crate) use training_sched::*;
+pub(crate) use upload_rows::*;

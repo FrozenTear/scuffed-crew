@@ -313,7 +313,7 @@ pub(crate) async fn commit_retired_game(
     had_outcome: bool,
     reason: &str,
 ) {
-    store_best_guess_on_close(store, data_dir, &mut g).await;
+    store_own_board_on_close(store, data_dir, &mut g).await;
     // The sealed outcome first, then the times, then one snapshot mark for
     // both: a game that already had its outcome still marks the snapshot
     // when its times changed, so the shutdown write carries them.
@@ -331,7 +331,9 @@ pub(crate) async fn commit_retired_game(
     {
         tracing::warn!(target: "scuffed_stat_tracker", error = %e, "failed to seal session outcome");
     }
-    let times_changed = store_match_times(store, &g).await;
+    // The close may just have stored the game's first row.
+    let late_stored = g.late.store(store, &g.session_id).await;
+    let times_changed = store_match_times(store, &g).await || late_stored;
     if sealed {
         refresh_snapshot_game_finished(store, data_dir).await;
     } else if times_changed {
@@ -383,9 +385,7 @@ where
         return false;
     };
     let session_id = game.session_id.clone();
-    let carried = game
-        .deferred
-        .map(|counters| (counters, game.deferred_hero.clone(), game.deferred_at));
+    let carried = carried_deferred(Some(game));
     tracing::info!(
         target: "scuffed_stat_tracker",
         session_id = %session_id,
@@ -396,17 +396,14 @@ where
     // closes here only after [`UNFINISHED_SESSION_MAX`], or after
     // [`UNFINISHED_SESSION_IDLE`] when it is empty ([`is_empty_tab_game`]).
     retire_active_game(st, store, data_dir, None, reason).await;
-    if let Some((counters, hero, at)) = carried {
+    if carried.is_some() {
         let mut opened = ActiveGame::open_at(
             format!("{:016x}", rand_id()),
             detect::MatchOutcome::Unknown,
             Vec::new(),
             now,
         );
-        opened.deferred = Some(counters);
-        opened.deferred_hero = hero;
-        opened.deferred_at = at;
-        opened.deferred_imported = true;
+        opened.import_hold(carried);
         st.active_game = Some(opened);
         st.last_game_open = Some(now);
         persist_active_game(data_dir, st.active_game.as_ref());

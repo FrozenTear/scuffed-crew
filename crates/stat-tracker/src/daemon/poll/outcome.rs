@@ -34,9 +34,7 @@ pub(crate) async fn apply_poll_decision(
     };
     let mut state = current.boundary_state();
     let before = state.clone();
-    let carried_deferred = current
-        .deferred
-        .map(|counters| (counters, current.deferred_hero.clone(), current.deferred_at));
+    let carried = carried_deferred(Some(current));
     let pending_boundary = current.pending_boundary;
     let (candidates, end_screen) = match &decision {
         boundary::PollDecision::Open(open)
@@ -107,12 +105,7 @@ pub(crate) async fn apply_poll_decision(
         // The deferred board belongs to the session being opened. The fresh
         // state has none; put it back so the next stored capture writes it
         // once. That capture clears the hold.
-        if let Some((counters, hero, at)) = carried_deferred {
-            g.deferred = Some(counters);
-            g.deferred_hero = hero;
-            g.deferred_at = at;
-            g.deferred_imported = true;
-        }
+        g.import_hold(carried);
         st.active_game = Some(g);
         st.last_game_open = Some(now);
         clear_cadence_wakes(st);
@@ -173,11 +166,10 @@ pub(crate) async fn apply_poll_decision(
             // `reader = "new"`: a member's own map choice is never renamed,
             // and the mode stored with it is never rewritten (the top-bar
             // rule of F252-3, for the accolade). That is a rule for the
-            // rows that carry the choice, not for the session (F265-1): a
-            // choice is stamped on the rows that exist when it is made, and
-            // the rows captured after it, the game's newest row among them,
-            // take the accolade map like any other row. With ocr-v1 every
-            // row is written as before.
+            // rows that carry the choice, not for the session (F265-1): in
+            // a game from an older version, rows captured after the choice
+            // do not carry it and take the accolade map. With ocr-v1 the
+            // read under the choice is written too, but not its mode.
             let written = if use_new_reader {
                 store
                     .set_session_map_keeping_member_choices(&g.session_id, &map)

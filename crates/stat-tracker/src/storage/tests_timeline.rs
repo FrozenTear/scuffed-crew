@@ -584,6 +584,7 @@ async fn pack_key_heroes_are_renamed_in_rows_and_in_the_record() {
             .query("UPDATE personal_match SET synced = true")
             .await
             .unwrap();
+        store.forget_pack_key_pass().await;
     }
     assert!(
         crate::storage::wait_for_engine_close(dir.path(), std::time::Duration::from_secs(10)).await
@@ -595,11 +596,7 @@ async fn pack_key_heroes_are_renamed_in_rows_and_in_the_record() {
     let rows = store.get_session_snapshots_raw_for_test("wb").await;
     assert!(rows.iter().all(|m| m.hero != "wrecking-ball"));
     assert!(rows.iter().all(|m| !m.synced), "the uploaded hero changed");
-    drop(store);
-    assert!(
-        crate::storage::wait_for_engine_close(dir.path(), std::time::Duration::from_secs(10)).await
-    );
-    let store = LocalStore::open(dir.path()).await.unwrap();
+    store.migrate_pack_key_heroes().await.unwrap();
     let again = store.get_timeline("wb").await.unwrap().unwrap();
     assert_eq!(again, t, "a second pass changes nothing");
 }
@@ -623,8 +620,8 @@ fn every_row_read_is_hydrated_or_named_raw() {
     // export.rs: RowPages (3 queries), hydrated by compact_snapshot_paged;
     //   raw for the pack-key pass, which compares on the hydrated view.
     // migrate_timeline.rs: session_rows_raw, the move reads rows as stored.
-    // rows.rs: get_all_matches (hydrated), get_all_matches_raw (vacuum),
-    //   get_session_snapshots (hydrated).
+    // rows.rs: get_all_matches (hydrated), get_session_snapshots (hydrated).
+    //   Vacuum reads every table as raw values (raw_copy.rs).
     // upload_queue.rs: pending_upload_rows (hydrated, 2 queries);
     //   set_aside_rows_without_a_newer_synced_snapshot (raw, 2 queries):
     //   only id, session_id and played_at are used, to decide which
@@ -632,7 +629,7 @@ fn every_row_read_is_hydrated_or_named_raw() {
     let expected = [
         ("export.rs", 3),
         ("migrate_timeline.rs", 1),
-        ("rows.rs", 3),
+        ("rows.rs", 2),
         ("upload_queue.rs", 4),
         ("edits.rs", 0),
         ("migrate.rs", 0),

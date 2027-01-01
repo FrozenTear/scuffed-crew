@@ -9,6 +9,9 @@
 //! `rev` moves on every stored change, so a client asks again only then.
 //! When the daemon is stopped there is no socket and the GUI keeps reading
 //! the compact `live_snapshot.json`.
+//!
+//! The app does not ask the socket yet. It is kept for the page totals and
+//! for the read-only MCP server planned in #1003.
 
 use std::path::{Path, PathBuf};
 

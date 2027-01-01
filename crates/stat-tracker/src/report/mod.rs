@@ -30,6 +30,8 @@ mod tests_drop_order;
 #[cfg(test)]
 mod tests_enemy_heroes;
 #[cfg(test)]
+mod tests_mapcrops;
+#[cfg(test)]
 mod tests_rank_banner_privacy;
 #[cfg(test)]
 mod tests_rank_crops;

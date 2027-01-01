@@ -57,17 +57,18 @@ impl IdleVacuum {
     /// Overwatch is confirmed stopped, and there is no open session or
     /// capture in flight. Either of those aborts a compact that is already
     /// running.
-    pub(crate) fn tick(
+    pub(crate) async fn tick(
         &mut self,
         store: &storage::LocalStore,
         data_dir: &std::path::Path,
         gate: &mut detect::game_running::GameProcessGate,
         busy: CompactBusy,
     ) {
-        self.tick_at(store, data_dir, gate, busy, Instant::now());
+        self.tick_at(store, data_dir, gate, busy, Instant::now())
+            .await;
     }
 
-    pub(crate) fn tick_at(
+    pub(crate) async fn tick_at(
         &mut self,
         store: &storage::LocalStore,
         data_dir: &std::path::Path,
@@ -79,7 +80,7 @@ impl IdleVacuum {
             self.retry_after = Some(now + RETRY_BACKOFF);
         }
         if store.compact_task_running() {
-            if busy.blocks_compact() || !gate.confirmed_stopped() {
+            if busy.blocks_compact() || !gate.confirmed_stopped().await {
                 store.compact_abort().store(true, Ordering::Release);
             }
             return;
@@ -97,7 +98,7 @@ impl IdleVacuum {
             return;
         }
         self.last_due_check = Some(now);
-        if !gate.confirmed_stopped() {
+        if !gate.confirmed_stopped().await {
             return;
         }
         if !storage::idle_vacuum::idle_compact_due(
@@ -109,6 +110,7 @@ impl IdleVacuum {
         let abort = store.compact_abort();
         abort.store(false, Ordering::Release);
         let store_task = store.clone();
+        let data_dir = data_dir.to_path_buf();
         let failed = self.last_outcome_failed.clone();
         tracing::info!(
             target: "scuffed_stat_tracker",
@@ -144,7 +146,41 @@ impl IdleVacuum {
                     );
                 }
             }
+            restart_if_store_lost(
+                &store_task,
+                stat_tracker::replace::shutdown_requested(),
+                || restart_tracker(&data_dir),
+            );
         });
         store.set_compact_task(handle);
     }
+}
+
+/// Call `restart` when the compact that just ended left no open store: every
+/// read and write waits from then on. Not while the tracker is stopping.
+pub(crate) fn restart_if_store_lost(
+    store: &storage::LocalStore,
+    stopping: bool,
+    restart: impl FnOnce(),
+) {
+    if store.swap_in_progress() && !stopping {
+        tracing::error!(
+            target: "scuffed_stat_tracker",
+            "the stored games could not be opened again after the clean-up; restarting the tracker"
+        );
+        restart();
+    }
+}
+
+/// Start the tracker on disk again, from the task that lost the store: the
+/// daemon loop may be waiting on it. The saved open game is picked up as
+/// after an update. Returns never.
+fn restart_tracker(data_dir: &std::path::Path) {
+    let path = stat_tracker::replace::replaced_binary_path()
+        .map_or_else(std::env::current_exe, Ok)
+        .unwrap_or_default();
+    if let Err(e) = restart_after_close(data_dir, &path) {
+        tracing::error!(target: "scuffed_stat_tracker", error = %e, "the tracker could not restart");
+    }
+    std::process::exit(1);
 }

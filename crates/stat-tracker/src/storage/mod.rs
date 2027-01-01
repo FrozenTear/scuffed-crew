@@ -63,13 +63,18 @@ mod migrate;
 mod migrate_timeline;
 mod queue_title;
 mod rank_update;
+mod raw_copy;
 mod rows;
 mod rules;
 mod snapshot_cache;
 mod snapshot_dirty;
 mod teammate_heroes;
+#[cfg(test)]
+mod tests_vacuum_faults;
 mod timeline;
 mod tombstones;
+mod unreadable;
+mod upload_newest;
 mod upload_queue;
 mod write;
 
@@ -86,13 +91,11 @@ pub use crate::model::{
 
 pub use commands::{StoreCommand, queue_command, read_commands, remove_command_file};
 pub use files::{
-    Snapshot, SnapshotReadError, append_match_log, clear_match_log, force_clear_data_dir,
-    read_match_log, read_snapshot,
+    Snapshot, SnapshotReadError, clear_match_log, force_clear_data_dir, read_snapshot,
 };
 pub use rules::{
-    MatchEdit, apply_segment_action, carry_member_hero_edit, collect_segment_resolutions,
-    derive_hero_segments, latest_per_game, majority_hero, majority_map, member_hero_edit,
-    resolve_upload_account,
+    MatchEdit, apply_segment_action, collect_segment_resolutions, derive_hero_segments,
+    latest_per_game, majority_hero, majority_map, resolve_upload_account,
 };
 pub use snapshot_cache::{FULL_REBUILD_AFTER as FULL_SNAPSHOT_REBUILD_AFTER, SnapshotBuild};
 
@@ -106,9 +109,10 @@ pub use mouse::{
     load_mouse_status, load_mouse_summary, mouse_summaries_dir_mtime, save_mouse_status,
     save_mouse_summary,
 };
+pub use upload_newest::UploadGame;
 pub use upload_queue::{SyncClaim, UPLOAD_REJECTED_BY_SERVER, format_upload_rejection};
 
-use files::{rewrite_match_log_session, snapshot_path};
+use files::{drop_game_from_match_log, snapshot_path};
 pub(crate) use rules::apply_match_edit;
 use rules::{name_recognizer_absent, outcome_is_decided};
 
@@ -184,8 +188,8 @@ pub struct LocalStore {
     engine: Arc<tokio::sync::RwLock<Option<Engine>>>,
     /// Copy of the current directory lock for [`Self::hold_writer_lock_until_exit`].
     writer_lock: Arc<std::sync::Mutex<Arc<StoreDirLock>>>,
-    /// Home of the side-channel files (`matches.jsonl`, snapshots) that some
-    /// mutations must keep in step with the database.
+    /// Home of the files beside the store (mouse summaries, an old
+    /// `matches.jsonl`) that a delete must clean up too.
     data_dir: PathBuf,
     /// Sessions [`LocalStore::delete_session`] removed in this process. A
     /// Tab capture still in flight for one of them must not bring it back.
@@ -197,10 +201,17 @@ pub struct LocalStore {
     /// `store_meta:schema`), so new rows are written without their own copy.
     /// Read at open; set by [`LocalStore::migrate_timeline_if_needed`].
     timeline_migrated: Arc<std::sync::atomic::AtomicBool>,
+    /// Held by a new row and by a member's edit, from reading the game's rows
+    /// to writing them: an edit in between would miss the new row.
+    edit_lock: Arc<tokio::sync::Mutex<()>>,
     /// Stored-data revision ([`LocalStore::rev`]): moves on every write.
     rev: Arc<std::sync::atomic::AtomicU64>,
     /// Sessions changed since the last snapshot export, or Full.
     snapshot_dirty: Arc<snapshot_dirty::SnapshotDirty>,
+    /// Rows the last read of them had to skip (`unreadable.rs`).
+    skipped_rows: Arc<std::sync::Mutex<unreadable::SkippedRows>>,
+    /// Games whose upload waits because of a skipped row.
+    held_uploads: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Last compact snapshot, never persisted.
     snapshot_cache: Arc<snapshot_cache::SnapshotCache>,
     /// Writes that have started and not yet finished. A swap waits until
@@ -217,17 +228,21 @@ pub struct LocalStore {
     compact_abort: Arc<std::sync::atomic::AtomicBool>,
     /// Join handle of that compact, owned by this store.
     compact_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    /// Test-only: the next swap on this store fails once.
-    #[cfg(test)]
-    fail_next_swap: Arc<std::sync::atomic::AtomicBool>,
-    /// Set while a swap has closed the live engine and not yet reopened.
+    /// Set while a swap has closed the live engine and not yet reopened. It
+    /// stays set when no store opens again ([`Self::swap_in_progress`]).
     swap_in_progress: Arc<std::sync::atomic::AtomicBool>,
-    /// Test hold: a swap waits here after the live engine is closed.
+    /// Test hold: a swap waits here after the live engine is closed. Not
+    /// `cfg(test)`: the daemon's own tests use it through the built library.
     swap_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Test hold: a writer waits here after it marks dirty, before it commits.
+    #[cfg(test)]
     write_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Test hold: an export waits here after it reads, before it clears dirty.
+    #[cfg(test)]
     export_clear_hold: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// Test count of reads of whole rows ([`LocalStore::hydrate_rows`]).
+    #[cfg(test)]
+    row_reads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Stable lock file: unlike `stats.surrealkv`, this path is never renamed.
@@ -304,6 +319,12 @@ pub(super) fn lock_store_dir(
         Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
     }
 }
+
+/// This build's version, as `--version` prints it.
+const TRACKER_VERSION: &str = match option_env!("SST_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// The store schema, run on every open. Idempotent (`IF NOT EXISTS`).
 const STORE_SCHEMA: &str = "
@@ -388,20 +409,25 @@ impl LocalStore {
             data_dir: data_dir.to_path_buf(),
             deleted_here: Arc::default(),
             timeline_migrated: Arc::default(),
+            edit_lock: Arc::default(),
             rev: Arc::new(std::sync::atomic::AtomicU64::new(start_rev())),
             snapshot_dirty: Arc::new(snapshot_dirty::SnapshotDirty::new()),
+            skipped_rows: Arc::default(),
+            held_uploads: Arc::default(),
             snapshot_cache: Arc::new(snapshot_cache::SnapshotCache::new()),
             writes_in_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             owner_lock,
             hold_lock_until_exit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             compact_abort: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             compact_task: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
-            fail_next_swap: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             swap_hold: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
             write_hold: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
             export_clear_hold: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            row_reads: Arc::default(),
         };
         // Read only: `open` never migrates (vacuum, the GUI's clear and the
         // tools open stores too). The daemon calls migrate_timeline_if_needed.
@@ -412,7 +438,9 @@ impl LocalStore {
         if pack_keys {
             // First: the rows it renames must take an UPDATE.
             store.fill_row_defaults().await;
-            store.migrate_pack_key_heroes().await?;
+            store
+                .migrate_pack_key_heroes_once_per_version(TRACKER_VERSION)
+                .await?;
         }
         Ok(store)
     }
@@ -503,13 +531,9 @@ impl LocalStore {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn fail_next_swap(&self) {
-        self.fail_next_swap
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
     /// True while a swap has closed the live engine and not yet reopened it.
+    /// Still true after the clean-up ended: neither the new store nor the old
+    /// one opened, and only a restart of the process can go on.
     pub fn swap_in_progress(&self) -> bool {
         self.swap_in_progress
             .load(std::sync::atomic::Ordering::Acquire)
@@ -537,7 +561,7 @@ impl LocalStore {
     }
 
     /// Hold the next writer after it marks dirty, until the returned notify
-    /// is signalled. Production never arms this.
+    /// is signalled.
     #[cfg(test)]
     pub(super) fn hold_write_for_test(&self) -> Arc<tokio::sync::Notify> {
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -545,16 +569,10 @@ impl LocalStore {
         notify
     }
 
+    /// Does nothing outside tests.
     pub(super) async fn wait_if_write_held(&self) {
-        let hold = self
-            .write_hold
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(notify) = hold {
-            notify.notify_waiters();
-            notify.notified().await;
-        }
+        #[cfg(test)]
+        wait_if_held(&self.write_hold).await;
     }
 
     /// Hold the next export after it reads, before it clears dirty.
@@ -568,24 +586,34 @@ impl LocalStore {
         notify
     }
 
+    /// Does nothing outside tests.
     pub(super) async fn wait_if_export_clear_held(&self) {
-        let hold = self
-            .export_clear_hold
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(notify) = hold {
-            notify.notify_waiters();
-            notify.notified().await;
-        }
+        #[cfg(test)]
+        wait_if_held(&self.export_clear_hold).await;
     }
 
     /// Borrow the open Surreal handle. The guard is a read lock: idle vacuum
     /// takes the write lock only for the short close-and-swap.
+    ///
+    /// Waits forever when that swap could not open a store again: the daemon
+    /// is restarting then, and a panic here would lose the capture it is in.
     pub(super) async fn db(&self) -> DbGuard<'_> {
-        DbGuard {
-            guard: self.engine.read().await,
+        let guard = self.engine.read().await;
+        if guard.is_none() {
+            drop(guard);
+            return std::future::pending().await;
         }
+        DbGuard { guard }
+    }
+}
+
+/// Tell the test that armed `hold` the wait has begun, and wait for it.
+#[cfg(test)]
+async fn wait_if_held(hold: &std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>) {
+    let armed = hold.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(notify) = armed {
+        notify.notify_waiters();
+        notify.notified().await;
     }
 }
 
@@ -759,6 +787,9 @@ mod tests_match_times;
 mod tests_rows;
 
 #[cfg(test)]
+mod tests_upload_newest;
+
+#[cfg(test)]
 mod tests_upload_queue;
 
 #[cfg(test)]
@@ -766,6 +797,9 @@ mod tests_tombstones;
 
 #[cfg(test)]
 mod tests_edits;
+
+#[cfg(test)]
+mod tests_carry_edits;
 
 #[cfg(test)]
 mod tests_empty_session;
@@ -780,7 +814,13 @@ mod tests_rules;
 mod tests_migrate;
 
 #[cfg(test)]
+mod tests_pack_key_marker;
+
+#[cfg(test)]
 mod tests_commands;
+
+#[cfg(test)]
+mod tests_unreadable;
 
 #[cfg(test)]
 mod tests_files;
@@ -797,10 +837,16 @@ mod tests_timeline;
 mod tests_idle_vacuum;
 
 #[cfg(test)]
+mod tests_vacuum_safety;
+
+#[cfg(test)]
 mod tests_snapshot_dirty;
 
 #[cfg(test)]
 mod tests_snapshot_cache;
+
+#[cfg(test)]
+mod tests_snapshot_stop;
 
 #[cfg(test)]
 mod tests_schema;

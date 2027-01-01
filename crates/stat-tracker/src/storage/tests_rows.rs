@@ -127,22 +127,30 @@ async fn a_result_with_no_source_is_stored_unread_and_the_game_stays() {
     );
 }
 
-/// The fallback log follows a row that took the session's result.
+/// P12: one insert reads the game's stored rows once, for the carried
+/// fields, a member's edit and the hero lists together.
 #[tokio::test]
-async fn an_adopted_outcome_is_written_to_the_match_log_too() {
+async fn an_insert_reads_the_games_rows_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
-    store
-        .create_session(&session_row("s1", "defeat"))
-        .await
-        .unwrap();
-    let mut late = snap("s1", 4);
-    late.outcome = "unknown".into();
-    append_match_log(dir.path(), &late);
-    store.insert_match(late).await.unwrap();
-    let log = read_match_log(dir.path());
-    assert_eq!(log.len(), 1);
-    assert_eq!(log[0].outcome, "defeat");
+    let mut first = snap("s1", 4);
+    first.team_size = Some(5);
+    store.insert_match(first).await.unwrap();
+    let edit = MatchEdit {
+        map_name: Some("Ilios".into()),
+        ..Default::default()
+    };
+    store.edit_match("s1", &edit).await.unwrap();
+
+    let reads = || store.row_reads.load(std::sync::atomic::Ordering::Relaxed);
+    let before = reads();
+    store.insert_match(snap("s1", 5)).await.unwrap();
+    assert_eq!(reads() - before, 1);
+
+    let rows = store.get_session_snapshots("s1").await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|m| m.team_size == Some(5)));
+    assert!(rows.iter().all(|m| m.display_map_name() == "Ilios"));
 }
 
 #[tokio::test]

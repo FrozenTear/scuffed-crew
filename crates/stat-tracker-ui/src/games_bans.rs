@@ -319,9 +319,12 @@ fn screens_known(status: Option<&BansPicksStatus>) -> bool {
 /// goes with it. `None` for a status that says the reader ran (`Ok`,
 /// `Partial`): a result it stored is drawn as the block, and with no stored
 /// result there is nothing to say (the daemon never stores that pair).
+/// `None` too for a status of a later version.
 fn reason(status: &BansPicksStatus) -> Option<(String, bool)> {
     let (line, settings) = match status {
-        BansPicksStatus::Ok | BansPicksStatus::Partial { .. } => return None,
+        BansPicksStatus::Ok | BansPicksStatus::Partial { .. } | BansPicksStatus::Unknown => {
+            return None;
+        }
         BansPicksStatus::NoFrames => (
             "Not read: the tracker didn't see the pre-game screens for this game.".to_string(),
             false,

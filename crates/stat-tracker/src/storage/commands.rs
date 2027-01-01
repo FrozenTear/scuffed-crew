@@ -1,6 +1,7 @@
 //! The GUI to daemon command queue: [`StoreCommand`] files in
 //! `<data_dir>/commands/`, and [`LocalStore::apply_command`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,26 @@ impl LocalStore {
     }
 }
 
+/// Reads of a command file that may fail before this process skips it.
+pub(super) const READ_TRIES: u32 = 5;
+
+/// A command file this process could not read.
+#[derive(Default)]
+struct Unread {
+    /// Failed reads, [`READ_TRIES`] for a file that is skipped.
+    failed: u32,
+    /// The game it is about, when the file still says so.
+    game: Option<String>,
+}
+
+/// The unread files. Memory only: a restart, or another version, tries each
+/// file again.
+static UNREAD: std::sync::Mutex<BTreeMap<PathBuf, Unread>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn unread() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Unread>> {
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn commands_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("commands")
 }
@@ -139,7 +160,13 @@ pub fn queue_command(
 /// files, oldest first, WITHOUT removing them. The caller applies each command
 /// and then calls [`remove_command_file`] — two-phase, so a crash between read
 /// and apply retries the command instead of silently losing a manual edit.
-/// Unparseable files are removed immediately (never retried forever).
+///
+/// A file that cannot be read or parsed is never removed: it holds an edit.
+/// After a read error the commands behind it wait too, as they may change the
+/// same game, and the file is tried again up to [`READ_TRIES`] times. A file
+/// that does not parse (a command of a later version) is skipped at once.
+/// Either way the next start looks at it again, unless a newer command of the
+/// same game was done by then ([`remove_command_file`]).
 pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
     let Ok(entries) = std::fs::read_dir(commands_dir(data_dir)) else {
         return Vec::new();
@@ -150,24 +177,97 @@ pub fn read_commands(data_dir: &Path) -> Vec<(PathBuf, StoreCommand)> {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     files.sort();
+    let mut unread = unread();
     let mut cmds = Vec::new();
     for f in files {
-        match std::fs::read(&f)
-            .map_err(|e| e.to_string())
-            .and_then(|c| serde_json::from_slice::<StoreCommand>(&c).map_err(|e| e.to_string()))
-        {
-            Ok(cmd) => cmds.push((f, cmd)),
+        let failed = unread.get(&f).map_or(0, |u| u.failed);
+        if failed >= READ_TRIES {
+            continue;
+        }
+        let bytes = match std::fs::read(&f) {
+            Ok(bytes) => bytes,
+            // Removed since the listing: the queue was cleared.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                tracing::warn!(file = %f.display(), error = %e, "discarding bad command file");
-                let _ = std::fs::remove_file(&f);
+                let gives_up = failed + 1 >= READ_TRIES;
+                if failed == 0 || gives_up {
+                    tracing::warn!(
+                        file = %f.display(),
+                        error = %e,
+                        gives_up,
+                        "could not read a queued command; its file is kept"
+                    );
+                }
+                unread.entry(f).or_default().failed = failed + 1;
+                if gives_up {
+                    continue;
+                }
+                break;
+            }
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(cmd) => {
+                unread.remove(&f);
+                cmds.push((f, cmd));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    file = %f.display(),
+                    error = %e,
+                    "this version does not know a queued command; skipped, its file is kept"
+                );
+                let game = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .and_then(|c| Some(c.get("session_id")?.as_str()?.to_string()));
+                let failed = READ_TRIES;
+                unread.insert(f, Unread { failed, game });
             }
         }
     }
     cmds
 }
 
-/// Second phase of the command queue: drop a command file once its command has
-/// been successfully applied.
-pub fn remove_command_file(path: &Path) {
+/// Forget the failed reads of the files in `data_dir`, as a restart does.
+#[cfg(test)]
+pub(super) fn forget_read_failures(data_dir: &Path) {
+    unread().retain(|file, _| !file.starts_with(data_dir));
+}
+
+/// Second phase of the command queue: drop a command file once its command is
+/// done with.
+///
+/// An older file of the same game that [`read_commands`] skipped leaves the
+/// queue first, under the name `<file>.skipped`. Applied at a later start, it
+/// would put the member's older choice over this one. A skipped file that
+/// does not say its game may be about this one.
+pub fn remove_command_file(path: &Path, cmd: &StoreCommand) {
+    if let Some(game) = cmd.session_id() {
+        unread().retain(|file, skipped| {
+            let older = file.parent() == path.parent()
+                && file.as_path() < path
+                && skipped.failed >= READ_TRIES
+                && skipped.game.as_deref().is_none_or(|g| g == game);
+            if older {
+                set_aside(file);
+            }
+            !older
+        });
+    }
     let _ = std::fs::remove_file(path);
+}
+
+fn set_aside(file: &Path) {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".skipped");
+    match std::fs::rename(file, &name) {
+        Ok(()) => tracing::warn!(
+            file = %Path::new(&name).display(),
+            "a skipped command is older than one just done for the same game; set aside, its file is kept"
+        ),
+        Err(e) => tracing::warn!(
+            file = %file.display(),
+            error = %e,
+            "could not set a skipped command aside; the next start may apply it"
+        ),
+    }
 }

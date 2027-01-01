@@ -271,9 +271,8 @@ async fn mark_synced_commits_unchanged_revision() {
 #[tokio::test]
 async fn revised_sibling_keeps_whole_session_unsynced() {
     // Two snapshots, one session. Map back-fill touches only the older
-    // row (the newer already has the map). Marking the unchanged newer
-    // row synced would let the next upload send the older snapshot alone
-    // and last-write its lower stats over the server row.
+    // row (the newer already has the map). The game is judged as a whole,
+    // so the unchanged newer row is not marked synced either.
     let dir = tempfile::tempdir().expect("tempdir");
     let store = LocalStore::open(dir.path()).await.expect("open store");
     let mut older = snap("s1", 3);
@@ -416,8 +415,8 @@ async fn set_aside_games_go_back_on_the_queue_once_per_tracker_version() {
 
 /// Two snapshots of one game: the older is set aside and the newer is already
 /// synced (already on the site). A version retry must not put the older
-/// snapshot back on the queue, or the next pass would last-write older
-/// stats over the site's row. A different set-aside game is still retried.
+/// snapshot back on the queue: the site has the newer one. A different
+/// set-aside game is still retried.
 #[tokio::test]
 async fn a_version_retry_does_not_send_an_older_snapshot_when_a_newer_one_is_synced() {
     let dir = tempfile::tempdir().expect("tempdir");

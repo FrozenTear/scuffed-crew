@@ -112,6 +112,7 @@ mod vote_end;
 mod writer;
 
 pub(crate) use ban_slots::BanSlots;
+pub(crate) use bans::BansRead;
 pub(crate) use classify::*;
 pub(crate) use folders::*;
 pub(crate) use pending::*;
@@ -1468,14 +1469,15 @@ impl PregameDump {
         // The last frame of the phase on screen is held now. A confident
         // title from those frames is kept for the process that resumes
         // this game (a stop during pre-game, queue_held).
-        self.persist_held_queue_read().await;
+        self.persist_held_queue_read(within).await;
         // The final sidecar note waits for room, within the same deadline.
         if let Some(note) = self.post_log.pending.take() {
             let job = WriterJob {
                 shots: Vec::new(),
                 note: Some(note),
             };
-            self.writer.send_wait(job, within).await;
+            let left = within.saturating_sub(now.elapsed());
+            self.writer.send_wait(job, left).await;
         }
         self.writer
             .finish(within.saturating_sub(now.elapsed()))

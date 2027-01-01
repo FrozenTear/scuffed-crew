@@ -4,7 +4,7 @@
 
 use crate::model::QueueTitle;
 
-use super::{LocalStore, rewrite_match_log_session};
+use super::LocalStore;
 
 impl LocalStore {
     /// Store `title` (`PersonalMatch::queue_title`) on every snapshot of
@@ -54,17 +54,6 @@ impl LocalStore {
             .bind(("qt", title.clone()))
             .bind(("sid", session_id.to_string()))
             .await?;
-        let title = title.clone();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| {
-                m.queue_title = Some(title.clone());
-                if uploaded {
-                    m.upload_reject = None;
-                }
-            }),
-        );
         Ok(true)
     }
 

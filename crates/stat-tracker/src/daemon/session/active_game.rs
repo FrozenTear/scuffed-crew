@@ -46,6 +46,7 @@ impl ActiveGame {
             deferred: None,
             deferred_hero: None,
             deferred_at: None,
+            deferred_recognizer: None,
             deferred_imported: false,
             text_fallback_locked: false,
             replaced_text_fallback_map: None,
@@ -56,6 +57,7 @@ impl ActiveGame {
             outcome_locked: false,
             last_board_pressed_at: None,
             match_times: Default::default(),
+            late: LateReads::default(),
         }
     }
 
@@ -96,6 +98,7 @@ impl ActiveGame {
         if state.deferred.is_none() {
             self.deferred_hero = None;
             self.deferred_at = None;
+            self.deferred_recognizer = None;
             self.deferred_imported = false;
         }
         if state.last_board_at.is_some() {
@@ -103,6 +106,19 @@ impl ActiveGame {
         }
         self.gate = state.gate;
         self.text_fallback_locked = state.text_fallback_locked;
+    }
+
+    /// Take over the board the closed game held ([`carried_deferred`]): it
+    /// is this game's own from now on. `None` changes nothing.
+    pub(crate) fn import_hold(&mut self, hold: Option<CarriedDeferred>) {
+        let Some((counters, hero, at, recognizer)) = hold else {
+            return;
+        };
+        self.deferred = Some(counters);
+        self.deferred_hero = hero;
+        self.deferred_at = at;
+        self.deferred_recognizer = recognizer;
+        self.deferred_imported = true;
     }
 
     /// Top bar and accolade. A text fallback, and a missing source, are not.
@@ -346,8 +362,9 @@ pub(crate) async fn store_named_result(
     refresh_snapshot_game_finished(store, data_dir).await;
 }
 
-/// After a stored capture: the open game's times on its rows, when the
-/// capture landed on the open game. The run loop and the shutdown drain
+/// After a stored capture: the open game's times on its rows, and what was
+/// read before it had one ([`LateReads`]), when the capture landed on the
+/// open game. The run loop and the shutdown drain
 /// both call this.
 pub(crate) async fn store_open_game_times(
     st: &SessionState,
@@ -360,6 +377,7 @@ pub(crate) async fn store_open_game_times(
         .filter(|g| g.session_id == stored_sid)
     {
         store_match_times(store, g).await;
+        g.late.store(store, &g.session_id).await;
     }
 }
 
@@ -367,10 +385,17 @@ pub(crate) fn active_game_path(data_dir: &std::path::Path) -> std::path::PathBuf
     data_dir.join("active_game.json")
 }
 
+/// Save the open game for a restart, or remove the file with `None`. The
+/// file can be the only copy of a game (a best guess, a held board), so it
+/// is synced to disk and a failure is a warning.
 pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&ActiveGame>) {
     let path = active_game_path(data_dir);
     let Some(g) = game else {
-        let _ = std::fs::remove_file(&path);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "the file of the closed game was not removed: a restart can open that game again");
+        }
         return;
     };
     let now_i = Instant::now();
@@ -403,6 +428,7 @@ pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&Acti
         deferred: g.deferred,
         deferred_hero: g.deferred_hero.clone(),
         deferred_at: g.deferred_at,
+        deferred_recognizer: g.deferred_recognizer.clone(),
         deferred_imported: g.deferred_imported,
         progressed_boards: g.progressed_boards,
         baseline_at: g.baseline_at.map(to_wall),
@@ -411,14 +437,19 @@ pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&Acti
         best_guess: g.best_guess.clone(),
         rejoin_carry: g.rejoin_carry,
         match_times: g.match_times.clone(),
+        late: g.late.clone(),
     };
     let write = || -> std::io::Result<()> {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&persisted)?)?;
-        std::fs::rename(&tmp, &path)
+        std::fs::File::open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        // Some file systems cannot sync a folder. The save is done.
+        let _ = std::fs::File::open(data_dir).and_then(|dir| dir.sync_all());
+        Ok(())
     };
     if let Err(e) = write() {
-        tracing::debug!(target: "scuffed_stat_tracker", error = %e, "failed to persist active game");
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, session_id = %g.session_id, "the open game was not saved: a restart now can lose or split it");
     }
 }
 
@@ -430,6 +461,7 @@ pub(crate) struct StaleHeldBoard {
     pub(crate) at: Option<chrono::DateTime<Utc>>,
     pub(crate) outcome: detect::MatchOutcome,
     pub(crate) source: Option<String>,
+    pub(crate) recognizer: Option<String>,
     pub(crate) imported: bool,
     /// The skeleton's start and end, kept for an imported hold's rows.
     pub(crate) times: stat_tracker::model::MatchTimes,
@@ -445,6 +477,7 @@ pub(crate) struct ArchivedHold {
     pub(crate) outcome: String,
     /// The skeleton's read, when it named one. Absent on a pre-PR game.
     pub(crate) source: Option<String>,
+    pub(crate) recognizer: Option<String>,
     pub(crate) at: chrono::DateTime<Utc>,
     /// Times to store on the hold's session. A fresh hold's own session
     /// gets empty times (none seen), so its length warns. An imported hold
@@ -454,10 +487,14 @@ pub(crate) struct ArchivedHold {
     pub(crate) times: Option<stat_tracker::model::MatchTimes>,
 }
 
-/// A skeleton [`retire_stale_skeleton`] removed, plus a hold to keep.
+/// A skeleton [`retire_stale_skeleton`] removed, plus the boards to keep.
 pub(crate) struct StaleDrop {
     pub(crate) session_id: String,
     pub(crate) archive: Option<ArchivedHold>,
+    /// See [`ActiveAdmission::Stale`].
+    pub(crate) unstored: Option<Box<ActiveGame>>,
+    /// Stored on `session_id` once its board is.
+    pub(crate) late: LateReads,
 }
 
 /// What [`admit_persisted_game`] decided about `active_game.json`.
@@ -469,6 +506,11 @@ pub(crate) enum ActiveAdmission {
     Stale {
         session_id: String,
         hold: Option<StaleHeldBoard>,
+        /// The game, when it has a best guess and no stored row: the file
+        /// is the only copy of it.
+        unstored: Option<Box<ActiveGame>>,
+        /// What was read before the game had a stored row.
+        late: Box<LateReads>,
     },
     Absent,
 }
@@ -502,14 +544,37 @@ pub(crate) fn admit_persisted_game(data_dir: &std::path::Path) -> ActiveAdmissio
         at: persisted.deferred_at,
         outcome: persisted.outcome,
         source: persisted.outcome_source.clone(),
+        recognizer: persisted.deferred_recognizer.clone(),
         imported: persisted.deferred_imported,
         times: persisted.match_times.clone(),
     });
+    let unstored = game_with_only_a_best_guess(&persisted).map(Box::new);
+    let late = Box::new(persisted.late.clone());
     let crash_seen = stat_tracker::report::marker::last_crash_seen(data_dir);
     match active_game_from_persisted(persisted, crash_seen) {
         Some(game) => ActiveAdmission::Open(Box::new(game)),
-        None => ActiveAdmission::Stale { session_id, hold },
+        None => ActiveAdmission::Stale {
+            session_id,
+            hold,
+            unstored,
+            late,
+        },
     }
+}
+
+/// A stale game with a best guess and no stored row, with what its close
+/// stores: the guess, the result, the map and the times.
+fn game_with_only_a_best_guess(p: &PersistedGame) -> Option<ActiveGame> {
+    if p.session_created || p.best_guess.is_none() {
+        return None;
+    }
+    let mut g = ActiveGame::open_at(p.session_id.clone(), p.outcome, Vec::new(), Instant::now());
+    g.best_guess = p.best_guess.clone();
+    g.map = p.map.clone();
+    g.outcome_source = p.outcome_source.clone();
+    g.outcome_locked = p.outcome.is_decided();
+    g.match_times = p.match_times.clone();
+    Some(g)
 }
 
 pub(crate) fn active_game_from_persisted(
@@ -570,6 +635,7 @@ pub(crate) fn active_game_from_persisted(
         deferred: p.deferred,
         deferred_hero: p.deferred_hero,
         deferred_at: p.deferred_at,
+        deferred_recognizer: p.deferred_recognizer,
         deferred_imported: p.deferred_imported,
         // The hint is dropped when its timestamp cannot be mapped onto
         // this boot. The lock stays, so a text-fallback name does not
@@ -588,6 +654,7 @@ pub(crate) fn active_game_from_persisted(
         outcome_locked: p.outcome.is_decided(),
         last_board_pressed_at: None,
         match_times: p.match_times,
+        late: p.late,
     })
 }
 
@@ -740,7 +807,7 @@ pub(crate) fn add_carry(
 ///   the session map filled in), so a different map still starts a new game;
 /// * it is the identified own row with trusted cells and not a suspect row;
 /// * at least two of elims, deaths and damage fell below the last accepted
-///   board.
+///   board. A misread the member already fixed, read again, did not fall.
 ///
 /// The pre-rejoin counters become the game's carry and are added to this
 /// and every later board of the game, so the stored rows stay cumulative
@@ -777,7 +844,7 @@ pub(crate) fn rejoin_board(req: &CaptureRequest, facts: &BoardFacts<'_>) -> Rejo
         (known_label(req.session_map.as_deref()), known_label(read_map)),
         (Some(session), Some(read)) if session.eq_ignore_ascii_case(read)
     );
-    let Some((prev, _)) = req.prev_gate else {
+    let Some((prev, age)) = req.prev_gate else {
         return unchanged;
     };
     let before = prev.accepted;
@@ -787,7 +854,7 @@ pub(crate) fn rejoin_board(req: &CaptureRequest, facts: &BoardFacts<'_>) -> Rejo
         (3, before.damage, raw.damage),
     ]
     .iter()
-    .filter(|(col, b, c)| !facts.held[*col] && c < b)
+    .filter(|(col, b, c)| !facts.held[*col] && c < b && !prev.is_fixed_misread(*col, *c, age))
     .count();
     if !same_map || fell < 2 {
         return unchanged;
@@ -817,13 +884,10 @@ where
     F: FnOnce(Option<String>) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let dropped = retire_stale_skeleton(data_dir);
-    if let Some(drop) = dropped.as_ref()
-        && let Some(archive) = &drop.archive
-    {
-        archive_stale_hold(store, data_dir, archive).await;
-    }
-    let dropped = dropped.map(|drop| drop.session_id);
+    let dropped = match retire_stale_skeleton(data_dir) {
+        Some(stale) => Some(keep_stale_boards(store, data_dir, stale).await),
+        None => None,
+    };
     sync_now(dropped.clone()).await;
     if let Some(session_id) = &dropped {
         tracing::info!(
@@ -898,7 +962,10 @@ pub(crate) fn adopt_startup_session(st: &mut SessionState, restored: SessionStat
     st.last_tab_capture = None;
     st.last_game_open = restored.last_game_open;
     st.active_game = restored.active_game;
-    st.settle_closed_unknown = restored.settle_closed_unknown;
+    // A game closed just before the sleep still has its unknown rows to settle.
+    if restored.settle_closed_unknown.is_some() {
+        st.settle_closed_unknown = restored.settle_closed_unknown;
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -916,10 +983,16 @@ pub(crate) fn resume_after_suspend(st: &mut SessionState, data_dir: &std::path::
 
 /// Delete a stale skeleton without uploading. The daemon loop schedules the
 /// upload on `sync_task` so startup does not wait on HTTP. A held board is
-/// returned so the caller can write it before that upload.
+/// returned so the caller can write it before that upload, and so is a game
+/// whose only copy is its best guess ([`keep_stale_boards`]).
 pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleDrop> {
     match admit_persisted_game(data_dir) {
-        ActiveAdmission::Stale { session_id, hold } => {
+        ActiveAdmission::Stale {
+            session_id,
+            hold,
+            unstored,
+            late,
+        } => {
             let archive = hold.map(|hold| {
                 // A fresh hold belongs to the next game. The skeleton map is
                 // the previous game, so keeping it would archive that board
@@ -954,6 +1027,7 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
                     map,
                     outcome,
                     source,
+                    recognizer: hold.recognizer,
                     at: hold.at.unwrap_or_else(Utc::now),
                     times,
                 }
@@ -967,10 +1041,31 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
             Some(StaleDrop {
                 session_id,
                 archive,
+                unstored,
+                late: *late,
             })
         }
         ActiveAdmission::Open(_) | ActiveAdmission::Absent => None,
     }
+}
+
+/// Store the boards of a removed skeleton that were never written: the
+/// game's best guess, as its close does, and the held board. Returns the
+/// skeleton's session.
+pub(crate) async fn keep_stale_boards(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    stale: StaleDrop,
+) -> String {
+    if let Some(mut game) = stale.unstored {
+        store_best_guess_on_close(store, data_dir, &mut game).await;
+        store_match_times(store, &game).await;
+    }
+    if let Some(archive) = &stale.archive {
+        archive_stale_hold(store, archive).await;
+    }
+    stale.late.store(store, &stale.session_id).await;
+    stale.session_id
 }
 
 /// Write a stale hold into local history. An imported hold keeps the
@@ -980,20 +1075,16 @@ pub(crate) fn retire_stale_skeleton(data_dir: &std::path::Path) -> Option<StaleD
 /// stored.
 /// Unknown rows are not uploaded. A Deathmatch map stays local even if a
 /// later edit sets a result.
-pub(crate) async fn archive_stale_hold(
-    store: &storage::LocalStore,
-    data_dir: &std::path::Path,
-    archive: &ArchivedHold,
-) {
+pub(crate) async fn archive_stale_hold(store: &storage::LocalStore, archive: &ArchivedHold) {
     let hero = archive.hero.clone().unwrap_or_default();
     let mut written = store_held_board_kept(
         store,
-        data_dir,
         &archive.session_id,
         &hero,
         &archive.map,
         &archive.outcome,
         archive.source.as_deref(),
+        archive.recognizer.as_deref(),
         archive.counters,
         archive.at,
     )
@@ -1026,13 +1117,10 @@ pub(crate) async fn begin_daemon_session(
     store: &storage::LocalStore,
     client: Option<&sync::SyncClient>,
 ) -> SessionState {
-    let dropped = retire_stale_skeleton(data_dir);
-    if let Some(drop) = dropped.as_ref()
-        && let Some(archive) = &drop.archive
-    {
-        archive_stale_hold(store, data_dir, archive).await;
-    }
-    let dropped = dropped.map(|drop| drop.session_id);
+    let dropped = match retire_stale_skeleton(data_dir) {
+        Some(stale) => Some(keep_stale_boards(store, data_dir, stale).await),
+        None => None,
+    };
     // A stale skeleton is no longer the open game. Mark that session's
     // `unknown` rows synced locally and do not send them. A fresh skeleton
     // stays, and those rows stay unsynced until a result, a new-game
@@ -1073,7 +1161,6 @@ pub(crate) async fn held_board_hero(
 pub(crate) async fn write_imported_hold(
     game: &ActiveGame,
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
     let Some(counters) = game.deferred else {
         return Ok(());
@@ -1086,13 +1173,13 @@ pub(crate) async fn write_imported_hold(
     // Only a restored pre-PR skeleton keeps a win or loss with no read.
     store_held_board_in(
         store,
-        data_dir,
         &game.session_id,
         &hero,
         &map_name,
         &outcome,
         source.as_deref(),
         game.keeps_unsourced_result(),
+        game.deferred_recognizer.as_deref(),
         counters,
         played_at,
     )
@@ -1104,5 +1191,6 @@ pub(crate) fn clear_imported_hold(game: &mut ActiveGame) {
     game.deferred = None;
     game.deferred_hero = None;
     game.deferred_at = None;
+    game.deferred_recognizer = None;
     game.deferred_imported = false;
 }

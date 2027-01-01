@@ -189,7 +189,6 @@ fn toml_save_format_roundtrips_optional_fields_set_and_unset() {
 fn reader_defaults_to_new_and_rejects_unknown_values() {
     assert_eq!(Config::default().reader, ReaderSetting::New);
     assert!(Config::default().uses_new_reader());
-    assert!(Config::default().shadow_log_enabled());
     let raw = settings_shaped_without_shadow();
     let loaded = Config::parse_file_contents(&raw).expect("missing reader");
     assert!(
@@ -199,13 +198,11 @@ fn reader_defaults_to_new_and_rejects_unknown_values() {
     let with_new = format!("reader = \"new\"\n{raw}");
     let on = Config::parse_file_contents(&with_new).expect("reader = new");
     assert!(on.uses_new_reader());
-    assert!(on.shadow_log_enabled());
     assert!(!on.shadow_recognizer);
     let with_old = format!("reader = \"ocr-v1\"\n{raw}");
     let old = Config::parse_file_contents(&with_old).expect("reader = ocr-v1");
     assert!(old.reader.is_ocr_v1(), "an explicit ocr-v1 stays");
     assert!(!old.uses_new_reader());
-    assert!(!old.shadow_log_enabled());
     let unknown = format!("reader = \"cv-v5\"\n{raw}");
     assert!(Config::parse_file_contents(&unknown).is_err());
 }

@@ -62,20 +62,7 @@ pub(crate) fn game(
         baseline_row: None,
         baseline_at: None,
         progressed_boards: 0,
-        deferred: None,
-        deferred_hero: None,
-        deferred_at: None,
-        deferred_imported: false,
-        text_fallback_locked: false,
-        replaced_text_fallback_map: None,
-        result_evidence: shadow::result::ResultEvidence::default(),
-        restored_with_result: false,
-        restart_recovered_at: None,
-        rejoin_carry: None,
-        outcome_locked: false,
-        last_board_pressed_at: None,
-        match_times: Default::default(),
-        outcome_source: None,
+        ..ActiveGame::open_at("test".into(), outcome, Vec::new(), now)
     }
 }
 
@@ -128,9 +115,9 @@ pub(crate) async fn adopt_accolade_map(
     adopt_accolade_map_over(store, dir, session_id, use_new_reader, None).await
 }
 
-/// A game with two boards, a member's map pick (`King's Row`) stamped
-/// on both, and a third board captured after the pick with the
-/// session's map (`later_map`): the pick is not carried to later rows.
+/// A game with two boards, a member's map pick (`King's Row`) stamped on both,
+/// and a third board captured after the pick with the session's map
+/// (`later_map`) but without the pick, as an older version stored it.
 pub(crate) async fn insert_game_with_a_mid_game_pick(
     store: &storage::LocalStore,
     session_id: &str,
@@ -155,15 +142,13 @@ pub(crate) async fn insert_game_with_a_mid_game_pick(
         )
         .await
         .unwrap();
-    store.insert_match(row(2, later_map)).await.unwrap();
+    // A row that comes with an edit of its own does not get the game's.
+    let mut later = row(2, later_map);
+    later.edited_fields = vec!["elims".into()];
+    store.insert_match(later).await.unwrap();
     let rows = store.get_session_snapshots(session_id).await.unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|r| r.has_member_map_edit())
-            .collect::<Vec<_>>(),
-        [true, true, false],
-        "the pick is on the rows that existed when it was made"
-    );
+    let picked: Vec<_> = rows.iter().map(|r| r.has_member_map_edit()).collect();
+    assert_eq!(picked, [true, true, false]);
 }
 
 pub(crate) fn request_with_text_fallback() -> (ActiveGame, Instant) {
@@ -517,6 +502,7 @@ pub(crate) async fn o8_ctx(dir: &std::path::Path, use_new_reader: bool) -> Daemo
         names: names::NameSwitch::off(),
         hud_own_hero: None,
         board_heroes: None,
+        site_name: Arc::default(),
         use_new_reader,
     }
 }
@@ -1319,7 +1305,7 @@ impl Night {
                 &sid,
                 career_panel,
                 hero_auth,
-                plan.defer.then(|| hero_resolved.clone()),
+                plan.defer.then(|| held_read(&hero_resolved, false)),
                 plan.defer.then_some(self.wall),
             );
             apply_capture_report(
@@ -1362,7 +1348,7 @@ impl Night {
                 count_progress: false,
                 career_panel,
                 held_counters: None,
-                held_hero: None,
+                held_read: None,
                 gate_state: None,
                 hero_auth,
                 seal: None,
@@ -1402,7 +1388,7 @@ impl Night {
             self.wall,
         )
         .await;
-        write_carried_after_current(&self.store, self.dir.path(), &staged, &hero_resolved, true)
+        write_carried_after_current(&self.store, &staged, &hero_resolved, true)
             .await
             .unwrap();
         let report = CaptureReport {
@@ -1423,7 +1409,7 @@ impl Night {
             count_progress: plan.count_progress,
             career_panel,
             held_counters: None,
-            held_hero: None,
+            held_read: None,
             gate_state: Some(staged.gate.state),
             hero_auth,
             seal: plan.seal,
@@ -1456,12 +1442,12 @@ impl Night {
     ) {
         store_held_board(
             &self.store,
-            self.dir.path(),
             id,
             hero,
             map,
             outcome,
             Some(stat_tracker::model::OUTCOME_SOURCE_END_TITLE),
+            None,
             counters,
             at,
         )
@@ -1619,7 +1605,7 @@ pub(crate) fn rejected_report(session_id: &str) -> CaptureReport {
         count_progress: false,
         career_panel: false,
         held_counters: None,
-        held_hero: None,
+        held_read: None,
         gate_state: None,
         hero_auth: HeroAuthState::default(),
         seal: None,
@@ -1762,6 +1748,7 @@ pub(crate) fn staged_row(
         carried: None,
         carried_hero: None,
         carried_at: Utc::now() - chrono::Duration::seconds(30),
+        carried_recognizer: None,
         split: false,
         recorded_map: Some(map.to_string()),
         replaced_text_fallback: false,
@@ -2120,6 +2107,7 @@ pub(crate) fn o10_unflagged_drops(rows: &[storage::PersonalMatch]) -> Vec<String
 mod accolade_map;
 mod cell_trust;
 mod commit_and_command_tick;
+mod held_boards;
 mod hero_authority;
 mod local_rows_and_sync;
 mod map_hints;
@@ -2136,7 +2124,7 @@ mod shutdown_and_restart;
 pub(crate) mod source_text;
 mod tab_keyboard_pid;
 mod team_size;
-mod test_log;
+pub(crate) mod test_log;
 mod unread_columns;
 mod untrusted_maps;
 mod upload_batches;

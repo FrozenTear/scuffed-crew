@@ -320,7 +320,11 @@ async fn hotplug_scanner(registry: Registry, tx: mpsc::UnboundedSender<TabKey>) 
         last_mtime = mtime;
         last_full = Instant::now();
         let before = registry.lock().expect("keyboard registry poisoned").len();
-        let after = scan_and_open(&registry, &tx);
+        // It opens every input device, and each open and close can wait on
+        // the kernel: a blocking thread, not an async one.
+        let (scan_registry, scan_tx) = (Arc::clone(&registry), tx.clone());
+        let scan = tokio::task::spawn_blocking(move || scan_and_open(&scan_registry, &scan_tx));
+        let Ok(after) = scan.await else { continue };
         if after != before {
             tracing::info!(device_count = after, "keyboard set changed");
             log_all_grabbed(&registry, false);

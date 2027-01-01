@@ -680,3 +680,43 @@ fn cg4_b2_near_zero_one_to_two_digit_does_not_fire() {
         out.holds
     );
 }
+
+/// Damage of a run of clean Tabs, 30 s apart, after a first read `first`.
+fn damage_after_first(first: u32, reads: &[u32]) -> Vec<u32> {
+    let mut at = apply_gate(None, c(5, 2, 1, first, 0, 900), CLEAN, false).state;
+    let mut stored = Vec::new();
+    for (i, &damage) in reads.iter().enumerate() {
+        // The rest of the board moves on as in a normal fight.
+        let step = i as u32 + 1;
+        let read = c(5 + 2 * step, 2 + step, 1, damage, 0, 900 + 600 * step);
+        let out = apply_gate(Some((at, secs(30))), read, CLEAN, false);
+        stored.push(out.accepted.damage);
+        at = out.state;
+    }
+    stored
+}
+
+/// Q12: 12345 first read as 1234. Each right read after it looks like an
+/// extra digit. Before, a Tab every 30 s kept 1234 for the whole game.
+#[test]
+fn a_first_read_that_lost_its_last_digit_does_not_hold_all_game() {
+    let reads = [12_400, 12_900, 13_100, 13_400, 13_900, 14_300, 14_800];
+    let stored = damage_after_first(1_234, &reads);
+    assert_eq!(stored[..3], [1_234; 3], "a short run is still held");
+    assert_eq!(stored[5..], reads[5..], "{stored:?}");
+}
+
+/// The hold still keeps a real extra digit out, and a right read in between
+/// starts the count again.
+#[test]
+fn an_extra_digit_now_and_then_is_held_all_game() {
+    let reads = [
+        12_340, 12_400, 12_900, 1_300, 13_500, 13_600, 13_700, 1_400, 14_500,
+    ];
+    assert_eq!(
+        damage_after_first(1_234, &reads),
+        [
+            1_234, 1_234, 1_234, 1_300, 1_300, 1_300, 1_300, 1_400, 1_400
+        ]
+    );
+}

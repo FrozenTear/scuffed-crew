@@ -286,7 +286,11 @@ pub struct PersonalMatch {
     /// game is first recorded. `None` on a game recorded before this field
     /// existed, and on one that was never offered to the reader. Local
     /// only, omitted from JSON when absent, so an older row reads as `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "known_status",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[surreal(default)]
     pub bans_picks_status: Option<BansPicksStatus>,
     /// The queue Scuffed Vision's queue title reader (`rank-v1`) read on
@@ -574,6 +578,9 @@ pub enum BansPicksMissing {
     HeroSelect,
     /// The ban results screen (the bans).
     BanResults,
+    /// A screen only a later version knows.
+    #[surreal(other)]
+    Unknown,
 }
 
 /// What came of the bans and picks reader for one game
@@ -600,6 +607,31 @@ pub enum BansPicksStatus {
     ReaderFailed,
     /// The reader is switched off.
     ReaderOff,
+    /// A status only a later version knows. The store keeps that version's
+    /// value: nothing writes this one over it.
+    #[surreal(other)]
+    Unknown,
+}
+
+impl BansPicksStatus {
+    /// This version knows the whole value, so it may go on another row.
+    pub fn is_known(&self) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Partial { missing } => !missing.contains(&BansPicksMissing::Unknown),
+            _ => true,
+        }
+    }
+}
+
+/// A status from JSON, or `None` for one this version does not know: one
+/// unknown word must not make the whole game list unreadable.
+fn known_status<'de, D>(deserializer: D) -> Result<Option<BansPicksStatus>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// Prefix on [`PersonalMatch::upload_reject`] for a row a tracker update put
@@ -1148,5 +1180,29 @@ mod outcome_source_tests {
         assert_eq!(row.display_outcome(), "unknown");
         row.corrected_outcome = Some("victory".into());
         assert_eq!(row.display_outcome(), "victory");
+    }
+
+    #[test]
+    fn a_later_bans_picks_status_does_not_fail_the_row() {
+        for (status, want) in [
+            (r#""seen_from_space""#, None),
+            (r#"{"later":{"a":1}}"#, None),
+            (r#"{"partial":{"missing":["moon"]}}"#, None),
+            ("null", None),
+            (r#""no_frames""#, Some(BansPicksStatus::NoFrames)),
+        ] {
+            let row: PersonalMatch = serde_json::from_str(&format!(
+                r#"{{
+                    "hero": "Ana", "map_name": "Ilios", "game_mode": "Control",
+                    "role": "Support", "outcome": "victory",
+                    "elims": 1, "deaths": 1, "assists": 1,
+                    "damage": 1, "healing": 1, "mitigation": 1,
+                    "played_at": "2026-11-01T12:00:00Z",
+                    "bans_picks_status": {status}
+                }}"#
+            ))
+            .expect("the row still reads");
+            assert_eq!(row.bans_picks_status, want, "{status}");
+        }
     }
 }

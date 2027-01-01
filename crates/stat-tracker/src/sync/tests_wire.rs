@@ -225,6 +225,26 @@ fn upload_sends_account_when_known_and_omits_it_when_missing() {
     assert_eq!(json["matches"][0]["account"], "PlayerOne");
 }
 
+/// The upload itself drops a BattleTag number and leaves out a name the
+/// site would refuse, for the game and for the main account.
+#[test]
+fn upload_drops_the_battletag_number_and_an_invalid_account() {
+    let sent = |name: &str| {
+        let mut tagged = row("Ana", "Busan", "Control");
+        tagged.account = Some(name.into());
+        let body = crate::sync::upload_request_with_main(&[tagged], &[], Some(name));
+        let json = serde_json::to_value(body).unwrap();
+        let game = json["matches"][0].get("account").cloned();
+        assert_eq!(game, json.get("main_account").cloned());
+        game
+    };
+    assert_eq!(sent("  PlayerOne#1234  "), Some("PlayerOne".into()));
+    let too_long = "A".repeat(33);
+    for bad in ["ab", "ab#1234", too_long.as_str(), "Play\u{0007}er"] {
+        assert_eq!(sent(bad), None, "{bad:?}");
+    }
+}
+
 #[test]
 fn upload_never_sends_the_game_start_and_end() {
     let mut timed = row("Ana", "Busan", "Control");

@@ -47,8 +47,8 @@ pub(crate) fn note_command_failure(file: &Path, now: Instant) -> Duration {
 }
 
 /// The command is done with (applied or refused): drop its file.
-fn finish_command(file: &Path) {
-    storage::remove_command_file(file);
+fn finish_command(file: &Path, cmd: &storage::StoreCommand) {
+    storage::remove_command_file(file, cmd);
     retries().remove(file);
 }
 
@@ -91,7 +91,7 @@ pub(crate) async fn apply_queued_commands(
         match store.apply_command(cmd).await {
             Ok(()) => {
                 note_applied_command(st, data_dir, cmd);
-                finish_command(cmd_file);
+                finish_command(cmd_file, cmd);
                 finished = true;
                 if matches!(
                     cmd,
@@ -112,7 +112,7 @@ pub(crate) async fn apply_queued_commands(
             }
             Err(e) if e.downcast_ref::<storage::Refused>().is_some() => {
                 tracing::warn!(target: "scuffed_stat_tracker", error = %e, "GUI command refused; dropped");
-                finish_command(cmd_file);
+                finish_command(cmd_file, cmd);
                 finished = true;
             }
             Err(e) => {
@@ -157,6 +157,13 @@ fn note_applied_command(
         storage::StoreCommand::EditMatch { session_id, edit } => {
             if let Some(outcome) = &edit.outcome {
                 member_outcome(session_id, outcome);
+            }
+            let tab_running = st.tab_press.is_some();
+            if let Some(g) = st.active_game.as_mut()
+                && g.session_id == *session_id
+            {
+                follow_member_stats(g, edit, tab_running);
+                persist_active_game(data_dir, Some(g));
             }
         }
         storage::StoreCommand::DeleteSession { session_id } => {

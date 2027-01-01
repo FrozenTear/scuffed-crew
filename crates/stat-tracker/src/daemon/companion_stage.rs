@@ -255,7 +255,7 @@ pub(crate) fn note_game_memory(
     phase: &GamePhase,
     tick: &crate::daemon::ResolvedWordTick,
     locked_read: Option<&str>,
-    names: &[String],
+    process: Option<stat_tracker::game_running::GameProcess>,
     session: Option<(&str, bool)>,
 ) {
     let now = chrono::Utc::now().timestamp();
@@ -266,7 +266,7 @@ pub(crate) fn note_game_memory(
         phase,
         ended,
         held_map.as_deref(),
-        names,
+        process,
         session,
         now,
     );

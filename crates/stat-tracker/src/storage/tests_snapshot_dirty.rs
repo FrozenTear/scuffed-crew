@@ -440,17 +440,8 @@ async fn retry_rejected_uploads_once_per_version_leaves_full() {
 #[tokio::test]
 async fn vacuum_copy_helpers_leave_full() {
     let (_dir, store) = two_sessions().await;
-    let row = store.get_all_matches_raw().await.unwrap().remove(0);
-    store.copy_match_kept(row).await.unwrap();
-    assert_full(&store);
-    clear_dirty(&store);
-    store
-        .create_session_kept(&session_row(EDIT, "victory"))
-        .await
-        .unwrap();
-    assert_full(&store);
-    clear_dirty(&store);
-    store.insert_tombstone(EDIT).await.unwrap();
+    let raw = store.raw_rows().await.unwrap();
+    store.put_raw_row(raw.rows().next().unwrap()).await.unwrap();
     assert_full(&store);
     clear_dirty(&store);
     let timelines = store.all_timelines().await.unwrap();

@@ -8,7 +8,7 @@ const SUSPENDED: (u16, &str) = (403, r#"{"error":"Member is suspended or banned"
 
 /// A loopback site that gives one answer per connection, in order. Returns
 /// its URL and how many requests came.
-fn site(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<usize>) {
+pub(super) fn site(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<usize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -63,7 +63,7 @@ fn accepted() -> (u16, String) {
     (200, serde_json::to_string(&upload_ok()).unwrap())
 }
 
-fn client_for(url: &str, token: &str) -> sync::SyncClient {
+pub(super) fn client_for(url: &str, token: &str) -> sync::SyncClient {
     sync::SyncClient::new(config::SyncConfig::new(url, token))
 }
 
@@ -218,16 +218,12 @@ async fn a_new_token_uploads_the_waiting_games_at_once() {
 }
 
 #[tokio::test]
-async fn a_403_on_the_startup_name_fetch_does_not_pause_sync() {
+async fn a_403_on_the_name_fetch_does_not_pause_sync() {
     let dir = tempfile::tempdir().unwrap();
     let (url, server) = site(vec![answer(SUSPENDED)]);
     let client = client_for(&url, "tok");
-    let mut config = config::Config {
-        data_dir: dir.path().to_path_buf(),
-        player_name: None,
-        ..config::Config::default()
-    };
-    fetch_player_name_if_needed(&mut config, &client).await;
+    let asked = super::site_name::ask(&client, dir.path(), true).await;
+    assert_eq!(asked, Err(sync::SyncAttempt::Forbidden));
     assert_eq!(server.join().unwrap(), 1);
     assert_eq!(
         sync::auth_pause_reason(dir.path(), &url, "tok"),

@@ -70,6 +70,36 @@ impl PackKeeper {
         self.recheck = Some(recheck);
     }
 
+    /// The daemon's job: [`sync_on_startup`], then [`Self::run`] from what
+    /// it came to. Meant for `tokio::spawn`. While sync is paused on a
+    /// refused token nothing is sent, and `run` starts with a wait.
+    pub async fn run_from_start(mut self) {
+        if let Some(creds) = (self.credentials)() {
+            let startup = sync_on_startup(&creds.server_url, &creds.token, &self.data_dir).await;
+            if let Some(hook) = &self.on_installed {
+                startup.run.installed.iter().for_each(hook);
+            }
+            if !startup.goes_on() {
+                // No list, or a stop (a 429, a busy lock): the other packs
+                // are not on their way, so nobody should wait for them.
+                self.first_try = None;
+            }
+            self.carry_on_from(startup);
+        }
+        self.run().await;
+    }
+
+    /// Start [`Self::run`] from the list and the outcome of a startup sync.
+    pub(super) fn carry_on_from(&mut self, startup: StartupSync) {
+        let goes_on = startup.goes_on();
+        let StartupSync {
+            server_url,
+            mut run,
+        } = startup;
+        self.learn(&server_url, &mut run, Duration::ZERO);
+        self.startup = Some((run.report, goes_on));
+    }
+
     /// Meant for `tokio::spawn`. Returns once every pack is settled, unless
     /// [`Self::check_for_updates`] was called: then it runs until it is
     /// dropped. A try that fails is tried again by the same rules either

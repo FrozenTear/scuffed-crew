@@ -3,16 +3,18 @@
 //! A normal Wayland client cannot read the active window, so the daemon
 //! loads a script into KWin (`org.kde.KWin /Scripting`, `loadScript` then
 //! `start`). The script reports the active window's `resourceClass` and
-//! `resourceName` once when it starts and on every activation, with
-//! `callDBus` to a session bus name the daemon owns ([`BUS_NAME`]). The
-//! daemon reads those calls from the raw message stream (zbus through
-//! ashpd, no object server and no extra crate) and keeps the last one.
+//! `resourceName` once when it starts, on every activation and when the
+//! active window changes its class, with `callDBus` to a session bus name
+//! the daemon owns ([`BUS_NAME`]). The daemon reads those calls from the raw
+//! message stream (zbus through ashpd, no object server and no extra crate)
+//! and keeps the last one.
 //!
-//! The script is loaded again every [`KWIN_REFRESH`], which also sends a
-//! fresh report and brings it back after KWin restarts; a report older
-//! than [`KWIN_STALE`] is unreadable. No bus, a name conflict, a rejected
-//! script or no report yet is unreadable too, so reads go on, and the next
-//! round tries again. Only reports whose sender owns `org.kde.KWin` count
+//! Every [`KWIN_REFRESH`] the daemon asks KWin whether the script is still
+//! loaded. While it is, in the same KWin, and it has reported, its last
+//! report still holds and counts as fresh. Otherwise the script is loaded
+//! again ([`round`]). A report older than [`KWIN_STALE`] is unreadable. No
+//! bus, a name conflict, a rejected script or no report yet is unreadable
+//! too, so reads go on, and the next round tries again. Only reports whose sender owns `org.kde.KWin` count
 //! ([`report_from_kwin`]). The script is unloaded at shutdown
 //! ([`shutdown`]).
 
@@ -32,7 +34,7 @@ pub(crate) const PLUGIN: &str = "scuffed-stat-tracker-focus";
 /// The script file, under the data dir.
 pub(crate) const SCRIPT_FILE: &str = "kwin_focus.js";
 
-/// How often the script is loaded again (a fresh report each time).
+/// How often the daemon looks whether the script still runs.
 pub(crate) const KWIN_REFRESH: Duration = Duration::from_secs(30);
 /// A report older than this is unreadable: the script or KWin stopped.
 pub(crate) const KWIN_STALE: Duration = Duration::from_secs(75);
@@ -48,8 +50,26 @@ function report(w) {{
         w ? String(w.resourceClass || "") : "",
         w ? String(w.resourceName || "") : "");
 }}
-report(workspace.activeWindow !== undefined ? workspace.activeWindow : workspace.activeClient);
-(workspace.windowActivated || workspace.clientActivated).connect(report);
+function active() {{
+    return workspace.activeWindow !== undefined ? workspace.activeWindow : workspace.activeClient;
+}}
+function reportActive() {{
+    report(active());
+}}
+// A window can get its class after it became active. The old window may be
+// gone by the time it is let go, so this must not stop the script.
+var watched = null;
+function watch(w) {{
+    try {{ if (watched) watched.windowClassChanged.disconnect(reportActive); }} catch (e) {{}}
+    watched = w || null;
+    try {{ if (watched) watched.windowClassChanged.connect(reportActive); }} catch (e) {{}}
+}}
+function activated(w) {{
+    report(w);
+    watch(w);
+}}
+activated(active());
+(workspace.windowActivated || workspace.clientActivated).connect(activated);
 "#
     )
 }
@@ -86,12 +106,34 @@ pub(crate) fn load_result(id: i32) -> Result<i32, String> {
 pub(crate) struct KwinState {
     report: Option<(KwinReport, Instant)>,
     error: Option<String>,
+    /// The script loaded last has reported.
+    reported: bool,
 }
 
 impl KwinState {
     pub(crate) fn note_report(&mut self, report: KwinReport, now: Instant) {
         self.report = Some((report, now));
         self.error = None;
+        self.reported = true;
+    }
+
+    /// A new copy of the script is about to start. The last report stays
+    /// readable until it is stale, but only the new copy's own report can be
+    /// kept fresh.
+    pub(crate) fn note_loaded(&mut self) {
+        self.reported = false;
+    }
+
+    /// The script still runs as of `now`: its last report still holds, since
+    /// every change sends a new one. False when it has not reported yet.
+    pub(crate) fn note_running(&mut self, now: Instant) -> bool {
+        match &mut self.report {
+            Some((_, at)) if self.reported => {
+                *at = now;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// A failure (no bus, a refused or failed reload): the script may not
@@ -99,6 +141,7 @@ impl KwinState {
     /// the next report.
     pub(crate) fn note_error(&mut self, why: String) {
         self.report = None;
+        self.reported = false;
         self.error = Some(why);
     }
 
@@ -173,10 +216,10 @@ fn note_error(state: &Mutex<KwinState>, why: String) {
         .note_error(why);
 }
 
-/// Every [`KWIN_REFRESH`]: connect and own [`BUS_NAME`] if not done yet,
-/// write the script, learn KWin's bus owner and reload the script. Any
-/// failure is noted (unreadable, reads go on) and tried again next time,
-/// with one warn line until a round works.
+/// Every [`KWIN_REFRESH`]: connect and own [`BUS_NAME`] if not done yet, then
+/// see that the script runs ([`round`]). Any failure is noted (unreadable,
+/// reads go on) and tried again next time, with one warn line until a round
+/// works.
 async fn run_script(state: Arc<Mutex<KwinState>>, script: std::path::PathBuf) {
     let owner = Arc::new(Mutex::new(None::<String>));
     let mut conn = None;
@@ -222,19 +265,50 @@ async fn refresh(
             bus
         }
     };
-    std::fs::write(script, kwin_script())
-        .map_err(|err| format!("cannot write the KWin focus script: {err}"))?;
     // A failed bus call may mean the connection died (the bus restarted),
     // and a dead one fails every later round. Drop it on any failure, so the
     // next round connects again; a round that fails for another reason (no
     // KWin yet) only costs that reconnect.
-    let round = async {
-        let kwin = kwin_owner(&bus).await?;
-        *owner.lock().unwrap_or_else(|err| err.into_inner()) = Some(kwin);
-        reload(&bus, script).await
-    }
-    .await;
+    let round = round(&bus, state, owner, script).await;
     drop_on_error(conn, round, forget_bus)
+}
+
+/// Learn KWin's bus owner, and load the script unless it still runs: the
+/// same KWin, which says the script is loaded, and a report from it since it
+/// was loaded.
+pub(crate) async fn round(
+    bus: &zbus::Connection,
+    state: &Mutex<KwinState>,
+    owner: &Mutex<Option<String>>,
+    script: &std::path::Path,
+) -> Result<(), String> {
+    let kwin = kwin_owner(bus).await?;
+    let same_kwin = owner
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .replace(kwin.clone())
+        .is_some_and(|before| before == kwin);
+    if same_kwin
+        && script_loaded(bus).await
+        && state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .note_running(Instant::now())
+    {
+        return Ok(());
+    }
+    std::fs::write(script, kwin_script())
+        .map_err(|err| format!("cannot write the KWin focus script: {err}"))?;
+    reload(bus, state, script).await
+}
+
+/// KWin says the script is loaded. A failed or unknown call is a no, so the
+/// script is loaded again.
+async fn script_loaded(conn: &zbus::Connection) -> bool {
+    match call(conn, "isScriptLoaded", &(PLUGIN,)).await {
+        Ok(reply) => reply.body().deserialize().unwrap_or(false),
+        Err(_) => false,
+    }
 }
 
 /// `result` as it is, but on an error the cached connection in `slot` is
@@ -324,7 +398,11 @@ where
 }
 
 /// Unload the last copy, load the script and start it.
-async fn reload(conn: &zbus::Connection, script: &std::path::Path) -> Result<(), String> {
+async fn reload(
+    conn: &zbus::Connection,
+    state: &Mutex<KwinState>,
+    script: &std::path::Path,
+) -> Result<(), String> {
     let _ = call(conn, "unloadScript", &(PLUGIN,)).await;
     let path = script.to_string_lossy().into_owned();
     let reply = call(conn, "loadScript", &(path, PLUGIN)).await?;
@@ -333,6 +411,10 @@ async fn reload(conn: &zbus::Connection, script: &std::path::Path) -> Result<(),
         .deserialize()
         .map_err(|err| format!("KWin loadScript reply: {err}"))?;
     load_result(id)?;
+    state
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .note_loaded();
     call(conn, "start", &()).await?;
     Ok(())
 }

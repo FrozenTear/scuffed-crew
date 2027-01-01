@@ -126,7 +126,7 @@ pub(crate) async fn handle_capture(
     // Ergonomic locals over the context/request (the body predates A1).
     let backend = &ctx.backend;
     let store = &ctx.store;
-    let own_names: &[String] = &ctx.own_names;
+    let (own_names, playing_on) = ctx.names_now();
     let capture_output = ctx.capture_output.as_deref();
     let collect_portraits = ctx.collect_portraits;
     let data_dir: &std::path::Path = &ctx.data_dir;
@@ -138,8 +138,7 @@ pub(crate) async fn handle_capture(
     // Take the test injection before any await. A later store read would
     // let another test's `handle_capture` take this capture.
     let injected = take_injected_capture();
-    let read_account =
-        should_read_account(store, session_id, own_names, ctx.playing_on.as_deref()).await;
+    let read_account = should_read_account(store, session_id, own_names, playing_on).await;
     let (analysis, board_override) = if let Some(injected) = injected {
         injected
     } else {
@@ -286,7 +285,7 @@ pub(crate) async fn handle_capture(
                     count_progress: false,
                     career_panel: false,
                     held_counters: None,
-                    held_hero: None,
+                    held_read: None,
                     gate_state: None,
                     hero_auth: req.hero_auth.clone(),
                     seal: None,
@@ -361,7 +360,7 @@ pub(crate) async fn handle_capture(
                     count_progress: false,
                     career_panel: false,
                     held_counters: None,
-                    held_hero: None,
+                    held_read: None,
                     gate_state: None,
                     hero_auth: req.hero_auth.clone(),
                     seal: None,
@@ -534,7 +533,7 @@ pub(crate) async fn handle_capture(
             count_progress: false,
             career_panel: false,
             held_counters: None,
-            held_hero: None,
+            held_read: None,
             gate_state: None,
             hero_auth: req.hero_auth.clone(),
             seal: None,
@@ -585,13 +584,13 @@ pub(crate) async fn handle_capture(
         }),
     };
     match scoreboard_read {
-        Ok((mut parsed, trusted_cells, held_cols)) => {
+        Ok((mut parsed, trusted_cells, mut held_cols)) => {
             // The own-row name reader for this Tab: "ocr-v1" also when the
             // highlighted row's own read named a saved name. Absent when no
             // name named the row (a highlight alone, a seed, or the career
             // hero).
             parsed.name_recognizer = name_recognizer.map(|id| id.as_str().to_string());
-            parsed.account = tag_parsed_account(own_names, ctx.playing_on.as_deref(), account_read);
+            parsed.account = tag_parsed_account(own_names, playing_on, account_read);
             stat_tracker::account_tag::note_kept_read(session_id, account_read_spent, true, true);
             // R9-2: a Tab past the grace window of a finished game. This
             // board decides whether it continues that game (then the capture
@@ -850,7 +849,8 @@ pub(crate) async fn handle_capture(
             {
                 return Ok(report);
             }
-            let plan = plan_from_board(&req, &facts);
+            let mut plan = plan_with_member_fixes(&req, &mut facts, &mut held_cols);
+            next_game_board_as_read(&mut plan, &mut facts, raw_counters);
             if plan.skip_store {
                 if plan.defer {
                     tracing::info!(
@@ -878,7 +878,7 @@ pub(crate) async fn handle_capture(
                         session_id,
                         source.is_authority(),
                         hero_auth,
-                        carried.then(|| parsed.hero.clone()),
+                        carried.then(|| held_read(&parsed.hero, board_reader)),
                         carried.then_some(captured_at),
                     )
                 });
@@ -1112,7 +1112,7 @@ pub(crate) async fn handle_capture(
             // This Tab's sure accepted damage, healing and mitigation (none under ocr-v1).
             let mut big_reads = [None; 3];
             if let Some(board) = new_board {
-                let guesses = reader_apply::own_row_guesses(&board, board_row);
+                let mut guesses = reader_apply::own_row_guesses(&board, board_row);
                 offer_own_name_seed(
                     ctx.own_name.as_ref(),
                     own_name_candidate,
@@ -1137,6 +1137,9 @@ pub(crate) async fn handle_capture(
                     board,
                     pack_hero.as_deref(),
                 );
+                if !split {
+                    add_rejoin_totals(&rejoin, &held_cols, &mut parsed, &mut guesses, &mut tab);
+                }
                 if parsed.outcome_source.as_deref()
                     != Some(stat_tracker::model::OUTCOME_SOURCE_MANUAL)
                     && let Some(source) =
@@ -1206,11 +1209,6 @@ pub(crate) async fn handle_capture(
                         *cell = stored[col];
                     }
                 }
-                // A member's own hero pick on this game is never overridden
-                // by a later Tab's read (O8): this row carries the pick too.
-                if !split && target_session == session_id {
-                    carry_session_hero_edit(store, session_id, &mut parsed).await;
-                }
             } else {
                 note_gate_suspects(
                     &mut parsed,
@@ -1247,7 +1245,7 @@ pub(crate) async fn handle_capture(
                 count_progress: plan.count_progress,
                 career_panel: source.is_authority(),
                 held_counters: None,
-                held_hero: None,
+                held_read: None,
                 gate_state: Some(staged.gate.state),
                 hero_auth,
                 seal: plan.seal,
@@ -1296,7 +1294,7 @@ pub(crate) async fn handle_capture(
                 feed.commit_stored_capture(store, data_dir, &staged, &mut parsed, now)
                     .await?
             } else {
-                commit_capture_rows(store, data_dir, &staged, &parsed, now).await?
+                commit_capture_rows(store, &staged, &parsed, now).await?
             };
             // Hero icon and stat digit training crops, only from a stored Tab.
             // Stat digits only from the new reader's own row verdict when it
@@ -1477,7 +1475,7 @@ pub(crate) async fn handle_capture(
                 count_progress: false,
                 career_panel: false,
                 held_counters: None,
-                held_hero: None,
+                held_read: None,
                 gate_state: None,
                 hero_auth,
                 seal: None,

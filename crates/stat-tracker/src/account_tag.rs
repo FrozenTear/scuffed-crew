@@ -51,6 +51,12 @@ pub fn note_attempt(session_id: &str) {
     *n = n.saturating_add(1);
 }
 
+/// Forget every count: another saved name came, which the reads so far could
+/// not match.
+pub fn forget_attempts() {
+    attempts().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// How many sessions the attempt map currently holds. Tests only.
 #[cfg(test)]
 pub fn tracked_sessions() -> usize {
@@ -101,38 +107,6 @@ pub fn tag_from_own_row_read(
     canonical_saved_name(saved, found.name).map(str::to_string)
 }
 
-/// Canonical saved name for this Tab's own row. A trusted `name_match` on
-/// that row wins. Under ocr-v1 (or an ocr-v1 fallback) the rows already
-/// read are reused. Otherwise only that row is read, from the unpadded
-/// scoreboard. A panic or a failed read leaves the capture untagged.
-#[allow(clippy::too_many_arguments)]
-pub fn account_from_frame(
-    scoreboard: &DynamicImage,
-    team_size: usize,
-    row_idx: Option<usize>,
-    own_row_suspect: bool,
-    name_match: Option<&NameMatch>,
-    rows: &[RowOcrResult],
-    names_already_read: bool,
-    read_account: bool,
-    saved: &[String],
-    names: &NameSwitch,
-) -> Option<String> {
-    account_read_from_frame(
-        scoreboard,
-        team_size,
-        row_idx,
-        own_row_suspect,
-        name_match,
-        rows,
-        names_already_read,
-        read_account,
-        saved,
-        names,
-    )
-    .name
-}
-
 /// The canonical name, and whether an own-row name read was actually made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRead {
@@ -140,7 +114,11 @@ pub struct AccountRead {
     pub spent: bool,
 }
 
-/// Same as [`account_from_frame`], and reports whether the extra read ran.
+/// Canonical saved name for this Tab's own row, and whether the extra read
+/// ran. A trusted `name_match` on that row wins. Under ocr-v1 (or an ocr-v1
+/// fallback) the rows already read are reused. Otherwise only that row is
+/// read, from the unpadded scoreboard. A panic or a failed read leaves the
+/// capture untagged.
 #[allow(clippy::too_many_arguments)]
 pub fn account_read_from_frame(
     scoreboard: &DynamicImage,
@@ -265,28 +243,6 @@ pub fn read_own_row_account(
     tag_from_own_row_read(&row, row_idx, saved)
 }
 
-/// Tag this capture. Playing-on wins. Otherwise a trusted `name_match` on
-/// the chosen row, else an own-row name read when the caller asked for one.
-pub fn tag_snapshot(
-    saved: &[String],
-    playing_on: Option<&str>,
-    name_match: Option<&NameMatch>,
-    own_row: Option<usize>,
-    own_row_suspect: bool,
-    own_row_read: Option<String>,
-) -> Option<String> {
-    if let Some(name) = playing_on.and_then(|raw| tag_capture(saved, None, Some(raw))) {
-        return Some(name);
-    }
-    if let Some(index) = match_index_for_own_row(name_match, own_row, own_row_suspect) {
-        return tag_capture(saved, Some(index), None);
-    }
-    if own_row_suspect {
-        return None;
-    }
-    own_row_read
-}
-
 fn row_from_text(text: &str) -> RowOcrResult {
     RowOcrResult {
         name: Some(CellOcrResult {
@@ -337,18 +293,6 @@ mod tests {
             tag_from_own_row_read(&row, 2, &saved()).as_deref(),
             Some("PlayerOne")
         );
-        assert_eq!(
-            tag_snapshot(
-                &saved(),
-                None,
-                None,
-                Some(2),
-                false,
-                Some("PlayerOne".into())
-            )
-            .as_deref(),
-            Some("PlayerOne")
-        );
     }
 
     #[test]
@@ -359,17 +303,24 @@ mod tests {
             sole_window: true,
             name: 0,
         };
-        assert_eq!(
-            tag_snapshot(
-                &saved(),
-                None,
-                Some(&hit),
+        let rows = [(); 3].map(|()| named_row("PlayerOne"));
+        let tag = |own_row_suspect| {
+            account_read_from_frame(
+                &DynamicImage::new_rgb8(8, 8),
+                5,
                 Some(2),
+                own_row_suspect,
+                Some(&hit),
+                &rows,
                 true,
-                Some("PlayerOne".into())
-            ),
-            None
-        );
+                true,
+                &saved(),
+                &NameSwitch::off(),
+            )
+            .name
+        };
+        assert_eq!(tag(false).as_deref(), Some("PlayerOne"));
+        assert_eq!(tag(true), None);
         assert_eq!(match_index_for_own_row(Some(&hit), Some(2), true), None);
     }
 
@@ -384,7 +335,7 @@ mod tests {
         let board = DynamicImage::new_rgb8(8, 8);
         let rows = vec![named_row("Other"), named_row("PlayerTwo")];
         assert_eq!(
-            account_from_frame(
+            account_read_from_frame(
                 &board,
                 5,
                 Some(1),
@@ -396,6 +347,7 @@ mod tests {
                 &saved(),
                 &NameSwitch::off(),
             )
+            .name
             .as_deref(),
             Some("PlayerTwo")
         );
@@ -503,9 +455,18 @@ mod tests {
             name: 0,
         };
         assert_eq!(match_index_for_own_row(Some(&hit), Some(2), false), None);
-        assert_eq!(
-            tag_snapshot(&saved(), None, Some(&hit), Some(2), false, None),
-            None
+        let read = account_read_from_frame(
+            &DynamicImage::new_rgb8(8, 8),
+            5,
+            Some(2),
+            false,
+            Some(&hit),
+            &[],
+            true,
+            false,
+            &saved(),
+            &NameSwitch::off(),
         );
+        assert_eq!(read.name, None);
     }
 }
