@@ -399,6 +399,11 @@ pub(crate) async fn apply_poll_tick(
         if !opened {
             note_locked_game_end(st, store, data_dir, tick, now).await;
             name_result_from_tick(st, store, data_dir, tick).await;
+            if let (Some(g), Some(screen)) = (st.active_game.as_mut(), &start_screen)
+                && take_late_vote_candidates(g, screen)
+            {
+                persist_active_game(data_dir, Some(g));
+            }
         }
     } else if tick.signal_confirmed
         && let Some(outcome) = tick.signal

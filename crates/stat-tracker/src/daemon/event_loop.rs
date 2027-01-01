@@ -658,7 +658,9 @@ pub(crate) async fn run_loop(
                             let phase = scan.phase;
                             let locked_map =
                                 daemon::companion_stage::read_locked_map_frame(&phase, &img);
-                            let vote_sure = sure_vote_maps(&phase, &rgb, use_new_reader);
+                            let vote_sure = sure_vote_maps(&phase, use_new_reader, || {
+                                stat_tracker::shadow::map_vote::sure_map_queries(&rgb)
+                            });
                             let words = scan.words;
                             let signal = scan.signal;
                             let rank_held_back = scan.rank_held_back;

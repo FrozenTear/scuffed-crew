@@ -14,6 +14,7 @@ use stat_tracker::detect::GamePhase;
 use stat_tracker::detect::match_start::PhaseSource;
 use stat_tracker::detect::phase_quiet::detect_phase_polled_quiet;
 use stat_tracker::frame::stability::FrameStability;
+use stat_tracker::shadow::map_vote::sure_map_queries;
 use std::sync::Arc;
 
 /// One tabbed-out pre-game poll: the phase, the classifier's keep bit, and
@@ -48,7 +49,7 @@ pub(crate) fn read_unfocused(
         let keep = keeps_unfocused_pregame(want, &classified);
         (classified, keep)
     });
-    let vote_sure = sure_vote_maps(&phase, rgb, use_new_reader);
+    let vote_sure = sure_vote_maps(&phase, use_new_reader, || sure_map_queries(rgb));
     UnfocusedRead {
         phase,
         seen,
@@ -133,9 +134,9 @@ pub(crate) fn phase_history_after_unfocused(tick: FrameStability) -> FrameStabil
 /// The event loop's analyze-task tuple for a tabbed-out pre-game poll.
 /// Same shape as the focused poll's result, with only phase, stability and
 /// the classifier output filled, and in the last field the sure maps of a
-/// vote with an unsure card. No text read and no saved picture. The field before it is the
-/// locked-map read, always `None` here: a tabbed-out tick does not OCR the
-/// pick or ban map name.
+/// vote with an unsure card. No text read and no saved picture. The field
+/// before it is the locked-map read, always `None` here: a tabbed-out tick
+/// does not OCR the pick or ban map name.
 pub(crate) type UnfocusedAnalyze = (
     Option<(
         stat_tracker::model::MatchOutcome,

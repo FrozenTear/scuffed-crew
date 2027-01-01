@@ -31,29 +31,32 @@ pub(crate) fn pregame_phase_skips_end_scans(phase: &detect::GamePhase) -> bool {
 }
 
 /// The sure card names of a vote that published no maps, because a card is
-/// unsure. Empty on any other screen, and under `ocr-v1`, which never reads
-/// the cards.
+/// unsure. Empty on any other screen, and under `ocr-v1`: `cards`, the read
+/// of the sure cards (`shadow::map_vote::sure_map_queries`), is not run there.
 pub(crate) fn sure_vote_maps(
     phase: &detect::GamePhase,
-    rgb: &image::RgbImage,
     use_new_reader: bool,
+    cards: impl FnOnce() -> Vec<String>,
 ) -> Vec<String> {
     match phase {
         detect::GamePhase::MapVote { maps } if use_new_reader && maps.is_empty() => {
-            sure_names(stat_tracker::shadow::map_vote::sure_map_queries(rgb))
+            sure_names(cards())
         }
         _ => Vec::new(),
     }
 }
 
-/// The distinct canonical names of the sure cards, when there are at least
-/// two. One name alone says too little about the other two cards.
+/// The canonical names of the sure cards, when there are at least two. One
+/// name alone says too little about the other two cards. Two cards of one
+/// vote are never the same map, so a repeated name means a wrong read and no
+/// card of that vote counts.
 pub(crate) fn sure_names(cards: Vec<String>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in cards.iter().filter_map(|m| parse::canonical_map(m)) {
-        if !names.contains(&name) {
-            names.push(name);
+        if names.contains(&name) {
+            return Vec::new();
         }
+        names.push(name);
     }
     if names.len() < 2 {
         names.clear();

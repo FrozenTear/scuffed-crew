@@ -245,12 +245,23 @@ fn two_phase_ticks_confirm_before_skipping_end_scans() {
 #[test]
 fn the_poll_loop_hands_over_the_sure_vote_cards() {
     let run = fn_source("run_loop");
-    assert!(run.contains("let vote_sure = sure_vote_maps("));
+    assert!(run.contains("let vote_sure = sure_vote_maps(&phase, use_new_reader, || {"));
+    assert!(run.contains("map_vote::sure_map_queries(&rgb)"));
     assert!(run.contains("sure: vote_sure"));
-    assert!(fn_source("read_unfocused").contains("sure_vote_maps("));
-    // Only the new reader reads the cards, and only for a vote with no names.
-    let rgb = image::RgbImage::from_pixel(1280, 720, image::Rgb([16, 25, 58]));
+    let unfocused = fn_source("read_unfocused");
+    assert!(unfocused.contains("sure_vote_maps(&phase, use_new_reader, || sure_map_queries(rgb))"));
+}
+
+#[test]
+fn only_a_vote_with_no_names_under_the_new_reader_reads_its_sure_cards() {
+    let two = || vec!["oasis".to_string(), "new junk city".to_string()];
     let vote = detect::GamePhase::MapVote { maps: Vec::new() };
-    assert!(sure_vote_maps(&vote, &rgb, true).is_empty());
-    assert!(sure_vote_maps(&vote, &rgb, false).is_empty());
+    assert_eq!(sure_vote_maps(&vote, true, two), ["Oasis", "New Junk City"]);
+    let unread = || -> Vec<String> { panic!("the cards are not read") };
+    assert!(sure_vote_maps(&vote, false, unread).is_empty());
+    let named = detect::GamePhase::MapVote {
+        maps: vec!["OASIS".into(), "BUSAN".into(), "ILIOS".into()],
+    };
+    assert!(sure_vote_maps(&named, true, unread).is_empty());
+    assert!(sure_vote_maps(&detect::GamePhase::HeroBan, true, unread).is_empty());
 }
