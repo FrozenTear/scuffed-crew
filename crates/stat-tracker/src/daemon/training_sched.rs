@@ -97,8 +97,9 @@ impl TrainingSched {
     /// One look on the command tick. Returns at once and reads no file:
     /// all file work runs on the spawned task, on blocking threads.
     ///
-    /// - No sync client (uploads off): drop every waiting crop and the
-    ///   cached consent once, since nothing may be sent.
+    /// - No sync client (uploads off, or signed out): stop a running pass,
+    ///   then drop every waiting crop and the cached consent once, since
+    ///   nothing may be sent.
     /// - `sync_paused`: stats sync is paused on a refused token or a
     ///   stats delete. Wait.
     /// - Otherwise, when no task runs, start one. It drops crops and
@@ -111,7 +112,10 @@ impl TrainingSched {
         data_dir: &std::path::Path,
         now: Instant,
     ) {
-        if self.task.as_ref().is_some_and(|t| !t.is_finished()) {
+        if let Some(task) = self.task.as_ref().filter(|t| !t.is_finished()) {
+            if client.is_none() && !self.forgot_without_sync {
+                task.abort();
+            }
             return;
         }
         let Some(client) = client else {
@@ -170,6 +174,11 @@ impl TrainingSched {
     #[cfg(test)]
     pub(crate) fn take_task(&mut self) -> Option<tokio::task::JoinHandle<()>> {
         self.task.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_task(&mut self, task: tokio::task::JoinHandle<()>) {
+        self.task = Some(task);
     }
 }
 

@@ -35,6 +35,7 @@ mod session;
 mod shutdown;
 pub(crate) mod snapshot_policy;
 pub(crate) mod snapshot_writer;
+mod sync_link;
 mod sync_sched;
 mod tab;
 mod tab_keys;
@@ -115,6 +116,8 @@ mod tests_snapshot_policy;
 #[cfg(test)]
 mod tests_snapshot_writer;
 #[cfg(test)]
+mod tests_sync_link;
+#[cfg(test)]
 mod tests_training_crops;
 #[cfg(test)]
 mod tests_training_sched;
@@ -130,6 +133,7 @@ pub(crate) use live_upload::*;
 pub(crate) use poll::*;
 pub(crate) use session::*;
 pub(crate) use shutdown::*;
+pub(crate) use sync_link::*;
 pub(crate) use sync_sched::*;
 pub(crate) use tab::*;
 pub(crate) use tab_keys::*;

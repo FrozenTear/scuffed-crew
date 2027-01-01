@@ -40,7 +40,7 @@ use crate::model::Screen;
 use crate::nav::NavStyle;
 use crate::settings::SettingsForm;
 use crate::settings_model::{
-    ReaderChoice, as_form_would_save, columns_for, needs_restart, page_width, row_shown,
+    ReaderChoice, as_form_would_save, columns_for, needs_restart, page_width, row_shown, sync_waits,
 };
 use crate::settings_rows::Tag;
 use crate::settings_save::{Commit, Draft, SaveFrom, dirty_drafts, discard_drafts};
@@ -345,6 +345,7 @@ pub(crate) fn waiting_keys_between(running: &Config, saved: &Config) -> Vec<Stri
         if grouped.contains(&key.as_str())
             || !needs_restart(key)
             || !row_shown(key)
+            || (key == "sync" && !sync_waits(&running, &saved))
             || a.get(key) == b.get(key)
         {
             continue;

@@ -632,3 +632,26 @@ fn copy_has_no_plan_codes() {
         assert!(!line.contains("S11"), "{line}");
     }
 }
+
+/// A Sign out or another token reaches the running tracker by itself. The
+/// first sign-in still waits for a restart, for the reader packs.
+#[test]
+fn only_the_first_sign_in_waits_for_a_restart() {
+    let signed_in = |token: &str| Config {
+        sync: Some(stat_tracker::config::SyncConfig::new(
+            "https://crew.example",
+            token,
+        )),
+        ..Config::default()
+    };
+    let out = Config::default();
+    for (running, saved, waiting) in [
+        (signed_in("a"), out.clone(), 0),
+        (signed_in("a"), signed_in("b"), 0),
+        (out, signed_in("a"), 1),
+    ] {
+        assert_eq!(changes_waiting(&running, &saved), waiting);
+        let keys = crate::settings_bar::waiting_keys_between(&running, &saved);
+        assert_eq!(keys.len(), waiting, "{keys:?}");
+    }
+}
