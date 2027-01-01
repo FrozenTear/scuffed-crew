@@ -321,3 +321,25 @@ fn inverse_deslant(dest: &[f32], cw: usize, ch: usize, shear: f32) -> Vec<f32> {
     }
     src
 }
+
+#[test]
+fn maps_with_a_letter_the_pack_lacks_are_listed() {
+    let reader = LockedMapReader::load_default();
+    assert_eq!(
+        reader.unreadable_maps(),
+        [
+            "Wuxing University - Water College",
+            "Place Lacroix",
+            "Workshop Expanse",
+            "Château Guillard"
+        ]
+    );
+    // A pack with the two letters reads every known map.
+    let mut set = TemplateSet::embedded().unwrap();
+    let a = set.glyphs.iter().find(|g| g.ch == 'A').unwrap().clone();
+    for ch in ['X', 'Â'] {
+        set.glyphs.push(super::Glyph { ch, ..a.clone() });
+    }
+    let full = LockedMapReader::from_json_str(&serde_json::to_string(&set).unwrap()).unwrap();
+    assert!(full.unreadable_maps().is_empty());
+}
