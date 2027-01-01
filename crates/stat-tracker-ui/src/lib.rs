@@ -106,6 +106,7 @@ mod overview_mouse;
 mod overview_page;
 mod overview_side;
 mod per_map;
+mod queued_changes;
 pub mod report;
 mod report_choices;
 mod report_update;

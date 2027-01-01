@@ -931,19 +931,7 @@ impl TrackerApp {
                 session_id,
                 outcome,
             } => {
-                let label = outcome.store_label();
-                match crate::commands::set_outcome(&self.data_dir, &session_id, outcome) {
-                    Ok(()) => {
-                        self.replace_toast(format!("Outcome set to {label}"));
-                        self.arm_training_toast(
-                            &session_id,
-                            crate::report::GameCategory::WrongResult,
-                        );
-                    }
-                    Err(e) => {
-                        self.replace_toast(format!("Could not save outcome: {e}"));
-                    }
-                }
+                crate::queued_changes::set_outcome(self, &session_id, outcome);
                 Task::none()
             }
             Message::ConfirmDelete(sid) => {
@@ -1050,17 +1038,7 @@ impl TrackerApp {
                 segment,
                 step,
             } => {
-                self.replace_toast(
-                    match crate::commands::resolve_segment(
-                        &self.data_dir,
-                        &session_id,
-                        segment,
-                        step,
-                    ) {
-                        Ok(()) => step.toast().into(),
-                        Err(e) => format!("Could not update hero swap: {e}"),
-                    },
-                );
+                crate::queued_changes::resolve_segment(self, &session_id, segment, step);
                 Task::none()
             }
             Message::SettingsText(field, value) => {
@@ -2086,7 +2064,7 @@ impl TrackerApp {
     /// card and the next Edit form then start from the corrected values,
     /// so a second save before the tracker rewrites `live_snapshot.json`
     /// (or with it stopped) re-sends no stale read.
-    fn refresh_game(&mut self, sid: &str) {
+    pub(crate) fn refresh_game(&mut self, sid: &str) {
         let snap = snapshot::load_snapshot(&self.data_dir);
         if let Some(fresh) = games_from_snapshot(&snap)
             .into_iter()

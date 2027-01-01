@@ -29,9 +29,9 @@ pub struct LoadedSnapshot {
 /// applies the delete. A pending tombstone alone hides nothing (the store
 /// keeps some for games it keeps); it only feeds the "next sync" line, as
 /// does a queued delete. A queued Edit (from the edit form or a Set map or
-/// Set hero pick) and a queued upload retry show the same way
-/// ([`overlay_queued`]), so a reload brings back neither Needs a look nor
-/// Upload rejected while they wait. Queued commands are not applied onto a
+/// Set hero pick), a queued result or hero swap decision and a queued upload
+/// retry show the same way ([`overlay_queued`]), so a reload brings back
+/// neither the old value, Needs a look nor Upload rejected while they wait. Queued commands are not applied onto a
 /// list that did not parse.
 pub fn load_with_status(data_dir: &Path) -> LoadedSnapshot {
     match storage::read_snapshot(data_dir) {
