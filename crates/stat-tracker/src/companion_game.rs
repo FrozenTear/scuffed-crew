@@ -84,6 +84,18 @@ pub fn clear(data_dir: &Path) {
     let _ = std::fs::remove_file(path(data_dir));
 }
 
+/// Forget the locked map and keep the vote names, which were read on their
+/// own screen.
+pub fn forget_locked_map(data_dir: &Path) {
+    let Some(mut game) = load(data_dir).filter(|game| game.locked_map.is_some()) else {
+        return;
+    };
+    game.locked_map = None;
+    if game.vote_maps.is_empty() || save(data_dir, &game).is_err() {
+        clear(data_dir);
+    }
+}
+
 fn known_map(raw: &str) -> Option<String> {
     let name = crate::parse::canonical_map(raw.trim())?;
     crate::parse::map_is_known(&name).then_some(name)

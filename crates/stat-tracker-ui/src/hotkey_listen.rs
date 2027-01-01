@@ -181,6 +181,10 @@ struct Shortcuts {
     /// Modifiers and the binds' own keys. Nothing else is kept.
     watched: HashSet<KeyCode>,
     down: HashMap<PathBuf, HashSet<KeyCode>>,
+    /// Keyboards that were opened with modifiers down and have sent nothing
+    /// since. A key remapper may have grabbed one, and then its releases
+    /// never come.
+    silent: HashSet<PathBuf>,
 }
 
 impl Shortcuts {
@@ -192,17 +196,26 @@ impl Shortcuts {
                 .collect(),
             watched: binds.iter().map(|(bind, _)| bind.key).collect(),
             down: HashMap::new(),
+            silent: HashSet::new(),
         }
     }
 
     /// The actions one key event fires.
     fn push(&mut self, path: &Path, code: KeyCode, value: i32) -> Vec<HotkeyAction> {
+        self.silent.remove(path);
         if !is_modifier(code) && !self.watched.contains(&code) {
             return Vec::new();
         }
         let down = self.down.entry(path.to_path_buf()).or_default();
         if value == 0 {
             down.remove(&code);
+            // The remapper's keyboard lets go: stop trusting the keys of one
+            // that may be grabbed.
+            if is_modifier(code) {
+                for path in std::mem::take(&mut self.silent) {
+                    self.let_go(&path);
+                }
+            }
         } else {
             down.insert(code);
         }
@@ -219,17 +232,24 @@ impl Shortcuts {
     /// Take in the modifiers `keyboard` already holds, so a listener that
     /// starts in the middle of a shortcut knows them.
     fn hold_modifiers(&mut self, path: &Path, keyboard: &impl Keyboard) {
-        for code in keyboard.down() {
-            if is_modifier(code) {
-                self.push(path, code, 1);
-            }
+        let held = keyboard.down().into_iter().filter(|c| is_modifier(*c));
+        for code in held {
+            self.push(path, code, 1);
+            self.silent.insert(path.to_path_buf());
         }
     }
 
-    /// An unplugged keyboard sends no releases, so let its keys go here.
+    /// Release every key of `path`, whose own releases will not come: it was
+    /// unplugged, or may be grabbed.
     fn let_go(&mut self, path: &Path) {
+        self.silent.remove(path);
         for code in self.down.remove(path).unwrap_or_default() {
             self.feed(code, 0);
+        }
+        // A modifier held on another keyboard is still held.
+        let held: Vec<_> = self.down.values().flatten().copied().collect();
+        for code in held.into_iter().filter(|c| is_modifier(*c)) {
+            self.feed(code, 1);
         }
     }
 }
@@ -281,16 +301,9 @@ fn listen<K: Keyboard>(
                 Err(_) => gone.push(path.clone()),
             }
         }
-        if gone.is_empty() {
-            continue;
-        }
         keyboards.retain(|(path, _)| !gone.contains(path));
         for path in &gone {
             shortcuts.let_go(path);
-        }
-        // A modifier held on another keyboard is still held.
-        for (path, keyboard) in &keyboards {
-            shortcuts.hold_modifiers(path, keyboard);
         }
     }
 }

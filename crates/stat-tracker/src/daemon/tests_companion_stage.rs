@@ -339,6 +339,7 @@ fn disagreeing_locked_map_reads_fail_closed() {
 
 /// The Bans and picks page falls back to the remembered map, so a dispute
 /// has to clear that one too, and a later lone read must not bring it back.
+/// The vote names were not disputed and stay.
 #[test]
 fn a_disputed_locked_map_is_forgotten_until_the_next_game() {
     let dir = tempfile::tempdir().unwrap();
@@ -347,18 +348,27 @@ fn a_disputed_locked_map_is_forgotten_until_the_next_game() {
         note_game_memory(dir.path(), phase, &no_word(), read, &[], None);
         stat_tracker::companion_game::load(dir.path()).and_then(|game| game.locked_map)
     };
+    let votes = || stat_tracker::companion_game::load(dir.path()).map(|game| game.vote_maps);
+    let maps: Vec<String> = ["Ilios", "Oasis", "Busan"].map(String::from).into();
+    let vote = GamePhase::MapVote { maps: maps.clone() };
     let ban = GamePhase::HeroBan;
+    assert_eq!(tick(&vote, None), None);
     assert_eq!(tick(&ban, Some("Ilios")).as_deref(), Some("Ilios"));
     assert_eq!(tick(&ban, None).as_deref(), Some("Ilios"), "unread");
     assert_eq!(tick(&ban, Some("Busan")), None, "the reads disagree");
     assert_eq!(tick(&ban, Some("Busan")), None);
     assert_eq!(tick(&GamePhase::InGame, None), None);
+    assert_eq!(votes(), Some(maps), "the vote was read before the dispute");
 
-    let vote = GamePhase::MapVote {
-        maps: vec!["Ilios".into(), "Oasis".into(), "Busan".into()],
-    };
     assert_eq!(tick(&vote, None), None);
     assert_eq!(tick(&ban, Some("Oasis")).as_deref(), Some("Oasis"));
+
+    // Without vote names nothing is left to remember.
+    let dir = tempfile::tempdir().unwrap();
+    for read in ["Ilios", "Busan"] {
+        note_game_memory(dir.path(), &ban, &no_word(), Some(read), &[], None);
+    }
+    assert!(!stat_tracker::companion_game::path(dir.path()).exists());
 }
 
 #[test]
