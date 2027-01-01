@@ -141,10 +141,13 @@ fn daemon_loop_runs_the_quiet_close_timer_and_its_sync() {
         restore_body.contains("startup_session(data_dir)"),
         "startup sync must restore through startup_session"
     );
-    let suspend = run_loop
+    // In src/daemon/session/suspend.rs: every arm that can save the game
+    // calls it (`tests_suspend.rs`).
+    let suspend_body = fn_source("reset_if_suspended");
+    let suspend = suspend_body
         .find("suspend/clock-jump detected")
-        .expect("suspend arm");
-    let after_suspend = &run_loop[suspend..];
+        .expect("suspend check");
+    let after_suspend = &suspend_body[suspend..];
     let adopt_at = after_suspend
         .find("adopt_startup_session(")
         .expect("suspend must adopt the session begin_daemon_session restored");

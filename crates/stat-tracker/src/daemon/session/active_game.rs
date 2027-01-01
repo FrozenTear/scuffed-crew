@@ -385,10 +385,17 @@ pub(crate) fn active_game_path(data_dir: &std::path::Path) -> std::path::PathBuf
     data_dir.join("active_game.json")
 }
 
+/// Save the open game for a restart, or remove the file with `None`. The
+/// file can be the only copy of a game (a best guess, a held board), so it
+/// is synced to disk and a failure is a warning.
 pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&ActiveGame>) {
     let path = active_game_path(data_dir);
     let Some(g) = game else {
-        let _ = std::fs::remove_file(&path);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(target: "scuffed_stat_tracker", error = %e, "the file of the closed game was not removed: a restart can open that game again");
+        }
         return;
     };
     let now_i = Instant::now();
@@ -435,10 +442,14 @@ pub(crate) fn persist_active_game(data_dir: &std::path::Path, game: Option<&Acti
     let write = || -> std::io::Result<()> {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&persisted)?)?;
-        std::fs::rename(&tmp, &path)
+        std::fs::File::open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        // Some file systems cannot sync a folder. The save is done.
+        let _ = std::fs::File::open(data_dir).and_then(|dir| dir.sync_all());
+        Ok(())
     };
     if let Err(e) = write() {
-        tracing::debug!(target: "scuffed_stat_tracker", error = %e, "failed to persist active game");
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, session_id = %g.session_id, "the open game was not saved: a restart now can lose or split it");
     }
 }
 
@@ -951,7 +962,10 @@ pub(crate) fn adopt_startup_session(st: &mut SessionState, restored: SessionStat
     st.last_tab_capture = None;
     st.last_game_open = restored.last_game_open;
     st.active_game = restored.active_game;
-    st.settle_closed_unknown = restored.settle_closed_unknown;
+    // A game closed just before the sleep still has its unknown rows to settle.
+    if restored.settle_closed_unknown.is_some() {
+        st.settle_closed_unknown = restored.settle_closed_unknown;
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

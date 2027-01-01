@@ -739,7 +739,7 @@ struct SessionState {
     /// agreeing read when this tick has none.
     word_outcome_streak: Option<WordStreak>,
     /// Reference (monotonic, wall) pair for suspend detection
-    /// (`SUSPEND_RESET_GAP`): refreshed each cmd tick; wall time advancing much
+    /// (`SUSPEND_RESET_GAP`): refreshed at each check; wall time advancing much
     /// further than the monotonic clock between ticks means the machine slept.
     suspend_probe: (Instant, chrono::DateTime<Utc>),
     /// Poll-tick OCR stability gate (PR-A): word/phase OCR only runs on crops

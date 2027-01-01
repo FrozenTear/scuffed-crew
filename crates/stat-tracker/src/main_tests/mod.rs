@@ -2124,7 +2124,7 @@ mod shutdown_and_restart;
 pub(crate) mod source_text;
 mod tab_keyboard_pid;
 mod team_size;
-mod test_log;
+pub(crate) mod test_log;
 mod unread_columns;
 mod untrusted_maps;
 mod upload_batches;

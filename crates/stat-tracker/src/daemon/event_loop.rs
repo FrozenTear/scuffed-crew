@@ -281,6 +281,9 @@ pub(crate) async fn run_loop(
                             continue;
                         }
 
+                        // Before the session choice: an old game must not
+                        // take this Tab as its own.
+                        reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                         // A capture whose task is gone without a report (a
                         // panic) must not hold later presses forever. A task
                         // that finished with its report still queued is still
@@ -321,6 +324,7 @@ pub(crate) async fn run_loop(
                 }
             }
             Some((sid, result)) = capture_rx.recv() => {
+                reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                 let board_taken = result.as_ref().is_ok_and(CaptureReport::board_taken);
                 // A Tab past the grace window of a finished game: its board
                 // picked the session (R9-2).
@@ -400,6 +404,7 @@ pub(crate) async fn run_loop(
                     poll_timer.reset_at(regular);
                     continue;
                 }
+                reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                 // Mid-match: a Tab capture saturates the OCR pool, skip the
                 // full poll so we do not contend (H3). During end-reel wake
                 // that skip starves the ~3s Victory/Defeat window (2026-09-06:
@@ -796,6 +801,8 @@ pub(crate) async fn run_loop(
                             .await;
                             return Ok(());
                         }
+                        // A sleep during the grab or the read.
+                        reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                         st.ocr_stability = if unfocused_pregame {
                             daemon::pregame_focus::phase_history_after_unfocused(stability)
                         } else {
@@ -1037,6 +1044,7 @@ pub(crate) async fn run_loop(
                 }
             }
             _ = cmd_timer.tick() => {
+                reset_if_suspended(&mut st, data_dir, sync_task, &sync_backoff, store, sync_client).await;
                 // Auto-detect off never ticks the poll arm, so the share
                 // still closes here when the game stops. The same edge, and
                 // only when a restore token can reopen it.
@@ -1143,37 +1151,6 @@ pub(crate) async fn run_loop(
                     sync_client,
                     data_dir,
                 );
-                // Suspend detection (m4): after a sleep, every Instant-based
-                // window believes no time passed. Treat resume like a daemon
-                // restart, drop the volatile windows and re-admit the active
-                // game only through the wall-clock recovery bound (the on-disk
-                // skeleton was persisted with correct wall times pre-suspend).
-                // A skeleton past that bound is dropped. Decided rows upload.
-                // Unknown rows for that session are held locally.
-                let mono = st.suspend_probe.0.elapsed();
-                let wall = (Utc::now() - st.suspend_probe.1).to_std().unwrap_or(mono);
-                if wall > mono + SUSPEND_RESET_GAP {
-                    tracing::info!(
-                        target: "scuffed_stat_tracker",
-                        gap_secs = (wall - mono).as_secs(),
-                        "suspend/clock-jump detected: resetting session windows"
-                    );
-                    // Schedule the upload, including a stale skeleton. Then
-                    // `resume_after_suspend` re-admits through `startup_session`,
-                    // so the debounce comes back from `opened_at`. HTTP does
-                    // not run on this tick.
-                    let restored = begin_daemon_session(
-                        data_dir,
-                        sync_task,
-                        &sync_backoff,
-                        store,
-                        sync_client,
-                    )
-                    .await;
-                    adopt_startup_session(&mut st, restored);
-                }
-                st.suspend_probe = (Instant::now(), Utc::now());
-
                 // A swap holds the engine until the live close finishes.
                 // Awaiting the store here would keep the loop from seeing a
                 // shutdown signal. Queued commands stay for the next tick.
