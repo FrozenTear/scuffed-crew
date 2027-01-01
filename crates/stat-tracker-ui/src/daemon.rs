@@ -350,11 +350,19 @@ pub(crate) fn find_daemon_binary() -> Option<PathBuf> {
     None
 }
 
-/// The tracker on this app's data folder, which may not be the one in
-/// config.toml (`--data-dir`).
-pub(crate) fn daemon_command(exe: &Path, data_dir: &Path) -> std::process::Command {
+/// The tracker, on this app's data folder when the app was started with
+/// `--data-dir`. Without it the tracker reads the folder from config.toml
+/// itself, which may have changed since the app read it.
+pub(crate) fn daemon_command(
+    exe: &Path,
+    data_dir: &Path,
+    app_args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> std::process::Command {
+    use stat_tracker::config::{DATA_DIR_FLAG, data_dir_arg};
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg(stat_tracker::config::DATA_DIR_FLAG).arg(data_dir);
+    if data_dir_arg(app_args).is_some() {
+        cmd.arg(DATA_DIR_FLAG).arg(data_dir);
+    }
     cmd
 }
 
@@ -374,7 +382,7 @@ fn spawn_daemon(data_dir: &Path) -> Result<std::process::Child, String> {
         .try_clone()
         .map_err(|e| format!("Could not open the tracker log: {e}"))?;
 
-    daemon_command(&exe, data_dir)
+    daemon_command(&exe, data_dir, std::env::args_os())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(stderr_file))

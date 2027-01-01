@@ -397,6 +397,7 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
     let mut config = config::Config::load()
         .map_err(anyhow::Error::from_boxed)
         .context("failed to load config")?;
+    let configured_dir = config.data_dir.clone();
     config.use_data_dir_arg(std::env::args_os());
     tracing::info!(target: "scuffed_stat_tracker", "Scuffed Stat Tracker starting");
     stat_tracker::report::kit::set_retention(config.report_kit_retention());
@@ -436,6 +437,11 @@ pub(crate) async fn run(omp: stat_tracker::omp::Startup) -> anyhow::Result<()> {
         anyhow::bail!("{err}");
     }
     let _pid_guard = acquire_pid_guard(&config.data_dir)?;
+    let _configured_guard = if vacuum {
+        None
+    } else {
+        super::data_dir_arg::claim_configured(&configured_dir, &config.data_dir)?
+    };
     sync::drop_unnamed_auth_pause(&config.data_dir);
     stat_tracker::companion_game::reconcile_on_start(
         &config.data_dir,
@@ -1059,6 +1065,7 @@ pub(crate) fn handle_preinit_flags() -> bool {
              \x20                       (daemon auto-vacuums later, only while Overwatch is not running)\n\
              \x20 --collect-portraits   only fills missing portraits and the Doctrine stand-in; it never overwrites an existing reference\n\
              \x20 --dump-poll-frames    dev: save every polled frame while running\n\
+             \x20 --data-dir PATH       use this folder instead of data_dir in config.toml\n\
              \x20 --ocr-threads N       OCR workers 1..=8 (RAM vs speed; also config/env)\n\
              \x20 --print-omp-limit     print the OpenMP thread limit OCR runs with and exit\n\n\
              With no flags, runs the capture daemon (see README).",

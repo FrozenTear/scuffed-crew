@@ -73,7 +73,11 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(instance::Claim::Secondary) => {
                 tracing::info!(lock = %lock.display(), "tracker GUI already running; asking it to show");
-                eprintln!("{}", stat_tracker_ui::cli::already_running(&cli.data_dir));
+                let asked_for = stat_tracker::config::data_dir_arg(std::env::args_os());
+                eprintln!(
+                    "{}",
+                    stat_tracker_ui::cli::already_running(asked_for.as_deref())
+                );
                 if let Err(e) = instance::request_show(&cli.data_dir) {
                     tracing::warn!(error = %e, "could not ask the running GUI to show");
                 }

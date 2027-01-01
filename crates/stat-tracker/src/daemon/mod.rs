@@ -9,6 +9,7 @@ pub(crate) mod bans_picks;
 pub(crate) mod board_heroes;
 mod commands;
 mod companion_stage;
+mod data_dir_arg;
 mod debug_dumps;
 mod event_loop;
 pub(crate) mod focus;
