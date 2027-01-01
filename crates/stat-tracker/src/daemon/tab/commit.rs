@@ -15,24 +15,24 @@ pub(crate) static FAIL_HELD_BOARD_SESSION: std::sync::Mutex<Option<String>> =
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     session_id: &str,
     hero: &str,
     map_name: &str,
     outcome: &str,
     outcome_source: Option<&str>,
+    recognizer: Option<&str>,
     counters: Counters,
     played_at: chrono::DateTime<Utc>,
 ) -> anyhow::Result<()> {
     store_held_board_in(
         store,
-        data_dir,
         session_id,
         hero,
         map_name,
         outcome,
         outcome_source,
         false,
+        recognizer,
         counters,
         played_at,
     )
@@ -43,24 +43,24 @@ pub(crate) async fn store_held_board(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board_kept(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     session_id: &str,
     hero: &str,
     map_name: &str,
     outcome: &str,
     outcome_source: Option<&str>,
+    recognizer: Option<&str>,
     counters: Counters,
     played_at: chrono::DateTime<Utc>,
 ) -> anyhow::Result<()> {
     store_held_board_in(
         store,
-        data_dir,
         session_id,
         hero,
         map_name,
         outcome,
         outcome_source,
         true,
+        recognizer,
         counters,
         played_at,
     )
@@ -70,13 +70,13 @@ pub(crate) async fn store_held_board_kept(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_held_board_in(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     session_id: &str,
     hero: &str,
     map_name: &str,
     outcome: &str,
     outcome_source: Option<&str>,
     keep_unsourced: bool,
+    recognizer: Option<&str>,
     counters: Counters,
     played_at: chrono::DateTime<Utc>,
 ) -> anyhow::Result<()> {
@@ -125,7 +125,10 @@ pub(crate) async fn store_held_board_in(
         edited_at: None,
         heroes_played: Vec::new(),
         segment_resolutions: Vec::new(),
-        recognizer: scuffed_types::RECOGNIZER_OCR_V1.to_string(),
+        // A hold from before the reader was kept has none.
+        recognizer: recognizer
+            .unwrap_or(scuffed_types::RECOGNIZER_OCR_V1)
+            .to_string(),
         suspect_fields: Vec::new(),
         name_recognizer: None,
         bans_picks: None,
@@ -139,7 +142,6 @@ pub(crate) async fn store_held_board_in(
         account: None,
         enemy_heroes: None,
     };
-    storage::append_match_log(data_dir, &row);
     let stored_outcome = row.outcome.clone();
     let stored_source = row.outcome_source.clone();
     store
@@ -164,6 +166,25 @@ pub(crate) async fn store_held_board_in(
     Ok(())
 }
 
+/// The reader id of a Tab whose stats came from the digit reader
+/// (`board_reader`), or from ocr-v1.
+pub(crate) fn stats_recognizer(board_reader: bool) -> &'static str {
+    if board_reader {
+        shadow::digits::live_recognizer_id()
+    } else {
+        scuffed_types::RECOGNIZER_OCR_V1
+    }
+}
+
+/// What a held board keeps next to its counters. Every stat of a held
+/// board was read for sure, so one reader read them all.
+pub(crate) fn held_read(hero: &str, board_reader: bool) -> HeldRead {
+    HeldRead {
+        hero: hero.to_string(),
+        recognizer: stats_recognizer(board_reader),
+    }
+}
+
 /// The hold-path report. Production and the night harness both build it
 /// here, so the stored outcome and the career-panel flag cannot drift.
 pub(crate) fn skipped_capture_report(
@@ -171,7 +192,7 @@ pub(crate) fn skipped_capture_report(
     session_id: &str,
     career_panel: bool,
     hero_auth: HeroAuthState,
-    held_hero: Option<String>,
+    held_read: Option<HeldRead>,
     held_at: Option<chrono::DateTime<Utc>>,
 ) -> CaptureReport {
     CaptureReport {
@@ -192,7 +213,7 @@ pub(crate) fn skipped_capture_report(
         count_progress: false,
         career_panel,
         held_counters: plan.deferred_counters,
-        held_hero,
+        held_read,
         gate_state: None,
         hero_auth,
         seal: None,
@@ -285,7 +306,6 @@ pub(crate) async fn write_staged_rows(
 /// Write the held board after the current snapshot insert has succeeded.
 pub(crate) async fn write_carried_after_current(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     staged: &StagedCapture,
     hero: &str,
     current_inserted: bool,
@@ -302,12 +322,12 @@ pub(crate) async fn write_carried_after_current(
         .unwrap_or_else(|| hero.to_string());
     store_held_board(
         store,
-        data_dir,
         &staged.target_session,
         &carried_hero,
         &staged.map_name,
         &staged.outcome_label,
         staged.outcome_source.as_deref(),
+        staged.carried_recognizer.as_deref(),
         counters,
         staged.carried_at,
     )
@@ -403,7 +423,7 @@ pub(crate) fn blank_rejected_report(
         count_progress: false,
         career_panel: false,
         held_counters: None,
-        held_hero: None,
+        held_read: None,
         gate_state: None,
         hero_auth,
         seal: None,
@@ -446,6 +466,71 @@ pub(crate) fn apply_best_guess(
     }
 }
 
+/// A game that closes stores the board it still has and never wrote: its best
+/// guess, else the one it took over from the game before
+/// ([`write_imported_hold`]). A taken-over board that is another game's last
+/// one is dropped ([`finished_game_held`]). Returns whether it stored.
+pub(crate) async fn store_own_board_on_close(
+    store: &storage::LocalStore,
+    data_dir: &std::path::Path,
+    g: &mut ActiveGame,
+) -> bool {
+    if store_best_guess_on_close(store, data_dir, g).await {
+        return true;
+    }
+    if !g.deferred_imported || g.deferred.is_none() {
+        return false;
+    }
+    if let Some(shown) = finished_game_held(store, g).await {
+        tracing::warn!(
+            target: "scuffed_stat_tracker",
+            session_id = %g.session_id,
+            finished_session = %shown,
+            board = ?g.deferred,
+            "game closed with only a finished game's last board: not stored"
+        );
+        return false;
+    }
+    if let Err(e) = write_imported_hold(g, store).await {
+        tracing::warn!(target: "scuffed_stat_tracker", error = %e, session_id = %g.session_id, "held board not stored when its game closed");
+        return false;
+    }
+    clear_imported_hold(g);
+    tracing::info!(
+        target: "scuffed_stat_tracker",
+        session_id = %g.session_id,
+        "game closed with only a held board: stored it on this game"
+    );
+    if g.finished() {
+        refresh_snapshot_game_finished(store, data_dir).await;
+    } else {
+        refresh_snapshot(store, data_dir).await;
+    }
+    true
+}
+
+/// The row a closing game stores from its best guess, with the game's
+/// outcome and map. The map can be newer than the guess: an end screen names
+/// it, and there was no stored row to write it on. `None` when the game has
+/// a stored row or no guess.
+fn take_best_guess(g: &mut ActiveGame) -> Option<storage::PersonalMatch> {
+    if g.session_created {
+        return None;
+    }
+    let mut row = g.best_guess.take()?;
+    row.session_id = g.session_id.clone();
+    if let Some(map) = g.map.as_ref().filter(|map| !map.is_empty()) {
+        row.map_name = map.clone();
+        row.game_mode = parse::stored_game_mode(map);
+    }
+    if g.finished() {
+        row.outcome = g.outcome.to_string();
+        row.outcome_source = g.outcome_source.clone();
+        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
+    }
+    Some(row)
+}
+
 /// alpha.8: a game that closes with no stored row but a best guess stores
 /// the guess, with the game's outcome and map. Returns whether it stored.
 pub(crate) async fn store_best_guess_on_close(
@@ -453,19 +538,9 @@ pub(crate) async fn store_best_guess_on_close(
     data_dir: &std::path::Path,
     g: &mut ActiveGame,
 ) -> bool {
-    if g.session_created {
-        return false;
-    }
-    let Some(mut row) = g.best_guess.take() else {
+    let Some(mut row) = take_best_guess(g) else {
         return false;
     };
-    row.session_id = g.session_id.clone();
-    if g.finished() {
-        row.outcome = g.outcome.to_string();
-        row.outcome_source = g.outcome_source.clone();
-        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
-    }
-    storage::append_match_log(data_dir, &row);
     match daemon::board_heroes::store_best_guess_row(store, data_dir, &mut row).await {
         Ok(_) => {
             tracing::info!(
@@ -498,19 +573,9 @@ pub(crate) async fn store_best_guess_on_close_with(
     g: &mut ActiveGame,
     feed: Option<&daemon::board_heroes::BoardHeroFeed>,
 ) -> bool {
-    if g.session_created {
-        return false;
-    }
-    let Some(mut row) = g.best_guess.take() else {
+    let Some(mut row) = take_best_guess(g) else {
         return false;
     };
-    row.session_id = g.session_id.clone();
-    if g.finished() {
-        row.outcome = g.outcome.to_string();
-        row.outcome_source = g.outcome_source.clone();
-        settle_stored_outcome(&mut row, g.keeps_unsourced_result(), &g.outcome.to_string());
-    }
-    storage::append_match_log(data_dir, &row);
     let stored = match feed {
         Some(feed) => {
             daemon::board_heroes::store_best_guess_row_for(feed, store, data_dir, &mut row).await
@@ -542,13 +607,11 @@ pub(crate) async fn store_best_guess_on_close_with(
 
 pub(crate) async fn commit_capture_rows(
     store: &storage::LocalStore,
-    data_dir: &std::path::Path,
     staged: &StagedCapture,
     parsed: &storage::PersonalMatch,
     now: SurrealDatetime,
 ) -> anyhow::Result<bool> {
     let created = write_staged_rows(store, staged, &parsed.hero, &parsed.role, now).await?;
-    storage::append_match_log(data_dir, parsed);
     store
         .insert_match(parsed.clone())
         .await
@@ -556,7 +619,6 @@ pub(crate) async fn commit_capture_rows(
         .context("store insert failed")?;
     write_carried_after_current(
         store,
-        data_dir,
         staged,
         &parsed.hero,
         should_write_carried(true, staged.carried.is_some()),

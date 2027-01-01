@@ -63,6 +63,7 @@ mod tests_idle_vacuum;
 #[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
+mod upload_rows;
 pub(crate) mod vision_size;
 // The loading stand-ins shared with `detect/loading_screen.rs`'s tests;
 // the lib's test-only module is not built for the bin's tests.
@@ -115,9 +116,13 @@ mod tests_snapshot_policy;
 #[cfg(test)]
 mod tests_snapshot_writer;
 #[cfg(test)]
+mod tests_store_close;
+#[cfg(test)]
 mod tests_training_crops;
 #[cfg(test)]
 mod tests_training_sched;
+#[cfg(test)]
+mod tests_upload_rows;
 #[cfg(test)]
 mod tests_vision_size;
 mod training_crops;
@@ -135,3 +140,4 @@ pub(crate) use tab::*;
 pub(crate) use tab_keys::*;
 pub(crate) use training_crops::*;
 pub(crate) use training_sched::*;
+pub(crate) use upload_rows::*;

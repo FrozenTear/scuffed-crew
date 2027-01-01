@@ -37,8 +37,9 @@ pub(super) fn data_dir(pregame_root: &Path) -> Option<PathBuf> {
 impl PregameDump {
     /// Read the frames still held and keep a confident title for the next
     /// process. Nothing held, no session, or no confident read leaves no
-    /// file. A failed write is logged and does not fail the stop.
-    pub(super) async fn persist_held_queue_read(&mut self) {
+    /// file, and neither does a read that takes longer than `within`. A
+    /// failed write is logged and does not fail the stop.
+    pub(super) async fn persist_held_queue_read(&mut self, within: std::time::Duration) {
         let Some(dir) = data_dir(&self.root) else {
             return;
         };
@@ -56,7 +57,10 @@ impl PregameDump {
             tracing::info!(target: "scuffed_stat_tracker", "queue title: held frames have no session, not kept for a restart");
             return;
         };
-        let read = feed.read_now().await;
+        let Ok(read) = tokio::time::timeout(within, feed.read_now()).await else {
+            tracing::info!(target: "scuffed_stat_tracker", session = %session_id, "queue title: held frames not read in time, not kept for a restart");
+            return;
+        };
         let Some(value) = confident(&read) else {
             tracing::info!(target: "scuffed_stat_tracker", session = %session_id, "queue title: held frames had no confident title, not kept for a restart");
             return;

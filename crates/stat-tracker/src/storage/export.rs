@@ -13,7 +13,7 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use surrealdb_types::{Datetime as SurrealDatetime, RecordId};
+use surrealdb_types::Value;
 
 use super::{LocalStore, MatchSession, PersonalMatch, Snapshot, snapshot_path};
 
@@ -112,10 +112,12 @@ impl Keep {
 /// Every `personal_match` row, newest first, a page at a time, as stored
 /// (not hydrated). Keyset on played_at (idx_played_at gives the order).
 /// After a full page, the rest of its last timestamp is read by equality and
-/// the walk goes on strictly below it, so ties never split or repeat.
+/// the walk goes on strictly below it, so ties never split or repeat. A page
+/// holds only the rows this version can read, and can be empty.
 pub(super) struct RowPages {
     page: usize,
-    below: Option<SurrealDatetime>,
+    /// The raw value: a skipped row's `played_at` may not be a time.
+    below: Option<Value>,
     done: bool,
 }
 
@@ -138,7 +140,7 @@ impl RowPages {
         let page = self.page;
         // The page size is a fixed number, not input; a literal lets the
         // engine push the LIMIT into the index scan.
-        let mut rows: Vec<PersonalMatch> = match self.below {
+        let mut rows: Vec<Value> = match self.below.clone() {
             None => store
                 .db()
                 .await
@@ -158,33 +160,30 @@ impl RowPages {
                 .await?
                 .take(0)?,
         };
-        let last = rows.last().map(|m| m.played_at);
+        let last = rows.last().map(|m| m.get("played_at").clone());
         match last.filter(|_| rows.len() == page) {
             None => self.done = true,
             Some(last) => {
-                let seen: Vec<RecordId> = rows
+                let seen: Vec<Value> = rows
                     .iter()
-                    .filter(|m| m.played_at == last)
-                    .filter_map(|m| m.id.clone())
+                    .filter(|m| *m.get("played_at") == last)
+                    .map(|m| m.get("id").clone())
                     .collect();
-                let tied: Vec<PersonalMatch> = store
+                let tied: Vec<Value> = store
                     .db()
                     .await
                     .query("SELECT * FROM personal_match WHERE played_at = $at")
-                    .bind(("at", last))
+                    .bind(("at", last.clone()))
                     .await?
                     .take(0)?;
-                rows.extend(
-                    tied.into_iter()
-                        .filter(|m| !m.id.as_ref().is_some_and(|id| seen.contains(id))),
-                );
+                rows.extend(tied.into_iter().filter(|m| !seen.contains(m.get("id"))));
                 self.below = Some(last);
             }
         }
         if rows.is_empty() {
             return Ok(None);
         }
-        Ok(Some(rows))
+        Ok(Some(store.readable(rows)))
     }
 }
 
@@ -213,8 +212,7 @@ impl LocalStore {
 
     /// Write the compact snapshot to `live_snapshot.json` (tmp + rename).
     /// SurrealKV is single-process, so while the daemon holds the store the
-    /// GUI reads this file. Unlike `matches.jsonl` it reflects back-filled
-    /// outcomes and sync-state changes.
+    /// GUI reads this file.
     pub async fn export_snapshot(
         &self,
         data_dir: &Path,

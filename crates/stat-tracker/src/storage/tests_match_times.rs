@@ -123,18 +123,3 @@ async fn sub_second_times_attached_again_write_nothing() {
     let rows = store.get_session_snapshots("g1").await.unwrap();
     assert_eq!(rows[0].match_times, Some(times));
 }
-
-/// Attaching times leaves `matches.jsonl` alone: nothing reads it, and
-/// the attach runs on the event loop after every stored capture.
-#[tokio::test]
-async fn attaching_times_does_not_rewrite_the_match_log() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = LocalStore::open(dir.path()).await.expect("open store");
-    let row = snap("g1", 1);
-    append_match_log(dir.path(), &row);
-    store.insert_match(row).await.unwrap();
-    let log = dir.path().join("matches.jsonl");
-    let before = std::fs::read(&log).unwrap();
-    assert!(store.attach_match_times("g1", &both()).await.unwrap());
-    assert_eq!(std::fs::read(&log).unwrap(), before);
-}

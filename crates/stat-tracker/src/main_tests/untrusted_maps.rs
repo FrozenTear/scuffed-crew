@@ -328,15 +328,9 @@ async fn a_trusted_guillard_row_is_kept_locally_and_not_uploaded() {
     );
     assert_eq!(parsed.map_name, "Château Guillard");
     assert_eq!(parsed.game_mode, "Deathmatch");
-    commit_capture_rows(
-        &store,
-        dir.path(),
-        &staged,
-        &parsed,
-        SurrealDatetime::from(Utc::now()),
-    )
-    .await
-    .unwrap();
+    commit_capture_rows(&store, &staged, &parsed, SurrealDatetime::from(Utc::now()))
+        .await
+        .unwrap();
     let rows = store.get_session_snapshots("dm-keep").await.unwrap();
     assert_eq!(rows.len(), 1);
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -447,15 +441,9 @@ async fn a_deathmatch_row_stays_local_when_the_new_reader_names_another_map() {
     assert_eq!(parsed.map_name, "Château Guillard");
     assert_eq!(parsed.game_mode, "Deathmatch");
     assert!(parsed.suspect_fields.iter().any(|name| name == "map"));
-    commit_capture_rows(
-        &store,
-        dir.path(),
-        &staged,
-        &parsed,
-        SurrealDatetime::from(Utc::now()),
-    )
-    .await
-    .unwrap();
+    commit_capture_rows(&store, &staged, &parsed, SurrealDatetime::from(Utc::now()))
+        .await
+        .unwrap();
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let called_upload = std::sync::Arc::clone(&called);
     try_sync_with(&store, dir.path(), None, move |_matches, _| {
@@ -498,15 +486,9 @@ async fn practice_range_never_uploads_and_is_not_held_for_review() {
         parse::review_suspect_fields(&parsed.map_name, &parsed.game_mode, &parsed.hero).is_empty(),
         "a known practice map with a mode is not a blank-map review hold"
     );
-    commit_capture_rows(
-        &store,
-        dir.path(),
-        &staged,
-        &parsed,
-        SurrealDatetime::from(Utc::now()),
-    )
-    .await
-    .unwrap();
+    commit_capture_rows(&store, &staged, &parsed, SurrealDatetime::from(Utc::now()))
+        .await
+        .unwrap();
 
     // No open map: do not store a blank row. A blank map uploads, and
     // the review hold would keep it until someone picked a map.
@@ -546,7 +528,6 @@ async fn practice_range_never_uploads_and_is_not_held_for_review() {
     assert_eq!(open_parsed.game_mode, "Control");
     commit_capture_rows(
         &store,
-        dir.path(),
         &open,
         &open_parsed,
         SurrealDatetime::from(Utc::now()),

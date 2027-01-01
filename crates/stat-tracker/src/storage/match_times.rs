@@ -1,6 +1,6 @@
 //! A game's real start and end ([`LocalStore::attach_match_times`]) and the
 //! carry that keeps them on every snapshot of the match. Same shape as the
-//! bans and picks status (`storage::bans_picks`), without its log rewrite.
+//! bans and picks status (`storage::bans_picks`).
 
 use crate::model::MatchTimes;
 
@@ -14,11 +14,8 @@ impl LocalStore {
     /// The open game's times replace what is stored: a result the board
     /// shows was wrong clears the end it set ([`MatchTimes::ended_at`]
     /// back to `None`). Local only: the upload never sends them, so this
-    /// leaves the upload queue as it is.
-    ///
-    /// `matches.jsonl` is not rewritten: nothing reads it, and this runs on
-    /// the event loop after every stored capture. The store and
-    /// `active_game.json` keep the times across a restart.
+    /// leaves the upload queue as it is. The store and `active_game.json`
+    /// keep the times across a restart.
     pub async fn attach_match_times(
         &self,
         session_id: &str,

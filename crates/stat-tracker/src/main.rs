@@ -142,6 +142,7 @@ struct CaptureRequest {
     carried_deferred: Option<Counters>,
     carried_deferred_hero: Option<String>,
     carried_deferred_at: Option<chrono::DateTime<Utc>>,
+    carried_deferred_recognizer: Option<String>,
     /// Result-word reads collected for this game while `reader = "new"`.
     /// Not persisted. A restart drops them, and the next capture keeps the
     /// ocr-v1 result for that field.
@@ -289,10 +290,13 @@ struct ActiveGame {
     deferred: Option<Counters>,
     deferred_hero: Option<String>,
     deferred_at: Option<chrono::DateTime<Utc>>,
-    /// Set when `deferred` was carried from the session that just closed.
-    /// The first stored capture writes that board and then clears this,
-    /// along with `deferred`. A deferral taken on this session stays false
-    /// and is dropped if the next stored board does not split.
+    /// Reader that read `deferred` ([`HeldRead::recognizer`]).
+    deferred_recognizer: Option<String>,
+    /// Set when `deferred` was carried from the session that just closed:
+    /// it is this game's board. The first stored capture writes it, else the
+    /// close does ([`store_own_board_on_close`]). It is never carried on
+    /// again. A deferral taken on this session stays false and is dropped if
+    /// the next stored board does not split.
     deferred_imported: bool,
     /// A different result replaced the hint. The confirming accolade must
     /// not rewrite a text-fallback map after that. Cleared with the hint,
@@ -330,6 +334,8 @@ struct ActiveGame {
     /// is no end, and keeps an end already read. Either missing makes the
     /// app fall back to the first to last Tab span, with a warning.
     match_times: stat_tracker::model::MatchTimes,
+    /// The rank change and bans read before the game had a stored row.
+    late: LateReads,
 }
 
 /// On-disk mirror of [`ActiveGame`] (wall-clock timestamps instead of
@@ -388,6 +394,9 @@ struct PersistedGame {
     deferred_hero: Option<String>,
     #[serde(default)]
     deferred_at: Option<chrono::DateTime<Utc>>,
+    /// See [`ActiveGame::deferred_recognizer`]. Missing on older skeletons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deferred_recognizer: Option<String>,
     #[serde(default)]
     deferred_imported: bool,
     #[serde(default)]
@@ -414,6 +423,9 @@ struct PersistedGame {
     /// resumed from one has no start or end, and its length falls back.
     #[serde(default)]
     match_times: stat_tracker::model::MatchTimes,
+    /// See [`ActiveGame::late`]. Missing on older skeletons.
+    #[serde(default)]
+    late: LateReads,
 }
 
 /// Identity of a would-be new session (map-vote, Tab, or stat-regression split).
@@ -443,6 +455,7 @@ struct StagedCapture {
     carried: Option<Counters>,
     carried_hero: Option<String>,
     carried_at: chrono::DateTime<Utc>,
+    carried_recognizer: Option<String>,
     split: bool,
     /// Empty when no map was read. Callers store `None`, not `"Unknown"`.
     recorded_map: Option<String>,
@@ -647,7 +660,7 @@ struct CaptureReport {
     /// Counters of a deferred fresh-match board, stored on the new session
     /// when the reset commits.
     held_counters: Option<Counters>,
-    held_hero: Option<String>,
+    held_read: Option<HeldRead>,
     /// The per-cell capture-gate state after this capture (accepted + raw
     /// counters), carried into the next capture's monotonic-hold + rate-cap
     /// checks and the whole-row regression check. `None` when nothing was
@@ -726,7 +739,7 @@ struct SessionState {
     /// agreeing read when this tick has none.
     word_outcome_streak: Option<WordStreak>,
     /// Reference (monotonic, wall) pair for suspend detection
-    /// (`SUSPEND_RESET_GAP`): refreshed each cmd tick; wall time advancing much
+    /// (`SUSPEND_RESET_GAP`): refreshed at each check; wall time advancing much
     /// further than the monotonic clock between ticks means the machine slept.
     suspend_probe: (Instant, chrono::DateTime<Utc>),
     /// Poll-tick OCR stability gate (PR-A): word/phase OCR only runs on crops
@@ -768,8 +781,22 @@ struct TabProbe {
     press: Instant,
 }
 
-/// The deferred board a Tab-opened game carries from `previous`.
-type CarriedDeferred = (Counters, Option<String>, Option<chrono::DateTime<Utc>>);
+/// What a held board keeps next to its counters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldRead {
+    hero: String,
+    /// Reader that read the board's stats ([`stats_recognizer`]).
+    recognizer: &'static str,
+}
+
+/// The deferred board the next game takes over from the one that closes:
+/// its counters, hero, time and reader ([`carried_deferred`]).
+type CarriedDeferred = (
+    Counters,
+    Option<String>,
+    Option<chrono::DateTime<Utc>>,
+    Option<String>,
+);
 
 /// What the vision pass (or a test stub) read off one Tab.
 struct BoardFacts<'a> {
@@ -963,9 +990,9 @@ async fn flush_snapshot_if_due(_store: &storage::LocalStore, _data_dir: &std::pa
 }
 
 /// Shutdown: write a dirty snapshot whatever the GUI or the debounce, so the
-/// next GUI start shows the final state.
+/// next GUI start shows the final state. Only the changed games are read.
 async fn flush_snapshot_if_dirty(store: &storage::LocalStore, data_dir: &std::path::Path) {
-    store.force_snapshot_full_rebuild();
+    store.stop_periodic_snapshot_rebuilds();
     if daemon::snapshot_writer::started() {
         daemon::snapshot_writer::flush_if_dirty().await;
         return;

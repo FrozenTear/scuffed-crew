@@ -1,6 +1,7 @@
-//! The on-disk files beside the store: the append-only `matches.jsonl` log
-//! (a record nothing in the app reads) and the `live_snapshot.json` export
-//! the GUI and report bundle read.
+//! The on-disk files beside the store: the `live_snapshot.json` export the
+//! GUI and report bundle read, and the `matches.jsonl` capture log older
+//! versions wrote. Nothing reads or writes that log any more; only deletes
+//! touch it.
 
 use std::path::{Path, PathBuf};
 
@@ -74,76 +75,42 @@ fn match_log_path(data_dir: &Path) -> PathBuf {
     data_dir.join("matches.jsonl")
 }
 
-/// Rewrite `matches.jsonl` rows of one session (atomic tmp+rename): apply
-/// `update` to each, or drop them entirely when `update` is `None`. The log is
-/// append-only at capture time; this keeps corrections and deletes in step
-/// (A5). Nothing in the app reads the log, and every call reads, parses and
-/// rewrites the whole file, so call it only for rare corrections, never per
-/// capture. Unparseable lines (schema drift) are preserved verbatim.
-pub(super) fn rewrite_match_log_session(
-    data_dir: &Path,
-    session_id: &str,
-    update: Option<&dyn Fn(&mut PersonalMatch)>,
-) {
+/// Drop a deleted game's lines from a `matches.jsonl` an older version left
+/// (atomic tmp+rename), so the delete covers that file too. Works on bytes:
+/// one damaged byte must not keep the game in the file. A line that does not
+/// parse stays as it is.
+pub(super) fn drop_game_from_match_log(data_dir: &Path, session_id: &str) {
+    #[derive(Deserialize)]
+    struct Line {
+        #[serde(default)]
+        session_id: String,
+    }
     let path = match_log_path(data_dir);
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let mut out = String::with_capacity(content.len());
-    let mut changed = false;
-    for line in content.lines() {
-        if line.trim().is_empty() {
-            continue;
+    let content = match std::fs::read(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "deleted game not removed from matches.jsonl");
+            return;
         }
-        match serde_json::from_str::<PersonalMatch>(line) {
-            Ok(mut m) if m.session_id == session_id => {
-                changed = true;
-                if let Some(f) = update {
-                    f(&mut m);
-                    match serde_json::to_string(&m) {
-                        Ok(json) => {
-                            out.push_str(&json);
-                            out.push('\n');
-                        }
-                        Err(_) => {
-                            out.push_str(line);
-                            out.push('\n');
-                        }
-                    }
-                }
-                // update == None → session deleted, drop the line
-            }
-            _ => {
-                out.push_str(line);
-                out.push('\n');
-            }
+    };
+    let mut out = Vec::with_capacity(content.len());
+    for line in content.split_inclusive(|&byte| byte == b'\n') {
+        let text = String::from_utf8_lossy(line);
+        if !serde_json::from_str::<Line>(&text).is_ok_and(|l| l.session_id == session_id) {
+            out.extend_from_slice(line);
         }
     }
-    if !changed {
+    if out.len() == content.len() {
         return;
     }
     let tmp = path.with_extension("jsonl.tmp");
-    if std::fs::write(&tmp, out).is_err() || std::fs::rename(&tmp, &path).is_err() {
-        tracing::debug!(session_id, "failed to rewrite match log");
+    if let Err(error) = std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, &path)) {
+        tracing::warn!(session_id, %error, "deleted game not removed from matches.jsonl");
     }
 }
 
-pub fn append_match_log(data_dir: &Path, m: &PersonalMatch) {
-    use std::io::Write;
-    let path = match_log_path(data_dir);
-    let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    else {
-        return;
-    };
-    if let Ok(json) = serde_json::to_string(m) {
-        let _ = writeln!(f, "{json}");
-    }
-}
-
-/// Remove the on-disk exports (append-only log + live snapshot). Called by
+/// Remove the live snapshot and an older version's capture log. Called by
 /// every clear path — a stale snapshot would resurrect cleared data in the
 /// GUI's locked-store view.
 pub fn clear_match_log(data_dir: &Path) {
@@ -167,23 +134,6 @@ pub fn force_clear_data_dir(data_dir: &Path) -> Result<(), Box<dyn std::error::E
     super::idle_vacuum::clear_vacuum_leftovers(data_dir);
     tracing::info!("force-cleared data directory");
     Ok(())
-}
-
-pub fn read_match_log(data_dir: &Path) -> Vec<PersonalMatch> {
-    let path = match_log_path(data_dir);
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let mut matches: Vec<PersonalMatch> = content
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    matches.sort_by(|a, b| {
-        let da: chrono::DateTime<chrono::Utc> = b.played_at.into();
-        let db_time: chrono::DateTime<chrono::Utc> = a.played_at.into();
-        da.cmp(&db_time)
-    });
-    matches
 }
 
 #[cfg(test)]

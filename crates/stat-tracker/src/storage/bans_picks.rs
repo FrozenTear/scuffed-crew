@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::model::BansPicksStatus;
 
-use super::{LocalStore, rewrite_match_log_session};
+use super::LocalStore;
 
 impl LocalStore {
     /// When the game's first snapshot was taken; `None` for an unknown game.
@@ -35,12 +35,6 @@ impl LocalStore {
             .bind(("bp", json.to_string()))
             .bind(("sid", session_id.to_string()))
             .await?;
-        let json = json.to_string();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| m.bans_picks = Some(json.clone())),
-        );
         Ok(true)
     }
 
@@ -69,12 +63,6 @@ impl LocalStore {
             .bind(("st", status.clone()))
             .bind(("sid", session_id.to_string()))
             .await?;
-        let status = status.clone();
-        rewrite_match_log_session(
-            &self.data_dir,
-            session_id,
-            Some(&|m| m.bans_picks_status = Some(status.clone())),
-        );
         Ok(true)
     }
 }

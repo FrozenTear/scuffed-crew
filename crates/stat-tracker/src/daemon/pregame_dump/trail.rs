@@ -79,7 +79,7 @@ impl ReaderResult {
             Self::Status(BansPicksStatus::Partial { .. }) => {
                 "no hero-select last frame (a first frame gives the team ring only)".into()
             }
-            Self::Status(BansPicksStatus::Ok) => String::new(),
+            Self::Status(BansPicksStatus::Ok | BansPicksStatus::Unknown) => String::new(),
         }
     }
 }
