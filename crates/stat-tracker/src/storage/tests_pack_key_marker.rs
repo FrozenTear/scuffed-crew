@@ -92,3 +92,33 @@ async fn an_unreadable_marker_runs_the_pass() {
         .unwrap();
     assert_eq!(hero(&store, "s1").await, "Wrecking Ball");
 }
+
+/// A member can give a hero another role in the Edit form. The same version
+/// leaves it at the next start, another version sets the hero's role.
+#[tokio::test]
+async fn an_edited_role_stays_until_another_version_runs_the_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(dir.path()).await.unwrap();
+    store.insert_match(snap("s1", 3)).await.unwrap();
+    let edit = MatchEdit {
+        hero: Some("Ana".into()),
+        role: Some("Damage".into()),
+        ..MatchEdit::default()
+    };
+    store
+        .migrate_pack_key_heroes_once_per_version("9.9.1")
+        .await
+        .unwrap();
+    store.edit_match("s1", &edit).await.unwrap();
+    for (version, role) in [("9.9.1", "Damage"), ("9.9.2", "Support")] {
+        store
+            .migrate_pack_key_heroes_once_per_version(version)
+            .await
+            .unwrap();
+        let rows = store.get_session_snapshots("s1").await.unwrap();
+        assert_eq!(
+            (rows[0].display_hero(), rows[0].display_role()),
+            ("Ana", role)
+        );
+    }
+}

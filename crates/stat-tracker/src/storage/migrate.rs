@@ -125,9 +125,13 @@ impl LocalStore {
     }
 
     /// [`Self::migrate_pack_key_heroes`], unless this version has finished it
-    /// on this store. It reads every row, and new rows are stored with the
+    /// on this store. It reads every row, and new reads are stored with the
     /// display name and its role already. Another version runs it again: its
     /// hero table may differ, and it may read rows this one skips.
+    ///
+    /// The Edit form can store a role that is not the hero's. The game shows
+    /// that role until another version runs the pass. The website always
+    /// takes the role from the hero.
     pub(super) async fn migrate_pack_key_heroes_once_per_version(
         &self,
         version: &str,
