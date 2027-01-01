@@ -1021,11 +1021,11 @@ fn read_own_hero_reads_only_the_switched_source() {
     });
     assert_eq!(icons, None);
     assert_eq!(reads.get(), 0, "ocr-v1 must not read the hero icons");
-    let v1 = read_own_hero(false, || Some("Reinhardt".into()), icons, Some(0));
+    let v1 = read_own_hero(false, || Some("Reinhardt".into()), icons, Some(0), false);
     assert_eq!(v1.career_hero.as_deref(), Some("Reinhardt"));
     assert_eq!((v1.pack_hero, v1.tab_heroes), (None, None));
     // ocr-v1 ignores an icon read even if one were handed to it
-    let v1 = read_own_hero(false, || None, Some(tab(Some("zenyatta"))), Some(0));
+    let v1 = read_own_hero(false, || None, Some(tab(Some("zenyatta"))), Some(0), false);
     assert_eq!((v1.pack_hero, v1.tab_heroes), (None, None));
     // new: the icons, and the career panel is never read
     let career = || -> Option<String> { panic!("the new reader must not read the career panel") };
@@ -1035,24 +1035,24 @@ fn read_own_hero_reads_only_the_switched_source() {
     });
     assert!(icons.is_some());
     assert_eq!(reads.get(), 1, "one icon read per Tab");
-    let new = read_own_hero(true, career, icons, Some(3));
+    let new = read_own_hero(true, career, icons, Some(3), false);
     assert_eq!(new.career_hero, None);
     assert_eq!(new.pack_hero.as_deref(), Some("zenyatta"));
     assert!(new.tab_heroes.is_some(), "kept for the board read");
     // an abstaining own row, an unknown own row, a row off the board
     let career = || -> Option<String> { panic!("no career read") };
     assert_eq!(
-        read_own_hero(true, career, Some(tab(None)), Some(3)).pack_hero,
+        read_own_hero(true, career, Some(tab(None)), Some(3), false).pack_hero,
         None
     );
     let career = || -> Option<String> { panic!("no career read") };
     assert_eq!(
-        read_own_hero(true, career, Some(tab(Some("zenyatta"))), None).pack_hero,
+        read_own_hero(true, career, Some(tab(Some("zenyatta"))), None, false).pack_hero,
         None
     );
     let career = || -> Option<String> { panic!("no career read") };
     assert_eq!(
-        read_own_hero(true, career, Some(tab(Some("zenyatta"))), Some(10)).pack_hero,
+        read_own_hero(true, career, Some(tab(Some("zenyatta"))), Some(10), false).pack_hero,
         None
     );
     // the career panel's portrait authenticates when the row abstains
@@ -1077,7 +1077,7 @@ fn read_own_hero_reads_only_the_switched_source() {
     };
     let career = || -> Option<String> { panic!("no career read") };
     assert_eq!(
-        read_own_hero(true, career, Some(panel()), Some(3))
+        read_own_hero(true, career, Some(panel()), Some(3), false)
             .pack_hero
             .as_deref(),
         Some("ana")
@@ -1087,7 +1087,7 @@ fn read_own_hero_reads_only_the_switched_source() {
     let career = || -> Option<String> { panic!("no career read") };
     let icons = read_tab_heroes(true, || panic!("icon reader"));
     assert_eq!(icons, None);
-    let panicked = read_own_hero(true, career, icons, Some(0));
+    let panicked = read_own_hero(true, career, icons, Some(0), false);
     assert_eq!((panicked.pack_hero, panicked.tab_heroes), (None, None));
 }
 

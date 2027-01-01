@@ -342,6 +342,7 @@ pub(crate) fn analyze_frame(
     // match a known hero name, which match_hero_in_text already does). The
     // new reader never reads it: the heroes-v2 reads of the career panel's
     // portrait and of the own row take its place (alpha.7 O8).
+    let own_row_suspect = own_row.as_ref().is_some_and(|row| row.suspect());
     let OwnHeroRead {
         career_hero,
         pack_hero,
@@ -355,6 +356,7 @@ pub(crate) fn analyze_frame(
         },
         tab_heroes,
         row_idx,
+        own_row_suspect,
     );
     // A crop of the own row's name line (the highlighted row, or the career
     // hero's) may seed the own-name set only from a live board of the
@@ -457,7 +459,7 @@ pub(crate) fn analyze_frame(
         &scoreboard,
         team_size,
         row_idx,
-        own_row.as_ref().is_some_and(|row| row.suspect()),
+        own_row_suspect,
         name_match.as_ref(),
         &rows,
         names_already_read,
@@ -776,12 +778,14 @@ pub(crate) fn read_tab_heroes(
 ///   hero those reads authenticate ([`shadow::TabHeroes::authority`]).
 ///   Suspect or special reads, two reads naming different heroes, or no icon
 ///   read (a panic in the icon reader) are an abstain: no hero, and never an
-///   OCR read in its place.
+///   OCR read in its place. A suspect own row may be a teammate's: its icon
+///   can still disagree with the career panel, but never names the hero.
 pub(crate) fn read_own_hero(
     use_new_reader: bool,
     career: impl FnOnce() -> Option<String>,
     tab_heroes: Option<shadow::TabHeroes>,
     own_row: Option<usize>,
+    own_row_suspect: bool,
 ) -> OwnHeroRead {
     if !use_new_reader {
         return OwnHeroRead {
@@ -792,7 +796,10 @@ pub(crate) fn read_own_hero(
     }
     let pack_hero = tab_heroes
         .as_ref()
-        .and_then(|read| read.authority(own_row))
+        .and_then(|read| {
+            read.authority(own_row)
+                .filter(|hero| !own_row_suspect || read.panel_hero() == Some(*hero))
+        })
         .map(str::to_string);
     OwnHeroRead {
         career_hero: None,

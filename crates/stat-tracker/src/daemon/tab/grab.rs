@@ -718,6 +718,7 @@ pub(crate) async fn handle_capture(
             // OCR text names the hero.
             let portrait = portrait_hero
                 .as_ref()
+                .filter(|_| !own_row_suspect)
                 .map(|(name, conf)| (name.as_str(), *conf));
             let (hero, source, next_auth) = if ctx.use_new_reader {
                 hero_auth::resolve_hero_new_reader(
@@ -895,17 +896,18 @@ pub(crate) async fn handle_capture(
                     captured_at,
                 ));
             }
-            daemon::board_heroes::submit_tab(
-                ctx.board_heroes.as_ref(),
-                &frame_img,
-                &staged.target_session,
-                Some(parsed.hero.as_str()),
-                player_row_idx,
-            );
             let split = staged.split;
             // The plan used the original read. A split whose row was sure
             // only by the previous game's last sure row stores as suspect.
             let stats_suspect = own_row_suspect || (split && continuity_only_sure);
+            daemon::board_heroes::submit_tab(
+                ctx.board_heroes.as_ref(),
+                &frame_img,
+                team_size,
+                &staged.target_session,
+                Some(parsed.hero.as_str()),
+                player_row_idx.filter(|_| !stats_suspect),
+            );
             outcome = staged.outcome;
             let mut outcome_source = outcome_source_for_report(
                 outcome,
