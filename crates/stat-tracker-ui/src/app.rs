@@ -19,7 +19,7 @@ use iced::{Element, Subscription, Task, window};
 use stat_tracker::capture::CaptureBackend;
 use stat_tracker::config::Config;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 /// Save must not replace a config.toml that did not parse.
 pub(crate) const SETTINGS_SAVE_REFUSED: &str =
@@ -292,19 +292,6 @@ pub fn window_settings() -> window::Settings {
     }
 }
 
-fn live_game_session_now(
-    data_dir: &Path,
-    window_secs: u64,
-    fixture: bool,
-    now: DateTime<Utc>,
-    process_running: bool,
-) -> Option<String> {
-    if fixture {
-        return None;
-    }
-    overlay::in_progress_session_id(data_dir, window_secs, now, process_running)
-}
-
 pub struct TrackerApp {
     pub data_dir: PathBuf,
     pub fixture: Option<FixtureKind>,
@@ -337,7 +324,7 @@ pub struct TrackerApp {
     pub toast: Option<String>,
     /// Optional press on the toast. Cleared only when this toast is replaced.
     pub(crate) toast_action: Option<Message>,
-    /// Sessions whose report kit was present the last time games were loaded.
+    /// Sessions with a saved picture the last time games were loaded.
     pub sessions_with_kit: HashSet<String>,
     /// When the unreadable-config toast was shown. Cleared with the toast.
     pub(crate) toast_shown_at: Option<SystemTime>,
@@ -426,6 +413,8 @@ pub struct TrackerApp {
     process_check: overlay::ProcessCheck,
     /// Open session shown as the Games in-progress card. `None` once it closes.
     pub live_game_session: Option<String>,
+    /// What the page on screen shows from files ([`crate::page_reads`]).
+    pub(crate) page_reads: crate::page_reads::PageReads,
     pub overlay_hotkey: OverlayHotkey,
     companion_toggle_mtime: Option<SystemTime>,
     pub page_keys: crate::companion_keys::PageKeys,
@@ -529,7 +518,7 @@ impl TrackerApp {
             now,
             process_running,
         );
-        let live_game_session = live_game_session_now(
+        let live_game_session = crate::page_reads::live_game_session_now(
             &cli.data_dir,
             saved_config.session_window_secs,
             cli.fixture.is_some(),
@@ -664,6 +653,7 @@ impl TrackerApp {
             game_running,
             process_check,
             live_game_session,
+            page_reads: Default::default(),
             overlay_hotkey,
             companion_toggle_mtime: None,
             page_keys,
@@ -711,10 +701,7 @@ impl TrackerApp {
                 app.data_dir.clone(),
                 &app.saved_config,
             ));
-            tasks.push(Task::perform(
-                daemon::refresh_service_cache(),
-                Message::ServiceInstallRefreshed,
-            ));
+            tasks.push(crate::service_poll::check());
             tasks.push(Task::perform(
                 stat_tracker::capture::detect_backend(),
                 Message::BackendReady,
@@ -736,10 +723,6 @@ impl TrackerApp {
                 Message::SettingsPage(crate::settings_update::Msg::UpdatesChecked(found))
             }));
             app.last_update_check = Some(std::time::Instant::now());
-            tasks.push(Task::perform(
-                daemon::systemd_enabled(),
-                Message::AutostartReady,
-            ));
         }
         (app, Task::batch(tasks))
     }
@@ -801,7 +784,7 @@ impl TrackerApp {
             now,
             process_running,
         );
-        self.live_game_session = live_game_session_now(
+        self.live_game_session = crate::page_reads::live_game_session_now(
             &self.data_dir,
             self.saved_config.session_window_secs,
             self.fixture.is_some(),
@@ -832,8 +815,10 @@ impl TrackerApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let tick = matches!(message, Message::Tick);
         let task = self.update_body(message);
         crate::heroes_teammates::reconcile_panel(self);
+        crate::page_reads::after_message(self, tick, self.window_id.is_some());
         task
     }
 
@@ -1722,7 +1707,7 @@ impl TrackerApp {
         self.sessions_with_kit = self
             .games
             .iter()
-            .filter(|game| crate::report::has_kit(&self.data_dir, &game.session_id))
+            .filter(|game| crate::report::lists_kit(&self.data_dir, &game.session_id))
             .map(|game| game.session_id.clone())
             .collect();
     }
@@ -2187,15 +2172,10 @@ impl TrackerApp {
         }
 
         self.tick_count = self.tick_count.saturating_add(1);
-        if self.fixture.is_none() && self.tick_count.is_multiple_of(10) {
-            tasks.push(Task::perform(
-                daemon::systemd_enabled(),
-                Message::AutostartReady,
-            ));
-            tasks.push(Task::perform(
-                daemon::refresh_service_cache(),
-                Message::ServiceInstallRefreshed,
-            ));
+        if self.fixture.is_none()
+            && crate::service_poll::due(self.tick_count, self.window_id.is_some())
+        {
+            tasks.push(crate::service_poll::check());
         }
 
         if update::update_recheck_due(
@@ -2298,7 +2278,12 @@ impl TrackerApp {
             TrayWindowOp::Open => {
                 let (id, open) = window::open(window_settings());
                 self.window_id = Some(id);
-                open.map(Message::WindowOpened)
+                let open = open.map(Message::WindowOpened);
+                if self.fixture.is_some() {
+                    return open;
+                }
+                // Not looked at while the window was closed.
+                Task::batch([open, crate::service_poll::check()])
             }
             TrayWindowOp::Close(_) => Task::none(),
         }

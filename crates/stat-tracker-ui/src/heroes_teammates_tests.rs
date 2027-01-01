@@ -49,6 +49,16 @@ fn refs(games: &[Game]) -> Vec<&Game> {
     games.iter().collect()
 }
 
+/// The footer `own`'s card draws, from the page's own games and stats.
+fn preview(app: &TrackerApp, own: &str) -> CardPreview {
+    let shown = crate::heroes_page::shown_games(app);
+    let stats = crate::aggregate::aggregate_games(&shown);
+    let mut heroes = stats.heroes.iter();
+    let h = heroes.find(|h| hero_key(&h.hero) == hero_key(own));
+    let h = h.expect("a card");
+    card_preview(app, h, &ByHero::new(&shown))
+}
+
 fn texts_of(mut view: iced::Element<'_, Message>) -> Vec<String> {
     use iced::advanced::layout::Layout;
     use iced::advanced::widget::operation::Operation;
@@ -251,11 +261,11 @@ fn page_sort_does_not_reorder_teammate_pills() {
         g
     }));
     let (_dir, mut app) = app_with(games);
-    let first = card_preview(&app, "Lucio");
+    let first = preview(&app, "Lucio");
     let labels: Vec<_> = first.pills.iter().map(|p| p.hero.clone()).collect();
     for sort in [HeroSort::Games, HeroSort::WinRate, HeroSort::Recent] {
         app.heroes_page.sort = sort;
-        let again = card_preview(&app, "Lucio");
+        let again = preview(&app, "Lucio");
         let names: Vec<_> = again.pills.iter().map(|p| p.hero.clone()).collect();
         assert_eq!(names, labels, "sort {sort:?} must not reorder pills");
     }
@@ -357,7 +367,7 @@ fn four_card_states_and_no_placeholder_pills() {
         }
     }
     let (_dir, app) = app_with(games);
-    let p = card_preview(&app, "Lucio");
+    let p = preview(&app, "Lucio");
     assert!(!p.empty);
     assert_eq!(p.pills.len(), 3);
     assert!(p.pills.iter().all(|pill| pill.label.contains('%')));
@@ -377,7 +387,7 @@ fn four_card_states_and_no_placeholder_pills() {
         games.push(game("Lucio", Outcome::Loss, d, Some(vec![Some("Ana")])));
     }
     let (_dir, app) = app_with(games);
-    let p = card_preview(&app, "Lucio");
+    let p = preview(&app, "Lucio");
     assert_eq!(p.pills.len(), 2, "never invent a third placeholder");
     assert!(p.pills[0].label.contains('%'));
     assert_eq!(p.pills[1].band, PillBand::Muted);
@@ -397,7 +407,7 @@ fn four_card_states_and_no_placeholder_pills() {
         ));
     }
     let (_dir, app) = app_with(games);
-    let p = card_preview(&app, "Lucio");
+    let p = preview(&app, "Lucio");
     assert_eq!(p.pills.len(), 3);
     assert!(p.pills.iter().all(|pill| pill.band == PillBand::Muted));
     assert!(p.pills.iter().all(|pill| !pill.label.contains('%')));
@@ -407,7 +417,7 @@ fn four_card_states_and_no_placeholder_pills() {
         .map(|d| game("Lucio", Outcome::Win, d, None))
         .collect();
     let (_dir, app) = app_with(games);
-    let p = card_preview(&app, "Lucio");
+    let p = preview(&app, "Lucio");
     assert!(p.empty);
     assert_eq!(p.n, 0);
     assert!(p.pills.is_empty());
@@ -420,8 +430,7 @@ fn under_ten_hero_and_other_heroes_never_show_a_pairing_percent() {
         .map(|d| game("Orisa", Outcome::Win, d, Some(vec![Some("Reinhardt")])))
         .collect();
     let (_dir, app) = app_with(games);
-    assert!(!hero_allows_rated_pills(&app, "Orisa"));
-    let p = card_preview(&app, "Orisa");
+    let p = preview(&app, "Orisa");
     assert!(p.pills.iter().all(|pill| pill.band == PillBand::Muted));
     assert!(p.pills.iter().all(|pill| !pill.label.contains('%')));
 
@@ -430,8 +439,7 @@ fn under_ten_hero_and_other_heroes_never_show_a_pairing_percent() {
         .map(|d| game("Lucio", Outcome::Win, d, Some(vec![Some("Reinhardt")])))
         .collect();
     let (_dir, app) = app_with(games);
-    assert!(!hero_allows_rated_pills(&app, "Lucio"));
-    let p = card_preview(&app, "Lucio");
+    let p = preview(&app, "Lucio");
     assert!(p.pills.iter().all(|pill| !pill.label.contains('%')));
     assert!(p.pills.iter().all(|pill| pill.band == PillBand::Muted));
 }
@@ -785,7 +793,7 @@ fn panel_pills_follow_panel_filters_other_cards_keep_page_filters() {
     }
     let (_dir, mut app) = app_with(games);
     app.filter_map = None;
-    let lucio = card_preview(&app, "Lucio");
+    let lucio = preview(&app, "Lucio");
     assert!(lucio.n >= 2);
     let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Toggle(
         "Lucio".into(),
@@ -793,10 +801,25 @@ fn panel_pills_follow_panel_filters_other_cards_keep_page_filters() {
     let _ = app.update(Message::HeroesPage(PageMsg::Teammates(Msg::Map(Some(
         "Busan".into(),
     )))));
-    let lucio = card_preview(&app, "Lucio");
+    let lucio = preview(&app, "Lucio");
     assert_eq!(lucio.pills[0].hero, "Ana");
-    let mercy = card_preview(&app, "Mercy");
+    let mercy = preview(&app, "Mercy");
     assert_eq!(mercy.pills[0].hero, "Kiriko");
+}
+
+/// A closed card uses the list the page split once. It does not filter
+/// every game again.
+#[test]
+fn a_closed_card_reads_only_the_games_the_page_gave_it() {
+    let (_dir, app) = app_with(rated_lucio(6, 4, "Reinhardt"));
+    let shown = crate::heroes_page::shown_games(&app);
+    let stats = crate::aggregate::aggregate_games(&shown);
+    let lucio = &stats.heroes[0];
+    let all = card_preview(&app, lucio, &ByHero::new(&shown));
+    assert!(all.pills[0].tip.contains("10 games with"), "{all:?}");
+    assert!(card_preview(&app, lucio, &ByHero::new(&[])).empty);
+    let two = card_preview(&app, lucio, &ByHero::new(&shown[..2]));
+    assert!(two.pills[0].tip.contains("2 games with"), "{two:?}");
 }
 
 #[test]
@@ -823,10 +846,10 @@ fn accessible_names_match_the_spec() {
     assert_eq!(toggle_name("Lucio"), "Teammates with Lucio");
     let games = rated_lucio(7, 3, "Reinhardt");
     let (_dir, app) = app_with(games);
-    let p = card_preview(&app, "Lucio");
+    let p = preview(&app, "Lucio");
     assert!(!p.pills.is_empty());
     let pill = &p.pills[0];
     assert!(pill.tip.contains("percent"), "{}", pill.tip);
-    assert!(pill.tip.contains("games with Lucio"), "{}", pill.tip);
-    assert!(pill.tip.ends_with("Open teammates with Lucio."));
+    assert!(pill.tip.contains("games with Lúcio"), "{}", pill.tip);
+    assert!(pill.tip.ends_with("Open teammates with Lúcio."));
 }

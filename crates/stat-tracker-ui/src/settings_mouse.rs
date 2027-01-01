@@ -17,8 +17,8 @@ pub(crate) const LOCAL_ONLY: &str = "Local only. Post-match summaries stay on th
 pub(crate) fn row(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     let on = app.saved_config.mouse_telemetry;
     let mut help = vec![hint(HELP), hint(LOCAL_ONLY)];
-    for line in permission_lines(app) {
-        help.push(hint(line));
+    for line in &app.page_reads.mouse_lines {
+        help.push(hint(line.as_str()));
     }
     setting_row(
         title_line(
@@ -31,7 +31,9 @@ pub(crate) fn row(app: &TrackerApp, demo: bool) -> Element<'_, Message> {
     )
 }
 
-fn permission_lines(app: &TrackerApp) -> Vec<String> {
+/// What the row says about reading the mouse. Looks through `/dev/input`,
+/// so [`crate::page_reads`] asks, never the drawing.
+pub(crate) fn permission_lines(app: &TrackerApp) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(status) = storage::load_mouse_status(&app.data_dir)
         && status.state != "off"

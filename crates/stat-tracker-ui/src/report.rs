@@ -92,8 +92,8 @@ impl GameReportCategory for GameCategory {
     }
 }
 
-/// One row in the game picker. `has_kit` is [`stat_tracker::report::kit::has_kit`]:
-/// a scoreboard `kit::load` accepts, not a bare file.
+/// One row in the game picker. `has_kit` is [`lists_kit`]: a saved picture
+/// under the current blank table, not a bare file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameChoice {
     pub session_id: String,
@@ -123,6 +123,10 @@ impl std::fmt::Debug for KitImage {
 
 /// True when [`stat_tracker::report::kit::load`] returns a scoreboard.
 pub use stat_tracker::report::kit::has_kit;
+
+/// The same answer for a list of games: the picture is not read, so its
+/// hash is not checked until it is opened or sent.
+pub use stat_tracker::report::kit::lists_kit;
 
 /// Kit session ids, newest directory first. Each id passed [`has_kit`].
 pub use stat_tracker::report::kit::sessions as kit_sessions;

@@ -12,10 +12,10 @@ use std::collections::HashMap;
 
 use iced::{Subscription, Task};
 
-use crate::aggregate::{filter_games, hero_key};
+use crate::aggregate::{HeroAgg, filter_games, hero_key};
 use crate::app::{Message, TrackerApp};
 use crate::model::{Game, Outcome, Screen, display_hero_name};
-use crate::small_sample::RATE_MIN;
+use crate::small_sample::{RATE_MIN, Sample, sample};
 
 /// Empty card and panel line when this hero has no teammate slots read.
 pub const NO_DATA: &str = "No teammate data yet";
@@ -316,25 +316,37 @@ pub fn panel_games(app: &TrackerApp) -> Vec<&Game> {
     card_games(app, &panel.hero)
 }
 
-/// Whether this hero's own card is in the rated tier (10 or more decided
-/// games under the page filters). Pairing pills follow that, not the
-/// pairing floor alone.
-pub fn hero_allows_rated_pills(app: &TrackerApp, own: &str) -> bool {
-    let shown = crate::heroes_page::shown_games(app);
-    let stats = crate::aggregate::aggregate_games(&shown);
-    stats.heroes.iter().any(|h| {
-        hero_key(&h.hero) == hero_key(own)
-            && matches!(
-                crate::small_sample::sample(&h.record),
-                crate::small_sample::Sample::Rated(_)
-            )
-    })
+/// The games the page shows, by own hero. Split once for a grid of cards,
+/// so no card goes through every game again.
+pub struct ByHero<'a>(HashMap<String, Vec<&'a Game>>);
+
+impl<'a> ByHero<'a> {
+    pub fn new(shown: &[&'a Game]) -> Self {
+        let mut by: HashMap<String, Vec<&'a Game>> = HashMap::new();
+        for g in shown {
+            by.entry(hero_key(&g.hero)).or_default().push(g);
+        }
+        Self(by)
+    }
+
+    fn games(&self, own: &str) -> &[&'a Game] {
+        self.0.get(&hero_key(own)).map_or(&[], Vec::as_slice)
+    }
 }
 
-/// Card footer preview for `own`.
-pub fn card_preview(app: &TrackerApp, own: &str) -> CardPreview {
-    let games = card_games(app, own);
-    let rows = pairings(&games, own);
+/// Card footer preview for `h`, a hero of the page's own stats. The card
+/// with its panel open follows the panel's map and queue, the others the
+/// page. Pairing pills are rated only when the hero's own card is (10 or
+/// more decided games under the page filters), not on the pairing floor
+/// alone.
+pub fn card_preview(app: &TrackerApp, h: &HeroAgg, page: &ByHero) -> CardPreview {
+    let own = h.hero.as_str();
+    let panel = app.heroes_page.teammates.panel.as_ref();
+    let rows = if panel.is_some_and(|p| hero_key(&p.hero) == hero_key(own)) {
+        pairings(&panel_games(app), own)
+    } else {
+        pairings(page.games(own), own)
+    };
     let n = rows.len();
     if n == 0 {
         return CardPreview {
@@ -343,7 +355,7 @@ pub fn card_preview(app: &TrackerApp, own: &str) -> CardPreview {
             pills: Vec::new(),
         };
     }
-    let allow_rated = hero_allows_rated_pills(app, own);
+    let allow_rated = matches!(sample(&h.record), Sample::Rated(_));
     let pills = rows
         .iter()
         .take(PREVIEW)
