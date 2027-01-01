@@ -6,11 +6,12 @@
 
 use std::sync::Arc;
 
-use super::fit::{fit_stream_image, reports_one_monitor};
+use super::fit::{Place, fit_stream_image, reports_one_monitor};
 use super::pw::tests_streams;
 use super::token::write_token_for;
 use super::*;
 use crate::capture::geom::OutputRect;
+use crate::capture::outputs;
 use crate::config::CaptureMode;
 
 /// Hold the process-wide capture state for one test, with `stream` as the
@@ -46,7 +47,7 @@ fn live(stream: &Arc<pw::Handle>) -> Live {
         _fd: std::fs::File::open("/dev/null").unwrap().into(),
         stream: Some(Arc::clone(stream)),
         close_session: None,
-        one_monitor: false,
+        place: Place::default(),
     }
 }
 
@@ -84,19 +85,65 @@ async fn a_dead_share_without_a_token_is_not_asked_for_again_until_the_next_game
 }
 
 #[tokio::test]
-async fn a_dead_share_with_a_token_reopens_on_a_poll_and_keeps_the_gap() {
+async fn a_dead_share_with_a_token_reopens_on_any_grab_and_keeps_the_gap() {
+    for first in [CaptureKind::Poll, CaptureKind::Tab] {
+        with_share(dead_stream(), true, async |_, dir| {
+            CAST.lock().await.watch.last_reopen = Some(Instant::now());
+            for kind in [CaptureKind::Tab, CaptureKind::Poll, CaptureKind::Poll] {
+                assert_eq!(grab(kind, dir).await, "screencast stream ended");
+            }
+            assert_eq!(state().await, (0, true), "reopened inside the gap");
+            CAST.lock().await.watch.last_reopen = None;
+            // With auto-detect off there are only Tabs.
+            assert_eq!(grab(first, dir).await, OPEN_IN_PROGRESS);
+            assert_eq!(state().await.0, 1);
+            assert!(CAST.lock().await.watch.last_reopen.is_some());
+        })
+        .await;
+    }
+}
+
+/// The new share ends before any grab has seen it streaming.
+#[tokio::test]
+async fn a_second_death_reopens_again_after_the_gap() {
     with_share(dead_stream(), true, async |_, dir| {
-        CAST.lock().await.watch.last_reopen = Some(Instant::now());
-        for kind in [CaptureKind::Tab, CaptureKind::Poll, CaptureKind::Poll] {
-            assert_eq!(grab(kind, dir).await, "screencast stream ended");
-        }
-        assert_eq!(state().await, (0, true), "reopened inside the gap");
-        CAST.lock().await.watch.last_reopen = None;
-        assert_eq!(grab(CaptureKind::Tab, dir).await, "screencast stream ended");
-        assert_eq!(state().await, (0, true), "a Tab never reopens");
         assert_eq!(grab(CaptureKind::Poll, dir).await, OPEN_IN_PROGRESS);
+        {
+            let mut state = CAST.lock().await;
+            if let Some(task) = state.open_task.take() {
+                task.abort();
+            }
+            state.opening = false;
+            state.last_fail = None;
+            state.live = Some(live(&Arc::new(dead_stream())));
+        }
+        assert_eq!(
+            grab(CaptureKind::Poll, dir).await,
+            "screencast stream ended"
+        );
+        assert_eq!(state().await, (1, true), "reopened inside the gap");
+        let past = Instant::now().checked_sub(policy::REOPEN_GAP_MIN);
+        CAST.lock().await.watch.last_reopen = past;
+        assert_eq!(grab(CaptureKind::Poll, dir).await, OPEN_IN_PROGRESS);
+        assert_eq!(state().await.0, 2);
+    })
+    .await;
+}
+
+/// The Tab reads what it can from a share that is up. Only a later grab on
+/// the dead share opens a new one.
+#[tokio::test]
+async fn a_tab_on_a_share_that_dies_during_it_does_not_reopen() {
+    with_share(pw::test_stream(true), true, async |stream, dir| {
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tests_streams::end(&stream);
+        };
+        let (err, ()) = tokio::join!(grab(CaptureKind::Tab, dir), ends);
+        assert_eq!(err, "screencast stream ended");
+        assert_eq!(state().await, (0, true));
+        assert_eq!(grab(CaptureKind::Tab, dir).await, OPEN_IN_PROGRESS);
         assert_eq!(state().await.0, 1);
-        assert!(CAST.lock().await.watch.last_reopen.is_some());
     })
     .await;
 }
@@ -145,6 +192,16 @@ async fn a_dead_window_share_is_closed_and_remembered() {
     with_share(pw::test_stream(true), false, async |_, _| {
         let _ = stop_for_window(CAST.lock().await, None, WindowReady::Wait).await;
         assert!(!CAST.lock().await.watch.released_dead);
+        assert!(CAST.lock().await.last_fail.is_none());
+    })
+    .await;
+    // It failed before its first frame: a failed start, tried again later.
+    let failed = pw::test_stream(false);
+    tests_streams::end(&failed);
+    with_share(failed, false, async |_, _| {
+        let _ = stop_for_window(CAST.lock().await, None, WindowReady::Wait).await;
+        assert!(!CAST.lock().await.watch.released_dead);
+        assert!(CAST.lock().await.last_fail.is_some());
     })
     .await;
 }
@@ -187,7 +244,13 @@ fn capture_asks_the_reopen_rules_before_a_new_share() {
     let open = src.find("open_session(&data_dir,").expect("the open");
     assert!(ask < open);
     let session = include_str!("session.rs");
-    assert!(session.contains("reports_one_monitor(chosen.position(), chosen.size(), &outputs)"));
+    let fresh = session
+        .find("outputs::invalidate_output_geometry();")
+        .expect("a fresh layout for a new share");
+    let place = session
+        .find("Place::new(chosen.position(), chosen.size(), &outputs)")
+        .expect("what the portal reported");
+    assert!(fresh < place);
 }
 
 fn output(name: &str, x: i32, w: u32, h: u32, scale: u32) -> OutputRect {
@@ -229,4 +292,54 @@ fn a_bigger_monitor_than_the_chosen_one_is_kept_whole() {
     assert!(!reports_one_monitor(None, Some((1920, 1080)), &outputs));
     assert!(!reports_one_monitor(Some((0, 0)), None, &outputs));
     assert!(!reports_one_monitor(Some((0, 0)), Some((1920, 1080)), &[]));
+}
+
+/// A picture of DP-2 (384x216) from `capture`, with DP-1 as the chosen
+/// monitor.
+async fn picture_size(place: Place, layout: &[OutputRect]) -> (u32, u32) {
+    let mut size = (0, 0);
+    with_share(pw::test_stream(true), false, async |stream, dir| {
+        if let Some(live) = CAST.lock().await.live.as_mut() {
+            live.place = place;
+        }
+        outputs::seed_output_geometry(layout.to_vec());
+        let (got, ()) = tokio::join!(
+            capture(Some("DP-1"), CaptureKind::Poll, dir, false),
+            tests_streams::deliver(&stream, 384, 216)
+        );
+        let image = got.expect("a picture").image;
+        size = (image.width(), image.height());
+    })
+    .await;
+    outputs::invalidate_output_geometry();
+    size
+}
+
+#[tokio::test]
+async fn capture_keeps_a_bigger_shared_monitor_whole() {
+    let layout = [
+        output("DP-1", 0, 192, 108, 1),
+        output("DP-2", 192, 192, 108, 2),
+    ];
+    let (at, size) = (Some((192, 0)), Some((192, 108)));
+    let whole = (384, 216);
+    assert_eq!(
+        picture_size(Place::new(at, size, &layout), &layout).await,
+        whole
+    );
+    // The layout could not be read while the share opened.
+    assert_eq!(
+        picture_size(Place::new(at, size, &[]), &layout).await,
+        whole
+    );
+    // The monitor was moved after the share opened.
+    let mut moved = layout.clone();
+    moved[1].x = 500;
+    assert_eq!(
+        picture_size(Place::new(at, size, &layout), &moved).await,
+        whole
+    );
+    // A portal that reports nothing keeps the area rule.
+    let unknown = picture_size(Place::default(), &layout).await;
+    assert_ne!(unknown, whole);
 }

@@ -8,10 +8,39 @@ use image::DynamicImage;
 use crate::capture::geom::{self, OutputRect};
 use crate::capture::{outputs, portal};
 
+/// What the portal reported about a stream when the share opened.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Place {
+    position: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+    /// It was one monitor then. That stays so when monitors move later.
+    one_monitor: bool,
+}
+
+impl Place {
+    pub(super) fn new(
+        position: Option<(i32, i32)>,
+        size: Option<(i32, i32)>,
+        outputs: &[OutputRect],
+    ) -> Self {
+        Self {
+            position,
+            size,
+            one_monitor: reports_one_monitor(position, size, outputs),
+        }
+    }
+
+    /// The layout can be unreadable or old while the share opens, so a later
+    /// one is asked too.
+    fn is_one_monitor(self, outputs: &[OutputRect]) -> bool {
+        self.one_monitor || reports_one_monitor(self.position, self.size, outputs)
+    }
+}
+
 pub(super) async fn fit_stream(
     img: DynamicImage,
     output_name: Option<&str>,
-    one_monitor: bool,
+    place: Place,
 ) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
     // The geometry read's CPU is measured on its blocking thread (zero
     // when the cache answered). A layout that cannot explain this frame is
@@ -19,7 +48,7 @@ pub(super) async fn fit_stream(
     let (outputs, geometry_cpu) =
         outputs::output_geometry_for_timed(img.width(), img.height(), output_name).await;
     let cpu_started = crate::perf::thread_cpu();
-    let fitted = fit_stream_image(img, &outputs, output_name, one_monitor);
+    let fitted = fit_stream_image(img, &outputs, output_name, place.is_one_monitor(&outputs));
     if fitted.is_ok() {
         crate::perf::record_cpu(
             crate::perf::Stage::Capture,

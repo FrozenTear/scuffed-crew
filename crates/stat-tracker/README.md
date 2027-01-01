@@ -470,8 +470,8 @@ and a poll that sees no new buffer does not count. The stream is reopened
 when PipeWire reports an error, when it stays unconnected after it had
 been streaming, when a pause lasts 2 seconds, when the portal session
 closes, or when the connection faults. Two Tab waits that get no PipeWire
-buffer do the same. The reopen runs on the next poll, at least 1 minute
-after the last reopen. Each further reopen in the same game doubles that
+buffer do the same. The reopen runs on the next poll, or on a Tab when the
+stream has already ended, at least 1 minute after the last reopen. Each further reopen in the same game doubles that
 gap, up to 5 minutes, so a stream that stalls again is reopened again
 rather than left dead. A new game clears the miss streak and drops the gap
 back to 1 minute. It does not clear the clock.

@@ -161,8 +161,9 @@ pub(super) fn may_open_after_death(has_token: bool, now: Instant, watch: &mut Re
     }
 }
 
-/// What to do with the live session. A Tab never gets [`ReopenStep::Reopen`]:
-/// the grab's result is returned, and the next poll performs the reopen.
+/// What to do with the live session. [`Observe::Tab`] never gets
+/// [`ReopenStep::Reopen`]: the grab's result is returned, and the next poll,
+/// or the next Tab on a share that is already dead, performs the reopen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReopenStep {
     Keep,
@@ -236,8 +237,8 @@ fn try_reopen(watch: &mut ReopenWatch, now: Instant, why: &'static str, dead: bo
 /// soft miss. A dead stream, or two Tab waits with no PipeWire buffer,
 /// reopens on a poll, at least [`reopen_gap`] after the previous reopen. A
 /// stall inside that gap waits for it and then reopens; a later stall in
-/// the same game reopens again after a longer gap. A Tab never returns
-/// [`ReopenStep::Reopen`]. A new game clears the miss streak and the gap
+/// the same game reopens again after a longer gap. [`Observe::Tab`] never
+/// returns [`ReopenStep::Reopen`]. A new game clears the miss streak and the gap
 /// escalation, and leaves the gap clock. Without a saved restore token the
 /// stream stays up.
 pub(super) fn reopen_step(

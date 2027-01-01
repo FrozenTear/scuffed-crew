@@ -120,8 +120,8 @@ struct Live {
     /// Dropping this asks the task that owns the portal session to call
     /// `Session::close`. Drop alone does not close it.
     close_session: Option<tokio::sync::oneshot::Sender<()>>,
-    /// The portal says this stream is one monitor, so it is never cropped.
-    one_monitor: bool,
+    /// Where the portal says this stream is. One monitor is never cropped.
+    place: fit::Place,
 }
 
 impl Drop for Live {
@@ -386,10 +386,13 @@ async fn stop_for_window(
     if retired.is_some() {
         mark_share(false, state.data_dir.as_deref());
     }
-    let died = retired
-        .as_ref()
-        .and_then(|live| live.stream.as_ref())
-        .is_some_and(|stream| session_health_dead(stream.alive(), health_now(stream)));
+    let held = retired.as_ref().and_then(|live| live.stream.as_ref());
+    let dead = held.is_some_and(|stream| session_health_dead(stream.alive(), health_now(stream)));
+    let died = dead && held.is_some_and(|stream| stream.has_streamed());
+    if dead && !died {
+        // It never streamed. That is a failed start, as in monitor mode.
+        state.last_fail = Some(Instant::now());
+    }
     let watch = std::mem::take(&mut state.watch);
     state.watch = if died {
         watch_after_death(watch)
@@ -553,6 +556,9 @@ pub async fn capture(
         // not holding two screen shares. The dialog runs in its own task.
         // This grab does not wait on it, and a second grab sees `opening`.
         let retired = state.live.take();
+        // The latch is for the share that goes now. The next one may end
+        // before any grab has seen it streaming.
+        state.watch.death_latched = false;
         mark_share(false, Some(data_dir));
         state.open_gen = state.open_gen.wrapping_add(1);
         let generation = state.open_gen;
@@ -649,9 +655,11 @@ pub async fn capture(
     };
     let streamed = stream.has_streamed();
     let health = health_now(&stream);
-    // A poll is where a deferred reopen runs. A Tab never reopens here, so
-    // the scoreboard it just read is not thrown away while the share opens.
-    if kind == CaptureKind::Poll && (streamed || state.watch.pending.is_some()) {
+    // A poll is where a deferred reopen runs. A Tab on a live share never
+    // reopens, so the scoreboard it reads is not thrown away. On a dead one
+    // there is nothing to read, and with auto-detect off no poll ever comes.
+    let dead = session_health_dead(stream.alive(), health);
+    if (kind == CaptureKind::Poll || dead) && (streamed || state.watch.pending.is_some()) {
         let step = reopen_step(
             Observe::Poll { health },
             token_saved,
@@ -660,7 +668,6 @@ pub async fn capture(
         );
         match step {
             ReopenStep::Reopen(why) => {
-                let dead = session_health_dead(stream.alive(), health);
                 match window::apply_reopen_gate(super::state::prefs().mode.is_window(), dead) {
                     WindowReady::Open => {
                         tracing::warn!("{why}");
@@ -685,22 +692,6 @@ pub async fn capture(
         }
     }
     if !stream.alive() && streamed {
-        if kind == CaptureKind::Tab {
-            let step = reopen_step(
-                Observe::Tab {
-                    health,
-                    waited: false,
-                    got_fresh: false,
-                    buffer_during_wait: false,
-                },
-                token_saved,
-                Instant::now(),
-                &mut state.watch,
-            );
-            if matches!(step, ReopenStep::KeepNoToken) {
-                tracing::warn!("{REOPEN_NO_TOKEN}");
-            }
-        }
         // The session stays. Dropping it with no restore token would open
         // the share dialog again. Where a screenshot is safe, this grab is
         // one, so a dead stream waiting for its reopen still reads.
@@ -832,7 +823,11 @@ pub async fn capture(
                 state.compare_saved,
                 COMPARE_LIMIT,
             );
-            let one_monitor = state.live.as_ref().is_some_and(|live| live.one_monitor);
+            let place = state
+                .live
+                .as_ref()
+                .map(|live| live.place)
+                .unwrap_or_default();
             let index = state.compare_saved;
             if compare {
                 state.compare_saved += 1;
@@ -861,7 +856,7 @@ pub async fn capture(
             let img = if window::skip_output_fit(mode) {
                 img
             } else {
-                fit_stream(img, output_name, one_monitor).await?
+                fit_stream(img, output_name, place).await?
             };
             if mode.is_window() {
                 let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();

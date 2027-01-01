@@ -11,7 +11,7 @@ use ashpd::desktop::screencast::{
 use ashpd::desktop::{PersistMode, Session};
 use futures_util::StreamExt;
 
-use super::fit::reports_one_monitor;
+use super::fit::Place;
 use super::policy::{is_share_declined, must_close_session};
 use super::token::{read_token_for, remove_mode_token, write_token_for};
 use super::window::{self, ListedSource};
@@ -302,6 +302,8 @@ async fn open_once(
     if let Some(restore) = streams.restore_token() {
         write_token_for(data_dir, mode, restore);
     }
+    // A monitor change is a common reason for a new share, so read it again.
+    outputs::invalidate_output_geometry();
     let outputs = outputs::output_geometry().await;
     let Some(chosen) = pick_stream(streams.streams(), output_name, &outputs, mode) else {
         return Err(guard
@@ -310,7 +312,7 @@ async fn open_once(
             ))
             .await);
     };
-    let one_monitor = reports_one_monitor(chosen.position(), chosen.size(), &outputs);
+    let place = Place::new(chosen.position(), chosen.size(), &outputs);
     let node = chosen.pipe_wire_node_id();
     tracing::info!(node, "screencast stream ready");
     let fd = match proxy
@@ -356,7 +358,7 @@ async fn open_once(
         _fd: fd,
         stream: Some(std::sync::Arc::new(handle)),
         close_session: Some(hold),
-        one_monitor,
+        place,
     })
 }
 
