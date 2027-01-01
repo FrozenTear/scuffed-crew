@@ -210,8 +210,8 @@ pub struct LocalStore {
     /// store owner may repair an interrupted swap. Held for the store's life.
     #[allow(dead_code)]
     owner_lock: Arc<StoreDirLock>,
-    /// Set by [`Self::hold_writer_lock_until_exit`]; a swap then leaks a dup
-    /// of the new directory lock too.
+    /// Set by [`Self::hold_writer_lock_until_exit`]; a swap then keeps
+    /// the new directory lock too.
     hold_lock_until_exit: Arc<std::sync::atomic::AtomicBool>,
     /// Abort flag for an idle compact started by the daemon.
     compact_abort: Arc<std::sync::atomic::AtomicBool>,
@@ -239,6 +239,14 @@ pub const STORE_OWNER_LOCK: &str = "stats.owner";
 /// block creating files inside the directory; it only conflicts with another
 /// `flock` on this inode, which is what a second `LocalStore::open` takes.
 pub(super) struct StoreDirLock(std::fs::File);
+
+/// Unlock before the close. A child this process is starting shares its open
+/// files until its exec, so a close alone leaves the lock held until then.
+impl Drop for StoreDirLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 /// `LocalStore::open` refused because another process (or an earlier open in
 /// this one) still holds the store-directory flock.
@@ -433,12 +441,12 @@ impl LocalStore {
 
     /// Keep the store-directory flock until this process exits.
     ///
-    /// Dropping [`LocalStore`] closes its fd before SurrealKV's detached
-    /// memtable flush finishes. `File::try_clone` is a `CLOEXEC` dup: it stays
-    /// open across that window and is not inherited across `exec`. The daemon
-    /// calls this once after the store that must outlive shutdown is open.
-    /// Same-process reopen (vacuum, tests) does not, so it can lock again
-    /// after the handle drops.
+    /// Dropping [`LocalStore`] frees the lock before SurrealKV's detached
+    /// memtable flush finishes. A reference that is never dropped keeps it
+    /// held across that window, and its `CLOEXEC` fd is not inherited across
+    /// `exec`. The daemon calls this once after the store that must outlive
+    /// shutdown is open. Same-process reopen (vacuum, tests) does not, so it
+    /// can lock again after the handle drops.
     pub fn hold_writer_lock_until_exit(&self) {
         self.hold_lock_until_exit
             .store(true, std::sync::atomic::Ordering::Release);
@@ -447,13 +455,7 @@ impl LocalStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        match lock.0.try_clone() {
-            Ok(dup) => std::mem::forget(dup),
-            Err(e) => tracing::warn!(
-                error = %e,
-                "could not dup store lock; flock ends when the store handle drops"
-            ),
-        }
+        std::mem::forget(lock);
     }
 
     /// Ask a running idle compact to stop. Does not wait.
@@ -711,9 +713,12 @@ pub(super) async fn lock_released_within_flag(
         }
         // flock needs no write access.
         match std::fs::File::open(&lock) {
-            // Locked and dropped at once: nothing opens the store after this.
+            // Unlocked at once, not only closed: see `StoreDirLock`'s drop.
             Ok(file) => match file.try_lock() {
-                Ok(()) => return Ok(Some(true)),
+                Ok(()) => {
+                    file.unlock()?;
+                    return Ok(Some(true));
+                }
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(err)) => return Err(err),
             },
