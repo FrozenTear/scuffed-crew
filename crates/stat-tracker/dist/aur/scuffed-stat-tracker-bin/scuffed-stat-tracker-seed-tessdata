@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copies the packaged OCR models into the per-user folder the tracker reads.
 # eng: only when missing (never overwrite the user's own).
-# koverwatch: when missing or different, keeping a .bak (same rule as install.sh).
+# koverwatch: when missing or different. The old one is kept as .bak, then .bak.1
+# and so on, so an older backup is never overwritten (same rule as install.sh).
 set -u
 src="${SEED_SRC:-/usr/share/scuffed-stat-tracker/tessdata}"
 dst="${XDG_DATA_HOME:-$HOME/.local/share}/scuffed-stat-tracker/tessdata"
@@ -13,7 +14,19 @@ if [[ -f "$src/eng.traineddata" && ! -f "$dst/eng.traineddata" ]]; then
   install -m644 "$src/eng.traineddata" "$dst/eng.traineddata"
 fi
 if [[ -f "$src/koverwatch.traineddata" ]] && ! cmp -s "$src/koverwatch.traineddata" "$dst/koverwatch.traineddata"; then
-  [[ -f "$dst/koverwatch.traineddata" ]] && cp -f "$dst/koverwatch.traineddata" "$dst/koverwatch.traineddata.bak"
+  if [[ -f "$dst/koverwatch.traineddata" ]]; then
+    bak="$dst/koverwatch.traineddata.bak"
+    n=0
+    while [[ -e "$bak" || -L "$bak" ]] && ! cmp -s "$dst/koverwatch.traineddata" "$bak"; do
+      n=$((n + 1))
+      bak="$dst/koverwatch.traineddata.bak.$n"
+    done
+    if [[ ! -e "$bak" ]] && ! cp -f "$dst/koverwatch.traineddata" "$bak"; then
+      rm -f "$bak"
+      echo "scuffed-stat-tracker-seed-tessdata: cannot back up the reading model, so it was kept" >&2
+      exit 0
+    fi
+  fi
   install -m644 "$src/koverwatch.traineddata" "$dst/koverwatch.traineddata"
 fi
 exit 0

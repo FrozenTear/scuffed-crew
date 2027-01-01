@@ -104,8 +104,8 @@ runtime OCR model); `install.sh` drops it into
 `~/.local/share/scuffed-stat-tracker/tessdata/` (never overwriting a model you
 already have), so no distro tessdata package is required. The tarball also
 carries a CI-trained `koverwatch.traineddata` (game-font model) installed the
-same way; the bundled copy is canonical and replaces an older one (a `.bak` is
-kept), since most hosts cannot regenerate it locally (`text2image`
+same way; the bundled copy is canonical and replaces an older one (the old
+one is kept as `.bak`, then `.bak.1` and so on), since most hosts cannot regenerate it locally (`text2image`
 hangs/segfaults with pango ≥ 1.56).
 
 **Arch, CachyOS and other Arch-based distros (AUR):**

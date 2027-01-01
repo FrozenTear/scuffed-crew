@@ -26,14 +26,18 @@ absolute_install_path() {
 }
 
 # systemd ExecStart token. Safe paths stay bare; anything else is quoted
-# so a PREFIX with spaces is one argument, not a split command.
+# so a PREFIX with spaces is one argument, not a split command. `%` is
+# doubled, or systemd reads it as a specifier. `$` stays as it is: systemd
+# does not expand variables in the program path, and `$$` there names a
+# folder with two dollar signs.
 systemd_exec_token() {
     local p="$1" escaped
     if [[ "$p" =~ ^[A-Za-z0-9._@/+:-]+$ ]]; then
         printf '%s' "$p"
         return 0
     fi
-    escaped="${p//\\/\\\\}"
+    escaped="${p//%/%%}"
+    escaped="${escaped//\\/\\\\}"
     escaped="${escaped//\"/\\\"}"
     printf '"%s"' "$escaped"
 }
@@ -195,27 +199,61 @@ start_enabled_daemon() {
     return 0
 }
 
-# Absolute data_dir from config.toml, or empty. Relative paths are skipped:
-# the unit cannot name them.
+# Absolute data_dir from config.toml. Returns 3 when there is none: no file
+# (the tracker then uses the default), no such key, or a relative path the
+# unit cannot name. Any other failure means the file could not be read.
 data_dir_from_config() {
-    local cfg="$1"
-    [[ -f "$cfg" ]] || return 1
-    python3 - "$cfg" <<'PY'
+    local cfg="$1" status=0
+    [[ -f "$cfg" ]] || return 3
+    python3 - "$cfg" 2>/dev/null <<'PY' || status=$?
 import sys
 try:
     import tomllib
 except ImportError:
+    sys.exit(4)
+try:
+    with open(sys.argv[1], "rb") as fh:
+        cfg = tomllib.load(fh)
+except Exception:
     sys.exit(2)
-with open(sys.argv[1], "rb") as fh:
-    cfg = tomllib.load(fh)
 raw = cfg.get("data_dir")
 if isinstance(raw, str) and raw.startswith("/") and "\n" not in raw and "\0" not in raw:
     while len(raw) > 1 and raw.endswith("/"):
         raw = raw[:-1]
     print(raw)
     sys.exit(0)
-sys.exit(1)
+sys.exit(3)
 PY
+    case "$status" in
+        0|2|3) return "$status" ;;
+    esac
+    # No python3, or one older than 3.11 (no tomllib).
+    data_dir_from_config_text "$cfg"
+}
+
+# The same without python: a plain `data_dir = "..."` line before the first
+# [table]. The key in any other form counts as not readable.
+data_dir_from_config_text() {
+    local cfg="$1" line value found=0 status=0
+    local re='^[[:space:]]*data_dir[[:space:]]*=[[:space:]]*("([^"\\]*)"|'"'([^']*)'"')[[:space:]]*(#.*)?$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*\[ ]] && break
+        if [[ "$line" =~ $re ]]; then
+            value="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+            found=1
+            break
+        fi
+    done 2>/dev/null < "$cfg"
+    if [[ "$found" -eq 0 ]]; then
+        grep -Eq '^[^#]*data_dir' "$cfg" 2>/dev/null || status=$?
+        [[ "$status" -eq 1 ]] && return 3
+        return 2
+    fi
+    [[ "$value" == /* ]] || return 3
+    while [[ "$value" == ?*/ ]]; do
+        value="${value%/}"
+    done
+    printf '%s\n' "$value"
 }
 
 # True when the unit's ReadWritePaths already covers this absolute path.
@@ -259,14 +297,18 @@ systemd_read_write_token() {
 
 # Write or remove ~/.config/systemd/user/scuffed-stat-tracker.service.d/data-dir.conf
 # from the current config. Only a file this installer wrote (marker line) is
-# replaced or removed. DATA_DIR_DROPIN is the path when a drop-in is left in place.
+# replaced or removed, and it is kept when the config could not be read: without
+# it a tracker with a custom data_dir cannot write and does not start.
+# DATA_DIR_DROPIN is the path when a drop-in is left in place, and
+# DATA_DIR_DROPIN_WRITTEN is 1 when this run wrote it.
 install_data_dir_dropin() {
     local systemd_dir="$1" home="$2"
-    local cfg="${SCUFFED_CONFIG_FILE:-$home/.config/scuffed-stat-tracker/config.toml}"
     local dropdir="$systemd_dir/scuffed-stat-tracker.service.d"
     local drop="$dropdir/data-dir.conf"
-    local data_dir token
+    local cfg data_dir read_status line lines="" unread=0
+    local -a cfgs=()
     DATA_DIR_DROPIN=""
+    DATA_DIR_DROPIN_WRITTEN=0
     if [[ -z "$home" ]]; then
         return 0
     fi
@@ -274,20 +316,48 @@ install_data_dir_dropin() {
         echo "leaving $drop alone (not written by this installer)" >&2 || true
         return 0
     fi
-    if ! data_dir="$(data_dir_from_config "$cfg")" || data_dir_covered_by_unit "$data_dir" "$home"; then
+    if [[ -n "${SCUFFED_CONFIG_FILE:-}" ]]; then
+        cfgs=("$SCUFFED_CONFIG_FILE")
+    else
+        # The tracker reads its config from XDG_CONFIG_HOME when that is set.
+        # The service may not have a variable this shell has, so a folder
+        # named in either file counts.
+        if [[ "${XDG_CONFIG_HOME:-}" == /* ]]; then
+            cfgs+=("$XDG_CONFIG_HOME/scuffed-stat-tracker/config.toml")
+        fi
+        cfgs+=("$home/.config/scuffed-stat-tracker/config.toml")
+    fi
+    for cfg in "${cfgs[@]}"; do
+        read_status=0
+        data_dir="$(data_dir_from_config "$cfg")" || read_status=$?
+        if [[ "$read_status" -eq 0 ]]; then
+            data_dir_covered_by_unit "$data_dir" "$home" && continue
+            line="ReadWritePaths=$(systemd_read_write_token "$data_dir")"$'\n'
+            [[ "$lines" == *"$line"* ]] || lines+="$line"
+        elif [[ "$read_status" -ne 3 ]]; then
+            unread=1
+            echo "could not read data_dir from $cfg, so it was not checked that the tracker can write to its data folder" >&2 || true
+        fi
+    done
+    if [[ "$unread" -eq 1 && -f "$drop" ]]; then
+        echo "kept $drop as it was" >&2 || true
+        DATA_DIR_DROPIN="$drop"
+        return 0
+    fi
+    if [[ -z "$lines" ]]; then
         rm -f "$drop"
         rmdir "$dropdir" 2>/dev/null || true
         return 0
     fi
-    token="$(systemd_read_write_token "$data_dir")"
     mkdir -p "$dropdir"
     cat > "$drop" <<EOF
 # scuffed-stat-tracker data_dir drop-in
 # ProtectSystem=strict only writes the default data dir, the config dir,
 # and the session runtime dir. This path is outside those.
 [Service]
-ReadWritePaths=$token
+${lines%$'\n'}
 EOF
     chmod 644 "$drop"
     DATA_DIR_DROPIN="$drop"
+    DATA_DIR_DROPIN_WRITTEN=1
 }
