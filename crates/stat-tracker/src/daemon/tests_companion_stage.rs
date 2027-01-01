@@ -1,8 +1,8 @@
 //! Tests for `daemon/companion_stage.rs`.
 
 use super::companion_stage::{
-    LOCK_SESSION_FILE, associate_after_tick, hold_locked_map, match_ended, publish, stage_of,
-    tick_stage,
+    LOCK_SESSION_FILE, associate_after_tick, hold_locked_map, match_ended, note_game_memory,
+    publish, stage_of, tick_stage,
 };
 use crate::daemon::ResolvedWordTick;
 use crate::main_tests::fn_source;
@@ -335,6 +335,30 @@ fn disagreeing_locked_map_reads_fail_closed() {
     publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Ilios"));
     publish(dir.path(), &GamePhase::HeroBan, &no_word(), Some("Busan"));
     assert!(written(dir.path()).unwrap().maps.is_empty());
+}
+
+/// The Bans and picks page falls back to the remembered map, so a dispute
+/// has to clear that one too, and a later lone read must not bring it back.
+#[test]
+fn a_disputed_locked_map_is_forgotten_until_the_next_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let tick = |phase: &GamePhase, read: Option<&str>| {
+        publish(dir.path(), phase, &no_word(), read);
+        note_game_memory(dir.path(), phase, &no_word(), read, &[], None);
+        stat_tracker::companion_game::load(dir.path()).and_then(|game| game.locked_map)
+    };
+    let ban = GamePhase::HeroBan;
+    assert_eq!(tick(&ban, Some("Ilios")).as_deref(), Some("Ilios"));
+    assert_eq!(tick(&ban, None).as_deref(), Some("Ilios"), "unread");
+    assert_eq!(tick(&ban, Some("Busan")), None, "the reads disagree");
+    assert_eq!(tick(&ban, Some("Busan")), None);
+    assert_eq!(tick(&GamePhase::InGame, None), None);
+
+    let vote = GamePhase::MapVote {
+        maps: vec!["Ilios".into(), "Oasis".into(), "Busan".into()],
+    };
+    assert_eq!(tick(&vote, None), None);
+    assert_eq!(tick(&ban, Some("Oasis")).as_deref(), Some("Oasis"));
 }
 
 #[test]
