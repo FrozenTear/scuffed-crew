@@ -451,7 +451,8 @@ pub(crate) async fn start_tab_capture(
 ) {
     let store = &ctx.store;
     let data_dir: &std::path::Path = &ctx.data_dir;
-    let sync_client = ctx.sync_client.as_ref();
+    let uploads = ctx.sync_link.uploads();
+    let sync_client = uploads.as_ref();
     // Session choice: reuse the active game (mid-game, or post-match
     // scoreboard within the grace window), or open a fresh one, inheriting
     // a still-fresh outcome the poller saw before any game was open. Past

@@ -509,7 +509,10 @@ fn undo_queues_a_clear_not_a_confirm() {
         [StoreCommand::ResolveSegment { session_id, segment: 2, action }]
             if session_id == "sess-u" && action == SEGMENT_CLEAR
     ));
-    assert_eq!(app.toast.as_deref(), Some("Hero swap undone"));
+    assert_eq!(
+        app.toast.as_deref(),
+        Some("Hero swap undone. The tracker saves it the next time it runs.")
+    );
 }
 
 /// A stat edit on a held game saves, and says the game stays local.
@@ -1233,3 +1236,6 @@ fn an_edit_whose_game_is_gone_says_so() {
         app.toast
     );
 }
+
+#[path = "edit_save_tests.rs"]
+mod edit_save;
