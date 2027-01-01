@@ -62,6 +62,8 @@ mod tests_hud_own_hero;
 #[cfg(test)]
 mod tests_idle_vacuum;
 #[cfg(test)]
+mod tests_kwin_script;
+#[cfg(test)]
 mod tests_live_upload;
 mod training_sched;
 mod upload_rows;

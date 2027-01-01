@@ -37,8 +37,8 @@ install paths and the `.desktop` entry stay the same).
   - KDE Plasma Wayland: a small KWin script, loaded over D-Bus
     (`org.kde.KWin /Scripting`), reports the active window to the tracker.
     Only reports sent by KWin itself count. KWin keeps the script only
-    until it restarts (a reboot or a new login): the tracker loads it again
-    every 30 seconds, which is what brings it back. If KWin refuses it, or
+    until it restarts (a reboot or a new login): the tracker looks every
+    30 seconds and loads it again when it is gone. If KWin refuses it, or
     the session bus is missing, the gate is unreadable, capture goes on,
     and the tracker tries again every 30 seconds. The script is unloaded
     when the tracker stops.
