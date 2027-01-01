@@ -462,6 +462,40 @@ async fn hidden_games_stay_off_crew_match_reads_and_leaderboards() {
     assert_eq!(member["hero_scoped"]["games"], 1);
 }
 
+/// The members list and the leaderboard find Lúcio games for the name the
+/// hero list sends now and for the plain one older links carry.
+#[tokio::test]
+async fn hero_filter_finds_an_accented_hero_in_either_spelling() {
+    let (_state, app) = harness().await;
+    let mut lucio = game("lucio-1", Some(json!("RiverMain")));
+    lucio["hero"] = json!("Lucio");
+    upload(&app, json!({ "matches": [lucio] })).await;
+    for hero in ["L%C3%BAcio", "Lucio"] {
+        let (status, roster) = get(
+            &app,
+            &format!("/api/public/members?hero={hero}"),
+            OTHER_SESSION,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{hero}");
+        let member = roster["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == OWNER)
+            .expect("owner on roster");
+        assert_eq!(member["hero_scoped"]["games"], 1, "{hero}");
+        let (status, board) = get(
+            &app,
+            &format!("/api/public/leaderboards?metric=games&limit=10&hero={hero}"),
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{hero}");
+        assert_eq!(board["rows"][0]["games"], 1, "{hero}: {board}");
+    }
+}
+
 #[tokio::test]
 async fn hiding_main_empties_crew_default_and_invalidates_leaderboard() {
     let (_state, app) = harness().await;

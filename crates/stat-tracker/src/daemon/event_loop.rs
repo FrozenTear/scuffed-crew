@@ -8,6 +8,7 @@ use crate::*;
 pub(crate) async fn run_loop(
     ctx: Arc<DaemonCtx>,
     early_sigterm: Option<tokio::signal::unix::Signal>,
+    run_names: &RunNames,
     // Left with the caller, which settles it before the store's close.
     sync_task: &mut Option<tokio::task::JoinHandle<()>>,
     // Set when the binary on disk was replaced: `run` restarts into it
@@ -26,7 +27,8 @@ pub(crate) async fn run_loop(
     // Ergonomic locals over the shared context; spawned tasks clone the Arc.
     let backend = &ctx.backend;
     let store = &ctx.store;
-    let sync_client = ctx.sync_client.as_ref();
+    let uploads = ctx.sync_link.uploads();
+    let sync_client = uploads.as_ref();
     let capture_output = ctx.capture_output.as_deref();
     let auto_detect = &ctx.auto_detect;
     let dump_poll_frames = ctx.dump_poll_frames;
@@ -174,6 +176,8 @@ pub(crate) async fn run_loop(
     let mut poll_failures = PollFailureStreak::default();
 
     loop {
+        let uploads = ctx.sync_link.uploads();
+        let sync_client = uploads.as_ref();
         daemon::idle_vacuum::abort_compact_if_busy(
             store,
             daemon::idle_vacuum::CompactBusy {
@@ -197,7 +201,7 @@ pub(crate) async fn run_loop(
                     &mut capture_task,
                     &mut capture_rx,
                     sync_task,
-                    sync_client,
+                    ctx.sync_link.uploads_at_exit().as_ref(),
                     &sync_backoff,
                     store,
                     data_dir,
@@ -213,7 +217,7 @@ pub(crate) async fn run_loop(
                     &mut capture_task,
                     &mut capture_rx,
                     sync_task,
-                    sync_client,
+                    ctx.sync_link.uploads_at_exit().as_ref(),
                     &sync_backoff,
                     store,
                     data_dir,
@@ -230,7 +234,7 @@ pub(crate) async fn run_loop(
                     &mut capture_task,
                     &mut capture_rx,
                     sync_task,
-                    sync_client,
+                    ctx.sync_link.uploads_at_exit().as_ref(),
                     &sync_backoff,
                     store,
                     data_dir,
@@ -1047,6 +1051,18 @@ pub(crate) async fn run_loop(
                 }
                 game_was_running = running;
                 daemon::pack_reload::between_games(&ctx, &st, running, pregame_dump, rank_feed);
+                maybe_resume_sync_after_settings_change(
+                    sync_task,
+                    &sync_backoff,
+                    store,
+                    sync_client,
+                    data_dir,
+                );
+                if let Ok(config_path) = config::Config::config_path() {
+                    follow_saved_sync(&ctx.sync_link, &config_path, sync_task, &sync_backoff, store, data_dir);
+                }
+                let uploads = ctx.sync_link.uploads();
+                let sync_client = uploads.as_ref();
                 if binary_checked.elapsed() >= std::time::Duration::from_secs(60) {
                     binary_checked = tokio::time::Instant::now();
                     if let Some(path) = stat_tracker::replace::replaced_binary_path() {
@@ -1129,13 +1145,6 @@ pub(crate) async fn run_loop(
                     sync_client,
                     data_dir,
                 );
-                maybe_resume_sync_after_settings_change(
-                    sync_task,
-                    &sync_backoff,
-                    store,
-                    sync_client,
-                    data_dir,
-                );
                 // Suspend detection (m4): after a sleep, every Instant-based
                 // window believes no time passed. Treat resume like a daemon
                 // restart, drop the volatile windows and re-admit the active
@@ -1178,6 +1187,7 @@ pub(crate) async fn run_loop(
                         sync_task,
                         &sync_backoff,
                         sync_client,
+                        run_names,
                     )
                     .await;
                     maybe_spawn_idle_sync(

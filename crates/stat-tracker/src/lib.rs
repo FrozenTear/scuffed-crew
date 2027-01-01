@@ -2,9 +2,9 @@
 // here at the path it had in this crate, so `stat_tracker::config::…` and
 // `crate::config::…` keep resolving.
 pub use stat_tracker_core::{
-    account, companion_stage, config, enemy_heroes, fs_mode, hero_auth, host_probe, model,
-    ocr_status, omp, parse, perf, perf_log, proc_id, rank_queue, replace, sandbox, setup, suspect,
-    teammate_heroes, unsure_rule, version,
+    account, companion_stage, config, data_files, enemy_heroes, fs_mode, hero_auth, host_probe,
+    model, ocr_status, omp, parse, perf, perf_log, proc_id, rank_queue, replace, sandbox, setup,
+    suspect, teammate_heroes, unsure_rule, version,
 };
 
 pub mod account_tag;
@@ -47,6 +47,10 @@ mod tests_release_pins;
 /// No tracker source file grows past its size cap (0.6 G1).
 #[cfg(test)]
 mod tests_file_size;
+
+/// Every name the tracker writes in its data folder is in the core table.
+#[cfg(test)]
+mod tests_data_files;
 
 /// Fake live tracker process for tests.
 #[cfg(test)]

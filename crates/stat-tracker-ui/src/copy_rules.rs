@@ -7,6 +7,7 @@
 const SOURCES: &[(&str, &str)] = &[
     ("account_card.rs", include_str!("account_card.rs")),
     ("account_filter.rs", include_str!("account_filter.rs")),
+    ("account_move.rs", include_str!("account_move.rs")),
     (
         "bans_picks_setting.rs",
         include_str!("bans_picks_setting.rs"),
@@ -79,6 +80,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("overview_mouse.rs", include_str!("overview_mouse.rs")),
     ("overview_page.rs", include_str!("overview_page.rs")),
     ("overview_side.rs", include_str!("overview_side.rs")),
+    ("queued_changes.rs", include_str!("queued_changes.rs")),
     ("seasons.rs", include_str!("seasons.rs")),
     ("seasons_tab.rs", include_str!("seasons_tab.rs")),
     ("session_bits.rs", include_str!("session_bits.rs")),

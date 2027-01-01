@@ -570,3 +570,33 @@ async fn training_keeps_only_the_first_map_banner_and_debug_keeps_both_slots() {
     assert!(crops.join("sess-dbg-1920x1080-2.png").is_file());
     assert_eq!(queued(), 1);
 }
+
+/// The waits of a refused token end with Sign out, so the next sign-in
+/// reads its consent at once and not an hour later.
+#[tokio::test]
+async fn sign_out_ends_the_waits_of_the_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    queue_map_crop(dir.path());
+    let (url, server) = site(1, token_refused);
+    let client = sync::SyncClient::new(config::SyncConfig::new(&url, "old"));
+    let mut training = TrainingSched::default();
+    training.tick(Some(&client), false, dir.path(), Instant::now());
+    training.take_task().unwrap().await.unwrap();
+    server.join().unwrap();
+    let due = |training: &TrainingSched| {
+        let clock = training.clock.lock().unwrap();
+        clock.due(Instant::now(), false)
+    };
+    assert!(!due(&training), "the refused token waits");
+    training.tick(None, false, dir.path(), Instant::now());
+    training.take_task().unwrap().await.unwrap();
+
+    let (url, server) = site(1, token_refused);
+    let client = sync::SyncClient::new(config::SyncConfig::new(&url, "new"));
+    assert!(due(&training));
+    training.tick(Some(&client), false, dir.path(), Instant::now());
+    training.take_task().unwrap().await.unwrap();
+    assert!(!due(&training), "a pass ran");
+    let lines = server.join().unwrap();
+    assert!(lines[0].starts_with("GET /api/training-crops/consent"));
+}

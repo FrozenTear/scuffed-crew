@@ -153,7 +153,7 @@ pub(crate) fn game_row(
                 ..container::Style::default()
             }),
     )
-    .on_press(games_msg(Msg::Toggle(g.session_id.clone())))
+    .on_press(games_msg(Msg::Toggle(g.row_key().into_owned())))
     .into()
 }
 

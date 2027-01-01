@@ -320,7 +320,7 @@ pub fn group_by_session_gap(games: &[&Game], gap: chrono::TimeDelta) -> Vec<Sess
             bump_outcome(&mut record, g.outcome);
             groups.push(SessionGroup {
                 heading: String::new(),
-                started_on: g.played_at.with_timezone(&Local).date_naive(),
+                started_on: g.started_at().with_timezone(&Local).date_naive(),
                 record,
                 games: vec![(*g).clone()],
             });
@@ -328,7 +328,7 @@ pub fn group_by_session_gap(games: &[&Game], gap: chrono::TimeDelta) -> Vec<Sess
     }
     for grp in &mut groups {
         if let Some(oldest) = grp.games.last() {
-            grp.started_on = oldest.played_at.with_timezone(&Local).date_naive();
+            grp.started_on = oldest.started_at().with_timezone(&Local).date_naive();
         }
         grp.heading = format!("{} · {}", format_day(grp.started_on), grp.record.wl_label());
     }
@@ -430,9 +430,7 @@ fn bump_outcome(r: &mut Record, outcome: Outcome) {
 ///
 /// This runs for every game on every redraw, so a name that is already a
 /// display name [`canonical_hero`] returns (almost every stored name)
-/// skips its allocating scan of the hero table. The fast path checks
-/// `HERO_NAMES`, not `HEROES`: `HEROES` spells "Lucio" and "Torbjorn",
-/// which `canonical_hero` turns into "Lúcio" and "Torbjörn".
+/// skips its allocating scan of the hero table.
 ///
 /// [`canonical_hero`]: crate::parse::canonical_hero
 pub fn hero_key(name: &str) -> String {

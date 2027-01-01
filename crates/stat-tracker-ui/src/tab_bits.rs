@@ -54,7 +54,6 @@ pub fn update(app: &mut TrackerApp, msg: PageMsg) -> Task<Message> {
             app.roles = roles;
             if let Some(id) = season {
                 app.season = SeasonSel::Season(id);
-                crate::seasons::persist_selection(&app.data_dir, &app.season);
             }
             task
         }

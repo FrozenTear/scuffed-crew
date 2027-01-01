@@ -315,6 +315,22 @@ async fn a_refused_queue_write_stores_nothing() {
 }
 
 #[tokio::test]
+async fn a_refused_account_move_stores_nothing() {
+    let (_dir, store) = synced_game().await;
+    store
+        .write("UPDATE personal_match SET account = 'PlayerOld'")
+        .await
+        .unwrap();
+    assert_all_or_nothing!(
+        store,
+        "personal_match",
+        SECOND_ROW,
+        "move_account_games",
+        store.move_account_games("PlayerOld", "PlayerNew")
+    );
+}
+
+#[tokio::test]
 async fn a_refused_session_or_delete_write_is_an_error() {
     let (_dir, store) = synced_game().await;
     let now = SurrealDatetime::from(chrono::Utc::now());

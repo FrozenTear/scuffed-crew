@@ -49,7 +49,7 @@ pub use batching::{
 };
 pub use client::{
     REDIRECT_OFF_SITE, REDIRECT_OFF_SITE_ABOVE, SyncClient, WebsiteUrlField, is_off_site_redirect,
-    off_site_redirect_message, token_safe_redirects,
+    off_site_redirect_message, read_body_capped, read_text_capped, token_safe_redirects,
 };
 pub use errors::{SyncUploadError, forbidden_reason, server_error_text};
 pub use training::{
@@ -129,6 +129,9 @@ mod tests_training_http;
 
 #[cfg(test)]
 mod tests_consent_fetch;
+
+#[cfg(test)]
+mod tests_answer_cap;
 
 #[cfg(test)]
 mod tests_url_slash;

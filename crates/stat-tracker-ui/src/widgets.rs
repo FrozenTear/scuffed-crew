@@ -400,9 +400,8 @@ pub fn compact_game_card_clickable(
     selected: bool,
     in_progress: bool,
 ) -> Element<'static, Message> {
-    let sid = game.session_id.clone();
     mouse_area(compact_game_card_inner(game, selected, in_progress))
-        .on_press(Message::ToggleGame(sid))
+        .on_press(Message::ToggleGame(game.row_key().into_owned()))
         .into()
 }
 
@@ -1074,7 +1073,8 @@ fn review_panel(game: &Game) -> Element<'static, Message> {
             let sid = game.session_id.clone();
             chips = chips.push(filter_chip(
                 (*name).to_string(),
-                game.hero == *name,
+                // An older row may hold the plain spelling ("Lucio").
+                crate::aggregate::hero_name(&game.hero) == *name,
                 Message::PickHero {
                     session_id: sid,
                     hero: (*name).to_string(),

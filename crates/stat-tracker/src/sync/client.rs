@@ -214,9 +214,7 @@ impl SyncClient {
             return Err(err);
         }
 
-        resp.json::<DaemonConfigResponse>()
-            .await
-            .map_err(|e| SyncUploadError::plain(e.to_string()))
+        read_answer(resp).await
     }
 
     /// Who can see this member's stats on the site, for the Settings line.
@@ -241,10 +239,7 @@ impl SyncClient {
         if !resp.status().is_success() {
             return None;
         }
-        let bytes = resp.bytes().await.ok()?;
-        if bytes.len() > MAX_BODY_BYTES {
-            return None;
-        }
+        let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
         parse_stats_visibility(status, std::str::from_utf8(&bytes).ok()?)
     }
 
@@ -314,10 +309,7 @@ impl SyncClient {
             return Err(err);
         }
 
-        let result: StatsUploadResponse = resp
-            .json()
-            .await
-            .map_err(|e| SyncUploadError::plain(e.to_string()))?;
+        let result: StatsUploadResponse = read_answer(resp).await?;
         tracing::info!(
             inserted = result.inserted,
             skipped = result.skipped,
@@ -333,7 +325,9 @@ impl SyncClient {
 /// body that passes `max` (no length, or a wrong one) is refused at the
 /// chunk that passes it, so no more than `max` bytes are kept. `None` for
 /// either, or for a read that fails.
-pub(super) async fn read_body_capped(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+///
+/// Public for the desktop app, which reads website answers too.
+pub async fn read_body_capped(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
     if resp.content_length().is_some_and(|len| len > max as u64) {
         return None;
     }
@@ -347,6 +341,27 @@ pub(super) async fn read_body_capped(mut resp: reqwest::Response, max: usize) ->
     Some(body)
 }
 
+/// A short website answer as text: [`read_body_capped`] with the cap of the
+/// other small answers. Empty when it is larger or could not be read, so an
+/// error still counts by its status.
+pub async fn read_text_capped(resp: reqwest::Response) -> String {
+    read_body_capped(resp, MAX_BODY_BYTES)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
+/// A short success answer as JSON. One that is too large, cut off or not
+/// this shape is an error with no status.
+async fn read_answer<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<T, SyncUploadError> {
+    read_body_capped(resp, MAX_BODY_BYTES)
+        .await
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| SyncUploadError::plain("The website's answer could not be read"))
+}
+
 /// Honor `Retry-After` only on 429 and 503, the statuses the API uses for
 /// rate limits and "try later". Other errors keep the plain exponential clock.
 /// A 403 body goes into the message only as [`forbidden_reason`] gives it: a
@@ -354,7 +369,7 @@ pub(super) async fn read_body_capped(mut resp: reqwest::Response, max: usize) ->
 async fn error_from_response(resp: reqwest::Response, what: &str) -> (SyncUploadError, ErrorNotes) {
     let status = resp.status();
     let retry_after = retry_after_from_response(&resp);
-    let body = resp.text().await.unwrap_or_default();
+    let body = read_text_capped(resp).await;
     let parsed = parse_upload_error_body(&body);
     let (message, reason) = if status.as_u16() == 403 {
         let reason = forbidden_reason(&body);

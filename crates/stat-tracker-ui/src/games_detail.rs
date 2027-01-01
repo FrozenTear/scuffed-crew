@@ -4,6 +4,8 @@
 //! and the Map cell order the Games list row draws ([`map_cell_parts`]).
 //! No iced here; the panel and table modules draw it.
 
+use stat_tracker::model::{HeroSegment, primary_hero_role};
+
 use crate::model::{Game, Outcome, SegmentView};
 
 /// Per-tile deltas start at this many games on the hero (the spec's one
@@ -456,27 +458,24 @@ pub fn main_hero(g: &Game) -> String {
     }
 }
 
-/// The hero with the most snapshots (a dismissed run folds into it). Ties
-/// and a game with no runs keep the row's hero.
+/// The reader's main hero, by the rule the row's hero comes from
+/// ([`primary_hero_role`]). A game with no runs keeps the row's hero.
 fn read_main_hero(g: &Game) -> String {
-    let row = g.display_hero();
-    let mut best: Option<(String, u32)> = None;
-    for seg in g.segments.iter().filter(|s| !s.dismissed) {
-        let n: u32 = g
-            .segments
-            .iter()
-            .filter(|s| !s.dismissed && s.hero == seg.hero)
-            .map(|s| s.snapshots)
-            .sum();
-        let better = match &best {
-            None => true,
-            Some((h, b)) => n > *b || (n == *b && seg.hero == row && *h != row),
-        };
-        if better {
-            best = Some((seg.hero.clone(), n));
-        }
-    }
-    best.map_or(row, |(h, _)| h)
+    let runs: Vec<HeroSegment> = g
+        .segments
+        .iter()
+        .filter(|s| !s.dismissed)
+        .map(|s| HeroSegment {
+            hero: s.hero.clone(),
+            role: s.role.label().into(),
+            first_seen: s.first_seen.into(),
+            last_seen: s.last_seen.into(),
+            snapshots: s.snapshots,
+            confirmed: s.confirmed,
+            resolution: None,
+        })
+        .collect();
+    primary_hero_role(&runs).map_or_else(|| g.display_hero(), |(hero, _)| hero.to_string())
 }
 
 /// The timeline bar and the "Hero NN% · Hero NN%" split. Each run is sized

@@ -345,7 +345,7 @@ fn the_setting_follows_the_config_under_the_env_override() {
 /// and the capture report in `daemon/event_loop.rs`, the feed made in
 /// `daemon/lifecycle.rs` and held in `main.rs`), the warning line in
 /// `ocr_status` and `ocr_switch.rs`, the config key and its tests, and the
-/// app's Settings row and uninstall. Nothing in storage, sync, upload or
+/// app's Settings row, uninstall and delete test. Nothing in storage, sync, upload or
 /// reports names it.
 #[test]
 fn only_the_wiring_references_it() {
@@ -361,6 +361,7 @@ fn only_the_wiring_references_it() {
         "src/main_tests/new_reader_capture.rs",
         "src/ocr_switch.rs",
         "../stat-tracker-ui/src/lib.rs",
+        "../stat-tracker-ui/src/capture.rs",
         "../stat-tracker-ui/src/capture_reading.rs",
         "../stat-tracker-ui/src/hud_own_hero_setting.rs",
         "../stat-tracker-ui/src/settings_model.rs",

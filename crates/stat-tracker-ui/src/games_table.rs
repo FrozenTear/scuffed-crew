@@ -156,8 +156,9 @@ pub fn update(app: &mut TrackerApp, msg: Msg) -> iced::Task<Message> {
         Msg::Retry(sid) => crate::games_retry::retry(app, Some(&sid)),
         Msg::RetryAll => crate::games_retry::retry(app, None),
         Msg::OpenScoreboard(sid) => {
-            if let Err(e) = crate::games_panel::open_scoreboard(&app.data_dir, &sid) {
-                app.replace_toast(e);
+            match crate::games_panel::scoreboard_picture(&app.data_dir, &sid) {
+                Ok(path) => return crate::open_external::picture(&path),
+                Err(e) => app.replace_toast(e),
             }
         }
         Msg::ToggleMouseNumbers => {
@@ -350,13 +351,13 @@ fn toast_targets(app: &TrackerApp, sid: &str) -> bool {
     )
 }
 
-/// The shown rows' session ids in the order they are drawn.
+/// The shown rows' keys ([`Game::row_key`]) in the order they are drawn.
 fn row_order(app: &TrackerApp) -> Vec<String> {
     let shown = crate::games::shown_games(app);
     layout(app, &shown, app.games_tab.grid.get())
         .sections
         .iter()
-        .flat_map(|sec| sec.rows.iter().map(|g| g.session_id.clone()))
+        .flat_map(|sec| sec.rows.iter().map(|g| g.row_key().into_owned()))
         .collect()
 }
 
@@ -420,10 +421,10 @@ pub fn view<'a>(
 
     let gap_secs = app.saved_config.session_window_secs;
     let layout = layout(app, &shown, grid);
-    let order: Vec<&str> = layout
+    let order: Vec<_> = layout
         .sections
         .iter()
-        .flat_map(|sec| sec.rows.iter().map(|g| g.session_id.as_str()))
+        .flat_map(|sec| sec.rows.iter().map(|g| g.row_key()))
         .collect();
     // "Game deleted." tops the table of the row the focus moved to.
     let deleted = crate::games_delete::note_shows(app);
@@ -578,11 +579,12 @@ fn table<'a>(
     body = body.push(header_row(&cols, state, grid));
     for g in games {
         body = body.push(line());
+        let key = g.row_key();
         let in_progress = game_card_in_progress(&g.session_id, g.outcome, live);
         let rank_waiting =
             crate::games_rank_gap::rank_waiting(g, in_progress, open_session.as_deref());
-        let open = app.expanded.as_deref() == Some(g.session_id.as_str());
-        let focused = app.games_tab.focus == Focus::Row(g.session_id.clone());
+        let open = app.expanded.as_deref() == Some(&*key);
+        let focused = matches!(&app.games_tab.focus, Focus::Row(k) if *k == *key);
         body = body.push(game_row(
             g,
             &cols,
@@ -827,7 +829,7 @@ pub(crate) fn marks_cell(g: &Game, in_progress: bool) -> Element<'static, Messag
     };
     if mark == Mark::NoOutcome {
         mouse_area(chip)
-            .on_press(games_msg(Msg::Open(g.session_id.clone())))
+            .on_press(games_msg(Msg::Open(g.row_key().into_owned())))
             .into()
     } else {
         chip

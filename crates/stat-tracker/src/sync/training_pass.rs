@@ -10,9 +10,10 @@
 //! the crops of the batch being sent are read from disk.
 //!
 //! Every call uses the website and token the pass started with. When
-//! Settings saves another pair meanwhile, the pass stops before the next
-//! kind and writes nothing it learned (consent, warning, ids to delete)
-//! under the new pair.
+//! Settings saves another pair meanwhile, the daemon stops the pass on its
+//! next command tick. A pass that sees the new pair first stops before the
+//! next kind and writes nothing it learned (consent, warning, ids to delete)
+//! under it.
 
 use std::path::Path;
 use std::time::Duration;

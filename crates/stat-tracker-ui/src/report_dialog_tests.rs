@@ -736,3 +736,24 @@ fn crash_and_performance_notes_go_into_reason_text() {
         assert_eq!(reason(category, String::new()), "", "the note is optional");
     }
 }
+
+/// "Saved to ..." names a file without the edit, so an edit takes it down.
+#[test]
+fn an_edit_clears_the_saved_line() {
+    for edit in [
+        ReportMessage::Text("It froze".into()),
+        ReportMessage::Training(true),
+        ReportMessage::Category(LogOnlyCategory::Performance),
+    ] {
+        let (_dir, mut app) = crate::fixtures::test_app();
+        let mut dialog = ReportDialog::new(Some(LogOnlyCategory::Crash), true);
+        dialog.saved = Some(Ok("/tmp/scuffed-report.zip".into()));
+        app.report = Some(ReportUi::Dialog(Box::new(dialog)));
+        let what = format!("{edit:?}");
+        let _ = app.update(Message::Report(edit));
+        let Some(ReportUi::Dialog(d)) = &app.report else {
+            panic!("the dialog is open")
+        };
+        assert_eq!(d.saved, None, "{what}");
+    }
+}

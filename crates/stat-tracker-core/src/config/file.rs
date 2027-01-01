@@ -3,6 +3,19 @@
 
 use super::{Config, SyncConfig};
 
+/// The tracker's argument for a data folder other than the one in
+/// config.toml.
+pub const DATA_DIR_FLAG: &str = "--data-dir";
+
+/// The folder [`DATA_DIR_FLAG`] names in `args`, if any. The app and the
+/// tracker spell the argument the same.
+pub fn data_dir_arg(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let mut args = args.into_iter().skip_while(|arg| arg != DATA_DIR_FLAG);
+    args.nth(1).filter(|dir| !dir.is_empty()).map(Into::into)
+}
+
 impl Config {
     /// Load config from file, then overlay CLI args / env vars.
     ///
@@ -171,6 +184,27 @@ impl Config {
             .map_err(|err| unreadable_config(super::parse_error::describe(content, &err)))
     }
 
+    /// The `data_dir` a config file with this content names, or `None` when
+    /// it leaves the default. An error when it cannot be told: the file does
+    /// not parse, or the folder is not a full path.
+    pub fn named_data_dir(
+        content: &str,
+    ) -> Result<Option<std::path::PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
+        match toml::from_str::<toml::Table>(content)?.get("data_dir") {
+            None => Ok(None),
+            Some(toml::Value::String(path)) if path.starts_with('/') => Ok(Some(path.into())),
+            Some(_) => Err("data_dir is not a full path".into()),
+        }
+    }
+
+    /// Use the folder [`data_dir_arg`] finds in `args`, if any. Not part of
+    /// [`Self::load`]: the app calls that too, and has its own `--data-dir`.
+    pub fn use_data_dir_arg(&mut self, args: impl IntoIterator<Item = std::ffi::OsString>) {
+        if let Some(dir) = data_dir_arg(args) {
+            self.data_dir = dir;
+        }
+    }
+
     /// Read the on-disk file [`Self::load`] starts from, without env overlays.
     pub fn read_stored() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Self::read_at(&Self::config_path()?)
@@ -230,7 +264,7 @@ impl Config {
         {
             std::fs::create_dir_all(dir)?;
         }
-        let existing = std::fs::read_to_string(path).ok();
+        let existing = read_existing(path)?;
         let toml = Self::text_for_save(existing.as_deref(), self)?;
         if existing.as_deref() == Some(toml.as_str()) {
             return Ok(());
@@ -307,12 +341,48 @@ pub(super) fn unreadable_config(message: String) -> Box<dyn std::error::Error + 
     message.into()
 }
 
+/// The text of `path`, or `None` when there is no file. A file that is there
+/// but cannot be read is an error, so a save never replaces it.
+pub(super) fn read_existing(
+    path: &std::path::Path,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(unreadable_config(format!(
+            "config.toml could not be read, so it was not replaced: {err}"
+        ))),
+    }
+}
+
+/// The file `path` stands for: where its symlinks lead (the last one may
+/// point at a file that is not there yet), or `path` itself.
+pub fn behind_links(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let mut file = path.to_path_buf();
+    // Linux itself follows at most 40.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&file) else {
+            return Ok(file);
+        };
+        file = match file.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+    }
+    Err(std::io::Error::other(format!(
+        "{} is a symlink that leads nowhere",
+        path.display()
+    )))
+}
+
 /// Write `bytes` by creating a 0600 temp file in the same directory, fsyncing
 /// it, and renaming it over `path`. A failed write removes the temp file.
+/// When `path` is a symlink, the file behind it is replaced and the link stays.
 pub(super) fn atomic_write_600(
     path: &std::path::Path,
     bytes: &[u8],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let path = behind_links(path)?;
     let dir = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -333,7 +403,7 @@ pub(super) fn atomic_write_600(
         use std::io::Write;
         file.write_all(bytes)?;
         file.sync_all()?;
-        std::fs::rename(&tmp_path, path)?;
+        std::fs::rename(&tmp_path, &path)?;
         Ok(())
     })();
     if write_result.is_err() {

@@ -12,6 +12,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
 
 use crate::aggregate::SessionGroup;
 use crate::app::{Message, TrackerApp};
+use crate::games_sessions::session_span;
 use crate::icons::{self, Icon};
 use crate::model::{Game, Outcome, Role, Screen, game_card_in_progress};
 use crate::overview_page::Msg;
@@ -34,35 +35,34 @@ pub fn empty_text(no_games: bool) -> &'static str {
 }
 
 /// The session started this evening (or after midnight of it): its
-/// oldest game is on the same evening as `now` ([`day_part`]).
+/// start is on the same evening as `now` ([`day_part`]).
 pub fn is_tonight(group: &SessionGroup, now: chrono::DateTime<chrono::Utc>) -> bool {
-    group.games.last().is_none_or(|oldest| {
-        day_part(oldest.played_at.with_timezone(&Local)).0 == day_part(now.with_timezone(&Local)).0
+    session_span(&group.games).is_none_or(|(start, _)| {
+        day_part(start.with_timezone(&Local)).0 == day_part(now.with_timezone(&Local)).0
     })
 }
 
 /// "TONIGHT" while the session is this evening's ([`is_tonight`]), else
 /// "LAST SESSION · Sunday night".
 pub fn session_label(group: &SessionGroup, now: chrono::DateTime<chrono::Utc>) -> String {
-    match group.games.last() {
-        Some(oldest) if !is_tonight(group, now) => {
-            let start = day_part(oldest.played_at.with_timezone(&Local));
+    match session_span(&group.games) {
+        Some((start, _)) if !is_tonight(group, now) => {
+            let start = day_part(start.with_timezone(&Local));
             format!("Last session · {} {}", start.0.format("%A"), start.1)
         }
         _ => "Tonight".to_string(),
     }
 }
 
-/// "Since 23:31 · 1 h 21 min".
+/// "Since 23:31 · 1 h 21 min", from the span the Games header names.
 pub fn since_line(group: &SessionGroup) -> String {
-    let (Some(oldest), Some(newest)) = (group.games.last(), group.games.first()) else {
+    let Some((start, end)) = session_span(&group.games) else {
         return String::new();
     };
-    let minutes = (newest.played_at - oldest.played_at).num_minutes();
     format!(
         "Since {} · {}",
-        oldest.played_at.with_timezone(&Local).format("%H:%M"),
-        span_line(minutes)
+        start.with_timezone(&Local).format("%H:%M"),
+        span_line((end - start).num_minutes())
     )
 }
 
@@ -74,14 +74,15 @@ pub fn view<'a>(app: &'a TrackerApp, session: Option<&SessionGroup>) -> Element<
         return widgets::empty_surface(empty_text(app.games.is_empty()));
     };
     let live = app.live_game_session.as_deref();
+    let now = crate::games_state::now(app);
     let mut col = Column::new().spacing(crate::overview_page::GAP).width(Fill);
-    col = col.push(session_card(group, app.clock, live));
+    col = col.push(session_card(group, now, live));
     if let Some(newest) = group.games.first() {
         let playing = game_card_in_progress(&newest.session_id, newest.outcome, live);
         col = col.push(newest_card(newest, playing));
     }
     if group.games.len() > 1 {
-        let label = if is_tonight(group, app.clock) {
+        let label = if is_tonight(group, now) {
             "Earlier tonight"
         } else {
             "Earlier in this session"
@@ -211,7 +212,9 @@ fn newest_card(g: &Game, playing: bool) -> Element<'static, Message> {
             button(warn_chip(format!("{label} · Check")))
                 .padding(0)
                 .style(theme::quiet_btn(999.0))
-                .on_press(Message::OverviewPage(Msg::OpenGame(g.session_id.clone()))),
+                .on_press(Message::OverviewPage(Msg::OpenGame(
+                    g.row_key().into_owned(),
+                ))),
         );
     }
 
@@ -461,7 +464,9 @@ fn earlier_rows(games: &[Game], live: Option<&str>) -> Element<'static, Message>
                     text_color: TEXT,
                     ..button::Style::default()
                 })
-                .on_press(Message::OverviewPage(Msg::OpenGame(g.session_id.clone()))),
+                .on_press(Message::OverviewPage(Msg::OpenGame(
+                    g.row_key().into_owned(),
+                ))),
         );
     }
     container(col)

@@ -40,7 +40,7 @@ use crate::model::Screen;
 use crate::nav::NavStyle;
 use crate::settings::SettingsForm;
 use crate::settings_model::{
-    ReaderChoice, as_form_would_save, columns_for, needs_restart, page_width, row_shown,
+    ReaderChoice, as_form_would_save, columns_for, needs_restart, page_width, row_shown, sync_waits,
 };
 use crate::settings_rows::Tag;
 use crate::settings_save::{Commit, Draft, SaveFrom, dirty_drafts, discard_drafts};
@@ -92,8 +92,15 @@ pub struct BarState {
 
 /// The typed text of every draft group, to tell whether an error is
 /// still about what is typed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DraftText([String; 5], bool);
+
+/// By hand: one of the texts is the sync token.
+impl std::fmt::Debug for DraftText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DraftText([redacted])")
+    }
+}
 
 impl DraftText {
     fn of(form: &SettingsForm) -> Self {
@@ -205,6 +212,9 @@ pub(crate) struct Pending {
     pub(crate) waiting: usize,
     /// The tracker runs.
     pub(crate) running: bool,
+    /// A typed website or token would wait for a restart
+    /// ([`crate::settings_model::sync_waits`]).
+    pub(crate) sync_waits: bool,
 }
 
 impl Pending {
@@ -220,9 +230,12 @@ impl Pending {
     /// start, with a plain Save beside it ([`Self::plain_save`]).
     pub(crate) fn primary(&self) -> Option<Primary> {
         let unsaved = !self.drafts.is_empty();
-        let tracker_reads = self.drafts.iter().any(|draft| draft.tracker_reads());
+        let needs_restart = self
+            .drafts
+            .iter()
+            .any(|draft| draft.waits_for_restart(self.sync_waits));
         Some(match (unsaved, self.running) {
-            (true, true) if tracker_reads || self.waiting > 0 => Primary::SaveAndRestart,
+            (true, true) if needs_restart || self.waiting > 0 => Primary::SaveAndRestart,
             (true, true) => Primary::Save,
             (true, false) => Primary::SaveAndStart,
             (false, true) if self.waiting > 0 => Primary::RestartTracker,
@@ -297,12 +310,14 @@ pub(crate) fn pending(app: &TrackerApp) -> Pending {
             drafts: Vec::new(),
             waiting: 0,
             running: false,
+            sync_waits: false,
         };
     }
     Pending {
         drafts: drafts(app),
         waiting: app.changes_waiting(),
         running: app.daemon.running(),
+        sync_waits: app.page_state.restart_baseline().sync.is_none(),
     }
 }
 
@@ -345,6 +360,7 @@ pub(crate) fn waiting_keys_between(running: &Config, saved: &Config) -> Vec<Stri
         if grouped.contains(&key.as_str())
             || !needs_restart(key)
             || !row_shown(key)
+            || (key == "sync" && !sync_waits(&running, &saved))
             || a.get(key) == b.get(key)
         {
             continue;
@@ -570,7 +586,7 @@ pub(crate) fn intercept(app: &mut TrackerApp, message: &Message) -> Option<Task<
         Message::OpenUninstall => Leave::Uninstall,
         Message::RestartGui => Leave::RestartApp,
         Message::Tray(TrayAction::Quit) => Leave::Quit,
-        Message::WindowCloseRequested(id) if app.tray.is_none() => Leave::CloseWindow(*id),
+        Message::WindowCloseRequested(id) if !app.tray_shown() => Leave::CloseWindow(*id),
         _ => return None,
     };
     if drafts(app).is_empty() {

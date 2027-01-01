@@ -52,7 +52,16 @@ async fn lift(store: &storage::LocalStore) {
 
 async fn tick(st: &mut SessionState, store: &storage::LocalStore, dir: &std::path::Path) {
     let backoff = Arc::new(std::sync::Mutex::new(sync::SyncBackoff::default()));
-    apply_queued_commands(st, store, dir, &mut None, &backoff, None).await;
+    apply_queued_commands(
+        st,
+        store,
+        dir,
+        &mut None,
+        &backoff,
+        None,
+        &RunNames::default(),
+    )
+    .await;
 }
 
 fn set_outcome(sid: &str, outcome: &str) -> StoreCommand {
