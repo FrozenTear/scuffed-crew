@@ -95,10 +95,17 @@ impl HudRead {
     }
 }
 
-/// In-memory template features, keyed by the template's `Arc` pointer.
+/// In-memory template features, keyed by the template's `Arc` pointer. The
+/// template is held too: one the cache drops must not free its address for
+/// a new template, which would then get the old features.
 #[derive(Default)]
 pub struct EdgeLibrary {
-    feats: HashMap<usize, Arc<[f32]>>,
+    feats: HashMap<usize, TemplateFeat>,
+}
+
+struct TemplateFeat {
+    _template: Arc<[u8]>,
+    feat: Arc<[f32]>,
 }
 
 impl EdgeLibrary {
@@ -127,12 +134,16 @@ impl EdgeLibrary {
 
     fn template_feat(&mut self, masked: &Arc<[u8]>) -> Arc<[f32]> {
         let key = Arc::as_ptr(masked) as *const u8 as usize;
-        if let Some(feat) = self.feats.get(&key) {
-            return Arc::clone(feat);
+        if let Some(known) = self.feats.get(&key) {
+            return Arc::clone(&known.feat);
         }
         let rgb: Vec<f32> = masked.iter().copied().map(f32::from).collect();
         let feat: Arc<[f32]> = gdir_feat(&rgb).into();
-        self.feats.insert(key, Arc::clone(&feat));
+        let known = TemplateFeat {
+            _template: Arc::clone(masked),
+            feat: Arc::clone(&feat),
+        };
+        self.feats.insert(key, known);
         feat
     }
 }

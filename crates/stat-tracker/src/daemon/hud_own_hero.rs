@@ -28,7 +28,9 @@
 //! it, each within [`LEARN_WINDOW`], must be the same picture (NCC at least
 //! [`SAME_VARIANT_SCORE`]); only then is the later one learned under that
 //! hero. A swap during the Tab, or a portrait the cache already names as
-//! another hero, learns nothing.
+//! another hero, learns nothing. When [`DISAGREEING_TABS`] trusted Tabs in a
+//! row name one hero and the cache names another for it, the cache was
+//! taught wrong: those pictures are dropped and the Tabs' hero is learned.
 //!
 //! Fail safe: a cache that does not load stops the reader for this run; a
 //! frame it cannot read or a save that fails is skipped. Each logs one
@@ -57,6 +59,11 @@ use stat_tracker::detect::hud_own_hero::{
 /// How far apart the trusted Tab read and each of the live portraits
 /// around it may be.
 pub(crate) const LEARN_WINDOW: Duration = Duration::from_secs(20);
+
+/// Trusted Tabs in a row that must name the same other hero before the
+/// learned pictures behind a name are dropped. One wrong Tab can teach a
+/// wrong picture, so one Tab alone must not undo a right one.
+const DISAGREEING_TABS: u32 = 2;
 
 /// Confirmed HUD hero for the Companion, name only. Tied to the live
 /// daemon pid and the open session. Removed when the game ends.
@@ -190,6 +197,15 @@ struct PendingLabel {
     before: Portrait,
 }
 
+/// Trusted Tabs in a row that contradicted the cache the same way.
+struct Doubt {
+    /// The hero the cache names.
+    named: String,
+    /// The hero the Tabs name.
+    tab: &'static str,
+    tabs: u32,
+}
+
 /// The reader's state for this run: one owner that loads and saves the
 /// cache on a background worker thread.
 pub(crate) struct HudOwnHeroFeed {
@@ -205,6 +221,8 @@ pub(crate) struct HudOwnHeroFeed {
     /// The last live (gate-passing) portrait of this game.
     last_live: Option<(Instant, Portrait)>,
     label: Option<PendingLabel>,
+    /// The cache against the last trusted Tabs. Kept from game to game.
+    doubt: Option<Doubt>,
     /// A warning was logged and published this run.
     warned: bool,
     /// Last trusted Tab hero of the open game, for fallback logs.
@@ -269,6 +287,7 @@ impl HudOwnHeroFeed {
             session: None,
             last_live: None,
             label: None,
+            doubt: None,
             warned: false,
             tab_hero: None,
             confirmed_source: None,
@@ -764,9 +783,26 @@ impl HudOwnHeroFeed {
         });
     }
 
+    /// Count a trusted Tab naming `tab` for a picture the cache calls
+    /// `named`. True once [`DISAGREEING_TABS`] in a row said the same.
+    fn cache_is_wrong(&mut self, named: &str, tab: &'static str) -> bool {
+        let tabs = match &self.doubt {
+            Some(d) if d.named == named && d.tab == tab => d.tabs + 1,
+            _ => 1,
+        };
+        let wrong = tabs >= DISAGREEING_TABS;
+        self.doubt = (!wrong).then(|| Doubt {
+            named: named.to_string(),
+            tab,
+            tabs,
+        });
+        wrong
+    }
+
     /// Learn `after` under the armed hero when it is the same picture as
     /// the portrait before the Tab and the cache names no other hero for
-    /// it. Queues a background save when a variant is added.
+    /// it, or names one that enough Tabs contradict
+    /// ([`Self::cache_is_wrong`]). Queues a background save on a change.
     fn learn_pending(&mut self, after: &Portrait, verdict: &HudMatch, now: Instant) {
         let Some(label) = self.label.take() else {
             return;
@@ -778,18 +814,33 @@ impl HudOwnHeroFeed {
             tracing::debug!(target: "scuffed_stat_tracker", hero = label.hero, "HUD hero reader: the portrait changed around the Tab, nothing learned");
             return;
         }
-        if verdict.hero().is_some_and(|h| h != label.hero) {
-            tracing::debug!(target: "scuffed_stat_tracker", hero = label.hero, named = ?verdict.hero(), "HUD hero reader: the portrait names another hero, nothing learned");
-            return;
-        }
+        let wrong = match verdict.hero() {
+            Some(named) if named != label.hero => {
+                if !self.cache_is_wrong(named, label.hero) {
+                    tracing::debug!(target: "scuffed_stat_tracker", hero = label.hero, named, "HUD hero reader: the portrait names another hero, nothing learned");
+                    return;
+                }
+                Some(named)
+            }
+            Some(_) => {
+                self.doubt = None;
+                None
+            }
+            None => None,
+        };
         let Some(cache) = self.cache() else {
             return;
         };
+        let dropped = wrong.map_or(0, |named| cache.forget_look(after, named));
+        if dropped > 0 {
+            tracing::info!(target: "scuffed_stat_tracker", hero = label.hero, named = ?wrong, dropped, "HUD hero reader: dropped pictures learned under the wrong hero");
+        }
         let learned = cache.learn_read(after, label.hero);
-        if !matches!(
+        let added = matches!(
             learned,
             LearnResult::AddedFirstVariant | LearnResult::AddedNewVariant { .. }
-        ) {
+        );
+        if !added && dropped == 0 {
             return;
         }
         tracing::info!(target: "scuffed_stat_tracker", hero = label.hero, result = ?learned, "HUD hero reader: learned a portrait");
