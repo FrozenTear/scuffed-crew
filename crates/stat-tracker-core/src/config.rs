@@ -494,6 +494,9 @@ mod tests_parse_error;
 mod tests_pins;
 
 #[cfg(test)]
+mod tests_save_shapes;
+
+#[cfg(test)]
 mod tests_settings_keys;
 
 #[cfg(test)]

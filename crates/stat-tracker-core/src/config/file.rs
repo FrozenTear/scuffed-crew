@@ -243,7 +243,7 @@ impl Config {
         {
             std::fs::create_dir_all(dir)?;
         }
-        let existing = std::fs::read_to_string(path).ok();
+        let existing = read_existing(path)?;
         let toml = Self::text_for_save(existing.as_deref(), self)?;
         if existing.as_deref() == Some(toml.as_str()) {
             return Ok(());
@@ -320,12 +320,49 @@ pub(super) fn unreadable_config(message: String) -> Box<dyn std::error::Error + 
     message.into()
 }
 
+/// The text of `path`, or `None` when there is no file. A file that is there
+/// but cannot be read is an error, so a save never replaces it.
+pub(super) fn read_existing(
+    path: &std::path::Path,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(unreadable_config(format!(
+            "config.toml could not be read, so it was not replaced: {err}"
+        ))),
+    }
+}
+
+/// The file `path` stands for: where its symlinks lead (the last one may
+/// point at a file that is not there yet), or `path` itself.
+fn behind_links(
+    path: &std::path::Path,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+    let mut file = path.to_path_buf();
+    // Linux itself follows at most 40.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&file) else {
+            return Ok(file);
+        };
+        file = match file.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+    }
+    Err(unreadable_config(
+        "config.toml is a symlink that leads nowhere".to_string(),
+    ))
+}
+
 /// Write `bytes` by creating a 0600 temp file in the same directory, fsyncing
 /// it, and renaming it over `path`. A failed write removes the temp file.
+/// When `path` is a symlink, the file behind it is replaced and the link stays.
 pub(super) fn atomic_write_600(
     path: &std::path::Path,
     bytes: &[u8],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let path = behind_links(path)?;
     let dir = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -346,7 +383,7 @@ pub(super) fn atomic_write_600(
         use std::io::Write;
         file.write_all(bytes)?;
         file.sync_all()?;
-        std::fs::rename(&tmp_path, path)?;
+        std::fs::rename(&tmp_path, &path)?;
         Ok(())
     })();
     if write_result.is_err() {
