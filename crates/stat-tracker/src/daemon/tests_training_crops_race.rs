@@ -157,6 +157,36 @@ async fn a_hero_icon_with_no_meta_releases_its_claim() {
     assert!(sync::queued_crops(dir.path(), UploadKind::HeroIcon).is_empty());
 }
 
+/// The saved token changes while a Tab's save waits, and the new account's
+/// consent is on by the time it runs: the old account's crops are not kept,
+/// and a later Tab, cut under the new account, saves its own.
+#[tokio::test]
+async fn a_save_that_ends_under_another_account_keeps_nothing() {
+    const SITE: &str = "https://crew.example";
+    let dir = tempfile::tempdir().unwrap();
+    sync::adopt_training_owner(dir.path(), SITE, "token-a");
+    set_consent(dir.path(), true, true);
+    let session = "race-owner";
+    let frame = tab_frame();
+    let read = panel((1600, 200, 1800, 400), "ana", 0.97);
+    let tab = || source(Some(&read), Some("ana"));
+    let gate = CROP_TASK_GATE.write().unwrap_or_else(|e| e.into_inner());
+    let handle = archive_tab_training_crops(dir.path(), session, &frame, tab());
+    assert!(sync::adopt_training_owner(dir.path(), SITE, "token-b"));
+    set_consent(dir.path(), true, true);
+    drop(gate);
+    handle.expect("the Tab claims both kinds").await.unwrap();
+    assert!(!sync::has_queued_crops(dir.path()));
+    assert_eq!(sync::training_warning(dir.path()), None);
+
+    assert!(run(dir.path(), session, &frame, tab()).await);
+    let kept = |kind| sync::queued_crops(dir.path(), kind).len();
+    assert_eq!(
+        (kept(UploadKind::HeroIcon), kept(UploadKind::StatDigits)),
+        (1, 6)
+    );
+}
+
 /// A 1920x1080 Tab with no header labels (and no chat): the stat columns
 /// are not guessed, so no digit cell is cut.
 fn unlabelled_tab_frame() -> DynamicImage {

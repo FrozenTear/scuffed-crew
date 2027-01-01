@@ -18,7 +18,8 @@ use scuffed_types::api::training_crops::TrainingCropUploadMeta;
 
 use super::training::UploadKind;
 use super::training_store::{
-    Kept, add_sticky_training_warning, cached_training_consent, game_token_for, keep_crop,
+    CropOwner, Kept, add_sticky_training_warning, cached_training_consent, game_token_for,
+    keep_crop,
 };
 
 /// The site's last answer has `kind`'s consent on. The daemon asks before
@@ -28,12 +29,14 @@ pub fn training_kind_on(data_dir: &Path, kind: UploadKind) -> bool {
 }
 
 /// Keep `crops` of `kind` (each a `meta` without the game token, and its
-/// PNG) for the game `session_id`. `Some(kept)`: how many were kept, the
-/// rest refused by a cap or with consent off. `None`: an error lost a
+/// PNG) for the game `session_id`. `cut_for` is the owner recorded when they
+/// were cut ([`super::crop_owner`]). `Some(kept)`: how many were kept, the
+/// rest refused by a cap, with consent off or for another owner. `None`: an error lost a
 /// consented crop, and the training warning is set. Nothing is read or
 /// written while `kind`'s cached consent is off.
 pub fn keep_tab_crops(
     data_dir: &Path,
+    cut_for: &CropOwner,
     session_id: &str,
     kind: UploadKind,
     crops: Vec<(TrainingCropUploadMeta, Vec<u8>)>,
@@ -49,10 +52,10 @@ pub fn keep_tab_crops(
     let mut lost = false;
     for (mut meta, png) in crops {
         meta.game_token = Some(token.clone());
-        match keep_crop(data_dir, kind, meta, png) {
+        match keep_crop(data_dir, cut_for, kind, meta, png) {
             Kept::Yes => kept += 1,
             Kept::Failed => lost = true,
-            Kept::NoConsent | Kept::Refused => {}
+            Kept::NoConsent | Kept::OtherOwner | Kept::Refused => {}
         }
     }
     if lost {

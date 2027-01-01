@@ -45,7 +45,7 @@ use stat_tracker::packs::layout::vision_sizes::{
 pub const PROFILE_PATH: &str = "/profile/edit";
 
 /// The ask's second line.
-pub const ASK_BODY: &str = "At this size the hero icon reader may misread heroes or mark them unsure. Your games still record. You can help: share hero icons from a few games by turning on hero icon sharing in your profile on the website. Nothing is cut or sent at this size unless it is on.";
+pub const ASK_BODY: &str = "At this size the hero icon reader may misread heroes or mark them unsure. Your games still record. You can help: share hero icons from a few games by turning on hero icon sharing in your profile on the website. No hero icon is cut or sent at this size unless it is on.";
 
 pub const OPEN_PROFILE: &str = "Open website profile";
 pub const NO_THANKS: &str = "No thanks";
@@ -71,14 +71,14 @@ pub fn ask_title(size: ScreenSize) -> String {
 /// The warning when the pack record did not read.
 pub fn pack_unreadable_text(size: ScreenSize) -> String {
     format!(
-        "Can't tell if {size} is covered: the tracker's pack record could not be read. Your games still record. Nothing is cut or sent at this size."
+        "Can't tell if {size} is covered: the tracker's pack record could not be read. Your games still record. No hero icon is cut or sent at this size."
     )
 }
 
 /// The warning when the answers file did not read.
 pub fn answers_unreadable_text(size: ScreenSize) -> String {
     format!(
-        "The file {ASKS_FILE} in the tracker's data folder could not be read. Your games still record. Nothing is cut or sent at {size} because the file could not be read, and the tracker will not overwrite it."
+        "The file {ASKS_FILE} in the tracker's data folder could not be read. Your games still record. No hero icon is cut or sent at {size} because the file could not be read, and the tracker will not overwrite it."
     )
 }
 

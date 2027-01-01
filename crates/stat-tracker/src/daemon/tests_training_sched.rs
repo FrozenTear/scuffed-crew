@@ -570,3 +570,6 @@ async fn training_keeps_only_the_first_map_banner_and_debug_keeps_both_slots() {
     assert!(crops.join("sess-dbg-1920x1080-2.png").is_file());
     assert_eq!(queued(), 1);
 }
+
+#[path = "tests_training_sched_size_no.rs"]
+mod size_no;

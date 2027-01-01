@@ -129,7 +129,14 @@ async fn a_refused_hero_icon_is_not_marked_offered_so_the_next_tab_can_retry() {
     assert!(over.len() > cap(), "the refusal PNG must miss the cap");
     let meta = sync::hero_icon_meta(2560, 1440, "ana", 0.97, 0.5, "heroes-v2").unwrap();
     let key = hold_ana_claim(session);
-    keep_encoded_hero_icon(dir.path(), session, "ana", meta, over);
+    keep_encoded_hero_icon(
+        dir.path(),
+        &sync::crop_owner(dir.path()),
+        session,
+        "ana",
+        meta,
+        over,
+    );
     assert!(!offered(&key), "the refusal releases the claim");
     assert!(
         sync::queued_crops(dir.path(), UploadKind::HeroIcon).is_empty(),
@@ -289,7 +296,14 @@ async fn a_hero_icon_at_exactly_the_byte_cap_is_kept_and_one_byte_over_is_refuse
     assert_eq!(at_cap.len(), 65_536);
     assert_eq!(sync::png_size(&at_cap), Some((64, 64)));
     let key = hold_ana_claim(session);
-    keep_encoded_hero_icon(dir.path(), session, "ana", meta.clone(), at_cap.clone());
+    keep_encoded_hero_icon(
+        dir.path(),
+        &sync::crop_owner(dir.path()),
+        session,
+        "ana",
+        meta.clone(),
+        at_cap.clone(),
+    );
     assert!(offered(&key), "a kept icon keeps the claim");
     let queued = sync::queued_crops(dir.path(), UploadKind::HeroIcon);
     assert_eq!(queued.len(), 1);
@@ -303,7 +317,14 @@ async fn a_hero_icon_at_exactly_the_byte_cap_is_kept_and_one_byte_over_is_refuse
     let over = pad_png(encode_png(&noisy_card(64)).expect("base encodes"), cap + 1);
     assert_eq!(over.len(), 65_537);
     let key = hold_ana_claim(session);
-    keep_encoded_hero_icon(dir.path(), session, "ana", meta, over);
+    keep_encoded_hero_icon(
+        dir.path(),
+        &sync::crop_owner(dir.path()),
+        session,
+        "ana",
+        meta,
+        over,
+    );
     assert!(!offered(&key), "one byte over releases the claim");
     assert!(
         sync::queued_crops(dir.path(), UploadKind::HeroIcon).is_empty(),
@@ -453,6 +474,7 @@ async fn an_encode_miss_warns_and_does_not_mark_the_hero_offered() {
     let key = hold_ana_claim(session);
     keep_hero_icon_result(
         dir.path(),
+        &sync::crop_owner(dir.path()),
         session,
         "ana",
         meta,
@@ -493,6 +515,7 @@ async fn an_overcap_miss_does_not_warn_or_mark_the_hero_offered() {
     let key = hold_ana_claim(session);
     keep_hero_icon_result(
         dir.path(),
+        &sync::crop_owner(dir.path()),
         session,
         "ana",
         meta,

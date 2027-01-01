@@ -417,7 +417,14 @@ fn nothing_is_kept_without_consent() {
     ));
     let file = dir.path().join("map.png");
     std::fs::write(&file, png(400, 40, false)).unwrap();
-    assert!(!keep_map_name_crop(dir.path(), "s1", &file, 1920, 1080));
+    assert!(!keep_map_name_crop(
+        dir.path(),
+        &crop_owner(dir.path()),
+        "s1",
+        &file,
+        1920,
+        1080
+    ));
     assert!(!has_queued_crops(dir.path()));
 }
 
@@ -427,7 +434,14 @@ fn the_outbox_keeps_consented_crops_private_and_capped() {
     consent(dir.path(), all_consent());
     let file = dir.path().join("map.png");
     std::fs::write(&file, png(400, 40, false)).unwrap();
-    assert!(keep_map_name_crop(dir.path(), "s1", &file, 1920, 1080));
+    assert!(keep_map_name_crop(
+        dir.path(),
+        &crop_owner(dir.path()),
+        "s1",
+        &file,
+        1920,
+        1080
+    ));
     let queued = queued_crops(dir.path(), UploadKind::MapName);
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].png, std::fs::read(&file).unwrap());
